@@ -3,11 +3,11 @@
 // spawned directly (no shell). Titles and URLs are never logged (ADR 0019) and are kept out of
 // the frecency state file, so quicklinks list in config order within a Fit (ADR 0127).
 
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 
 use toml::Value;
 
+use crate::appearance::child;
 use crate::icon::Icon;
 
 use super::provider::{self, Action, Answer, Fit, LauncherProvider, Mark};
@@ -94,26 +94,8 @@ pub fn run(argv: &[String]) -> Result<(), String> {
     if argv.len() > 1 {
         command.args(&argv[1..]);
     }
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
 
-    let child = command
-        .spawn()
-        .map_err(|error| format!("quicklink failed: {error}"))?;
-
-    thread::Builder::new()
-        .name("launcher-quicklink".into())
-        .spawn(move || match child.wait_with_output() {
-            Ok(output) if !output.status.success() => {
-                eprintln!("launcher: quicklink failed ({})", output.status)
-            }
-            Ok(_) => {}
-            Err(error) => eprintln!("launcher: quicklink: {error}"),
-        })
-        .map(drop)
-        .map_err(|error| format!("quicklink: {error}"))
+    child::spawn_detached(command, "launcher-quicklink", "quicklink failed")
 }
 
 // reads a list of quicklink tables from a TOML value

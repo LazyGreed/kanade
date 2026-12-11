@@ -38,12 +38,26 @@ pub fn read(hints: &Value) -> String {
     for name in PATH_HINTS {
         let path = hints.get(name).text();
 
-        if !path.is_empty() {
+        if !path.is_empty() && safe_hint_path(path) {
             return String::from(path);
         }
     }
 
     String::new()
+}
+
+// filesystem paths from D-Bus hints must point to regular files (never FIFOs or devices);
+// bare icon theme names (no leading `/` or `file://`) pass through unchanged
+fn safe_hint_path(hint: &str) -> bool {
+    let candidate = if let Some(rest) = hint.strip_prefix("file://") {
+        rest
+    } else if hint.starts_with('/') {
+        hint
+    } else {
+        return true;
+    };
+
+    fs::metadata(candidate).is_ok_and(|meta| meta.is_file())
 }
 
 // only images saved here are removed, never a file the sender owns
@@ -351,5 +365,32 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn path_hint_rejects_fifo_and_allows_icon_name() {
+        let fifo = env::temp_dir().join(format!("kanade-notif-fifo-{}.png", process::id()));
+        let _ = fs::remove_file(&fifo);
+        let status = process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo available");
+        assert!(status.success());
+
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(
+            String::from("image-path"),
+            Value::Text(fifo.to_string_lossy().into_owned()),
+        );
+        assert_eq!(read(&Value::Map(map)), "");
+
+        let mut icon_map = std::collections::BTreeMap::new();
+        icon_map.insert(
+            String::from("image-path"),
+            Value::Text(String::from("dialog-information")),
+        );
+        assert_eq!(read(&Value::Map(icon_map)), "dialog-information");
+
+        let _ = fs::remove_file(&fifo);
     }
 }

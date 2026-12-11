@@ -20,74 +20,13 @@ use super::presentation::{
 };
 use super::satellites::{Mark, Satellites};
 
-// how long a morph takes, by what it changes, see `response`: 0.8 of 180, 220 and 180 ms
-const EXPAND: Duration = Duration::from_millis(144);
-const SURFACE_CHANGE: Duration = Duration::from_millis(176);
-const COLLAPSE: Duration = Duration::from_millis(144);
-
-// a pointer resting on a Compact island for 100-140 ms peeks
-const HOVER_DELAY: Duration = Duration::from_millis(120);
-
-// pointer out collapses after 200-300 ms, back in before that keeps the island open
-const GRACE: Duration = Duration::from_millis(250);
-
-// a little past the target and back, like macOS's island
-const DAMPING: f32 = 0.72;
+pub use super::timings::Timings;
+#[cfg(test)]
+use super::timings::{EXPAND, GRACE, HOVER_DELAY};
 
 // a left press swells the body this much over its resting size, on a short critical spring
 const PRESS_SCALE: f32 = 1.04;
 const PRESS: Duration = Duration::from_millis(90);
-
-// the island's motion and pointer timings; the defaults are the constants above
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Timings {
-    pub motion: Mode,
-
-    // the body axes' damping ratio, `motion::CRITICAL` never passing the target
-    pub damping: f32,
-
-    pub expand: Duration,
-    pub surface_change: Duration,
-    pub collapse: Duration,
-    pub reduced_fade: Duration,
-    pub hover: Duration,
-    pub grace: Duration,
-}
-
-impl Default for Timings {
-    fn default() -> Self {
-        Self {
-            motion: Mode::Spring,
-            damping: DAMPING,
-            expand: EXPAND,
-            surface_change: SURFACE_CHANGE,
-            collapse: COLLAPSE,
-            reduced_fade: super::motion::REDUCED_FADE,
-            hover: HOVER_DELAY,
-            grace: GRACE,
-        }
-    }
-}
-
-impl Timings {
-    // a new track dissolves in about as long as a Surface takes to replace another
-    pub fn track_change(&self) -> Duration {
-        self.surface_change
-    }
-
-    // reduced motion uses one short fade instead of the shape's normal transition response
-    pub fn for_motion(&self, response: Duration) -> Duration {
-        if self.motion == Mode::Reduced {
-            self.reduced_fade
-        } else {
-            response
-        }
-    }
-
-    fn closing_damping(self) -> f32 {
-        1.0 - (1.0 - self.damping) * (0.06 / 0.28)
-    }
-}
 
 /*
  * an island opened without a press holds the keyboard until it collapses, so it collapses on
@@ -835,10 +774,7 @@ impl IslandService {
                 continue;
             };
             let target = [f32::from(amount)];
-            if !self.progress.contains_key(activity.id()) {
-                self.progress.insert(activity.id().clone(), Vec::new());
-            }
-            let states = self.progress.get_mut(activity.id()).unwrap();
+            let states = self.progress.entry(activity.id().clone()).or_default();
             let index = states
                 .iter()
                 .position(|progress| progress.serial == serial)

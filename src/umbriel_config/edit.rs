@@ -202,11 +202,9 @@ enum MutNode<'a> {
 }
 
 fn set_in_doc(doc: &mut DocumentMut, segments: &[Segment], val: Value) -> Result<(), String> {
-    if segments.is_empty() {
+    let Some((last_seg, parents)) = segments.split_last() else {
         return Err(String::from("cannot set at empty path"));
-    }
-
-    let (last_seg, parents) = segments.split_last().unwrap();
+    };
     let mut current = MutNode::Item(doc.as_item_mut());
 
     for (depth, seg) in parents.iter().enumerate() {
@@ -226,14 +224,17 @@ fn set_in_doc(doc: &mut DocumentMut, segments: &[Segment], val: Value) -> Result
                         t.insert_formatted(&inc_key, inc_item);
                     }
                 }
-                MutNode::Item(t.get_mut(k).unwrap())
+                let item = t
+                    .get_mut(k)
+                    .ok_or_else(|| format!("missing table key {k}"))?;
+                MutNode::Item(item)
             }
             (MutNode::Item(Item::ArrayOfTables(aot)), Segment::Index(i)) => {
                 let len = aot.len();
-                if *i >= len {
-                    return Err(format!("array index {i} out of bounds (len {len})"));
-                }
-                MutNode::Table(aot.get_mut(*i).unwrap())
+                let table = aot
+                    .get_mut(*i)
+                    .ok_or_else(|| format!("array index {i} out of bounds (len {len})"))?;
+                MutNode::Table(table)
             }
             _ => return Err(format!("cannot traverse through {seg:?}")),
         };

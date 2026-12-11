@@ -33,7 +33,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{LazyLock, Once};
@@ -49,6 +49,7 @@ use ureq::Agent;
 use self::oauth::{Access, Client, Pending};
 use self::secret::Credentials;
 use super::{body, calendar, mirror};
+use crate::appearance::child;
 use crate::backoff::Backoff;
 use crate::{clock, config};
 
@@ -381,33 +382,10 @@ fn signing_in(pending: &Pending, sign_in: u64) {
  * started, and the browser's answer must not wait for that. A thread of its own reaps it
  */
 fn launch(program: &str, address: &str) {
-    let child = Command::new(program)
-        .arg(address)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => {
-            eprintln!("kanade: google-calendar: {program}: {error}");
-            return;
-        }
-    };
-
-    let program = program.to_owned();
-    let reaping = thread::Builder::new()
-        .name(String::from("google-open"))
-        .spawn(move || match child.wait() {
-            Ok(status) if !status.success() => {
-                eprintln!("kanade: google-calendar: {program} failed ({status})");
-            }
-            Ok(_) => {}
-            Err(error) => eprintln!("kanade: google-calendar: {program}: {error}"),
-        });
-
-    if let Err(error) = reaping {
-        eprintln!("kanade: google-calendar: the browser's opener is not reaped: {error}");
+    let mut command = Command::new(program);
+    command.arg(address);
+    if let Err(error) = child::spawn_detached(command, "google-open", "kanade: google-calendar") {
+        eprintln!("{error}");
     }
 }
 

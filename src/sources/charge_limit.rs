@@ -14,9 +14,9 @@
 //! reason, and `kanade` is answered once it finishes.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -364,6 +364,15 @@ fn read_sysfs(path: &Path) -> Option<ChargeLimit> {
     })
 }
 
+fn validate_sysfs_target(path: &Path) -> Result<PathBuf, String> {
+    let canonical =
+        fs::canonicalize(path).map_err(|err| format!("cannot resolve sysfs path: {err}"))?;
+    if !canonical.starts_with("/sys/") {
+        return Err(String::from("refusing to write outside /sys/"));
+    }
+    Ok(canonical)
+}
+
 fn write_sysfs(path: &Path, kind: SysfsKind, on: bool) -> Result<(), String> {
     let val = match (kind, on) {
         (SysfsKind::ConservationMode, true) => "1",
@@ -375,20 +384,24 @@ fn write_sysfs(path: &Path, kind: SysfsKind, on: bool) -> Result<(), String> {
     match fs::write(path, val) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            let Some(path_str) = path.to_str() else {
+            let canonical = validate_sysfs_target(path)?;
+            let Some(path_str) = canonical.to_str() else {
                 return Err(String::from("sysfs path is not valid UTF-8"));
             };
-            let output = Command::new("pkexec")
-                .args([
-                    "sh",
-                    "-c",
-                    "printf '%s\\n' \"$1\" > \"$2\"",
-                    "--",
-                    val,
-                    path_str,
-                ])
-                .output()
+            let mut child = Command::new("pkexec")
+                .args(["tee", path_str])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
                 .map_err(|err| format!("cannot run pkexec: {err}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                writeln!(stdin, "{val}")
+                    .map_err(|err| format!("cannot write value to pkexec tee: {err}"))?;
+            }
+            let output = child
+                .wait_with_output()
+                .map_err(|err| format!("cannot wait on pkexec: {err}"))?;
 
             if output.status.success() {
                 Ok(())
@@ -645,5 +658,15 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn validate_sysfs_target_rejects_paths_outside_sys() {
+        let dir = temp_dir("outside-sys");
+        let file = dir.join("conservation_mode");
+        fs::write(&file, "0").unwrap();
+        let err = validate_sysfs_target(&file).unwrap_err();
+        assert!(err.contains("/sys/"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

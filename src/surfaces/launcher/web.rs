@@ -4,11 +4,11 @@
  * `xdg-open`, with the search address fixed in the binary.
  */
 
-use std::process::{Command, Stdio};
-use std::thread;
+use std::process::Command;
 
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 
+use crate::appearance::child;
 use crate::icon::Icon;
 use crate::sources::wake;
 
@@ -93,19 +93,29 @@ pub fn offers(query: &str, openable: impl FnOnce() -> bool) -> Vec<Answer> {
     ]
 }
 
-// the query as an address: one that names its scheme as it is, anything else as `https`
+// the query as an address: only explicit `http://` or `https://` schemes pass through;
+// anything else is prefixed with `https://`
 fn address(query: &str) -> String {
     match query.split_once("://") {
         Some((scheme, _))
-            if !scheme.is_empty()
-                && scheme.chars().all(|letter| {
-                    letter.is_ascii_alphanumeric() || matches!(letter, '+' | '-' | '.')
-                }) =>
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
         {
             query.to_owned()
         }
         _ => format!("https://{query}"),
     }
+}
+
+fn allowed_target(target: &str) -> bool {
+    if target.starts_with('/') {
+        return true;
+    }
+    matches!(
+        target.split_once("://"),
+        Some((scheme, rest))
+            if !rest.is_empty()
+                && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    )
 }
 
 /*
@@ -120,33 +130,19 @@ pub fn browse(address: &str) -> Result<(), String> {
     if address.starts_with('-') {
         return Err(String::from("an address never begins with a dash"));
     }
+    if !allowed_target(address) {
+        return Err(String::from(
+            "only http, https, or absolute file paths can be opened",
+        ));
+    }
 
-    let child = command(address)
-        .spawn()
-        .map_err(|error| format!("{OPEN}: {error}"))?;
-
-    thread::Builder::new()
-        .name("launcher-web".into())
-        .spawn(move || match child.wait_with_output() {
-            Ok(output) if !output.status.success() => {
-                eprintln!("launcher: {OPEN} failed ({})", output.status)
-            }
-            Ok(_) => {}
-            Err(error) => eprintln!("launcher: {OPEN}: {error}"),
-        })
-        .map(drop)
-        .map_err(|error| format!("{OPEN}: {error}"))
+    child::spawn_detached(command(address), "launcher-web", "launcher: xdg-open")
 }
 
 // the one way this module runs anything: the opener, with the address as its only argument
 fn command(address: &str) -> Command {
     let mut command = Command::new(OPEN);
-    command
-        .arg(address)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
+    command.arg(address);
     command
 }
 
@@ -250,5 +246,23 @@ mod tests {
             detail.contains("nowhere"),
             "the row says what it found nothing for"
         );
+    }
+
+    #[test]
+    fn non_http_schemes_are_refused() {
+        assert_eq!(address("file:///etc/passwd"), "https://file:///etc/passwd");
+        assert_eq!(
+            address("javascript:alert(1)"),
+            "https://javascript:alert(1)"
+        );
+        assert_eq!(address("http://example.com"), "http://example.com");
+
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "ftp://example.com",
+        ] {
+            assert!(browse(bad).is_err(), "{bad} should be refused");
+        }
     }
 }

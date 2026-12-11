@@ -34,6 +34,19 @@ use crate::supervise;
 use crate::surfaces::launcher;
 use crate::ui;
 
+// IPC calls safe to service while the session lock holds (`ui` enforces its own lock gate)
+fn allowed_while_locked(call: &Call) -> bool {
+    matches!(
+        call,
+        Call::Lock
+            | Call::LockStatus
+            | Call::IdleStatus
+            | Call::Status
+            | Call::Modules
+            | Call::Ui(_)
+    )
+}
+
 pub fn answer(arguments: &[String], reply: IpcReply) {
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
 
@@ -45,6 +58,9 @@ pub fn answer(arguments: &[String], reply: IpcReply) {
         Err(Unparsed::Invalid(invalid)) => Err(Reply::Refused(invalid.to_string())),
         Ok((module, _)) if !modules::on(module.name) => {
             Err(Reply::Refused(cli::module_off(module.name)))
+        }
+        Ok((_, call)) if lock::holds() && !allowed_while_locked(&call) => {
+            Err(Reply::Refused(String::from("the session is locked")))
         }
         Ok((_, call)) => Ok(call),
     };
@@ -408,5 +424,20 @@ mod tests {
             island.apply(effect.unwrap().unwrap(), now);
             assert!(island.open_launcher_on().is_none());
         }
+    }
+
+    #[test]
+    fn locked_session_refuses_mutating_and_capture_ipc_calls() {
+        assert!(allowed_while_locked(&Call::Lock));
+        assert!(allowed_while_locked(&Call::LockStatus));
+        assert!(allowed_while_locked(&Call::IdleStatus));
+        assert!(allowed_while_locked(&Call::Status));
+        assert!(allowed_while_locked(&Call::Modules));
+
+        assert!(!allowed_while_locked(&Call::ClearClipboard));
+        assert!(!allowed_while_locked(&Call::ClearNotifications));
+        assert!(!allowed_while_locked(&Call::Reload));
+        assert!(!allowed_while_locked(&Call::PickColor));
+        assert!(!allowed_while_locked(&Call::CloseSettings));
     }
 }
