@@ -319,13 +319,19 @@ pub(crate) fn card_of(rows: Vec<Box<dyn Widget>>, roles: &ThemeRoles) -> Rectang
     let column = Column::new(rows).width(inner());
     let height = fixed(Widget::height(&column)) + 2.0 * CARD_INSET;
 
-    Rectangle::new()
+    let mut card = Rectangle::new()
         .width(content())
         .height(height)
         .radius(radius::CARD)
-        .fill(roles.card())
+        .fill(super::glass_surface(roles.card(), 0.74))
         .padding(CARD_INSET)
-        .child(column)
+        .child(column);
+
+    if super::is_glass() {
+        card = card.border(1.0, theme::pane_rim());
+    }
+
+    card
 }
 
 pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
@@ -1997,7 +2003,14 @@ pub(crate) fn finish_preview(option: &str) -> Box<dyn Widget> {
         } else {
             roles.surface
         })
-        .border(1.0, roles.outline)
+        .border(
+            1.0,
+            if blurs {
+                theme::pane_edge()
+            } else {
+                roles.outline
+            },
+        )
         .padding(sides(8.0))
         .align_child(Start, Center)
         .child(

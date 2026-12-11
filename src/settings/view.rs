@@ -71,6 +71,20 @@ pub(crate) fn most_beside() -> f32 {
     inner() * 0.55
 }
 
+// whether the Blur finish is active, so the Settings window draws translucent glass surfaces
+pub(crate) fn is_glass() -> bool {
+    crate::config::get().appearance.finish == crate::look::Finish::Blur
+}
+
+// translucent frosted fill for the Settings window when the Blur finish is active
+pub(crate) fn glass_surface(color: Color, alpha: f32) -> Color {
+    if is_glass() {
+        theme::faded(color, alpha)
+    } else {
+        color
+    }
+}
+
 pub fn window() -> Window {
     ring::begin();
 
@@ -94,7 +108,7 @@ pub fn window() -> Window {
                 Rectangle::new()
                     .width(Parent)
                     .height(Parent)
-                    .fill(roles.surface)
+                    .fill(glass_surface(roles.surface, 0.72))
                     .padding(Padding {
                         top: crate::island::geometry::REST.height + 8.0,
                         right: 0.0,

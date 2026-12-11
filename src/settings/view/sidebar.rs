@@ -130,7 +130,10 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
     Rectangle::new()
         .width(sidebar_w)
         .height(Parent)
-        .fill(theme::over(roles.surface_container, roles.surface))
+        .fill(super::glass_surface(
+            theme::over(roles.surface_container, roles.surface),
+            0.56,
+        ))
         .padding(padding)
         .align_child(Center, Start)
         .child(
