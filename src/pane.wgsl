@@ -44,9 +44,16 @@ fn outline(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     return united(a, b, values[3].y);
 }
 
-// how much of a pixel is inside a signed distance
+// DPI-aware subpixel coverage from a signed distance
 fn cover(d: f32) -> f32 {
-    return clamp(0.5 - d, 0.0, 1.0);
+    let aa = max(fwidth(d) * 0.5, 0.5);
+    return smoothstep(aa, -aa, d);
+}
+
+// deterministic interleaved gradient noise for 8-bit anti-banding (no clock, zero idle frames)
+fn dither(pos: vec2<f32>) -> f32 {
+    let f = fract(52.9829189 * fract(dot(pos, vec2<f32>(0.06711056, 0.00583715))));
+    return (f - 0.5) / 255.0;
 }
 
 // a slightly darker, more saturated fill for the bevel
@@ -85,22 +92,30 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     var color = mix(values[5].rgb, fill.rgb, clamp(uv.y / 0.7, 0.0, 1.0));
 
+    // machined-glass specular highlight + subtle opposite-side ambient bounce
+    let spec = lit * lit * lit;
+    let bounce = max(dot(normal, -light), 0.0) * 0.16;
+
     // the rim: inside the outline, not inside it drawn 1 px smaller, brightest on the lit side
     let rim = values[7];
+    let rim_weight = clamp(0.28 + 0.48 * lit + 0.34 * spec + bounce, 0.0, 1.0);
     color = mix(
         color,
         rim.rgb,
-        rim.a * inside * (1.0 - cover(d + 1.0)) * (0.35 + 0.65 * lit),
+        rim.a * inside * (1.0 - cover(d + 1.0)) * rim_weight,
     );
 
     // the top light edge: inside the outline, not inside it moved 1 px down, brightest on the top
     let edge = values[6];
     let lower = cover(outline(p - vec2<f32>(0.0, 1.0), half, radius));
+    let edge_weight = clamp(0.22 + 0.53 * lit + 0.30 * spec, 0.0, 1.0);
     color = mix(
         color,
         edge.rgb,
-        edge.a * inside * (1.0 - lower) * (0.25 + 0.75 * lit),
+        edge.a * inside * (1.0 - lower) * edge_weight,
     );
+
+    color = clamp(color + vec3<f32>(dither(uv * size)), vec3<f32>(0.0), vec3<f32>(1.0));
 
     return vec4<f32>(color, fill.a * inside);
 }
