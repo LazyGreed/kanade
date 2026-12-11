@@ -46,9 +46,12 @@ const RETRY: Duration = Duration::from_secs(30);
 // the monitor of the default sink through PulseAudio's protocol, which PipeWire serves, and the
 // bars as text lines on stdout, `;` between them. A file of its own, so the user's cava config,
 // which draws in a terminal, never applies
+// minimum per-bar change (out of `PEAK`) required to trigger a redraw; suppresses subpixel churn
+const DELTA: u8 = 2;
+
 const CONFIG: &str = "[general]
 bars = 4
-framerate = 30
+framerate = 24
 
 [input]
 method = pulse
@@ -234,15 +237,30 @@ fn watched(
  * reads bars until cava ends, which the watch does once the asks lapse. Each line is posted, which
  * draws the windows that show them
  */
+// whether `next` differs visibly from `previous` (always settles cleanly to silence)
+fn should_publish(previous: Option<[u8; BARS]>, next: [u8; BARS]) -> bool {
+    let Some(prev) = previous else {
+        return true;
+    };
+    if next == [0; BARS] {
+        return prev != [0; BARS];
+    }
+    prev.iter().zip(next).any(|(&a, b)| a.abs_diff(b) >= DELTA)
+}
+
 fn read(output: BufReader<ChildStdout>, stop: &Stop, silent: &Cell<bool>) -> io::Error {
     let mut framed = false;
+    let mut published: Option<[u8; BARS]> = None;
 
     for line in output.lines() {
         match line {
             Ok(line) => {
                 if let Some(bars) = parse(&line) {
                     framed = true;
-                    Spectrum::write().bars = Some(bars);
+                    if should_publish(published, bars) {
+                        published = Some(bars);
+                        Spectrum::write().bars = Some(bars);
+                    }
                 }
             }
             Err(error) => return error,
@@ -346,5 +364,14 @@ mod tests {
     fn the_config_matches_what_is_parsed() {
         assert!(CONFIG.contains(&format!("bars = {BARS}\n")));
         assert!(CONFIG.contains(&format!("ascii_max_range = {PEAK}\n")));
+    }
+
+    #[test]
+    fn unchanged_or_subpixel_frames_are_skipped_while_silence_settles() {
+        assert!(should_publish(None, [0, 0, 0, 0]));
+        assert!(!should_publish(Some([0, 0, 0, 0]), [0, 0, 0, 0]));
+        assert!(!should_publish(Some([10, 20, 30, 40]), [10, 21, 29, 40]));
+        assert!(should_publish(Some([10, 20, 30, 40]), [10, 22, 30, 40]));
+        assert!(should_publish(Some([1, 0, 0, 0]), [0, 0, 0, 0]));
     }
 }

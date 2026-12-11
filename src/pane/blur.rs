@@ -19,8 +19,9 @@ use crate::config;
 use crate::look::Finish;
 use crate::sources::compositor::{self, Compositor};
 
-// how opaque a pane's fill is over the blur: enough that light text reads over a bright window
-pub const FILL: f32 = 0.78;
+// how opaque a pane's fill is over the blur: strictly above Umbriel's 0.50 blur_ignore_alpha
+// threshold so the compositor blurs every interior pixel while letting ~45% backdrop show through
+pub const FILL: f32 = 0.55;
 
 // whether the finish is translucent with what each compositor path offers: niri's protocol, or
 // Umbriel's own layer rule. Either is enough, and neither leaves the opaque tinted solid behind

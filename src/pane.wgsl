@@ -56,14 +56,6 @@ fn dither(pos: vec2<f32>) -> f32 {
     return (f - 0.5) / 255.0;
 }
 
-// a slightly darker, more saturated fill for the bevel
-fn deeper(fill: vec3<f32>) -> vec3<f32> {
-    let grey = dot(fill, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let saturated = mix(vec3<f32>(grey), fill, 1.25);
-
-    return clamp(saturated * 0.86, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
 @fragment
 fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let radius = min(values[0].x, min(size.x, size.y) * 0.5);
@@ -79,22 +71,27 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let light = normalize(vec2<f32>(-0.45, -0.89));
     let lit = max(dot(normal, light), 0.0);
 
-    var fill = values[4];
-
-    // a translucent pane darkens a little just inside its outline, a bevel that its tint barely
-    // suggests; an opaque pane and paper stay flat
-    if fill.a < 0.95 {
-        let width = min(10.0, min(size.x, size.y) * 0.15);
-        let bevel = 1.0 - smoothstep(0.0, width, -d);
-
-        fill = vec4<f32>(mix(fill.rgb, deeper(fill.rgb), bevel * 0.35), fill.a);
-    }
-
-    var color = mix(values[5].rgb, fill.rgb, clamp(uv.y / 0.7, 0.0, 1.0));
-
     // machined-glass specular highlight + subtle opposite-side ambient bounce
     let spec = lit * lit * lit;
     let bounce = max(dot(normal, -light), 0.0) * 0.16;
+
+    var fill = values[4];
+
+    // frosted-glass inner fresnel highlight + soft overhead sheen on translucent panes; opaque panes
+    // stay flat. Alpha is preserved untouched so compositor blur_ignore_alpha keeps every interior pixel.
+    if fill.a < 0.95 {
+        let width = min(14.0, min(size.x, size.y) * 0.22);
+        let fresnel = pow(1.0 - smoothstep(0.0, width, -d), 1.8);
+        let glass_sheen = (1.0 - smoothstep(0.0, 0.55, uv.y)) * 0.14;
+        let inner_glow = fresnel * (0.14 + 0.26 * lit + 0.10 * bounce);
+
+        fill = vec4<f32>(
+            mix(fill.rgb, vec3<f32>(1.0), clamp(inner_glow + glass_sheen, 0.0, 0.42)),
+            fill.a,
+        );
+    }
+
+    var color = mix(values[5].rgb, fill.rgb, clamp(uv.y / 0.7, 0.0, 1.0));
 
     // the rim: inside the outline, not inside it drawn 1 px smaller, brightest on the lit side
     let rim = values[7];
