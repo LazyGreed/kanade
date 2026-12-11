@@ -33,7 +33,8 @@ fn united(a: f32, b: f32, blend: f32) -> f32 {
 }
 
 fn cover(d: f32) -> f32 {
-    return clamp(0.5 - d, 0.0, 1.0);
+    let aa = max(fwidth(d) * 0.5, 0.5);
+    return smoothstep(aa, -aa, d);
 }
 
 @fragment
@@ -99,5 +100,6 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         far = near / max(near + nearest, 1e-4);
     }
 
-    return vec4<f32>(mix(values[2].rgb, values[3].rgb, far), alpha);
+    let blend = smoothstep(0.0, 1.0, far);
+    return vec4<f32>(mix(values[2].rgb, values[3].rgb, blend), alpha);
 }

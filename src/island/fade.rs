@@ -13,15 +13,27 @@ use super::motion::{Mode, Spring};
 
 // Sections rise in order while content arrives; long Surfaces share the last section's start.
 pub fn section_pose(section: usize, arrival: f32, mode: Mode) -> (f32, f32) {
-    let start = section.min(5) as f32 * 0.1;
-    let share = ((arrival - start) / 0.5).clamp(0.0, 1.0);
-    let opacity = 1.0 - (1.0 - share).powi(3);
+    let start = section.min(5) as f32 * 0.09;
+    let share = ((arrival - start) / 0.55).clamp(0.0, 1.0);
+    let opacity = 1.0 - (1.0 - share).powi(4);
     let lift = if mode == Mode::Reduced {
         0.0
     } else {
-        10.0 * (1.0 - opacity)
+        8.0 * (1.0 - opacity)
     };
     (opacity, lift)
+}
+
+// Brisk outgoing curve: clears old content cleanly before the body tightens.
+fn fade_out(progress: f32) -> f32 {
+    let raw = (1.0 - 2.0 * progress).clamp(0.0, 1.0);
+    raw * raw
+}
+
+// Snappy ease-out incoming curve: brightens immediately past the midpoint without linear mud.
+fn fade_in(progress: f32) -> f32 {
+    let raw = (2.0 * progress - 1.0).clamp(0.0, 1.0);
+    1.0 - (1.0 - raw).powi(2)
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +111,7 @@ impl<T: InPlace> Crossfade<T> {
      */
     pub fn rebase(&mut self, progress: f32) {
         let [from, to] = self.shown(progress);
-        let into = (2.0 * progress - 1.0).clamp(0.0, 1.0);
+        let into = fade_in(progress);
         let arrival = self.arrival + (1.0 - self.arrival) * into;
 
         self.from = from;
@@ -109,8 +121,8 @@ impl<T: InPlace> Crossfade<T> {
 
     // what shows at `progress` of the current leg, and how strongly; never both at once
     pub fn shown(&self, progress: f32) -> [Option<(T, f32)>; 2] {
-        let out = (1.0 - 2.0 * progress).clamp(0.0, 1.0);
-        let into = (2.0 * progress - 1.0).clamp(0.0, 1.0);
+        let out = fade_out(progress);
+        let into = fade_in(progress);
 
         let from = self
             .from
@@ -126,7 +138,7 @@ impl<T: InPlace> Crossfade<T> {
         if self.from.is_some() && progress < 0.5 {
             self.from_arrival
         } else {
-            let into = (2.0 * progress - 1.0).clamp(0.0, 1.0);
+            let into = fade_in(progress);
             self.arrival + (1.0 - self.arrival) * into
         }
     }
@@ -298,5 +310,20 @@ mod tests {
         fade.rebase(0.2);
         assert_eq!(fade.arrival(0.0), frozen);
         assert_eq!(fade.arrival(0.5), 0.0);
+    }
+
+    #[test]
+    fn section_pose_is_monotonic_and_respects_reduced_motion() {
+        let (o0, l0) = section_pose(0, 0.0, Mode::Spring);
+        let (o1, l1) = section_pose(0, 0.3, Mode::Spring);
+        let (o2, l2) = section_pose(0, 1.0, Mode::Spring);
+        assert_eq!((o0, l0), (0.0, 8.0));
+        assert!(o1 > o0 && o1 < o2);
+        assert!(l1 < l0 && l1 > l2);
+        assert_eq!((o2, l2), (1.0, 0.0));
+
+        let (ro, rl) = section_pose(2, 0.4, Mode::Reduced);
+        assert!(ro > 0.0 && ro < 1.0);
+        assert_eq!(rl, 0.0);
     }
 }
