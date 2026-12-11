@@ -187,11 +187,11 @@ const PAPER_EDGE: Color = Color::rgba(255, 255, 255, 230);
 const PAPER_RIM: Color = Color::rgba(30, 30, 50, 18);
 pub const PAPER_OUTLINE: Color = Color::rgba(30, 30, 50, 89);
 
-// frosted glass: crisp luminous white edge and fresnel rim over blurred backdrops
-const GLASS_LIGHT_EDGE: Color = Color::rgba(255, 255, 255, 250);
-const GLASS_LIGHT_RIM: Color = Color::rgba(255, 255, 255, 185);
-const GLASS_DARK_EDGE: Color = Color::rgba(255, 255, 255, 148);
-const GLASS_DARK_RIM: Color = Color::rgba(255, 255, 255, 86);
+// frosted glass: delicate specular edge and subtle hairline rim over blurred backdrops
+const GLASS_LIGHT_EDGE: Color = Color::rgba(255, 255, 255, 128);
+const GLASS_LIGHT_RIM: Color = Color::rgba(255, 255, 255, 52);
+const GLASS_DARK_EDGE: Color = Color::rgba(255, 255, 255, 92);
+const GLASS_DARK_RIM: Color = Color::rgba(255, 255, 255, 42);
 
 // the pane's top light edge and rim in the finish
 pub fn pane_edge() -> Color {

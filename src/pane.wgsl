@@ -77,16 +77,15 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     var fill = values[4];
 
-    // frosted-glass inner fresnel highlight + soft overhead sheen on translucent panes; opaque panes
-    // stay flat. Alpha is preserved untouched so compositor blur_ignore_alpha keeps every interior pixel.
+    // subtle refractive inner glint + faint overhead sheen on translucent glass; opaque panes stay flat
     if fill.a < 0.95 {
-        let width = min(14.0, min(size.x, size.y) * 0.22);
-        let fresnel = pow(1.0 - smoothstep(0.0, width, -d), 1.8);
-        let glass_sheen = (1.0 - smoothstep(0.0, 0.55, uv.y)) * 0.14;
-        let inner_glow = fresnel * (0.14 + 0.26 * lit + 0.10 * bounce);
+        let width = min(10.0, min(size.x, size.y) * 0.16);
+        let fresnel = pow(1.0 - smoothstep(0.0, width, -d), 2.2);
+        let glass_sheen = (1.0 - smoothstep(0.0, 0.45, uv.y)) * 0.06;
+        let inner_glow = fresnel * (0.04 + 0.09 * lit + 0.04 * bounce);
 
         fill = vec4<f32>(
-            mix(fill.rgb, vec3<f32>(1.0), clamp(inner_glow + glass_sheen, 0.0, 0.42)),
+            mix(fill.rgb, vec3<f32>(1.0), clamp(inner_glow + glass_sheen, 0.0, 0.16)),
             fill.a,
         );
     }
