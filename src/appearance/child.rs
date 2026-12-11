@@ -285,3 +285,30 @@ fn reader(name: &str, handle: Reader, which: &str) -> Result<Captured, Error> {
         .map_err(|_| Error::Reader(format!("{name} {which} reader stopped unexpectedly")))?
         .map_err(|error| Error::Reader(format!("could not read {name} {which}: {error}")))
 }
+
+/// Spawns `command` detached with null stdio and reaps it on a dedicated thread.
+/// Logs only exit status or I/O error under `label`—never arguments or URLs.
+pub fn spawn_detached(
+    mut command: Command,
+    thread_name: &'static str,
+    label: &'static str,
+) -> Result<(), String> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("{label}: {error}"))?;
+
+    Builder::new()
+        .name(String::from(thread_name))
+        .spawn(move || match child.wait() {
+            Ok(status) if !status.success() => {
+                eprintln!("{label} failed ({status})");
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("{label}: {error}"),
+        })
+        .map(drop)
+        .map_err(|error| format!("{label}: {error}"))
+}

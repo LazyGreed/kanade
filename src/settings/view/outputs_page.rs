@@ -909,7 +909,7 @@ fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
 
     let rects: Vec<Rect> = enabled
         .iter()
-        .map(|m| m.output.logical.unwrap().rect())
+        .filter_map(|m| m.output.logical.map(|l| l.rect()))
         .collect();
     let bbox = BoundingBox::of(&rects);
     let fit = CanvasFit::new(bbox, canvas_w, canvas_h, CANVAS_PADDING);
@@ -921,7 +921,9 @@ fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
 
     for monitor in &enabled {
         let name = monitor.output.name.clone();
-        let logical = monitor.output.logical.unwrap();
+        let Some(logical) = monitor.output.logical else {
+            continue;
+        };
         let selected = state.selected.as_deref() == Some(&name);
         let is_dragged = dragged_output == Some(&name);
         let (cx, cy, cw, ch) = fit.to_canvas(logical.x, logical.y, logical.width, logical.height);
@@ -929,7 +931,7 @@ fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
         let others: Vec<Rect> = enabled
             .iter()
             .filter(|m| m.output.name != name)
-            .map(|m| m.output.logical.unwrap().rect())
+            .filter_map(|m| m.output.logical.map(|l| l.rect()))
             .collect();
 
         let blocked = blocker(settings, monitor).is_some();

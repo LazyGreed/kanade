@@ -1,10 +1,13 @@
 //! An image file to pixels: png, jpeg, the first frame of a webp or gif, and svg, each refused past
 //! `MOST_PIXELS` as its header tells, so a huge file costs no huge allocation.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::num::NonZeroU64;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+use rustix::fs::OFlags;
 
 use super::svg;
 
@@ -59,11 +62,19 @@ pub enum Format {
     Svg,
 }
 
+// opens `path` without blocking on FIFOs/devices and refuses anything that is not a regular file
+fn open_regular(path: &Path) -> Option<fs::File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(OFlags::NONBLOCK.bits() as i32)
+        .open(path)
+        .ok()?;
+    file.metadata().ok()?.is_file().then_some(file)
+}
+
 pub fn format(path: &Path) -> Option<Format> {
     let mut start = [0; 12];
-    let read = fs::File::open(path)
-        .and_then(|mut file| file.read(&mut start))
-        .ok()?;
+    let read = open_regular(path)?.read(&mut start).ok()?;
     let start = &start[..read];
 
     if start.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -121,9 +132,9 @@ pub fn decode_png(source: impl io::BufRead + io::Seek) -> Option<(u32, u32, Vec<
  */
 pub fn decode(path: &Path, vector_side: f32) -> Option<(u32, u32, Vec<u8>)> {
     match format(path)? {
-        Format::Png => decode_png(io::BufReader::new(fs::File::open(path).ok()?)),
+        Format::Png => decode_png(io::BufReader::new(open_regular(path)?)),
         Format::Jpeg => {
-            let file = io::BufReader::new(fs::File::open(path).ok()?);
+            let file = io::BufReader::new(open_regular(path)?);
             let options = zune_jpeg::zune_core::options::DecoderOptions::default()
                 .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
             let mut decoder = zune_jpeg::JpegDecoder::new_with_options(file, options);
@@ -141,7 +152,7 @@ pub fn decode(path: &Path, vector_side: f32) -> Option<(u32, u32, Vec<u8>)> {
             ))
         }
         Format::Webp => {
-            let file = io::BufReader::new(fs::File::open(path).ok()?);
+            let file = io::BufReader::new(open_regular(path)?);
             let mut decoder = image_webp::WebPDecoder::new(file).ok()?;
 
             let (width, height) = decoder.dimensions();
@@ -165,7 +176,7 @@ pub fn decode(path: &Path, vector_side: f32) -> Option<(u32, u32, Vec<u8>)> {
             Some((width, height, rgba))
         }
         Format::Gif => {
-            let file = io::BufReader::new(fs::File::open(path).ok()?);
+            let file = io::BufReader::new(open_regular(path)?);
             let mut options = gif::DecodeOptions::new();
             options.set_color_output(gif::ColorOutput::RGBA);
 
@@ -207,8 +218,7 @@ pub fn decode(path: &Path, vector_side: f32) -> Option<(u32, u32, Vec<u8>)> {
         Format::Svg => {
             // read up to a byte past the cap, so a longer one is refused and a special file is no wait
             let mut bytes = Vec::new();
-            fs::File::open(path)
-                .ok()?
+            open_regular(path)?
                 .take(MOST_SVG + 1)
                 .read_to_end(&mut bytes)
                 .ok()?;
@@ -294,5 +304,32 @@ mod tests {
     fn a_buffer_past_the_pixels_is_refused() {
         assert!(bytes_fit(MOST_PIXELS * 4));
         assert!(!bytes_fit(MOST_PIXELS * 4 + 1));
+    }
+
+    // a named pipe (FIFO) must be rejected immediately without blocking the decode worker
+    #[test]
+    fn a_fifo_is_refused_without_blocking() {
+        let path =
+            std::env::temp_dir().join(format!("kanade-fifo-test-{}.png", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo available");
+        assert!(status.success());
+
+        let start = std::time::Instant::now();
+        let fmt = format(&path);
+        let decoded = decode(&path, 256.0);
+        let elapsed = start.elapsed();
+
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(fmt, None);
+        assert_eq!(decoded, None);
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "FIFO open/decode took {elapsed:?}"
+        );
     }
 }
