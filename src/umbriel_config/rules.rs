@@ -39,7 +39,7 @@ pub const PRESETS: &[RulePreset] = &[
 match.namespace = "^kanade(-dock(-menu)?|-banners|-launcher)?$"
 blur = true
 blur_optimized = false
-blur_ignore_alpha = 0.5
+blur_ignore_alpha = 0.08
 blur_popups = true
 "#,
     },
