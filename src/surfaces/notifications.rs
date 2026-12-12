@@ -78,6 +78,32 @@ const QUIET: f32 = 78.0;
 const WHEEL: f32 = 40.0;
 
 /*
+ * the reply fields there may be at once, across outputs: the runtime names a field by a static
+ * string, so the pool is fixed rather than one name per notification, which never ends. What the
+ * drawn part of a list can show is a handful, so this is more than one output asks
+ */
+const SLOTS: usize = 16;
+
+const SLOT_NAMES: [&str; SLOTS] = [
+    "notifications reply 0",
+    "notifications reply 1",
+    "notifications reply 2",
+    "notifications reply 3",
+    "notifications reply 4",
+    "notifications reply 5",
+    "notifications reply 6",
+    "notifications reply 7",
+    "notifications reply 8",
+    "notifications reply 9",
+    "notifications reply 10",
+    "notifications reply 11",
+    "notifications reply 12",
+    "notifications reply 13",
+    "notifications reply 14",
+    "notifications reply 15",
+];
+
+/*
  * the ring and the scroll for one visit of the Surface (`IslandService::visit`), so every opening
  * starts at the top with the ring on the newest card. Written by input only, never by the view
  */
@@ -655,10 +681,16 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
     let daemon = Daemon::read().clone();
 
-    release(monitor, visit, &cards);
-
     let ring = (open && focus.ring.shown).then(|| At::place(focus.ring.at, &shapes));
     let offset = focus.offset.clamp(0.0, most(&shapes));
+    let fields = reply_fields(
+        monitor,
+        visit,
+        &cards,
+        &shapes,
+        offset,
+        ring.map(|place| place.row),
+    );
 
     let list: Box<dyn Widget> = match daemon {
         Daemon::Conflict(other) => Box::new(state(
@@ -679,7 +711,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
                 "New ones show here"
             },
         )),
-        Daemon::Running => Box::new(list(monitor, &cards, &shapes, ring, offset)),
+        Daemon::Running => Box::new(list(monitor, visit, &cards, &shapes, ring, offset, &fields)),
     };
 
     let footer_ring = ring
@@ -771,10 +803,12 @@ fn state(icon: Rectangle, title: &str, detail: &str) -> Rectangle {
  */
 fn list(
     monitor: &str,
+    visit: u64,
     cards: &[Entry],
     shapes: &[Shape],
     ring: Option<Place>,
     offset: f32,
+    fields: &HashMap<u32, Field>,
 ) -> Stack {
     let column = Column::new(
         cards
@@ -786,9 +820,13 @@ fn list(
                     .map(|place| place.column);
 
                 match card {
-                    Entry::Card(card) => {
-                        Box::new(self::card(monitor, card, ring)) as Box<dyn Widget>
-                    }
+                    Entry::Card(card) => Box::new(self::card(
+                        monitor,
+                        visit,
+                        card,
+                        ring,
+                        fields.get(&card.id).copied(),
+                    )) as Box<dyn Widget>,
                     Entry::Stack(group) => Box::new(stack(monitor, group, ring)),
                     Entry::Head(group) => Box::new(head(monitor, group, ring)),
                 }
@@ -961,7 +999,13 @@ fn badge(count: usize) -> Rectangle {
  * the sender's picture, who sent it, the summary and the body, a dismiss in the corner, and the
  * actions under the text. Pressing it opens it. `ring` is the column the ring is on
  */
-fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
+fn card(
+    monitor: &str,
+    visit: u64,
+    card: &Card,
+    ring: Option<usize>,
+    field: Option<Field>,
+) -> Rectangle {
     let roles = theme::island();
     let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
 
@@ -993,10 +1037,12 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
     if let Some(placeholder) = &card.reply {
         parts.push(Box::new(reply(
             monitor,
+            visit,
             card,
             placeholder,
             ring == Some(card.actions.len() + 1),
             words + TARGET,
+            field,
         )));
     }
 
@@ -1222,26 +1268,24 @@ fn actions(monitor: &str, card: &Card, ring: Option<usize>, width: f32) -> Row {
 
 /*
  * the reply field under a card's actions: a click on it, or on the pill around it, gives it the
- * keyboard, and Enter sends. `ring` is whether the keyboard ring is on it
+ * keyboard, and Enter sends. `ring` is whether the keyboard ring is on it; without a field (the
+ * pool spent on what shows) the pill says it is there but takes nothing
  */
-fn reply(monitor: &str, card: &Card, placeholder: &str, ring: bool, width: f32) -> Row {
+fn reply(
+    monitor: &str,
+    visit: u64,
+    card: &Card,
+    placeholder: &str,
+    ring: bool,
+    width: f32,
+    field: Option<Field>,
+) -> Row {
     let roles = theme::island();
-    let field = reply_field(monitor, card.id);
     let placeholder = if placeholder.is_empty() {
         "Reply"
     } else {
         placeholder
     };
-    let output = monitor.to_owned();
-    let id = card.id;
-
-    let input = TextInput::new(field)
-        .width(width - 2.0 * PILL_PADDING - 2.0)
-        .size(theme::text::LABEL_SMALL)
-        .color(roles.on_surface)
-        .placeholder(placeholder)
-        .on_change(move |_| typing(&output))
-        .on_submit(move |text| send(id, field, &text));
 
     let pill = Rectangle::new()
         .width(width)
@@ -1255,9 +1299,32 @@ fn reply(monitor: &str, card: &Card, placeholder: &str, ring: bool, width: f32) 
             left: PILL_PADDING,
         })
         .align_child(Start, Center)
-        .cursor(Cursor::Text)
-        .on_click(super::on_left(move || TextInput::focus(field)))
-        .child(input);
+        .cursor(Cursor::Text);
+
+    let pill = match field {
+        Some(field) => {
+            let output = monitor.to_owned();
+            let sent = monitor.to_owned();
+            let id = card.id;
+
+            let input = TextInput::new(field.name())
+                .width(width - 2.0 * PILL_PADDING - 2.0)
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface)
+                .placeholder(placeholder)
+                .on_change(move |_| typing(&output))
+                .on_submit(move |text| send(&sent, visit, id, field, &text));
+
+            pill.on_click(super::on_left(move || TextInput::focus(field.name())))
+                .child(input)
+        }
+        None => pill.opacity(DISABLED).child(
+            Text::new(placeholder)
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface_variant)
+                .weight(theme::text::MEDIUM),
+        ),
+    };
 
     let pill = if ring {
         pill.border(RING, roles.on_surface)
@@ -1579,7 +1646,11 @@ fn run(monitor: &str, press: Press) {
         }
         Press::Dismiss(id) => Notifications::dismiss(id),
         Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
-        Press::Reply(id) => TextInput::focus(reply_field(monitor, id)),
+        Press::Reply(id) => {
+            if let Some(field) = reply_field(monitor, id) {
+                TextInput::focus(field.name());
+            }
+        }
         Press::Silence { app, desktop } => notifications::silence::toggle_named(&app, &desktop),
         Press::Toggle(key) => {
             let mut focus = focus(monitor);
@@ -1625,42 +1696,204 @@ fn focus(monitor: &str) -> Focus {
     Focus::read().of(visit, held)
 }
 
-// the reply fields made so far, by monitor and notification id: the runtime keeps a field's text
-// under its name, and a name lives as long as the shell
-static FIELDS: LazyLock<Mutex<HashMap<(String, u32), &'static str>>> =
-    LazyLock::new(Mutex::default);
+// one of the fixed reply fields, by its place in the pool
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Field(usize);
 
-// the reply field of a card, named for its monitor and notification so two outputs never share text
-fn reply_field(monitor: &str, id: u32) -> &'static str {
-    FIELDS
-        .locked()
-        .entry((monitor.to_owned(), id))
-        .or_insert_with(|| {
-            Box::leak(format!("notifications reply {monitor} {id}").into_boxed_str())
-        })
+impl Field {
+    fn name(self) -> &'static str {
+        SLOT_NAMES[self.0]
+    }
 }
 
+// whose text a slot holds: a card of one output, in one visit of the Surface
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Owner {
+    monitor: String,
+    id: u32,
+    visit: u64,
+}
+
+// the pool: who each slot is for, and the visit each output last showed
+#[derive(Debug)]
+struct Fields {
+    owners: [Option<Owner>; SLOTS],
+    visits: HashMap<String, u64>,
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields {
+            owners: std::array::from_fn(|_| None),
+            visits: HashMap::new(),
+        }
+    }
+}
+
+static FIELDS: LazyLock<Mutex<Fields>> = LazyLock::new(Mutex::default);
+
 /*
- * a reply field whose card left, or whose visit is over, is let go: what was typed there is not
- * for the card that takes its place. Its name is kept, as a name outlives its text
+ * the field of each reply card the list shows, kept from the last draw while its card stays, and
+ * let go when the card leaves or the visit ends: what was typed in a slot is never the next card's
  */
-fn release(monitor: &str, visit: u64, cards: &[Entry]) {
-    let keep: Vec<u32> = cards
+fn reply_fields(
+    monitor: &str,
+    visit: u64,
+    cards: &[Entry],
+    shapes: &[Shape],
+    offset: f32,
+    ring: Option<usize>,
+) -> HashMap<u32, Field> {
+    // every reply card the list holds, so one that left lets its slot go
+    let present: Vec<u32> = cards
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Card(card) => Some(card.id),
-            Entry::Stack(_) | Entry::Head(_) => None,
+            Entry::Card(card) if card.reply.is_some() => Some(card.id),
+            _ => None,
         })
         .collect();
 
-    // an earlier visit's fields are all let go, the Surface starting fresh
-    static VISITS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
-    let fresh = VISITS.locked().insert(monitor.to_owned(), visit) != Some(visit);
+    // what the drawn part shows, first, then the ring's; the rest keeps its text while a slot is free
+    let mut wanted = Vec::new();
 
-    for ((output, id), field) in FIELDS.locked().iter() {
-        if output == monitor && (fresh || !keep.contains(id)) {
-            TextInput::blur_if_focused(field);
-            TextInput::set_text(field, "");
+    for (row, entry) in cards.iter().enumerate() {
+        let Entry::Card(card) = entry else {
+            continue;
+        };
+
+        if card.reply.is_none() {
+            continue;
+        }
+
+        let top = top(shapes, row);
+
+        if top < offset + room() && top + shapes[row].height() > offset {
+            wanted.push(card.id);
+        }
+    }
+
+    if let Some(row) = ring
+        && let Some(Entry::Card(card)) = cards.get(row)
+        && card.reply.is_some()
+        && !wanted.contains(&card.id)
+    {
+        wanted.push(card.id);
+    }
+
+    FIELDS.locked().fill(monitor, visit, &present, &wanted)
+}
+
+// the field of the reply card `id`, giving it a slot if it has none: a key may reach a card the
+// last draw did not show yet
+fn reply_field(monitor: &str, id: u32) -> Option<Field> {
+    let visit = IslandService::read().visit();
+    let mut fields = FIELDS.locked();
+
+    fields.begin(monitor, visit);
+    fields.give(monitor, id, visit, &[])
+}
+
+impl Fields {
+    // an earlier visit's slots are all let go, the Surface starting fresh
+    fn begin(&mut self, monitor: &str, visit: u64) {
+        if self.visits.insert(monitor.to_owned(), visit) == Some(visit) {
+            return;
+        }
+
+        for slot in 0..SLOTS {
+            if self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor)
+            {
+                self.clear(slot);
+            }
+        }
+    }
+
+    // a card gone from the list keeps nothing of what was typed in its slot
+    fn keep(&mut self, monitor: &str, present: &[u32]) {
+        for slot in 0..SLOTS {
+            let stale = self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor && !present.contains(&owner.id));
+
+            if stale {
+                self.clear(slot);
+            }
+        }
+    }
+
+    // who each card of `monitor` in `present` has, giving the `wanted` ones a slot
+    fn fill(
+        &mut self,
+        monitor: &str,
+        visit: u64,
+        present: &[u32],
+        wanted: &[u32],
+    ) -> HashMap<u32, Field> {
+        self.begin(monitor, visit);
+        self.keep(monitor, present);
+
+        for id in wanted {
+            let _ = self.give(monitor, *id, visit, wanted);
+        }
+
+        let mut fields = HashMap::new();
+
+        for slot in 0..SLOTS {
+            if let Some(owner) = &self.owners[slot]
+                && owner.monitor == monitor
+                && present.contains(&owner.id)
+            {
+                fields.insert(owner.id, Field(slot));
+            }
+        }
+
+        fields
+    }
+
+    // the slot of this card, giving it a free one, or one of this output's that `protected` does not name
+    fn give(&mut self, monitor: &str, id: u32, visit: u64, protected: &[u32]) -> Option<Field> {
+        if let Some(slot) = (0..SLOTS).find(|&slot| {
+            self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor && owner.id == id)
+        }) {
+            return Some(Field(slot));
+        }
+
+        let slot = (0..SLOTS)
+            .find(|&slot| self.owners[slot].is_none())
+            .or_else(|| {
+                (0..SLOTS).find(|&slot| {
+                    self.owners[slot].as_ref().is_some_and(|owner| {
+                        owner.monitor == monitor && !protected.contains(&owner.id)
+                    })
+                })
+            })?;
+
+        self.clear(slot);
+        self.owners[slot] = Some(Owner {
+            monitor: monitor.to_owned(),
+            id,
+            visit,
+        });
+
+        Some(Field(slot))
+    }
+
+    // the slot is empty again, and what it held is not shown as another's
+    fn clear(&mut self, slot: usize) {
+        if self.owners[slot].take().is_none() {
+            return;
+        }
+
+        let name = SLOT_NAMES[slot];
+
+        TextInput::blur_if_focused(name);
+
+        if !TextInput::text(name).is_empty() {
+            TextInput::set_text(name, "");
         }
     }
 }
@@ -1670,20 +1903,31 @@ fn typing(monitor: &str) {
     IslandService::write().attend(monitor, Instant::now());
 }
 
-// the reply typed on a card goes to its sender, and the field is done; the card goes with the
-// notification when it closes
-fn send(id: u32, field: &'static str, text: &str) {
+/*
+ * the reply typed on a card goes to its sender, and the field is done; the card goes with the
+ * notification when it closes. A callback kept from a field since given to another card, or since
+ * an earlier visit, sends nothing
+ */
+fn send(monitor: &str, visit: u64, id: u32, field: Field, text: &str) {
+    let owns = FIELDS.locked().owners[field.0]
+        .as_ref()
+        .is_some_and(|owner| owner.monitor == monitor && owner.id == id && owner.visit == visit);
+
+    if !owns {
+        return;
+    }
+
     Notifications::reply(id, text);
 
-    TextInput::set_text(field, "");
-    TextInput::blur_if_focused(field);
+    TextInput::set_text(field.name(), "");
+    TextInput::blur_if_focused(field.name());
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::relative_timestamp;
+    use super::{Field, Fields, SLOTS, TextInput, relative_timestamp};
 
     #[test]
     fn relative_timestamp_formats_macos_intervals() {
@@ -1705,5 +1949,55 @@ mod tests {
             relative_timestamp(now - Duration::from_secs(172_800), now),
             "2d"
         );
+    }
+
+    #[test]
+    fn a_reply_slot_is_never_another_cards() {
+        let mut fields = Fields::default();
+        let monitor = "m";
+
+        let first = fields.fill(monitor, 1, &[1, 2], &[1, 2]);
+
+        assert_eq!(first.get(&1), Some(&Field(0)));
+        assert_eq!(first.get(&2), Some(&Field(1)));
+
+        TextInput::set_text(Field(0).name(), "draft");
+
+        // reordered, each keeps its own slot and what was typed in it
+        let again = fields.fill(monitor, 1, &[2, 1], &[2, 1]);
+
+        assert_eq!(again.get(&1), Some(&Field(0)));
+        assert_eq!(again.get(&2), Some(&Field(1)));
+        assert_eq!(TextInput::text(Field(0).name()), "draft");
+
+        // gone, its text goes with it, and a new card takes the slot empty
+        let left = fields.fill(monitor, 1, &[2, 3], &[2, 3]);
+
+        assert_eq!(TextInput::text(Field(0).name()), "");
+        assert_eq!(left.get(&3), Some(&Field(0)));
+
+        // a new visit starts every slot of the output empty
+        TextInput::set_text(Field(0).name(), "draft");
+
+        let visit = fields.fill(monitor, 2, &[3], &[3]);
+
+        assert_eq!(TextInput::text(Field(0).name()), "");
+        assert_eq!(visit.get(&3), Some(&Field(0)));
+    }
+
+    #[test]
+    fn reply_slots_are_bounded_and_never_shared() {
+        let mut fields = Fields::default();
+        let ids: Vec<u32> = (0..SLOTS as u32 + 5).collect();
+        let filled = fields.fill("m", 1, &ids, &ids);
+
+        assert!(filled.len() <= SLOTS);
+
+        let mut slots: Vec<usize> = filled.values().map(|field| field.0).collect();
+
+        slots.sort_unstable();
+        slots.dedup();
+
+        assert_eq!(slots.len(), filled.len());
     }
 }
