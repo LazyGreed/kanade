@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Button, Center, Color, Column, Cursor, End, Horizontal, Layer, LayerWindow, Margin, Monitor,
-    Monitors, Padding, Parent, Rectangle, Row as Line, Shadow, Stack, Start, Vertical, Widget,
-    Zone, clock, request_frame,
+    Monitors, Padding, Parent, Rectangle, Row as Line, Stack, Start, Vertical, Widget, Zone, clock,
+    request_frame,
 };
 use kanade_runtime::{MutexExt, service::Service};
 
@@ -1069,19 +1069,6 @@ pub(crate) fn between(
                     continue;
                 };
                 let centre = body.x + size.inset() + pitch * (index as f32 + 0.5);
-                let focused_or_urgent = item
-                    .windows
-                    .iter()
-                    .any(|window| window.focused || window.urgent);
-                let glow = if focused_or_urgent {
-                    Shadow::drop(theme::faded(color, 0.55))
-                        .blur(4.0)
-                        .offset(0.0, 0.0)
-                } else {
-                    Shadow::drop(theme::SHADOW_CONTACT)
-                        .blur(2.0)
-                        .offset(0.0, 1.0)
-                };
 
                 layers.push(Box::new(
                     Rectangle::new()
@@ -1089,7 +1076,6 @@ pub(crate) fn between(
                         .height(height)
                         .radius(DOT / 2.0)
                         .fill(color)
-                        .shadow(glow)
                         .opacity(rest)
                         .translate(
                             centre - width / 2.0,
@@ -1380,6 +1366,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .radius(tray_r)
             .continuous()
             .clip()
+            .translate(strip_at.x, strip_at.y)
             .align_child(Start, Start)
             .child(pane::layer(pane::Pane {
                 width: strip_at.width,
@@ -1387,20 +1374,6 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 radius: tray_r,
                 united: None,
             }));
-
-        let strip_shell = Rectangle::new()
-            .width(strip_at.width)
-            .height(strip_at.height)
-            .radius(tray_r)
-            .continuous()
-            .shadow(
-                Shadow::drop(theme::SHADOW_AMBIENT)
-                    .blur(18.0)
-                    .offset(0.0, 6.0),
-            )
-            .translate(strip_at.x, strip_at.y)
-            .align_child(Start, Start)
-            .child(strip);
 
         let (target, icons) = laid.drawn(None);
         Rectangle::new()
@@ -1410,7 +1383,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .opacity(1.0 - aside)
             .child(Stack::new(vec![
                 Box::new(target),
-                Box::new(strip_shell),
+                Box::new(strip),
                 Box::new(icons),
             ]))
     };
@@ -2221,25 +2194,11 @@ fn slot(
     let mut column: Vec<Box<dyn Widget>> = vec![icon];
 
     if let Some((width, height, color)) = dot(item, axes, roles) {
-        let focused_or_urgent = item
-            .windows
-            .iter()
-            .any(|window| window.focused || window.urgent);
-        let glow = if focused_or_urgent {
-            Shadow::drop(theme::faded(color, 0.55))
-                .blur(4.0)
-                .offset(0.0, 0.0)
-        } else {
-            Shadow::drop(theme::SHADOW_CONTACT)
-                .blur(2.0)
-                .offset(0.0, 1.0)
-        };
         let dot = Rectangle::new()
             .width(width)
             .height(height)
             .radius(DOT / 2.0)
-            .fill(color)
-            .shadow(glow);
+            .fill(color);
 
         if far {
             column.push(Box::new(dot));

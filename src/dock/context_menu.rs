@@ -389,8 +389,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         .border(1.0, theme::faded(roles.outline, 0.72))
         .shadow(
             Shadow::drop(theme::SHADOW_AMBIENT)
-                .blur(20.0)
-                .offset(0.0, 8.0),
+                .blur(12.0)
+                .offset(0.0, 4.0),
         )
         .padding(INSET)
         .align_child(Start, Start)
@@ -614,11 +614,6 @@ fn tooltip_window(monitor: &Monitor, tip: &Tooltip) -> LayerWindow {
         .continuous()
         .fill(crate::pane::body_fill())
         .border(1.0, theme::faded(roles.outline, 0.72))
-        .shadow(
-            Shadow::drop(theme::SHADOW_AMBIENT)
-                .blur(12.0)
-                .offset(0.0, 4.0),
-        )
         .padding(Padding {
             left: TOOLTIP_PAD_X,
             right: TOOLTIP_PAD_X,

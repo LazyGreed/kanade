@@ -16,10 +16,9 @@ use std::time::{Duration, Instant};
  */
 const RESPONSE_FACTOR: f32 = 4.744;
 
-// Sub-pixel settle thresholds: tight enough to eliminate micro-jitter and visible snaps on
-// HiDPI displays (<= 0.25 logical px) while still stopping idle frames cleanly once settled.
-const SETTLE_DISTANCE: f32 = 0.25;
-const SETTLE_SPEED: f32 = 2.0;
+// Stop asking for frames once the spring is within half a logical pixel and moving slowly.
+const SETTLE_DISTANCE: f32 = 0.5;
+const SETTLE_SPEED: f32 = 5.0;
 
 // and not before a move from rest would be this close, below one step of 8-bit opacity
 const SETTLE_SHARE: f32 = 1.0 / 256.0;

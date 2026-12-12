@@ -167,11 +167,11 @@ pub const SCENE_PLATE: Color = Color::rgba(0, 0, 0, 96);
 
 /*
  * the pane's shadows: a wide ambient/key shadow lifting it off what is under it, and a tight
- * contact shadow anchoring its edge (alpha 78 and 56). Tuned to reinforce macOS-style elevation
- * over bright desktops without muddying dark wallpapers
+ * contact shadow anchoring its edge (alpha 72 and 44), keeping the outer tail below umbriel's
+ * blur_ignore_alpha threshold over more of the halo
  */
-pub const SHADOW_AMBIENT: Color = Color::rgba(0, 0, 0, 78);
-pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 56);
+pub const SHADOW_AMBIENT: Color = Color::rgba(0, 0, 0, 72);
+pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 44);
 
 // the ring of a pinned Island on the tinted ramp: white, so it reads on every hue (ADR 0050)
 pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 74);

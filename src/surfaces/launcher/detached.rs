@@ -79,8 +79,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         .border(1.0, theme::pane_rim())
         .shadow(
             kanade_runtime::Shadow::drop(theme::SHADOW_AMBIENT)
-                .blur(28.0)
-                .offset(0.0, 10.0),
+                .blur(16.0)
+                .offset(0.0, 6.0),
         )
         .child(super::surface(&monitor.name, visit, rec));
 
