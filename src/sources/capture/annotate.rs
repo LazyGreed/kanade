@@ -172,7 +172,7 @@ impl Drawing {
     fn begin(&mut self, tool: Tool, at: (f32, f32), colour: Color) {
         // a highlighter tints what it covers, so its own opacity is part of the mark
         let colour = match tool {
-            Tool::Highlighter => faded(colour, 0.45),
+            Tool::Highlighter => theme::faded(colour, 0.45),
             _ => colour,
         };
 
@@ -557,16 +557,6 @@ fn save_path(original: &Path, taken: impl Fn(&Path) -> bool) -> Option<PathBuf> 
 // the letters of a text mark at a size that reads on this picture
 fn text_size(width: u32, height: u32) -> f32 {
     (width.max(height) as f32 / 40.0).clamp(16.0, 72.0)
-}
-
-// a colour at a different opacity, for a highlighter that tints rather than hides
-fn faded(colour: Color, alpha: f32) -> Color {
-    Color::rgba(
-        colour.red(),
-        colour.green(),
-        colour.blue(),
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    )
 }
 
 /*
