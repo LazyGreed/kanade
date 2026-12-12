@@ -101,10 +101,13 @@ fn key_handler(text_input: &TextInput) -> FocusHandler {
     let on_change = text_input.on_change.clone();
     let on_submit = text_input.on_submit.clone();
 
+    // a password's text is never put on the clipboard
+    let sensitive = text_input.password;
+
     let on_key = move |key: Key, modifiers: Modifiers| match key {
         Key::Enter => submit(id, on_submit.as_ref()),
         Key::Escape => focus::clear(),
-        _ => edit(id, key, modifiers, on_change.as_ref()),
+        _ => edit(id, key, modifiers, on_change.as_ref(), sensitive),
     };
 
     Rc::new(on_key)
@@ -118,10 +121,16 @@ fn submit(id: &'static str, on_submit: Option<&TextHandler>) {
     on_submit(fields::get(id).text);
 }
 
-fn edit(id: &'static str, key: Key, modifiers: Modifiers, on_change: Option<&TextHandler>) {
+fn edit(
+    id: &'static str,
+    key: Key,
+    modifiers: Modifiers,
+    on_change: Option<&TextHandler>,
+    sensitive: bool,
+) {
     let mut field = fields::get(id);
 
-    let effect = field.apply(key, modifiers);
+    let effect = field.apply(key, modifiers, sensitive);
 
     // stored before the handler runs, so it reads the new text
     fields::set(id, field.clone());
@@ -130,6 +139,14 @@ fn edit(id: &'static str, key: Key, modifiers: Modifiers, on_change: Option<&Tex
         Effect::Unchanged => {}
         Effect::Changed => changed(field.text, on_change),
         Effect::Paste => ask_for_paste(id, on_change.cloned()),
+
+        // the selection stays where it is, so what was copied can still be replaced
+        Effect::Copy(text) => paste::copy(text),
+
+        Effect::Cut(text) => {
+            changed(field.text, on_change);
+            paste::copy(text);
+        }
     }
 }
 
