@@ -40,6 +40,9 @@ const EDGE_ROW: usize = 6;
 const RIM_ROW: usize = 7;
 const OUTER_ROW: usize = 8;
 
+// Keep outer separation whisper-subtle so glass panes read as a single clean 1 px rim.
+const OUTER_SEPARATION_SCALE: f32 = 0.15;
+
 /*
  * the pane as big as the body and drawn from its top left corner under the content; the shader
  * cuts it to the body's outline. As many layers whatever else is drawn, so the targets of the
@@ -105,11 +108,14 @@ fn shader_values_for(
         fill[3] *= blur::FILL;
     }
 
+    let mut outer_rgba = rgba(outer);
+    outer_rgba[3] *= OUTER_SEPARATION_SCALE;
+
     values[FILL_ROW] = fill;
     values[LIT_ROW] = rgba(theme::tint::lit(surface));
     values[EDGE_ROW] = rgba(edge);
     values[RIM_ROW] = rgba(rim);
-    values[OUTER_ROW] = rgba(outer);
+    values[OUTER_ROW] = outer_rgba;
 
     values
 }
@@ -164,7 +170,7 @@ mod tests {
         assert_eq!(solid.len(), OUTER_ROW + 1);
         assert_eq!(solid[0], [20.0, 0.0, 0.0, 0.0]);
         assert!((solid[FILL_ROW][3] - 1.0).abs() < 1e-6);
-        assert!((solid[OUTER_ROW][3] - 108.0 / 255.0).abs() < 1e-5);
+        assert!((solid[OUTER_ROW][3] - (108.0 / 255.0) * OUTER_SEPARATION_SCALE).abs() < 1e-5);
 
         let glass = shader_values_for(&pane, surface, true, edge, rim, outer);
         assert_eq!(glass[0], [20.0, 1.0, 0.0, 0.0]);

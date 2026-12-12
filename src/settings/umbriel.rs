@@ -1268,6 +1268,7 @@ impl State {
         }
     }
 
+    #[allow(clippy::type_complexity)]
     fn flush(&mut self) -> Option<(Vec<(&'static str, Option<String>)>, Vec<(String, String)>)> {
         if (self.staged.is_empty() && self.rebinds.is_empty()) || self.saving {
             return None;

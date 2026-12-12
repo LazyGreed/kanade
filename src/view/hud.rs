@@ -159,7 +159,7 @@ fn level_capsule(
             bar(bar_width, fraction, readout_tone),
             Rectangle::new()
                 .width(number_width)
-                .height(theme::text::LABEL)
+                .height(20.0)
                 .align_child(End, Center)
                 .child(
                     Text::new(percent.to_string())
@@ -220,7 +220,7 @@ fn mode_capsule(mode: Mode, width: f32) -> Rectangle {
             Box::new(
                 Rectangle::new()
                     .width(title_width)
-                    .height(theme::text::LABEL)
+                    .height(lamp)
                     .align_child(Start, Center)
                     .child(
                         Text::new(name)
@@ -233,7 +233,7 @@ fn mode_capsule(mode: Mode, width: f32) -> Rectangle {
             Box::new(
                 Rectangle::new()
                     .width(state_width)
-                    .height(theme::text::LABEL_SMALL)
+                    .height(lamp)
                     .align_child(End, Center)
                     .child(
                         Text::new(if on { "On" } else { "Off" })
@@ -287,7 +287,7 @@ fn layout_capsule(layout: &Layout, width: f32) -> Rectangle {
             badge,
             Rectangle::new()
                 .width(title_width)
-                .height(theme::text::LABEL)
+                .height(lamp)
                 .align_child(Start, Center)
                 .child(
                     Text::new(layout.name.as_str())

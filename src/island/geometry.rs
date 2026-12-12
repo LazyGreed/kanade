@@ -379,8 +379,8 @@ const fn upright_tray(slots: usize, peek: TimePeek) -> Shape {
 
 pub const UPRIGHT_TRAY: Shape = upright_tray(TRAY_SLOTS, TimePeek::ALL);
 
-// Generous continuous squircle corner radius matching Apple Dynamic Island expanded cards.
-pub const EXPANDED_RADIUS: f32 = 38.0;
+// Continuous squircle corner radius for expanded surfaces, concentric with inner cards.
+pub const EXPANDED_RADIUS: f32 = 32.0;
 
 pub const CONTROLS: Shape = Shape {
     width: 440.0,
@@ -1118,8 +1118,9 @@ mod tests {
             assert_eq!(pill.radius, pill.height / 2.0);
         }
         const { assert!(EXPANDED_RADIUS > PEEK.radius) };
+        assert_eq!(EXPANDED_RADIUS, 32.0);
         const { assert!(SATELLITE < COMPACT.height && SATELLITE >= REST.height * 0.8) };
-        assert_eq!(continuous_radius(148.0, 34.0, 38.0), 17.0);
+        assert_eq!(continuous_radius(148.0, 34.0, EXPANDED_RADIUS), 17.0);
         assert_eq!(
             continuous_radius(440.0, 224.0, EXPANDED_RADIUS),
             EXPANDED_RADIUS

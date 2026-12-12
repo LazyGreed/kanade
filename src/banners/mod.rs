@@ -1272,6 +1272,7 @@ fn relative_age(arrived: Option<Instant>, now: Instant) -> String {
 /*
  * the card as `look` says, clipped to where it is
  */
+#[allow(clippy::too_many_arguments)]
 fn drawn(
     banner: &Banner,
     look: &Look,
@@ -1299,7 +1300,6 @@ fn drawn(
         .height(at.height)
         .radius(look.radius)
         .continuous()
-        .border(1.0, theme::faded(roles.outline, 0.5))
         .clip()
         .align_child(Start, Start)
         .translate(at.x, at.y)
@@ -1336,8 +1336,8 @@ fn more_count(queued: usize, roles: &ThemeRoles) -> Rectangle {
         .width(width)
         .height(*MORE_HEIGHT)
         .radius(*MORE_HEIGHT / 2.0)
-        .fill(theme::faded(roles.surface_container, 0.85))
-        .border(1.0, theme::faded(roles.outline, 0.45))
+        .fill(pane::body_fill())
+        .border(1.0, theme::pane_rim())
         .padding(Padding {
             top: 0.0,
             right: PILL_PADDING,
@@ -1564,14 +1564,13 @@ fn actions(banner: &Banner, width: f32, roles: &ThemeRoles) -> Row {
                     .width(each)
                     .height(TARGET)
                     .radius(TARGET / 2.0)
-                    .fill(theme::faded(roles.surface_container_high, 0.65))
+                    .fill(theme::faded(roles.surface_container_high, 0.72))
                     .padding(Padding {
                         top: 0.0,
                         right: PILL_PADDING,
                         bottom: 0.0,
                         left: PILL_PADDING,
                     })
-                    .border(1.0, theme::faded(roles.outline, 0.45))
                     .align_child(Center, Center)
                     .cursor(Cursor::Pointer)
                     .semantics(|| Semantics::new(Role::Button, "action").content(label.as_str()))
@@ -1625,7 +1624,7 @@ fn reply(id: u32, placeholder: &str, field: &'static str, width: f32, roles: &Th
                 bottom: 0.0,
                 left: PILL_PADDING,
             })
-            .border(1.0, theme::faded(roles.outline, 0.45))
+            .border(1.0, theme::faded(roles.outline, 0.30))
             .align_child(Start, Center)
             .cursor(Cursor::Text)
             .on_click(on_left(move || TextInput::focus(field)))
@@ -1685,8 +1684,7 @@ fn dismiss(id: u32, hovered: bool, roles: &ThemeRoles) -> Rectangle {
         .on_click(on_left(move || close(id)));
 
     if hovered {
-        pill.fill(theme::faded(roles.surface_container_high, 0.92))
-            .border(1.0, theme::faded(roles.outline, 0.55))
+        pill.fill(roles.surface_container_high)
             .child(Icon::Dismiss.on(16.0, roles.on_surface))
     } else {
         pill.opacity(0.45)

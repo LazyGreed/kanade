@@ -11,7 +11,7 @@ use kanade_runtime::{
 use toml::Value;
 
 use super::focus::{Act, At, Focus, Subsurface};
-use super::{HALO, ICON_GAP, KNOB_INSET, SWITCH, SWITCH_GAP, WIDTH, click, icon, list};
+use super::{ICON_GAP, KNOB_INSET, SWITCH, SWITCH_GAP, WIDTH, click, icon, list};
 use crate::config;
 use crate::icon::Icon;
 use crate::reload;
@@ -258,13 +258,13 @@ fn face(placed: &Placed, width: f32, chosen: bool, ring: bool) -> Rectangle {
     }
 
     let right = 16.0;
-    let words = width - (KNOB_INSET - HALO) - 18.0 - ICON_GAP - right;
+    let words = width - KNOB_INSET - 18.0 - ICON_GAP - right;
 
     face.padding(Padding {
         top: 0.0,
         right,
         bottom: 0.0,
-        left: KNOB_INSET - HALO + 7.0,
+        left: KNOB_INSET + 7.0,
     })
     .align_child(Start, Center)
     .child(

@@ -78,14 +78,12 @@ const SWITCH_GAP: f32 = 8.0;
 const KNOB: f32 = 32.0;
 const KNOB_INSET: f32 = (SWITCH - KNOB) / 2.0;
 
-// room around the knob for the ring, which would not show on a filled knob
-const HALO: f32 = 4.0;
-
 const ICON_GAP: f32 = 10.0;
+const VALUE_GAP: f32 = 6.0;
 const LEVEL_GAP: f32 = 8.0;
 
-// room for "100"
-const NUMBER: f32 = 30.0;
+// compact room for tabular "100"
+const NUMBER: f32 = 24.0;
 
 // the power profiles' track, their segments a target high inside it
 const TRACK: f32 = 28.0;
@@ -661,15 +659,8 @@ fn round(item: Switch, ring: bool) -> Rectangle {
         .radius(SWITCH / 2.0)
         .fill(fill)
         .align_child(Center, Center)
+        .border_if(ring)
         .child(item.icon.on(18.0, ink));
-
-    let round = if ring {
-        round.border_if(true)
-    } else if item.on {
-        round.border(1.0, theme::faded(roles.on_primary, 0.22))
-    } else {
-        round.border(1.0, theme::faded(roles.outline, 0.45))
-    };
 
     let round = round.semantics(|| {
         toggle(
@@ -780,37 +771,28 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
     let (fill, ink) = if item.on {
         (roles.primary, roles.on_primary)
     } else {
-        (
-            theme::faded(roles.surface_container_high, 0.85),
-            roles.on_surface_variant,
-        )
+        (roles.surface_container_high, roles.on_surface_variant)
+    };
+
+    // single crisp focus ring directly on the knob; gently tone a near-white active fill so the ring reads
+    let knob_fill = if item.on && knob_ring && theme::contrast(fill, roles.on_surface) < 1.5 {
+        theme::mix(fill, roles.surface, 0.22)
+    } else {
+        fill
     };
 
     let knob = Rectangle::new()
         .width(KNOB)
         .height(KNOB)
         .radius(KNOB / 2.0)
-        .fill(fill)
-        .align_child(Center, Center)
-        .child(item.icon.on(18.0, ink));
-
-    let knob = if item.on {
-        knob
-    } else {
-        knob.border(1.0, theme::faded(roles.outline, 0.4))
-    };
-
-    let knob = Rectangle::new()
-        .width(KNOB + 2.0 * HALO)
-        .height(KNOB + 2.0 * HALO)
-        .radius(KNOB / 2.0 + HALO)
+        .fill(knob_fill)
         .align_child(Center, Center)
         .border_if(knob_ring)
-        .child(knob);
+        .child(item.icon.on(18.0, ink));
 
     let right = 14.0;
     let chevron = if opens.is_some() {
-        16.0 + ICON_GAP - HALO
+        16.0 + ICON_GAP
     } else {
         0.0
     };
@@ -872,9 +854,10 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             top: 0.0,
             right,
             bottom: 0.0,
-            left: KNOB_INSET - HALO,
+            left: KNOB_INSET,
         })
         .align_child(Start, Center)
+        .border_if(ring)
         .semantics(|| {
             // one that opens its list is a button, and its toggle is the knob inside it
             let role = if opens.is_some() {
@@ -885,15 +868,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
 
             toggle(role, item.name, &item.status, on, press.is_none())
         })
-        .child(Row::new(parts).gap(ICON_GAP - HALO).align(Center));
-
-    let switch = if ring {
-        switch.border_if(true)
-    } else if item.on {
-        switch.border(1.0, theme::faded(roles.primary, 0.42))
-    } else {
-        switch.border(1.0, theme::faded(roles.outline, 0.45))
-    };
+        .child(Row::new(parts).gap(ICON_GAP).align(Center));
 
     match (press, opens) {
         (None, _) => switch.opacity(DISABLED),
@@ -942,9 +917,8 @@ fn run(press: Press) {
 }
 
 /*
- * the speaker capsule slider (with its chevron to open the Audio sub-surface), then the display
- * brightness capsule slider; with `audio` or `brightness` off its Service is never read, and its
- * row is faded and empty
+ * the speaker, its icon pressed to mute and its chevron to open the Audio sub-surface, then the
+ * screen; with `audio` or `brightness` off its Service is never read, and its row is faded and empty
  */
 fn levels(ring: Option<&At>) -> Column {
     let speaker = modules::on("audio").then(|| {
@@ -963,18 +937,30 @@ fn levels(ring: Option<&At>) -> Column {
 
     let roles = theme::island();
 
+    let icon = Rectangle::new()
+        .width(TARGET)
+        .height(TARGET)
+        .radius(TARGET / 2.0)
+        .align_child(Center, Center);
+
     let volume = match speaker {
         Some((volume, muted)) => {
-            let icon = if muted {
-                Icon::SpeakerMuted
-            } else {
-                Icon::Speaker(volume)
-            };
+            let icon = icon
+                .cursor(Cursor::Pointer)
+                .semantics(|| Semantics::new(Role::Toggle, "mute").checked(muted))
+                .on_click(super::on_left(|| {
+                    Audio::toggle_mute();
+                }))
+                .child(if muted {
+                    Icon::SpeakerMuted.on(20.0, roles.on_surface_variant)
+                } else {
+                    Icon::Speaker(volume).draw(20.0)
+                });
 
             let tone = if muted {
                 roles.on_surface_variant
             } else {
-                roles.on_surface
+                roles.primary
             };
 
             level(
@@ -984,29 +970,35 @@ fn levels(ring: Option<&At>) -> Column {
                 tone,
                 muted,
                 ring == Some(&At::Speaker),
-                chevron(ring == Some(&At::Audio), true),
+                Some(chevron(ring == Some(&At::Audio), true)),
             )
         }
         None => level(
-            Icon::Speaker(0),
+            icon.child(Icon::Speaker(0).draw(20.0)),
             None,
             None,
-            roles.on_surface,
+            roles.primary,
             false,
             ring == Some(&At::Speaker),
-            chevron(ring == Some(&At::Audio), false),
+            Some(chevron(ring == Some(&At::Audio), false)),
         ),
     };
 
+    let sun = Rectangle::new()
+        .width(TARGET)
+        .height(TARGET)
+        .align_child(Center, Center)
+        .child(Icon::Sun.draw(20.0));
+
     // a desktop monitor has no backlight to set
     let brightness = level(
-        Icon::Sun,
+        sun,
         screen.map(|_| Slider::Brightness),
         screen,
-        roles.on_surface,
+        roles.primary,
         false,
         ring == Some(&At::Brightness),
-        Rectangle::new().width(TARGET).height(TARGET),
+        None,
     );
 
     Column::new(children![volume, brightness]).gap(LEVEL_GAP)
@@ -1014,21 +1006,14 @@ fn levels(ring: Option<&At>) -> Column {
 
 // opens the Audio sub-surface, faded and not pressable while `audio` is off
 fn chevron(ring: bool, on: bool) -> Rectangle {
-    let roles = theme::island();
     let chevron = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
         .radius(TARGET / 2.0)
-        .fill(theme::faded(roles.surface_container_high, 0.55))
         .align_child(Center, Center)
+        .border_if(ring)
         .semantics(|| Semantics::new(Role::Button, "sound").disabled(!on))
-        .child(Icon::Forward.on(16.0, roles.on_surface_variant));
-
-    let chevron = if ring {
-        chevron.border_if(true)
-    } else {
-        chevron.border(1.0, theme::faded(roles.outline, 0.4))
-    };
+        .child(Icon::Forward.on(16.0, theme::island().on_surface_variant));
 
     if !on {
         return chevron.opacity(DISABLED);
@@ -1039,26 +1024,39 @@ fn chevron(ring: bool, on: bool) -> Rectangle {
     }))
 }
 
+// row width and slider track width for a level row with or without a trailing chevron
+fn level_widths(has_end: bool) -> (f32, f32) {
+    let row_width = if has_end {
+        WIDTH - VALUE_GAP - TARGET
+    } else {
+        WIDTH
+    };
+    let slider_width = row_width - TARGET - ICON_GAP - VALUE_GAP - NUMBER;
+
+    (row_width, slider_width)
+}
+
 /*
- * macOS Control Center capsule slider with embedded left icon, its tabular number, then `end` (a
- * chevron or spacer); the wheel on the row before `end` moves it, as Left and Right do with the
- * ring on it. None to set leaves that faded and empty
+ * its icon (pressable to mute on the speaker row), its glass capsule slider, its tabular number,
+ * then an optional trailing control (the Audio chevron on volume; none on brightness so it aligns
+ * flush with the right edge); the wheel on the row before `end` moves it, as Left and Right do
+ * with the ring on it. None to set leaves that faded and empty
  */
 fn level(
-    icon: Icon,
+    icon: Rectangle,
     slider: Option<Slider>,
     percent: Option<u8>,
     tone: Color,
     muted: bool,
     ring: bool,
-    end: Rectangle,
+    end: Option<Rectangle>,
 ) -> Row {
-    let width = WIDTH - NUMBER - 2.0 * ICON_GAP - TARGET;
+    let (row_width, slider_width) = level_widths(end.is_some());
     let fraction = f32::from(percent.unwrap_or(0)) / 100.0;
 
     let capsule = match slider {
-        Some(slider) => slider.capsule(width, fraction, tone, icon, muted, ring),
-        None => Slider::disabled_capsule(width, icon),
+        Some(slider) => slider.capsule(slider_width, fraction, tone, muted, ring),
+        None => Slider::disabled_capsule(slider_width),
     };
 
     let number = Rectangle::new()
@@ -1073,14 +1071,18 @@ fn level(
                 .weight(theme::text::SEMIBOLD),
         );
 
+    let control = Row::new(children![capsule, number])
+        .gap(VALUE_GAP)
+        .align(Center);
+
     let level = Rectangle::new()
-        .width(WIDTH - ICON_GAP - TARGET)
+        .width(row_width)
         .height(TARGET)
         .radius(TARGET / 2.0)
         .align_child(Start, Center)
         .border_if(ring)
         .child(
-            Row::new(children![capsule, number])
+            Row::new(children![icon, control])
                 .gap(ICON_GAP)
                 .align(Center),
         );
@@ -1090,10 +1092,13 @@ fn level(
         None => level.opacity(DISABLED),
     };
 
-    Row::new(children![level, end])
-        .width(WIDTH)
-        .gap(ICON_GAP)
-        .align(Center)
+    match end {
+        Some(end) => Row::new(children![level, end])
+            .width(WIDTH)
+            .gap(VALUE_GAP)
+            .align(Center),
+        None => Row::new(children![level]).width(WIDTH).align(Center),
+    }
 }
 
 /*
@@ -1126,7 +1131,6 @@ fn profiles(ring: Option<&At>) -> Rectangle {
         .radius(TRACK / 2.0)
         .continuous()
         .fill(roles.surface_container)
-        .border(1.0, theme::faded(roles.outline, 0.45))
         .padding(TRACK_INSET)
         .align_child(Start, Center)
         .child(Row::new(segments));
@@ -1768,6 +1772,18 @@ pub fn follow() {
 mod tests {
     use super::*;
     use crate::island::presentation::Input;
+
+    #[test]
+    fn level_widths_align_volume_and_span_brightness_to_right_edge() {
+        let (vol_row, vol_slider) = level_widths(true);
+        let (bri_row, bri_slider) = level_widths(false);
+
+        assert_eq!(vol_row + VALUE_GAP + TARGET, WIDTH);
+        assert_eq!(bri_row, WIDTH);
+        assert_eq!(TARGET + ICON_GAP + vol_slider + VALUE_GAP + NUMBER, vol_row);
+        assert_eq!(TARGET + ICON_GAP + bri_slider + VALUE_GAP + NUMBER, bri_row);
+        assert!(bri_slider > vol_slider);
+    }
 
     #[test]
     fn password_subsurface_clears_when_controls_closes_or_lock_holds() {

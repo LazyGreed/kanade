@@ -5,7 +5,6 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use crate::icon::Icon;
 use crate::sources::brightness::Brightness;
 use crate::sources::pulse::Audio;
 use kanade_runtime::ui::{Role, Semantics};
@@ -25,10 +24,9 @@ const WHEEL: f32 = 5.0;
 const THUMB: f32 = 14.0;
 const THUMB_STAYS: Duration = Duration::from_millis(700);
 
-// macOS Control Center capsule slider dimensions
-pub(crate) const CAPSULE_HEIGHT: f32 = TARGET;
-const CAPSULE_ICON: f32 = 14.0;
-const CAPSULE_KNOB: f32 = 20.0;
+// macOS Control Center glass capsule slider dimensions
+pub(crate) const CAPSULE_HEIGHT: f32 = 20.0;
+const CAPSULE_KNOB: f32 = 16.0;
 const CAPSULE_KNOB_INSET: f32 = (CAPSULE_HEIGHT - CAPSULE_KNOB) / 2.0;
 
 // how long an asked level stands for the device's own
@@ -213,15 +211,14 @@ impl Slider {
     }
 
     /*
-     * macOS Control Center capsule slider: thick pill track, high-contrast filled capsule with an
-     * embedded icon on the left, and a subtle thumb knob highlight on hover, drag, or keyboard ring
+     * macOS Control Center glass capsule slider: translucent recessed pill track, luminous tinted
+     * fill matching active tiles, and a crisp thumb cap on hover, drag, or keyboard focus
      */
     pub fn capsule(
         self,
         width: f32,
         fraction: f32,
         tone: Color,
-        icon: Icon,
         muted: bool,
         ring: bool,
     ) -> Rectangle {
@@ -235,16 +232,15 @@ impl Slider {
             .height(CAPSULE_HEIGHT)
             .radius(CAPSULE_HEIGHT / 2.0)
             .continuous()
-            .fill(roles.surface_container)
-            .border(1.0, theme::faded(roles.outline, 0.45));
+            .fill(roles.surface_container);
 
         let mut layers: Vec<Box<dyn Widget>> = children![track];
 
         if fill_width > 0.0 {
             let fill_color = if muted {
-                theme::faded(roles.on_surface_variant, 0.45)
+                theme::faded(roles.on_surface_variant, 0.35)
             } else {
-                tone
+                theme::faded(tone, 0.78)
             };
 
             layers.push(Box::new(
@@ -257,8 +253,8 @@ impl Slider {
             ));
         }
 
-        // subtle circular knob highlight at the right edge of the fill while hovering, dragging, or ringed
-        if active && fill_width > 0.0 {
+        // crisp subtle circular thumb cap at the fill edge while hovering, dragging, or focused
+        if active {
             let knob_x = capsule_knob_x(width, fraction, CAPSULE_HEIGHT, CAPSULE_KNOB);
 
             layers.push(Box::new(
@@ -267,31 +263,22 @@ impl Slider {
                     .height(CAPSULE_KNOB)
                     .radius(CAPSULE_KNOB / 2.0)
                     .fill(roles.on_surface)
-                    .border(1.0, theme::faded(roles.surface, 0.35))
                     .translate(knob_x, CAPSULE_KNOB_INSET),
             ));
         }
 
-        // embedded icon on the left cap, inverted onto the bright filled portion when non-zero
-        let icon_ink = if fill_width > 0.0 && !muted {
-            roles.surface
-        } else {
-            roles.on_surface_variant
-        };
-        let icon_badge = Rectangle::new()
-            .width(CAPSULE_HEIGHT)
-            .height(CAPSULE_HEIGHT)
-            .align_child(Center, Center)
-            .child(icon.on(CAPSULE_ICON, icon_ink));
-
-        layers.push(Box::new(icon_badge));
-
-        Rectangle::new()
+        let pill = Rectangle::new()
             .width(width)
             .height(CAPSULE_HEIGHT)
             .radius(CAPSULE_HEIGHT / 2.0)
             .continuous()
             .clip()
+            .align_child(Start, Center)
+            .child(Stack::new(layers).width(width).height(CAPSULE_HEIGHT));
+
+        Rectangle::new()
+            .width(width)
+            .height(TARGET)
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
             .semantics(move || Semantics::new(Role::Slider, self.semantics_name()).level(fraction))
@@ -300,11 +287,11 @@ impl Slider {
                 crate::view::claim();
                 self.set(drag_percent(point.x, width));
             })
-            .child(Stack::new(layers).width(width).height(CAPSULE_HEIGHT))
+            .child(pill)
     }
 
     // quiet non-interactive capsule track for an unavailable module or backlight-less display
-    pub fn disabled_capsule(width: f32, icon: Icon) -> Rectangle {
+    pub fn disabled_capsule(width: f32) -> Rectangle {
         let roles = theme::island();
 
         let track = Rectangle::new()
@@ -312,26 +299,14 @@ impl Slider {
             .height(CAPSULE_HEIGHT)
             .radius(CAPSULE_HEIGHT / 2.0)
             .continuous()
-            .fill(roles.surface_container)
-            .border(1.0, theme::faded(roles.outline, 0.35));
-
-        let icon_badge = Rectangle::new()
-            .width(CAPSULE_HEIGHT)
-            .height(CAPSULE_HEIGHT)
-            .align_child(Center, Center)
-            .child(icon.on(CAPSULE_ICON, roles.on_surface_variant));
+            .fill(roles.surface_container);
 
         Rectangle::new()
             .width(width)
-            .height(CAPSULE_HEIGHT)
-            .radius(CAPSULE_HEIGHT / 2.0)
-            .continuous()
+            .height(TARGET)
+            .align_child(Start, Center)
             .opacity(DISABLED)
-            .child(
-                Stack::new(children![track, icon_badge])
-                    .width(width)
-                    .height(CAPSULE_HEIGHT),
-            )
+            .child(track)
     }
 
     // down is lower
@@ -481,8 +456,9 @@ mod tests {
     #[test]
     fn capsule_fill_width_and_knob_stay_inside_track() {
         let width = 300.0;
-        let height = 24.0;
-        let knob = 20.0;
+        let height = CAPSULE_HEIGHT;
+        let knob = CAPSULE_KNOB;
+        let inset = CAPSULE_KNOB_INSET;
 
         assert_eq!(capsule_fill_width(width, 0.0, height), 0.0);
         assert_eq!(capsule_fill_width(width, 1.0, height), width);
@@ -490,10 +466,12 @@ mod tests {
         let half = capsule_fill_width(width, 0.5, height);
         assert!((half - (height + (width - height) * 0.5)).abs() < 1e-4);
 
+        let knob_zero = capsule_knob_x(width, 0.0, height, knob);
         let knob_low = capsule_knob_x(width, 0.01, height, knob);
         let knob_high = capsule_knob_x(width, 1.0, height, knob);
-        assert!(knob_low >= 2.0);
-        assert!((knob_high - (width - knob - 2.0)).abs() < 1e-4);
+        assert!((knob_zero - inset).abs() < 1e-4);
+        assert!(knob_low >= inset);
+        assert!((knob_high - (width - knob - inset)).abs() < 1e-4);
     }
 
     #[test]

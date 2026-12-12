@@ -1,5 +1,5 @@
 // Kanade's pane, under a body's content (src/pane/, ADR 0050, ADR 0156): macOS-grade frosted
-// vibrancy, directional overhead specular bevel, crisp outer contrast hairline, and TPDF anti-banding.
+// vibrancy, single 1 px directional luminous bevel, subtle outer separation, and TPDF anti-banding.
 // The runtime gives uv (0 to 1 across the body), size in logical pixels and `values` (16 vec4s):
 //   values[0]: radius, translucent glass flag (1 when blurred), reserved, united flag (1 when joined)
 //   values[1] to [3], only when values[0].w is 1, a body united with a second one, as the Island
@@ -7,9 +7,9 @@
 //   rect, then the second's radius and the fillet radius
 //   values[4]: the fill, plain rgba, reached ~72% of the way down
 //   values[5]: the fill at the top, lifted in OKLCH lightness for overhead sheen
-//   values[6]: the top specular lip, rgba laid over the inner bevel along the top of the outline
-//   values[7]: the inner bevel rim, rgba laid over the 1 px inside the outer hairline
-//   values[8]: the outer hairline border, rgba laid over the outermost 1 px for legibility on any backdrop
+//   values[6]: the top specular lip, rgba softly blended along the upper 1 px edge
+//   values[7]: the single 1 px luminous inner bevel rim around the outline
+//   values[8]: subtle outer dark separation (attenuated in src/pane/mod.rs), outermost half-pixel
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it (ADR 0121), so a body at rest draws no frames of its own.
@@ -102,40 +102,35 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     // Subtle refractive inner Fresnel glint + soft overhead sheen on translucent glass; opaque stays calm.
     if is_glass {
-        let band_w = min(11.0, min_dim * 0.18);
+        let band_w = min(9.0, min_dim * 0.15);
         let f = 1.0 - smoothstep(0.0, band_w, -d);
         // Branch-free polynomial approximation to f^2.2 (zero pow() transcendentals).
         let fresnel = f * f * (0.82 + 0.18 * f);
-        let sheen = (1.0 - smoothstep(0.0, 0.42, uv.y)) * 0.055;
-        let inner_glow = fresnel * (0.035 + 0.085 * lit + 0.04 * bounce);
+        let sheen = (1.0 - smoothstep(0.0, 0.38, uv.y)) * 0.04;
+        let inner_glow = fresnel * (0.02 + 0.06 * lit + 0.025 * bounce);
 
-        color = mix(color, vec3<f32>(1.0), clamp(inner_glow + sheen, 0.0, 0.15));
+        color = mix(color, vec3<f32>(1.0), clamp(inner_glow + sheen, 0.0, 0.10));
     }
 
-    // Two-ring macOS border: outermost 1 px contrast hairline + inner 1 px luminous bevel.
-    let inner_1 = cover(d + 1.0);
-    let inner_2 = cover(d + 2.0);
-    let outer_ring = inside * (1.0 - inner_1);
-    let inner_ring = inner_1 * (1.0 - inner_2);
-
-    // Inner 1 px luminous bevel, brightest along the lit upper edge with gentle ambient bounce below.
+    // Single refined ~1 px luminous inner bevel, brightest along the lit upper edge with gentle bounce below.
+    let rim_band = inside * (1.0 - cover(d + 1.0));
     let rim = values[7];
-    let rim_weight = clamp(0.30 + 0.46 * lit + 0.34 * spec + bounce, 0.0, 1.0);
-    color = mix(color, rim.rgb, rim.a * inner_ring * rim_weight);
+    let rim_weight = clamp(0.24 + 0.42 * lit + 0.24 * spec + bounce * 0.7, 0.0, 1.0);
+    color = mix(color, rim.rgb, rim.a * rim_band * rim_weight);
 
-    // Top 1 px specular lip riding cleanly inside the outer hairline along top edges and united fillets.
+    // Subtle overhead directional top specular lip blended into the same 1 px rim (never a second stacked ring).
     let edge = values[6];
-    let lower = cover(outline(p - vec2<f32>(0.0, 1.0), half, radius) + 1.0);
-    let edge_weight = clamp(0.24 + 0.50 * lit + 0.32 * spec, 0.0, 1.0);
-    color = mix(color, edge.rgb, edge.a * inner_1 * (1.0 - lower) * edge_weight);
+    let lower = cover(outline(p - vec2<f32>(0.0, 1.0), half, radius));
+    let top_lip = inside * (1.0 - lower);
+    let edge_weight = clamp(0.16 + 0.44 * lit + 0.24 * spec, 0.0, 1.0);
+    color = mix(color, edge.rgb, edge.a * 0.55 * top_lip * edge_weight);
 
-    // Crisp outer 1 px contrast hairline for legibility against both light and dark wallpapers.
+    // Whisper-subtle outer dark separation along the outermost half-pixel without boosting pane opacity.
     let outer = values[8];
-    let outer_mix = outer.a * outer_ring;
-    color = mix(color, outer.rgb, outer_mix);
-    let out_alpha = base_fill.a + outer_mix * (1.0 - base_fill.a);
+    let outer_hair = inside * (1.0 - cover(d + 0.5));
+    color = mix(color, outer.rgb, outer.a * outer_hair);
 
     color = clamp(color + vec3<f32>(tpdf_dither(uv * size)), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    return vec4<f32>(color, out_alpha * inside);
+    return vec4<f32>(color, base_fill.a * inside);
 }
