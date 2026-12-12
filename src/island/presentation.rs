@@ -679,9 +679,9 @@ impl Presentations {
             return;
         }
 
-        if surface == Surface::Auth {
-            self.detached = None;
-        }
+        // an island Surface opening ends the detached Launcher's visit: the two never stand at
+        // once, and a later collapse must end only the Surface (ADR 0131)
+        self.detached = None;
 
         // another island expanding ends a pin of any Presentation, not only of a Surface
         for island in self.islands.values_mut() {
@@ -1022,6 +1022,28 @@ mod tests {
         // another Surface opens as it always did
         presentations.input(MONITOR, Input::Open(Controls));
         assert_eq!(presentations.get(MONITOR), Expanded(Controls));
+    }
+
+    /*
+     * ADR 0131: the detached Launcher and an island Surface are mutually exclusive, so a Surface
+     * opening while the detached Launcher stands ends its visit, and a later collapse ends only
+     * the Surface, never leaving a stale detached Launcher behind
+     */
+    #[test]
+    fn an_island_surface_opening_ends_a_detached_launcher() {
+        let mut presentations = Presentations::default();
+        presentations.set_launcher_style(LauncherStyle::Detached);
+
+        presentations.input(MONITOR, Input::Open(Surface::Launcher));
+        assert!(presentations.detached_on().is_some());
+
+        presentations.input(MONITOR, Input::Open(Controls));
+        assert_eq!(presentations.detached_on(), None);
+        assert_eq!(presentations.get(MONITOR), Expanded(Controls));
+
+        presentations.input(MONITOR, Input::Collapse);
+        assert_eq!(presentations.get(MONITOR), Rest);
+        assert_eq!(presentations.detached_on(), None);
     }
 
     /*
