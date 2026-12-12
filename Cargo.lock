@@ -1339,7 +1339,7 @@ dependencies = [
 
 [[package]]
 name = "kanade"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "calcard",
@@ -1377,7 +1377,7 @@ dependencies = [
 
 [[package]]
 name = "kanade-install"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm 0.28.1",
  "portable-pty",
@@ -1386,7 +1386,7 @@ dependencies = [
 
 [[package]]
 name = "kanade-lock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustybuzz",
  "smithay-client-toolkit",
@@ -1398,7 +1398,7 @@ dependencies = [
 
 [[package]]
 name = "kanade-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontconfig",
  "gif",

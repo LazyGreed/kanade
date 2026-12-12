@@ -93,6 +93,9 @@ pub struct Gpu {
     erase: Rc<Pass>,
 
     frame: FrameEncoder,
+
+    // fingerprint of the last presented frame, to skip identical consecutive redraws
+    last_frame: Option<u64>,
 }
 
 /*
@@ -189,6 +192,7 @@ impl Gpu {
             erase,
 
             frame: FrameEncoder::default(),
+            last_frame: None,
         }
     }
 }

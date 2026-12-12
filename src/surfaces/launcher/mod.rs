@@ -1979,17 +1979,24 @@ fn list(
     roles: &ThemeRoles,
 ) -> Stack {
     let view_room = room();
-    let end = search.offset + view_room;
+    let most = layout.most();
+    let visual = super::smooth_scroll::visual(
+        "launcher::list",
+        search.offset,
+        most,
+        kanade_runtime::clock::now(),
+    );
+    let end = visual + view_room;
     let first = layout
         .rows
-        .partition_point(|(_, top, height)| top + height <= search.offset);
+        .partition_point(|(_, top, height)| top + height <= visual);
 
     let shown: Vec<Box<dyn Widget>> = layout.rows[first..]
         .iter()
         .take_while(|(_, top, _)| *top < end)
         .map(|(line, top, height)| {
-            let at = top - search.offset;
-            let shown = super::edge_fade(*top, *height, search.offset, view_room);
+            let at = top - visual;
+            let shown = super::edge_fade(*top, *height, visual, view_room);
 
             match line {
                 Line::Heading(title) => {
@@ -2030,11 +2037,9 @@ fn list(
 
     let mut layers = children![viewport];
 
-    let most = layout.most();
-
     if most > 0.0 {
         let length = (view_room * view_room / layout.content).max(TARGET);
-        let at = (view_room - length) * search.offset / most;
+        let at = (view_room - length) * visual / most;
 
         layers.push(Box::new(
             Rectangle::new()

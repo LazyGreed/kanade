@@ -770,6 +770,14 @@ fn list(
     .width(width())
     .gap(CARD_GAP);
 
+    let most = most(shapes);
+    let visual = super::smooth_scroll::visual(
+        "notifications::list",
+        offset,
+        most,
+        kanade_runtime::clock::now(),
+    );
+
     let scrolled = monitor.to_owned();
 
     let viewport = Rectangle::new()
@@ -784,17 +792,15 @@ fn list(
                 .width(width())
                 .height(content(shapes))
                 .align_child(Start, Start)
-                .translate(0.0, -offset)
+                .translate(0.0, -visual)
                 .child(column),
         );
 
     let mut layers = children![viewport];
 
-    let most = most(shapes);
-
     if most > 0.0 {
         let length = (room() * room() / content(shapes)).max(TARGET);
-        let at = (room() - length) * offset / most;
+        let at = (room() - length) * visual / most;
 
         layers.push(Box::new(
             Rectangle::new()

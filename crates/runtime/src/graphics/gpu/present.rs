@@ -7,9 +7,27 @@ use super::{Gpu, texture};
 impl Gpu {
     // false when the frame was skipped, so nothing was committed
     pub fn draw(&mut self, commands: Vec<Command>, width: u32, height: u32) -> bool {
+        let atlas_drops = self.atlas_drops.get();
+        let resized = self.config.width != width || self.config.height != height;
+        let atlas_changed = self.atlas_seen != atlas_drops;
+
+        if resized || atlas_changed {
+            self.last_frame = None;
+        }
+
+        let fingerprint = Command::fingerprint_frame(&commands, width, height, atlas_drops);
+
+        if !commands.is_empty()
+            && !resized
+            && !atlas_changed
+            && self.last_frame == Some(fingerprint)
+        {
+            return false;
+        }
+
         self.forget_cold();
 
-        if self.config.width != width || self.config.height != height {
+        if resized {
             self.config.width = width;
             self.config.height = height;
 
@@ -21,6 +39,7 @@ impl Gpu {
         }
 
         let Some(frame) = self.next_frame() else {
+            self.last_frame = None;
             return false;
         };
 
@@ -53,6 +72,8 @@ impl Gpu {
         // presenting attaches the frame to the wayland surface and commits it
         self.queue.present(frame);
 
+        self.last_frame = Some(fingerprint);
+
         true
     }
 
@@ -64,6 +85,7 @@ impl Gpu {
 
             // the swapchain no longer fits the surface, a fresh one takes its place
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                self.last_frame = None;
                 self.surface.configure(&self.device, &self.config);
 
                 match self.surface.get_current_texture() {
