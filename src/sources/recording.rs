@@ -769,9 +769,20 @@ pub(crate) fn resolve_source(target: Target) -> Result<Option<Source>, String> {
         Target::Area(Some(area)) => Ok(Some(Source::Area(area.fitted()?))),
         Target::Window(id) => {
             if super::compositor::active() == super::compositor::Compositor::Umbriel {
-                return Err(String::from(
-                    "window recording is not supported under umbriel (no window screen cast API)",
-                ));
+                if id.is_some() {
+                    return Err(String::from(
+                        "recording a specific window by id is not supported under umbriel; focus it first",
+                    ));
+                }
+                let (x, y, width, height) = capture::umbriel_focused_window_rect()?;
+                let rect = Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                }
+                .fitted()?;
+                return Ok(Some(Source::Area(rect)));
             }
 
             for program in [ENCODER, MUXER] {
