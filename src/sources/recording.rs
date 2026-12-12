@@ -175,12 +175,27 @@ struct Take {
     // from): the rest of the recording downloads through EGL, which the trial of a chain tells
     no_va: bool,
 
+    // accumulated elapsed duration across finished segments and start of current active segment
+    elapsed: Duration,
+    segment_started: Option<Instant>,
+
     // the recording settings as it began: a reload of the config between a pause and the resume does
     // not change the encoder, quality or device of what is one file
     recording: config::Recording,
 }
 
 impl Take {
+    fn elapsed_secs(&self) -> u64 {
+        let extra = self.segment_started.map_or(Duration::ZERO, |t| t.elapsed());
+        (self.elapsed + extra).as_secs()
+    }
+
+    fn freeze_elapsed(&mut self) {
+        if let Some(started) = self.segment_started.take() {
+            self.elapsed += started.elapsed();
+        }
+    }
+
     // where segment `number` is written: the first to the file itself, the rest to the parts folder
     fn segment(&self, number: u32) -> PathBuf {
         match number {
@@ -253,8 +268,10 @@ impl Runtime {
             }
             Effect::Cancel => region::close(),
             Effect::Spawn { serial, segment } => {
-                if let Some(take) = &self.take {
+                if let Some(take) = &mut self.take {
+                    take.segment_started = Some(Instant::now());
                     post(running(take, false));
+                    spawn_ticker(serial);
                 }
 
                 // a new segment's encoder is not the one a stop escalated
@@ -266,6 +283,9 @@ impl Runtime {
                 });
             }
             Effect::Interrupt => {
+                if let Some(take) = &mut self.take {
+                    take.freeze_elapsed();
+                }
                 if let Some(held) = &self.child {
                     if let Err(error) =
                         clock::interrupt(held.encoder.as_ref().unwrap_or(&held.writer))
@@ -302,7 +322,8 @@ impl Runtime {
                 self.hand(Job::Join { segments }, |why| Event::Joined(Err(why)))
             }
             Effect::Paused => {
-                if let Some(take) = &self.take {
+                if let Some(take) = &mut self.take {
+                    take.freeze_elapsed();
                     post(running(take, true));
                 }
 
@@ -319,10 +340,11 @@ impl Runtime {
                     .as_ref()
                     .is_some_and(|take| take.cut == Cut::WindowClosed);
 
-                if let Some(take) = &self.take
-                    && !closed
-                {
-                    post(running(take, true));
+                if let Some(take) = &mut self.take {
+                    take.freeze_elapsed();
+                    if !closed {
+                        post(running(take, true));
+                    }
                 }
 
                 for later in self
@@ -866,6 +888,8 @@ fn begin(start: Start, later: &Later) -> Result<(), String> {
         cut: Cut::Stopped,
         software: None,
         no_va: false,
+        elapsed: Duration::ZERO,
+        segment_started: None,
         recording: config::get().recording.clone(),
     });
 
@@ -2784,7 +2808,37 @@ fn running(take: &Take, paused: bool) -> Activity {
         audio: take.audio.heard().map(String::from),
         paused,
         pausable: take.pausable,
+        elapsed_secs: take.elapsed_secs(),
     }))
+}
+
+fn spawn_ticker(serial: u64) {
+    let _ = thread::Builder::new()
+        .name(String::from("recording-clock"))
+        .spawn(move || loop {
+            thread::sleep(Duration::from_secs(1));
+            let activity = {
+                let runtime = RUNTIME.locked();
+                match (runtime.machine.phase(), &runtime.take) {
+                    (
+                        Phase::Running {
+                            serial: current,
+                            pausing: false,
+                            stopping: false,
+                            ..
+                        },
+                        Some(take),
+                    ) if current == serial && take.segment_started.is_some() => {
+                        Some(running(take, false))
+                    }
+                    _ => None,
+                }
+            };
+            match activity {
+                Some(act) => post(act),
+                None => break,
+            }
+        });
 }
 
 // the segments being joined, which can take a while: no action, as there is nothing left to do
@@ -3439,6 +3493,8 @@ mod tests {
             cut: Cut::Stopped,
             software: None,
             no_va: false,
+            elapsed: Duration::ZERO,
+            segment_started: None,
             recording: config::get().recording.clone(),
         }
     }
