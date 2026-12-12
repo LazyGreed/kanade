@@ -2,12 +2,16 @@ use crate::allocator;
 use crate::graphics::font;
 use crate::input::released;
 use crate::ipc::{Draws, IpcHandlers, IpcReply};
+use crate::service::Runtime;
 use crate::wayland::WaylandApp;
 use crate::window::Named;
 use crate::{LayerWindow, Monitor, Window};
 
 #[derive(Default)]
 pub struct App {
+    // this process's runtime instance, activated when the loop runs
+    runtime: Option<std::sync::Arc<Runtime>>,
+
     font: Option<String>,
 
     windows: Vec<fn() -> LayerWindow>,
@@ -22,7 +26,10 @@ pub struct App {
 
 impl App {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            runtime: Some(Runtime::current()),
+            ..Self::default()
+        }
     }
 
     pub fn font(mut self, family: &str) -> Self {
@@ -115,6 +122,8 @@ impl App {
         if no_windows && self.per_monitor.is_empty() {
             panic!("failed to run: no window set");
         }
+
+        Runtime::activate(self.runtime.clone().unwrap_or_else(Runtime::current));
 
         allocator::limit();
 
