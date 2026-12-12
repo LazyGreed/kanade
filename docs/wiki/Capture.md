@@ -26,7 +26,7 @@ With `capture.annotate` on, a saved shot opens in the annotation editor on the f
 
 ### Annotation editor
 
-The pointer draws rectangles and arrows in one color. Rectangle and Arrow choose the tool, Undo or Ctrl+Z takes back the last shape, Save writes `<stem>-annotated.png` beside the original, and Escape closes without writing. It opens only for a screenshot `capture screenshot` itself saved, and refuses a file over 64 MiB or an image past the runtime's pixel limit, with a line on the Island. It has no text, highlighter, crop, layers or selection.
+The toolbar holds Rect, Arrow, Mark, Redact, Crop and Text, six colors, Undo and Save, with the tool and whether the shot is unsaved, saving or failed. The pointer draws the chosen tool in the chosen color: rectangles, arrows, a see-through highlighter stroke, an opaque redaction, or text. Crop cuts the picture to the drawn box, moving every mark with it; a box under 4×4 px is refused. Text is typed in the toolbar's field, after a click sets where it lands, and Enter places it; Escape leaves the text tool without closing the editor. Undo or Ctrl+Z takes back the last mark, and a crop is undone whole. Save writes `<stem>-annotated.png` beside the original and Escape closes without writing, though a save already under way finishes; locking the session closes it too. It opens only for a screenshot `capture screenshot` itself saved, and refuses a file over 64 MiB or an image past the runtime's pixel limit, with a line on the Island. It has no layers or selection.
 
 ## Color picker
 
