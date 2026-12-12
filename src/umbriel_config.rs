@@ -22,6 +22,7 @@ use rustix::fs::Access;
 use crate::atomic::{self, Mode};
 use crate::config;
 use backup::{Last, Ring};
+pub use edit::Binding;
 pub use rules::{RuleInfo, RuleStatus};
 
 /// What an option holds in the file.
@@ -301,9 +302,25 @@ impl Editor<'_> {
         create_default(&self.file)
     }
 
+    /// Lists `[keybinds]` entries from the config file.
+    pub fn list_bindings(&self) -> Result<Vec<Binding>, String> {
+        let text = fs::read_to_string(&self.file)
+            .map_err(|e| format!("{}: {e}", self.file.display()))?;
+        edit::list_bindings(&text)
+    }
+
     /// Several settings in one change, one backup and one `undo`: each path set to its value,
     /// or removed when none.
     pub fn apply(&self, changes: &[(&str, Option<&str>)]) -> Result<String, String> {
+        self.apply_with_rebinds(changes, &[])
+    }
+
+    /// Applies scalar option changes and keybind renames in one validated transaction.
+    pub fn apply_with_rebinds(
+        &self,
+        changes: &[(&str, Option<&str>)],
+        rebinds: &[(String, String)],
+    ) -> Result<String, String> {
         self.change(true, |bytes| {
             let mut text = std::str::from_utf8(bytes)
                 .map_err(|_| String::from("the config is not UTF-8; Umbriel would not read it"))?
@@ -322,7 +339,7 @@ impl Editor<'_> {
                 match value {
                     Some(val) => match edit::set(&text, path, val)? {
                         None => {
-                            if changes.len() == 1 {
+                            if changes.len() == 1 && rebinds.is_empty() {
                                 said.push(format!("{path} is {val} already"));
                             }
                         }
@@ -337,7 +354,7 @@ impl Editor<'_> {
                     },
                     None => match edit::remove(&text, path)? {
                         None => {
-                            if changes.len() == 1 {
+                            if changes.len() == 1 && rebinds.is_empty() {
                                 said.push(format!("{path} is not set"));
                             }
                         }
@@ -350,6 +367,14 @@ impl Editor<'_> {
                             ));
                         }
                     },
+                }
+            }
+
+            for (old, new) in rebinds {
+                if let Some(edited) = edit::rename_binding(&text, old, new)? {
+                    text = edited;
+                    written = true;
+                    said.push(format!("keybind {old} -> {new}"));
                 }
             }
 

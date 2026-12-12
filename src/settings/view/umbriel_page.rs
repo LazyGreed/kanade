@@ -506,3 +506,148 @@ fn number(
         roles,
     )
 }
+
+/// Lists `[keybinds]` from Umbriel's `config.toml` and lets the user stage chord renames.
+pub fn bindings(settings: &Settings, roles: &ThemeRoles) -> Column {
+    let umb = &settings.umbriel;
+    let mut items: Vec<Box<dyn Widget>> = vec![
+        Box::new(
+            Rectangle::new()
+                .width(content())
+                .height(20.0)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 4.0,
+                })
+                .align_child(Start, Center)
+                .child(
+                    Text::new("Key bindings")
+                        .size(13.0)
+                        .color(roles.on_surface)
+                        .weight(theme::text::SEMIBOLD),
+                ),
+        ),
+        Box::new(wrapped(
+            Text::new(
+                "Chords bound in Umbriel's [keybinds] table. Enter a new chord to stage a rename; \
+                 Save writes every staged rename while preserving actions and options",
+            )
+            .size(theme::text::LABEL)
+            .color(roles.on_surface_variant)
+            .weight(theme::text::MEDIUM),
+            content(),
+        )),
+    ];
+
+    if umb.bindings().is_empty() {
+        let said = if umb.loaded {
+            "Umbriel's config.toml has no [keybinds] entries"
+        } else {
+            "Reading Umbriel's config\u{2026}"
+        };
+        items.push(Box::new(card_of(
+            vec![readonly(said.to_owned(), roles)],
+            roles,
+        )));
+    } else {
+        let mut card: Vec<Box<dyn Widget>> = Vec::new();
+        for bind in umb.bindings() {
+            if !card.is_empty() {
+                card.push(Box::new(hairline(inner(), roles)));
+            }
+            card.push(bind_row(bind, settings, roles));
+        }
+        items.push(Box::new(card_of(card, roles)));
+    }
+
+    Column::new(items).width(content()).gap(HEADING)
+}
+
+fn bind_row(
+    bind: &crate::umbriel_config::Binding,
+    settings: &Settings,
+    roles: &ThemeRoles,
+) -> Box<dyn Widget> {
+    const WIDE: f32 = 240.0;
+
+    let chord = bind.chord.clone();
+    let pending = settings
+        .umbriel
+        .rebind_pending(&bind.chord)
+        .map(str::to_owned);
+    let mut marks: Vec<Box<dyn Widget>> = Vec::new();
+
+    if pending.is_some() {
+        marks.push(Box::new(
+            Text::new("Not saved")
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.primary)
+                .weight(theme::text::SEMIBOLD),
+        ));
+    }
+
+    let control: Box<dyn Widget> = if settings.umbriel.editable() {
+        let id = bind_row_id("rebind", &chord);
+        let old = chord.clone();
+
+        show_staged_bind(id, pending.as_deref());
+
+        Box::new(
+            Column::new(children![
+                text_field(id, WIDE, "New chord, like Mod+B", roles, move |text| {
+                    umbriel::rebind(old.clone(), text);
+                }),
+                Text::new("Enter stages the chord; Save writes it")
+                    .size(theme::text::LABEL_SMALL)
+                    .color(roles.on_surface_variant)
+                    .weight(theme::text::MEDIUM),
+            ])
+            .width(WIDE)
+            .gap(4.0),
+        )
+    } else {
+        readonly(String::from("Read-only here"), roles)
+    };
+
+    let label = Label {
+        node: bind_row_id("bind", &chord),
+        hover_id: format!("umbriel bind {chord}"),
+        title: chord.clone(),
+        help: bind.action.clone(),
+        marks,
+        detail: pending.map(|new| format!("Save renames it to {new}")),
+        keys: None,
+        value: None,
+        off: None,
+        hint: None,
+        direct_nav: None,
+    };
+
+    labeled(label, control, true, settings, roles)
+}
+
+thread_local! {
+    static BIND_ROWS: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
+    static BIND_FIELDS: RefCell<HashMap<&'static str, Option<String>>> = RefCell::new(HashMap::new());
+}
+
+fn show_staged_bind(id: &'static str, pending: Option<&str>) {
+    BIND_FIELDS.with_borrow_mut(|fields| {
+        let wanted = pending.map(str::to_owned);
+        if fields.get(id) != Some(&wanted) {
+            TextInput::set_text(id, wanted.as_deref().unwrap_or(""));
+            fields.insert(id, wanted);
+        }
+    });
+}
+
+fn bind_row_id(kind: &str, chord: &str) -> &'static str {
+    let text = format!("umbriel {kind} {chord}");
+    BIND_ROWS.with_borrow_mut(|rows| {
+        *rows
+            .entry(text.clone())
+            .or_insert_with(|| Box::leak(text.into_boxed_str()))
+    })
+}

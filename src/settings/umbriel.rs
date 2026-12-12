@@ -18,7 +18,7 @@ use kanade_runtime::TextInput;
 use kanade_runtime::service::Service;
 
 use crate::config::Choices;
-use crate::umbriel_config::{self, Editor, Reading, RuleInfo, RuleStatus};
+use crate::umbriel_config::{self, Binding, Editor, Reading, RuleInfo, RuleStatus};
 
 use super::{Settings, WINDOW};
 
@@ -990,13 +990,16 @@ pub struct State {
     pub config_missing: bool,
     values: HashMap<&'static str, Reading>,
     pub rules: Vec<RuleInfo>,
+    bindings: Vec<Binding>,
     pub not_editable: Option<String>,
     pub unreadable: Option<String>,
     busy: Vec<&'static str>,
     staged: Vec<Staged>,
     staged_values: HashMap<&'static str, Reading>,
+    rebinds: Vec<(String, String)>,
     saving: bool,
     in_flight: Vec<Staged>,
+    in_flight_rebinds: Vec<(String, String)>,
     saved: Option<String>,
     refused: HashMap<&'static str, String>,
     pub footer: Option<String>,
@@ -1039,7 +1042,34 @@ impl State {
     }
 
     pub fn has_staged(&self) -> bool {
-        !self.staged.is_empty()
+        !self.staged.is_empty() || !self.rebinds.is_empty()
+    }
+
+    pub fn bindings(&self) -> &[Binding] {
+        &self.bindings
+    }
+
+    pub fn rebind_pending(&self, chord: &str) -> Option<&str> {
+        self.rebinds
+            .iter()
+            .find(|(old, _)| old == chord)
+            .map(|(_, new)| new.as_str())
+    }
+
+    fn stage_rebind(&mut self, old: String, new: String) {
+        self.footer = None;
+        self.saved = None;
+        let new = new.trim().to_owned();
+        if let Some(at) = self.rebinds.iter().position(|(o, _)| o == &old) {
+            if new.is_empty() || new == old {
+                self.rebinds.remove(at);
+            } else {
+                self.rebinds[at].1 = new;
+            }
+        } else if !new.is_empty() && new != old {
+            self.rebinds.push((old, new));
+        }
+        self.generation += 1;
     }
 
     pub fn is_saving(&self) -> bool {
@@ -1120,8 +1150,8 @@ impl State {
             return Some((String::from("Saving\u{2026}"), false));
         }
 
-        if !self.staged.is_empty() {
-            let count = self.staged.len();
+        let count = self.staged.len() + self.rebinds.len();
+        if count > 0 {
             let changes = if count == 1 { "change" } else { "changes" };
 
             return Some((format!("{count} unsaved {changes}"), true));
@@ -1196,8 +1226,8 @@ impl State {
         }
     }
 
-    fn flush(&mut self) -> Option<Vec<(&'static str, Option<String>)>> {
-        if self.staged.is_empty() || self.saving {
+    fn flush(&mut self) -> Option<(Vec<(&'static str, Option<String>)>, Vec<(String, String)>)> {
+        if (self.staged.is_empty() && self.rebinds.is_empty()) || self.saving {
             return None;
         }
 
@@ -1205,19 +1235,23 @@ impl State {
         self.saved = None;
         self.saving = true;
         self.in_flight = self.staged.clone();
+        self.in_flight_rebinds = self.rebinds.clone();
         self.generation += 1;
 
-        Some(
+        Some((
             self.staged
                 .iter()
                 .flat_map(|staged| staged.changes.iter().cloned())
                 .collect(),
-        )
+            self.rebinds.clone(),
+        ))
     }
 
     fn discard(&mut self) {
         self.saving = false;
         self.in_flight.clear();
+        self.in_flight_rebinds.clear();
+        self.rebinds.clear();
         self.take_staged();
         self.footer = None;
         self.saved = None;
@@ -1238,6 +1272,7 @@ impl State {
         self.config_missing = done.read.config_missing;
         self.values = done.read.values;
         self.rules = done.read.rules;
+        self.bindings = done.read.bindings;
         self.not_editable = done.read.not_editable;
         self.unreadable = done.read.unreadable;
         self.generation += 1;
@@ -1245,6 +1280,7 @@ impl State {
         if done.save {
             self.saving = false;
             let flushed = std::mem::take(&mut self.in_flight);
+            let flushed_rebinds = std::mem::take(&mut self.in_flight_rebinds);
 
             match done.outcome {
                 Some(Ok(said)) => {
@@ -1252,6 +1288,11 @@ impl State {
                         if let Some(at) = self.staged.iter().position(|w| *w == staged) {
                             self.staged.remove(at);
                             *self.resets.entry(staged.row).or_default() += 1;
+                        }
+                    }
+                    for pair in flushed_rebinds {
+                        if let Some(at) = self.rebinds.iter().position(|w| *w == pair) {
+                            self.rebinds.remove(at);
                         }
                     }
                     self.restage();
@@ -1323,6 +1364,7 @@ impl State {
         }
         self.undoing = false;
         self.saving = false;
+        self.in_flight_rebinds.clear();
         self.in_flight.clear();
         self.footer = Some(String::from(
             "The thread editing Umbriel's config stopped unexpectedly; try again",
@@ -1346,6 +1388,8 @@ impl State {
         self.refused.clear();
         self.undoable = false;
         self.saving = false;
+        self.rebinds.clear();
+        self.in_flight_rebinds.clear();
         self.in_flight.clear();
         self.take_staged();
         self.epoch += 1;
@@ -1434,16 +1478,20 @@ pub fn change(row: &'static str, changes: Vec<(&'static str, Option<String>)>) {
     Settings::write().umbriel.stage(row, changes);
 }
 
+pub fn rebind(old: String, new: String) {
+    Settings::write().umbriel.stage_rebind(old, new);
+}
+
 pub fn save() {
-    let changes = {
+    let flushed = {
         let mut settings = Settings::write();
         settings.umbriel.flush()
     };
-    let Some(changes) = changes else {
+    let Some((changes, rebinds)) = flushed else {
         return;
     };
 
-    post(Job::Save { changes });
+    post(Job::Save { changes, rebinds });
 }
 
 pub fn discard() {
@@ -1487,6 +1535,7 @@ enum Job {
     Read,
     Save {
         changes: Vec<(&'static str, Option<String>)>,
+        rebinds: Vec<(String, String)>,
     },
     ApplyRule {
         id: &'static str,
@@ -1504,6 +1553,7 @@ enum Job {
 struct Read {
     values: HashMap<&'static str, Reading>,
     rules: Vec<RuleInfo>,
+    bindings: Vec<Binding>,
     not_editable: Option<String>,
     unreadable: Option<String>,
     installed: bool,
@@ -1735,12 +1785,12 @@ fn work(job: Job) -> (Done, Vec<PathBuf>, Stamp) {
                 .create_default()
                 .map(|()| String::from("created default configuration")),
         ),
-        Job::Save { changes } => {
+        Job::Save { changes, rebinds } => {
             let changes: Vec<(&str, Option<&str>)> = changes
                 .iter()
                 .map(|(path, value)| (*path, value.as_deref()))
                 .collect();
-            Some(editor.apply(&changes))
+            Some(editor.apply_with_rebinds(&changes, rebinds))
         }
         Job::ApplyRule { id } => Some(editor.apply_rule(id)),
         Job::RemoveRule { id } => Some(editor.remove_rule(id)),
@@ -1806,6 +1856,7 @@ fn read_all(editor: &Editor) -> Read {
     }
 
     read.rules = editor.rules().unwrap_or_default();
+    read.bindings = editor.list_bindings().unwrap_or_default();
 
     read
 }
@@ -1836,8 +1887,9 @@ mod tests {
             (String::from("1 unsaved change"), true)
         );
 
-        let flushed = state.flush().unwrap();
+        let (flushed, rebinds) = state.flush().unwrap();
         assert_eq!(flushed.len(), 1);
+        assert!(rebinds.is_empty());
         assert_eq!(flushed[0], ("layout.gap", Some(String::from("16"))));
         assert!(state.is_saving());
 
