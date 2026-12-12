@@ -1,0 +1,82 @@
+name: Release
+
+on:
+  push:
+    tags: [v*]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # the shell links the system's PulseAudio, PAM and Wayland, and Arch is the supported distro
+    container: archlinux:base-devel
+    steps:
+      - name: Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            git rust cargo pkgconf \
+            wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pam \
+            systemd dbus util-linux
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      # the tag is the version this workflow is allowed to release, checked before the build
+      - name: Check the tag is this version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match Cargo.toml's $version" >&2
+            exit 1
+          fi
+      - name: Build
+        run: cargo build --release --locked --workspace --bins
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          arch=x86_64-linux
+          shell=kanade-$version-$arch
+          installer=kanade-install-$version-$arch
+          out=out
+          mkdir -p "$out"
+
+          install -Dm755 target/release/kanade "$out/$shell/bin/kanade"
+          install -Dm644 dist/kanade.service "$out/$shell/lib/systemd/user/kanade.service"
+          install -Dm644 dist/kanade.png "$out/$shell/share/icons/hicolor/256x256/apps/kanade.png"
+          install -Dm644 LICENSE "$out/$shell/share/licenses/kanade/LICENSE"
+          install -Dm644 NOTICE "$out/$shell/share/licenses/kanade/NOTICE"
+          install -Dm644 THIRD_PARTY_NOTICES.md "$out/$shell/share/licenses/kanade/THIRD_PARTY_NOTICES.md"
+          tar -C "$out" -czf "$out/$shell.tar.gz" "$shell"
+
+          install -Dm755 target/release/kanade-install "$out/$installer/bin/kanade-install"
+          install -Dm644 scripts/install "$out/$installer/share/kanade/install.sh"
+          tar -C "$out" -czf "$out/$installer.tar.gz" "$installer"
+
+          ( cd "$out" && sha256sum "$shell.tar.gz" "$installer.tar.gz" > SHA256SUMS )
+          cat "$out/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: out/*
+
+  release:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: out
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
