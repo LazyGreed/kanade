@@ -80,11 +80,8 @@ const CARD: f32 = notes::SHOWN as f32 * LINE;
 // the card cannot measure, since it draws its text in one line of its own width
 const CARD_CHARS: usize = 38;
 
-/*
- * the plate under a face, so its text reads on a bright wallpaper too: dark enough for white text,
- * and inset from the face's box so the faces still look drawn on the desktop rather than boxed
- */
-const BACKING: Color = Color::rgba(0, 0, 0, 132);
+// the plate under a face is `theme::DESK_BACKING`; inset from the face's box, so the faces still
+// look drawn on the desktop rather than boxed
 const BACKING_INSET: f32 = 6.0;
 const BACKING_RADIUS: f32 = 14.0;
 
@@ -578,7 +575,7 @@ fn backing(rect: Rect) -> Box<dyn Widget> {
             .height((rect.height - 2.0 * BACKING_INSET).max(0.0))
             .translate(BACKING_INSET, BACKING_INSET)
             .radius(BACKING_RADIUS)
-            .fill(BACKING),
+            .fill(theme::DESK_BACKING),
     )
 }
 

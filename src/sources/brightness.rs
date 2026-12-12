@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
@@ -34,7 +34,7 @@ const SESSION_PATH: &str = "/org/freedesktop/login1/session/auto";
 const SESSION: &str = "org.freedesktop.login1.Session";
 
 // the external monitors are looked for again this long after the last look, for one plugged in
-// later; a focus change looks at once instead
+// later; a focus change looks at once instead, and does not put the deadline off
 const RESCAN: Duration = Duration::from_secs(10);
 
 // the focus-change notification, set while the ddc listener waits: bounded to one wake, since
@@ -193,18 +193,28 @@ impl Brightness {
         // the first look is now, not after the wait: it asks the focused monitor for its level
         Self::refresh();
 
+        // a deadline, not a timeout per wait: focus wakes come far more often than the rescan is
+        // due, and each one restarting the wait would starve it
+        let mut due = Instant::now() + RESCAN;
+
         loop {
-            match recv.recv_timeout(RESCAN) {
+            match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(()) => {
                     // every wake after this one is the same look again
                     while recv.try_recv().is_ok() {}
 
                     Self::refresh();
                 }
-                Err(RecvTimeoutError::Timeout) => Self::rescan(),
+                Err(RecvTimeoutError::Timeout) => {
+                    Self::rescan();
+
+                    due = Instant::now() + RESCAN;
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     thread::sleep(RESCAN);
                     Self::rescan();
+
+                    due = Instant::now() + RESCAN;
                 }
             }
         }
