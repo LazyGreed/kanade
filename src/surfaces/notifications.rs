@@ -47,14 +47,14 @@ fn room() -> f32 {
 // what a state, as no notifications, takes of the list
 const STATE: f32 = 120.0;
 
-const CARD: f32 = 70.0;
+const CARD: f32 = 74.0;
 
 // what a stack shows of the notifications behind its newest, and the head of an open stack
 const STACK: f32 = 10.0;
 const HEAD: f32 = 36.0;
-const CARD_GAP: f32 = 6.0;
+const CARD_GAP: f32 = 8.0;
 const PILL_PADDING: f32 = 10.0;
-const CARD_INSET: f32 = 10.0;
+const CARD_INSET: f32 = 12.0;
 
 // the action row a card with actions adds under its text
 const ACTIONS: f32 = 32.0;
@@ -701,12 +701,7 @@ fn header(count: usize) -> Row {
     ];
 
     if count > 0 {
-        words.push(Box::new(
-            Text::new(count.to_string())
-                .size(theme::text::BODY)
-                .color(theme::island().on_surface_variant)
-                .weight(theme::text::SEMIBOLD),
-        ));
+        words.push(Box::new(badge(count)));
     }
 
     Row::new(words)
@@ -814,11 +809,34 @@ fn list(
     Stack::new(layers).width(width()).height(listed(shapes))
 }
 
-// the lines of text of a card: who sent it, the summary and the body. A stack counts its notifications
-fn lines(card: &Card, critical: bool, count: Option<usize>) -> Vec<Box<dyn Widget>> {
+// macOS-style relative timestamp for Notification Center cards ("now", "2m", "1h", "1d")
+fn relative_timestamp(received: SystemTime, now: SystemTime) -> String {
+    let secs = now
+        .duration_since(received)
+        .map_or(0, |elapsed| elapsed.as_secs());
+
+    if secs < 45 {
+        String::from("now")
+    } else if secs < 3600 {
+        format!("{}m", (secs / 60).max(1))
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
+// the lines of text of a card: who sent it + timestamp, the summary and the body. A stack counts its notifications
+fn lines(
+    card: &Card,
+    critical: bool,
+    count: Option<usize>,
+    words_width: f32,
+) -> Vec<Box<dyn Widget>> {
+    let roles = theme::island();
     let sender = Text::new(&card.toast.app)
         .size(theme::text::LABEL_SMALL)
-        .color(theme::island().on_surface_variant)
+        .color(roles.on_surface_variant)
         .weight(theme::text::MEDIUM)
         .elide();
 
@@ -846,12 +864,26 @@ fn lines(card: &Card, critical: bool, count: Option<usize>) -> Vec<Box<dyn Widge
         Box::new(Row::new(tags).gap(6.0).align(Center))
     };
 
-    let mut lines = vec![
+    let header = Row::new(vec![
         from,
+        Box::new(
+            Text::new(relative_timestamp(card.received, SystemTime::now()))
+                .size(theme::text::LABEL_SMALL)
+                .color(theme::faded(roles.on_surface_variant, 0.8))
+                .weight(theme::text::MEDIUM),
+        ),
+    ])
+    .width(words_width)
+    .gap(6.0)
+    .justify(SpaceBetween)
+    .align(Center);
+
+    let mut lines = vec![
+        Box::new(header) as Box<dyn Widget>,
         Box::new(
             Text::new(&card.toast.summary)
                 .size(theme::text::BODY)
-                .color(theme::island().on_surface)
+                .color(roles.on_surface)
                 .weight(theme::text::SEMIBOLD)
                 .elide(),
         ) as Box<dyn Widget>,
@@ -861,7 +893,7 @@ fn lines(card: &Card, critical: bool, count: Option<usize>) -> Vec<Box<dyn Widge
         lines.push(Box::new(
             Text::new(&card.toast.body)
                 .size(theme::text::LABEL)
-                .color(theme::island().on_surface_variant)
+                .color(roles.on_surface_variant)
                 .weight(theme::text::MEDIUM)
                 .elide(),
         ));
@@ -870,20 +902,23 @@ fn lines(card: &Card, critical: bool, count: Option<usize>) -> Vec<Box<dyn Widge
     lines
 }
 
-// how many a stack holds, in a small round tag
+// how many a stack holds, in a small frosted round tag
 fn badge(count: usize) -> Rectangle {
+    let roles = theme::island();
     let digits = count.to_string();
 
     Rectangle::new()
-        .width(12.0 + 6.0 * digits.len() as f32)
-        .height(16.0)
-        .radius(8.0)
-        .fill(theme::island().surface_container_high)
+        .width(14.0 + 6.0 * digits.len() as f32)
+        .height(18.0)
+        .radius(9.0)
+        .fill(theme::faded(roles.surface_container_high, 0.85))
+        .border(1.0, theme::faded(roles.outline, 0.4))
         .align_child(Center, Center)
         .child(
             Text::new(digits)
+                .tabular()
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface)
+                .color(roles.on_surface)
                 .weight(theme::text::SEMIBOLD),
         )
 }
@@ -893,11 +928,12 @@ fn badge(count: usize) -> Rectangle {
  * actions under the text. Pressing it opens it. `ring` is the column the ring is on
  */
 fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
+    let roles = theme::island();
     let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
 
     let top = Row::new(children![
-        view::toast_tile(&card.toast, TILE, radius::TILE, &theme::island()),
-        Column::new(lines(card, card.critical, None))
+        view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
+        Column::new(lines(card, card.critical, None, words))
             .width(words)
             .gap(1.0),
         quiet(
@@ -924,11 +960,12 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
     let press = card.press(Part::Body);
     let monitor = monitor.to_owned();
 
-    Rectangle::new()
+    let surface = Rectangle::new()
         .width(width())
         .height(card.shape().height())
         .radius(radius::CARD)
-        .fill(theme::island().surface_container)
+        .continuous()
+        .fill(roles.surface_container)
         .padding(CARD_INSET)
         .align_child(Start, Start)
         .identity(card.id)
@@ -937,8 +974,13 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
         .on_click(super::on_left(move || {
             click(&monitor, press.clone());
         }))
-        .child(Column::new(parts).gap(8.0))
-        .border_if(ring == Some(0))
+        .child(Column::new(parts).gap(8.0));
+
+    if ring == Some(0) {
+        surface.border_if(true)
+    } else {
+        surface.border(1.0, theme::faded(roles.outline, 0.45))
+    }
 }
 
 /*
@@ -947,12 +989,13 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
  * is on
  */
 fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
+    let roles = theme::island();
     let card = &group.front;
     let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
 
     let top = Row::new(children![
-        view::toast_tile(&card.toast, TILE, radius::TILE, &theme::island()),
-        Column::new(lines(card, group.critical, Some(group.ids.len())))
+        view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
+        Column::new(lines(card, group.critical, Some(group.ids.len()), words))
             .width(words)
             .gap(1.0),
         quiet(
@@ -980,7 +1023,8 @@ fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
         .width(width())
         .height(CARD)
         .radius(radius::CARD)
-        .fill(theme::island().surface_container)
+        .continuous()
+        .fill(roles.surface_container)
         .padding(CARD_INSET)
         .align_child(Start, Start)
         .identity(("stack", group.key))
@@ -989,14 +1033,20 @@ fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
         .on_click(super::on_left(move || {
             click(&clicked, press.clone());
         }))
-        .child(top)
-        .border_if(ring == Some(0));
+        .child(top);
 
-    // the notifications behind, each a little narrower and lower, the farthest first
+    let front = if ring == Some(0) {
+        front.border_if(true)
+    } else {
+        front.border(1.0, theme::faded(roles.outline, 0.45))
+    };
+
+    // the notifications behind, each progressively narrower, lower, and dimmer, farthest first
     let behind = (group.ids.len() - 1).min(2);
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     for depth in (1..=behind).rev() {
+        let opacity = if depth == 1 { 0.72 } else { 0.48 };
         let depth = depth as f32;
 
         layers.push(Box::new(
@@ -1004,7 +1054,10 @@ fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
                 .width(width() - 2.0 * STACK * depth)
                 .height(CARD)
                 .radius(radius::CARD)
-                .fill(theme::island().surface_container_high)
+                .continuous()
+                .fill(roles.surface_container_high)
+                .border(1.0, theme::faded(roles.outline, 0.35))
+                .opacity(opacity)
                 .translate(STACK * depth, STACK * depth / 2.0),
         ));
     }
@@ -1037,13 +1090,16 @@ fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
         .weight(theme::text::SEMIBOLD)
         .elide();
 
+    let roles = theme::island();
     let head = Rectangle::new()
         .width(width())
         .height(HEAD)
         .radius(HEAD / 2.0)
+        .continuous()
+        .fill(theme::faded(roles.surface_container, 0.82))
         .padding(Padding {
             top: 0.0,
-            right: 0.0,
+            right: 6.0,
             bottom: 0.0,
             left: CARD_INSET,
         })
@@ -1052,9 +1108,9 @@ fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
         .cursor(Cursor::Pointer);
 
     let head = if ring == Some(0) {
-        head.border(RING, theme::island().on_surface)
+        head.border(RING, roles.on_surface)
     } else {
-        head.border(1.0, theme::island().surface_container_high)
+        head.border(1.0, theme::faded(roles.outline, 0.45))
     };
 
     let press = Press::Toggle(group.key);
@@ -1159,25 +1215,32 @@ fn quiet(monitor: &str, press: Press, silenced: bool, ring: bool) -> Rectangle {
         .border_if(ring)
 }
 
-// a round target with a cross, pressed to close the notification, or a stack's
+// a round frosted target with a cross, pressed to close the notification, or a stack's
 fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
     let monitor = monitor.to_owned();
+    let roles = theme::island();
 
     // on the same 20 unit grid as every icon, so its 10 point cross keeps the icons' line
-    let cross = Icon::Dismiss.on(20.0, theme::island().on_surface_variant);
+    let cross = Icon::Dismiss.on(16.0, roles.on_surface_variant);
 
-    Rectangle::new()
+    let button = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
         .radius(TARGET / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.65))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "dismiss"))
         .on_click(super::on_left(move || {
             click(&monitor, press.clone());
         }))
-        .child(cross)
-        .border_if(ring)
+        .child(cross);
+
+    if ring {
+        button.border_if(true)
+    } else {
+        button.border(1.0, theme::faded(roles.outline, 0.4))
+    }
 }
 
 // Do Not Disturb with a switch that says whether it is on, and Clear all while there is any
@@ -1259,10 +1322,13 @@ fn pill(
     ring: bool,
     press: Option<Press>,
 ) -> Rectangle {
+    let roles = theme::island();
     let pill = Rectangle::new()
         .width(width)
         .height(height)
         .radius(height / 2.0)
+        .continuous()
+        .fill(theme::faded(roles.surface_container_high, 0.72))
         .padding(Padding {
             top: 0.0,
             right: PILL_PADDING,
@@ -1274,9 +1340,9 @@ fn pill(
 
     let pill = super::pill_face(pill);
     let pill = if ring {
-        pill.border(RING, theme::island().on_surface)
+        pill.border(RING, roles.on_surface)
     } else {
-        pill
+        pill.border(1.0, theme::faded(roles.outline, 0.48))
     };
 
     let monitor = monitor.to_owned();
@@ -1445,4 +1511,33 @@ fn focus(monitor: &str) -> Focus {
     };
 
     Focus::read().of(visit, held)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::relative_timestamp;
+
+    #[test]
+    fn relative_timestamp_formats_macos_intervals() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        assert_eq!(relative_timestamp(now, now), "now");
+        assert_eq!(
+            relative_timestamp(now - Duration::from_secs(30), now),
+            "now"
+        );
+        assert_eq!(
+            relative_timestamp(now - Duration::from_secs(180), now),
+            "3m"
+        );
+        assert_eq!(
+            relative_timestamp(now - Duration::from_secs(7200), now),
+            "2h"
+        );
+        assert_eq!(
+            relative_timestamp(now - Duration::from_secs(172_800), now),
+            "2d"
+        );
+    }
 }

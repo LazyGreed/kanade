@@ -58,7 +58,7 @@ pub fn roles(source: Source) -> ThemeRoles {
     let (lightness, chroma) = SURFACE;
 
     ThemeRoles {
-        primary: color(0.84, 0.1),
+        primary: color(0.84, 0.11),
         on_primary: color(0.2, chroma * 1.2),
         surface: color(lightness, chroma),
         on_surface: color(0.96, 0.008),
@@ -79,13 +79,13 @@ pub fn paper(source: Source) -> ThemeRoles {
     let color = |lightness: f32, chroma: f32| oklch(lightness, chroma * share, source.hue);
 
     ThemeRoles {
-        primary: color(0.30, 0.06),
+        primary: color(0.32, 0.075),
         on_primary: color(0.97, 0.01),
-        surface: color(0.955, 0.018),
-        on_surface: color(0.18, 0.02),
+        surface: color(0.96, 0.015),
+        on_surface: color(0.17, 0.018),
         on_surface_variant: color(0.34, 0.02),
-        surface_container: color(0.915, 0.022),
-        surface_container_high: color(0.87, 0.028),
+        surface_container: color(0.92, 0.02),
+        surface_container_high: color(0.875, 0.025),
         outline: super::PAPER_OUTLINE,
     }
 }
@@ -93,8 +93,9 @@ pub fn paper(source: Source) -> ThemeRoles {
 // a hair lighter than the surface, which the pane's fill is at its top edge
 pub fn lit(surface: Color) -> Color {
     let [lightness, a, b] = oklab(surface);
+    let lift = if lightness > 0.6 { 0.018 } else { 0.032 };
 
-    from_oklab(lightness + 0.02, a, b)
+    from_oklab((lightness + lift).min(1.0), a, b)
 }
 
 fn oklch(lightness: f32, chroma: f32, hue: f32) -> Color {
@@ -198,10 +199,7 @@ mod tests {
     #[test]
     fn blur_text_reads_over_opposing_backdrops() {
         for source in sources() {
-            for (ramp, backdrop) in [
-                (roles(source), Color::WHITE),
-                (paper(source), Color::BLACK),
-            ] {
+            for (ramp, backdrop) in [(roles(source), Color::WHITE), (paper(source), Color::BLACK)] {
                 let ground = over(
                     crate::theme::faded(ramp.surface, crate::pane::BLUR_FILL),
                     backdrop,
@@ -222,5 +220,23 @@ mod tests {
 
         assert!((source.hue - 255.0).abs() < 10.0, "{source:?}");
         assert!(source.chroma > 0.04 && source.chroma < 0.09, "{source:?}");
+    }
+
+    #[test]
+    fn lit_raises_top_surface_lightness_in_both_dark_and_light_ramps() {
+        for source in [
+            NEUTRAL,
+            Source {
+                hue: 220.0,
+                chroma: 0.08,
+            },
+        ] {
+            for surface in [roles(source).surface, paper(source).surface] {
+                let [l_base, _, _] = oklab(surface);
+                let [l_lit, _, _] = oklab(lit(surface));
+                assert!(l_lit > l_base, "lit({surface:?}) must be lighter than base");
+                assert!(l_lit <= 1.0);
+            }
+        }
     }
 }

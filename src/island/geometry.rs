@@ -171,9 +171,9 @@ pub const fn split(hang: Hang) -> Shape {
 // the pointer counts as on the body this far outside it, so grazing an edge does not flicker
 pub const HOVER_PADDING: f32 = 8.0;
 
-// starting values; the small forms are pills, radius half the height
+// Dynamic Island pill forms: full continuous capsules (radius = height / 2.0).
 pub const REST: Shape = Shape {
-    width: 150.0,
+    width: 148.0,
     height: 32.0,
     radius: 16.0,
 };
@@ -199,8 +199,8 @@ pub const SEGMENT_INSET: f32 = 4.0;
 
 pub const PEEK: Shape = Shape {
     width: 300.0,
-    height: 52.0,
-    radius: 26.0,
+    height: 54.0,
+    radius: 27.0,
 };
 
 /*
@@ -379,10 +379,13 @@ const fn upright_tray(slots: usize, peek: TimePeek) -> Shape {
 
 pub const UPRIGHT_TRAY: Shape = upright_tray(TRAY_SLOTS, TimePeek::ALL);
 
+// Generous continuous squircle corner radius matching Apple Dynamic Island expanded cards.
+pub const EXPANDED_RADIUS: f32 = 38.0;
+
 pub const CONTROLS: Shape = Shape {
     width: 440.0,
     height: 330.0,
-    radius: 32.0,
+    radius: EXPANDED_RADIUS,
 };
 
 // the Surfaces of one row of tiles or a reading with pills (Session, Timer, Capture, Window): as wide as
@@ -397,7 +400,7 @@ pub const PAD: Shape = Shape {
 pub const AUTH: Shape = Shape {
     width: 440.0,
     height: 264.0,
-    radius: 32.0,
+    radius: EXPANDED_RADIUS,
 };
 
 // the Tray Surface's body: items and menus are short lines, so it is narrower than Controls
@@ -411,14 +414,14 @@ pub const TRAY_LIST: Shape = Shape {
 pub const MEDIA: Shape = Shape {
     width: 440.0,
     height: 224.0,
-    radius: 32.0,
+    radius: EXPANDED_RADIUS,
 };
 
 // the Calendar's body, and the least the largest body may be, so every Surface fits it
 pub const CALENDAR: Shape = Shape {
     width: 520.0,
     height: 330.0,
-    radius: 32.0,
+    radius: EXPANDED_RADIUS,
 };
 
 // the largest body, `island.width` by `island.height`, which the Surfaces with a list grow to
@@ -557,9 +560,9 @@ impl Sizes {
     }
 }
 
-// a Satellite's diameter, and the gap before each one
-pub const SATELLITE: f32 = 28.0;
-pub const SATELLITE_GAP: f32 = 6.0;
+// Dynamic Island detached satellite proportion (~84% of Compact pill height) and crisp breathing gap.
+pub const SATELLITE: f32 = 32.0;
+pub const SATELLITE_GAP: f32 = 8.0;
 
 // how far past the body's end the Satellites reach, the overflow's "+N" included
 const SATELLITES_REACH: f32 = (SATELLITES + 1) as f32 * (SATELLITE + SATELLITE_GAP);
@@ -709,6 +712,13 @@ impl Rect {
     }
 }
 
+/// Clamp a corner radius along a continuous pill-to-card curve so transient spring overshoot
+/// or waist compression never produces a sharp or invalid corner.
+pub fn continuous_radius(width: f32, height: f32, radius: f32) -> f32 {
+    let max_pill = width.min(height).max(0.0) * 0.5;
+    radius.clamp(0.0, max_pill)
+}
+
 /*
  * a shape a bouncy spring carries past its target kept a body: never so large it leaves the canvas
  * with its padding, never squeezed thinner than three quarters of Rest's thickness on either axis,
@@ -729,7 +739,7 @@ pub fn bounded(shape: Shape, canvas: Canvas) -> Shape {
     Shape {
         width,
         height,
-        radius: shape.radius.clamp(0.0, width.min(height) / 2.0),
+        radius: continuous_radius(width, height, shape.radius),
     }
 }
 
@@ -1100,5 +1110,20 @@ mod tests {
             .height,
             UPRIGHT_REST_LENGTH,
         );
+    }
+
+    #[test]
+    fn dynamic_island_pill_and_expanded_corner_invariants() {
+        for pill in [REST, COMPACT, SPLIT, PEEK] {
+            assert_eq!(pill.radius, pill.height / 2.0);
+        }
+        const { assert!(EXPANDED_RADIUS > PEEK.radius) };
+        const { assert!(SATELLITE < COMPACT.height && SATELLITE >= REST.height * 0.8) };
+        assert_eq!(continuous_radius(148.0, 34.0, 38.0), 17.0);
+        assert_eq!(
+            continuous_radius(440.0, 224.0, EXPANDED_RADIUS),
+            EXPANDED_RADIUS
+        );
+        assert_eq!(continuous_radius(440.0, 224.0, -5.0), 0.0);
     }
 }

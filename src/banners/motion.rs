@@ -9,13 +9,16 @@ use super::stack::Banner;
 use crate::config;
 use crate::island::motion::{CRITICAL, Spring};
 
-// coming out takes about as long as the body growing to a Surface, going back in a little less
-const COME: Duration = Duration::from_millis(520);
-const GO: Duration = Duration::from_millis(300);
-const SLIDE: Duration = Duration::from_millis(380);
+// macOS notification spring response timings: crisp entrance, snappy critical exit, fluid stack reflow
+const COME: Duration = Duration::from_millis(420);
+const GO: Duration = Duration::from_millis(240);
+const SLIDE: Duration = Duration::from_millis(320);
 
 // how far out of the Island, 0 in it to 100 its card, past it as the spring swings
 const OUT: f32 = 100.0;
+
+// scale factor so depth indices animate smoothly above Spring's settle threshold (0.5)
+const DEPTH_UNIT: f32 = 100.0;
 
 #[derive(Debug, Clone)]
 struct Card {
@@ -24,6 +27,9 @@ struct Card {
 
     // how far from the Island it hangs, past the cards nearer it
     slot: Spring<1>,
+
+    // logical stack depth (0.0 frontmost, 1.0 second, 2.0 third), scaled by DEPTH_UNIT
+    depth: Spring<1>,
     leaving: bool,
 }
 
@@ -35,6 +41,9 @@ pub struct Placed {
     // 0 in the Island, 1 its card; past 1 while the spring swings
     pub out: f32,
     pub slot: f32,
+
+    // 0.0 for the newest/frontmost card, increasing for cards behind it in the stack
+    pub depth: f32,
     pub leaving: bool,
 }
 
@@ -47,7 +56,8 @@ pub struct Motion {
 impl Motion {
     /*
      * follows the Banners `shown`, nearest the Island first, each `height` tall and `gap` apart: a
-     * new one comes out, one gone goes back in, the rest slide to their places
+     * new one comes out, one gone goes back in, the rest slide to their places and smoothly shift
+     * stack depth
      */
     pub fn follow(
         &mut self,
@@ -65,6 +75,7 @@ impl Motion {
             if card.out.mode() != motion {
                 card.out = Spring::new(card.out.at(now), motion);
                 card.slot = Spring::new(card.slot.at(now), motion);
+                card.depth = Spring::new(card.depth.at(now), motion);
             }
         }
 
@@ -92,7 +103,8 @@ impl Motion {
             .collect();
         let mut slot = 0.0;
 
-        for banner in shown {
+        for (index, banner) in shown.iter().enumerate() {
+            let depth_target = index as f32 * DEPTH_UNIT;
             let card = match self.cards.iter().find(|card| card.banner.id == banner.id) {
                 Some(card) => {
                     let mut card = card.clone();
@@ -113,6 +125,12 @@ impl Motion {
                         card.slot.to([slot], config.animation_duration(SLIDE), now);
                     }
 
+                    if card.depth.target() != [depth_target] {
+                        card.depth.damp(CRITICAL);
+                        card.depth
+                            .to([depth_target], config.animation_duration(SLIDE), now);
+                    }
+
                     card.banner = banner.clone();
                     card
                 }
@@ -126,6 +144,7 @@ impl Motion {
                         banner: banner.clone(),
                         out,
                         slot: Spring::new([slot], motion),
+                        depth: Spring::new([depth_target], motion),
                         leaving: false,
                     }
                 }
@@ -145,6 +164,7 @@ impl Motion {
                 banner: card.banner.clone(),
                 out: (card.out.at(now)[0] / OUT).max(0.0),
                 slot: card.slot.at(now)[0],
+                depth: (card.depth.at(now)[0] / DEPTH_UNIT).max(0.0),
                 leaving: card.leaving,
             })
             .collect()
@@ -164,9 +184,84 @@ impl Motion {
      */
     pub fn moving(&self, now: Instant) -> bool {
         self.cards.iter().any(|card| {
-            [&card.out, &card.slot]
+            [&card.out, &card.slot, &card.depth]
                 .into_iter()
                 .any(|spring| !spring.settled(now))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::island::motion::Mode;
+    use crate::sources::notifications::Urgency;
+
+    fn sample_banner(id: u32) -> Banner {
+        Banner {
+            id,
+            version: 0,
+            toast: Default::default(),
+            urgency: Urgency::Normal,
+            default: false,
+            actions: Vec::new(),
+            reply: None,
+            history: true,
+            bypass_dnd: false,
+            timeout: None,
+        }
+    }
+
+    #[test]
+    fn banner_enters_reflows_depth_and_exits_smoothly() {
+        let mut config = config::Config::default();
+        config.island.motion = Mode::Spring;
+        let t0 = Instant::now();
+        let mut motion = Motion::default();
+
+        // First banner arrives at depth 0, slot 0
+        let b1 = sample_banner(1);
+        motion.follow(std::slice::from_ref(&b1), |_| 80.0, 8.0, &config, t0);
+        let p0 = motion.placed(t0);
+        assert_eq!(p0.len(), 1);
+        assert_eq!(p0[0].out, 0.0);
+        assert_eq!(p0[0].depth, 0.0);
+        assert!(motion.moving(t0));
+
+        // After settling, b1 is at full extent
+        let t1 = t0 + Duration::from_secs(2);
+        let p1 = motion.placed(t1);
+        assert!((p1[0].out - 1.0).abs() < 0.02);
+        assert!(!motion.moving(t1));
+
+        // Second banner arrives at front; b1 reflows to slot 88 and depth 1
+        let b2 = sample_banner(2);
+        motion.follow(&[b2.clone(), b1.clone()], |_| 80.0, 8.0, &config, t1);
+        let t_mid = t1 + Duration::from_millis(120);
+        let p_mid = motion.placed(t_mid);
+        let b1_mid = p_mid.iter().find(|p| p.banner.id == 1).unwrap();
+        assert!(b1_mid.slot > 0.0 && b1_mid.slot < 88.0);
+        assert!(b1_mid.depth > 0.0 && b1_mid.depth < 1.0);
+
+        let t2 = t1 + Duration::from_secs(2);
+        let p2 = motion.placed(t2);
+        let b1_settled = p2.iter().find(|p| p.banner.id == 1).unwrap();
+        let b2_settled = p2.iter().find(|p| p.banner.id == 2).unwrap();
+        assert!((b2_settled.depth - 0.0).abs() < 0.02);
+        assert!((b1_settled.depth - 1.0).abs() < 0.02);
+        assert!((b1_settled.slot - 88.0).abs() < 0.5);
+
+        // Dismissing b2 marks it leaving and reflows b1 back to depth 0
+        motion.follow(std::slice::from_ref(&b1), |_| 80.0, 8.0, &config, t2);
+        let p_leave = motion.placed(t2 + Duration::from_millis(60));
+        assert!(p_leave.iter().any(|p| p.banner.id == 2 && p.leaving));
+
+        // Once b2 settles out, follow() drops it completely
+        let t3 = t2 + Duration::from_secs(2);
+        motion.follow(&[b1], |_| 80.0, 8.0, &config, t3);
+        let p3 = motion.placed(t3);
+        assert_eq!(p3.len(), 1);
+        assert_eq!(p3[0].banner.id, 1);
+        assert!((p3[0].depth - 0.0).abs() < 0.02);
     }
 }

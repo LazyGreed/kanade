@@ -16,9 +16,10 @@ use std::time::{Duration, Instant};
  */
 const RESPONSE_FACTOR: f32 = 4.744;
 
-// closer than this in every dimension and slower than SETTLE_SPEED, it snaps and rests
-const SETTLE_DISTANCE: f32 = 0.5;
-const SETTLE_SPEED: f32 = 5.0;
+// Sub-pixel settle thresholds: tight enough to eliminate micro-jitter and visible snaps on
+// HiDPI displays (<= 0.25 logical px) while still stopping idle frames cleanly once settled.
+const SETTLE_DISTANCE: f32 = 0.25;
+const SETTLE_SPEED: f32 = 2.0;
 
 // and not before a move from rest would be this close, below one step of 8-bit opacity
 const SETTLE_SHARE: f32 = 1.0 / 256.0;
@@ -326,7 +327,7 @@ impl Body {
         self.tick(now);
         self.settle = None;
         // Width makes room first; height reveals the content; corners finish the silhouette.
-        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.85, 1.0, 1.15]) {
+        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.84, 1.0, 1.12]) {
             let pace = if self.mode == Mode::Reduced {
                 1.0
             } else {
@@ -347,12 +348,13 @@ impl Body {
         }
         let mut waist = target;
         let along = usize::from(target[1] > target[0]);
-        waist[along] -= (target[along] * 0.03).min(6.0);
+        waist[along] -= (target[along] * 0.025).min(5.0);
         self.to(waist, response, now);
-        let at = now + response.mul_f32(0.7);
+        let at = now + response.mul_f32(0.68);
         let mut axes = self.axes;
         for (axis, target) in axes.iter_mut().zip(target) {
-            axis.aim([target], response.mul_f32(0.65), self.mode, at);
+            axis.damp(CRITICAL);
+            axis.aim([target], response.mul_f32(0.58), self.mode, at);
         }
         self.settle = Some(Settle { at, axes });
     }
@@ -397,6 +399,76 @@ impl Body {
         self.next_due().is_none_or(|due| due <= now)
             && self.phase.settled(now)
             && self.axes(now).iter().all(|axis| axis.settled(now))
+    }
+}
+
+/// Tactile press-scale spring: compresses cleanly toward `PRESS_COMPRESS` on pointer down
+/// (critically damped for immediate grounded feel) and rebounds to `1.0` on release with
+/// subtle elastic pop, preserving velocity across mid-flight interrupts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Press {
+    scale: Spring<1>,
+}
+
+#[allow(dead_code)]
+impl Press {
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            scale: Spring::new([1.0], mode),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_mode(&mut self, mode: Mode, now: Instant) {
+        if self.scale.mode() != mode {
+            let target = if mode == Mode::Reduced {
+                [1.0]
+            } else {
+                self.scale.target()
+            };
+            self.scale.damp(CRITICAL);
+            self.scale.aim(target, Duration::ZERO, mode, now);
+        }
+    }
+
+    pub fn press(&mut self, now: Instant) {
+        if self.scale.mode() == Mode::Reduced {
+            return;
+        }
+        self.scale.damp(CRITICAL);
+        self.scale.to(
+            [super::timings::PRESS_COMPRESS],
+            super::timings::PRESS_DOWN,
+            now,
+        );
+    }
+
+    pub fn release(&mut self, now: Instant) {
+        if self.scale.mode() == Mode::Reduced {
+            return;
+        }
+        self.scale.damp(super::timings::PRESS_RELEASE_DAMPING);
+        self.scale.to([1.0], super::timings::PRESS_RELEASE, now);
+    }
+
+    pub fn scale(&self, now: Instant) -> f32 {
+        if self.scale.mode() == Mode::Reduced {
+            1.0
+        } else {
+            self.scale.at(now)[0]
+        }
+    }
+
+    pub fn velocity(&self, now: Instant) -> f32 {
+        if self.scale.mode() == Mode::Reduced {
+            0.0
+        } else {
+            self.scale.velocity(now)[0]
+        }
+    }
+
+    pub fn settled(&self, now: Instant) -> bool {
+        self.scale.mode() == Mode::Reduced || self.scale.settled(now)
     }
 }
 
@@ -530,5 +602,102 @@ mod tests {
         swap.aim([0.0], ms(180), Mode::Spring, now);
         assert!((swap.at(now)[0] - (1.0 - position)).abs() < 1e-6);
         assert!((swap.velocity(now)[0] + velocity).abs() < 1e-5);
+    }
+
+    #[test]
+    fn expand_spring_has_dynamic_island_overshoot_and_settles_subpixel() {
+        let start = Instant::now();
+        let timings = super::super::timings::Timings::default();
+        let mut spring = Spring::new([148.0], Mode::Spring);
+        spring.damp(timings.damping);
+        let target = 440.0;
+        let delta = target - 148.0;
+        spring.to([target], timings.expand, start);
+
+        let mut peak = 148.0_f32;
+        let mut settled_at = None;
+        for elapsed in 1..=800 {
+            let now = start + ms(elapsed);
+            let value = spring.at(now)[0];
+            peak = peak.max(value);
+            if settled_at.is_none() && spring.settled(now) {
+                settled_at = Some(elapsed);
+            }
+        }
+
+        let overshoot = (peak - target) / delta;
+        assert!(
+            (0.04..=0.06).contains(&overshoot),
+            "expected 4-6% Dynamic Island overshoot, got {:.2}%",
+            overshoot * 100.0
+        );
+        let settled_ms = settled_at.expect("spring should settle within 800ms");
+        assert!(settled_ms <= 600, "settled too slowly at {settled_ms}ms");
+        assert_eq!(spring.at(start + ms(settled_ms)), [target]);
+        assert_eq!(spring.velocity(start + ms(settled_ms)), [0.0]);
+    }
+
+    #[test]
+    fn collapse_settles_critically_without_secondary_overshoot() {
+        let start = Instant::now();
+        let timings = super::super::timings::Timings::default();
+        let target = [148.0, 34.0, 17.0];
+        let mut body = Body::new([440.0, 330.0, 38.0], Mode::Spring);
+        body.configure(timings.closing_damping(), Mode::Spring);
+        body.collapse(target, timings.collapse, start);
+
+        let due = body.next_due().unwrap();
+        let mut crossed_target = false;
+        let mut max_after_cross = target[0];
+        for elapsed in 0..=800 {
+            let now = start + ms(elapsed);
+            let width = body.at(now)[0];
+            if now >= due && width <= target[0] {
+                crossed_target = true;
+            }
+            if crossed_target {
+                max_after_cross = max_after_cross.max(width);
+            }
+        }
+        assert!(
+            max_after_cross <= target[0] + 0.5,
+            "collapse should settle critically without bouncing back past target, peaked at {max_after_cross}"
+        );
+        assert!(body.settled(start + ms(700)));
+        assert_eq!(body.at(start + ms(700)), target);
+    }
+
+    #[test]
+    fn press_compresses_tactilely_and_rebounds_with_velocity_preservation() {
+        let start = Instant::now();
+        let mut press = Press::new(Mode::Spring);
+        assert!(press.settled(start));
+        assert_eq!(press.scale(start), 1.0);
+
+        press.press(start);
+        let mid_down = start + ms(25);
+        let down_scale = press.scale(mid_down);
+        let down_vel = press.velocity(mid_down);
+        assert!(down_scale < 1.0 && down_scale > super::super::timings::PRESS_COMPRESS);
+        assert!(down_vel < 0.0);
+
+        // Release mid-compression: position and velocity must be preserved at handoff.
+        press.release(mid_down);
+        assert!((press.scale(mid_down) - down_scale).abs() < 1e-6);
+        assert!((press.velocity(mid_down) - down_vel).abs() < 1e-5);
+
+        let mut peak = 0.0_f32;
+        for elapsed in 1..=600 {
+            peak = peak.max(press.scale(mid_down + ms(elapsed)));
+        }
+        assert!(peak > 1.0, "release should rebound slightly past 1.0");
+        assert!(press.settled(mid_down + ms(600)));
+        assert_eq!(press.scale(mid_down + ms(600)), 1.0);
+
+        // Reduced motion never scales.
+        let mut reduced = Press::new(Mode::Reduced);
+        reduced.press(start);
+        assert_eq!(reduced.scale(start + ms(25)), 1.0);
+        assert!(reduced.settled(start + ms(25)));
     }
 }

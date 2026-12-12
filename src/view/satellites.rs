@@ -1,18 +1,41 @@
 //! The Satellites beside the body.
 
+use std::sync::OnceLock;
 use std::time::Instant;
 
-use kanade_runtime::{Center, Color, Rectangle, Row, Text, Widget};
+use kanade_runtime::{Center, Color, Rectangle, Row, Text, Widget, request_frame};
 
+use crate::config;
 use crate::icon::Icon;
 use crate::island::activity::{Activity, Class, Clip, Detail, Kind, Leaving};
 use crate::island::geometry::{self, Canvas, Hang, Rect, Shape};
+use crate::island::motion::Mode;
 use crate::island::satellites::{Mark, Satellites};
 use crate::pane;
 use crate::sources::{session, timer};
 use crate::theme;
 
 use super::status::{charge_tone, timer_tone};
+
+// reference origin for live indicator breathing on Satellite pills
+static PULSE_START: OnceLock<Instant> = OnceLock::new();
+
+// smooth breathing opacity in [0.62, 1.0] for active recording/dictation indicators
+fn pulse_wave(elapsed_secs: f32) -> f32 {
+    let phase = (elapsed_secs * 2.8).sin() * 0.5 + 0.5;
+    0.62 + 0.38 * phase
+}
+
+fn live_pulse(now: Instant) -> f32 {
+    if config::get().island.motion == Mode::Reduced {
+        return 1.0;
+    }
+    request_frame();
+    let elapsed = now
+        .saturating_duration_since(*PULSE_START.get_or_init(|| now))
+        .as_secs_f32();
+    pulse_wave(elapsed)
+}
 
 // the Satellites, then the ones past the cap as one "+N"
 pub(super) fn satellites(
@@ -101,12 +124,20 @@ pub(super) fn satellite_mark(activity: &Activity, output: &str, now: Instant) ->
         Detail::Recording(Clip::Recording { paused: true, .. }) => {
             Box::new(Icon::Pause.on(14.0, theme::signals().capture))
         }
-        Detail::Recording(_) => Box::new(Icon::Capture.on(14.0, theme::signals().capture)),
-        Detail::Caffeine(_) => Box::new(Icon::Cup.draw(14.0)),
-        Detail::Dictation(_) => Box::new(Icon::Microphone.draw(14.0)),
+        Detail::Recording(_) => Box::new(
+            Icon::Capture
+                .on(14.0, theme::signals().capture)
+                .opacity(live_pulse(now)),
+        ),
+        Detail::Caffeine(_) => Box::new(Icon::Cup.on(14.0, theme::signals().warning)),
+        Detail::Dictation(_) => Box::new(
+            Icon::Microphone
+                .on(14.0, theme::signals().privacy)
+                .opacity(live_pulse(now)),
+        ),
         Detail::Media(track) => Box::new(super::media::disc(track, output, 20.0, now)),
         Detail::Live(job) => super::live::satellite(job),
-        Detail::NightLight(_) => Box::new(Icon::Sunset.draw(14.0)),
+        Detail::NightLight(_) => Box::new(Icon::Sunset.on(14.0, theme::signals().warning)),
         Detail::ScreenTime(_) => Box::new(Icon::Stopwatch.draw(14.0)),
         Detail::Hardware(event) => Box::new(mark(event.class).draw(14.0)),
         Detail::Reminder(reminder) => label(reminder.short.clone(), theme::island().on_surface),
@@ -142,6 +173,7 @@ pub(super) fn mark(class: Class) -> Icon {
 pub(super) fn label(text: String, tone: Color) -> Box<dyn Widget> {
     Box::new(
         Text::new(text)
+            .tabular()
             .size(theme::text::LABEL_SMALL)
             .color(tone)
             .weight(theme::text::SEMIBOLD),
@@ -153,7 +185,8 @@ pub(super) fn dot(at: Rect, mark: Box<dyn Widget>, filled: bool) -> Rectangle {
     let dot = Rectangle::new()
         .width(at.width)
         .height(at.height)
-        .radius(at.width / 2.0);
+        .radius(at.width / 2.0)
+        .continuous();
 
     let dot = if filled {
         // the body's own fill and rim, so a dot standing apart is the same pane
@@ -189,5 +222,28 @@ pub(super) fn abbreviation(kind: Kind) -> &'static str {
         Kind::Live => "Lv",
         Kind::NightLight => "Nl",
         Kind::Reminder => "Rm",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn pulse_wave_stays_within_subtle_breathing_bounds() {
+        for step in 0..=40 {
+            let opacity = pulse_wave(step as f32 * 0.1);
+            assert!(
+                (0.619..=1.001).contains(&opacity),
+                "unexpected opacity {opacity}"
+            );
+        }
+    }
+
+    #[test]
+    fn abbreviations_are_unique_across_all_kinds() {
+        let unique: HashSet<_> = Kind::ALL.into_iter().map(abbreviation).collect();
+        assert_eq!(unique.len(), Kind::ALL.len());
     }
 }

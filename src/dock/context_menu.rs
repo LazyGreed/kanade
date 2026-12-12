@@ -6,26 +6,35 @@ use crate::island::geometry::Rect;
 use crate::look::Edge;
 use crate::sources::niri::WindowId;
 use crate::sources::windows::{self, Titled};
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, ThemeRoles};
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Button, Center, Column, Cursor, Full, Horizontal, Key, Keyboard, Layer, LayerWindow, Margin,
-    Monitor, Monitors, Padding, Parent, Rectangle, Row, Shadow, Start, Text, Vertical, Widget,
-    Zone, children,
+    Monitor, Monitors, Padding, Parent, Rectangle, Row, Shadow, Size as WidgetSize, Start, Text,
+    Vertical, Widget, Zone,
 };
 
 use super::{Item, Press, carry_out, desktop};
 
-const WIDTH: f32 = 264.0;
-const ROW: f32 = 38.0;
-const GAP: f32 = 4.0;
-const INSET: f32 = 7.0;
+const WIDTH: f32 = 248.0;
+const ROW: f32 = 30.0;
+const GAP: f32 = 2.0;
+const INSET: f32 = 6.0;
 const SCREEN_GAP: f32 = 8.0;
-const SEPARATOR: f32 = 1.0;
+// 1 px hairline centered inside a 9 px vertical slot for macOS-style section breathing room
+const SEPARATOR: f32 = 9.0;
+const MENU_RADIUS: f32 = 12.0;
+const ROW_RADIUS: f32 = 6.0;
 
 // the close target at the end of a window's row
-const CLOSE: f32 = 26.0;
+const CLOSE: f32 = 20.0;
+
+// floating macOS tooltip pill above a hovered Dock icon
+const TOOLTIP_HEIGHT: f32 = 26.0;
+const TOOLTIP_PAD_X: f32 = 11.0;
+const TOOLTIP_GAP: f32 = 8.0;
+const TOOLTIP_MAX_WIDTH: f32 = 240.0;
 
 // the newest open that asked for its titles: closing, or another open, supersedes the ones before it
 static ASKED: AtomicU64 = AtomicU64::new(0);
@@ -40,6 +49,15 @@ const GRACE: Duration = Duration::from_millis(180);
 #[derive(Default)]
 struct Menu {
     open: Option<Open>,
+    tooltip: Option<Tooltip>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Tooltip {
+    monitor: String,
+    label: String,
+    at: Rect,
+    edge: Edge,
 }
 
 #[derive(Clone)]
@@ -174,6 +192,52 @@ pub fn leave_icon() {
     schedule_close();
 }
 
+pub fn show_tooltip(monitor: &str, item: &Item, at: Rect, edge: Edge) {
+    let label = tooltip_label(item);
+    if label.is_empty() {
+        return;
+    }
+
+    let next = Tooltip {
+        monitor: monitor.to_owned(),
+        label,
+        at,
+        edge,
+    };
+
+    let mut menu = Menu::write();
+    if menu.tooltip.as_ref() == Some(&next) {
+        menu.quiet();
+    } else {
+        menu.tooltip = Some(next);
+    }
+}
+
+pub fn hide_tooltip(monitor: &str) {
+    let mut menu = Menu::write();
+    if menu
+        .tooltip
+        .as_ref()
+        .is_some_and(|tip| tip.monitor == monitor)
+    {
+        menu.tooltip = None;
+    } else {
+        menu.quiet();
+    }
+}
+
+fn tooltip_label(item: &Item) -> String {
+    match &item.app {
+        crate::sources::windows::App::Desktop(entry) => entry.name.clone(),
+        crate::sources::windows::App::Unmatched(Some(app_id)) => app_id.clone(),
+        crate::sources::windows::App::Unmatched(None) => item
+            .pin
+            .as_deref()
+            .map(|id| id.trim_end_matches(".desktop").to_owned())
+            .unwrap_or_default(),
+    }
+}
+
 fn hover_panel(inside: bool) {
     OVER_PANEL.store(inside, Ordering::Relaxed);
 
@@ -239,6 +303,7 @@ pub fn forget_gone(monitors: &Monitors) {
     supersede();
 
     let mut menu = Menu::write();
+    let mut changed = false;
 
     if menu
         .open
@@ -246,19 +311,43 @@ pub fn forget_gone(monitors: &Monitors) {
         .is_some_and(|open| !monitors.has(&open.monitor))
     {
         menu.open = None;
-    } else {
+        changed = true;
+    }
+
+    if menu
+        .tooltip
+        .as_ref()
+        .is_some_and(|tip| !monitors.has(&tip.monitor))
+    {
+        menu.tooltip = None;
+        changed = true;
+    }
+
+    if !changed {
         menu.quiet();
     }
 }
 
 pub fn window(monitor: &Monitor) -> LayerWindow {
-    let open = Menu::read()
-        .open
-        .as_ref()
-        .filter(|open| open.monitor == monitor.name)
-        .cloned();
+    let (open, tooltip) = {
+        let menu = Menu::read();
+        (
+            menu.open
+                .as_ref()
+                .filter(|open| open.monitor == monitor.name)
+                .cloned(),
+            menu.tooltip
+                .as_ref()
+                .filter(|tip| tip.monitor == monitor.name)
+                .cloned(),
+        )
+    };
 
     let Some(open) = open else {
+        if let Some(tip) = tooltip {
+            return tooltip_window(monitor, &tip);
+        }
+
         return LayerWindow::new()
             .width(1.0)
             .height(1.0)
@@ -273,7 +362,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     };
 
     let count = row_count(&open);
-    let separated = !open.windows_only && count > 1;
+    let separated = divider_count(&open, 0, count) > 0;
     let screen = (monitor.width as f32, monitor.height as f32);
     let dock = super::standing(monitor);
     let tall = tallest(screen, dock);
@@ -281,9 +370,9 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let last_offset = count.saturating_sub(visible_rows);
     let offset = open.offset.min(last_offset);
     let end = (offset + visible_rows).min(count);
-    let separator = !open.windows_only && offset == 0 && end > 1;
+    let dividers = divider_count(&open, offset, end);
     let list_height =
-        (end - offset) as f32 * (ROW + GAP) - GAP + if separator { SEPARATOR + GAP } else { 0.0 };
+        (end - offset) as f32 * (ROW + GAP) - GAP + dividers as f32 * (SEPARATOR + GAP);
     let height = 2.0 * INSET + list_height;
     let (x, y) = place(open.at, open.edge, screen, (width, height), dock);
     let roles = theme::island();
@@ -294,13 +383,14 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let panel = Rectangle::new()
         .width(width)
         .height(height)
-        .radius(radius::CARD)
-        .fill(roles.surface)
-        .border(1.0, roles.outline)
+        .radius(MENU_RADIUS)
+        .continuous()
+        .fill(crate::pane::body_fill())
+        .border(1.0, theme::faded(roles.outline, 0.72))
         .shadow(
             Shadow::drop(theme::SHADOW_AMBIENT)
-                .blur(14.0)
-                .offset(0.0, 5.0),
+                .blur(20.0)
+                .offset(0.0, 8.0),
         )
         .padding(INSET)
         .align_child(Start, Start)
@@ -501,6 +591,111 @@ fn within(size: f32, screen: f32) -> (f32, f32) {
     (inset, (screen - inset - size).max(inset))
 }
 
+fn tooltip_window(monitor: &Monitor, tip: &Tooltip) -> LayerWindow {
+    let roles = theme::island();
+    let screen = (monitor.width as f32, monitor.height as f32);
+    let words = match Text::new(&tip.label)
+        .size(theme::text::LABEL)
+        .weight(theme::text::MEDIUM)
+        .width()
+    {
+        WidgetSize::Fixed(w) => w,
+        _ => tip.label.len() as f32 * 7.5,
+    };
+    let max_w = TOOLTIP_MAX_WIDTH.min((screen.0 - 2.0 * SCREEN_GAP).max(44.0));
+    let width = (words + 2.0 * TOOLTIP_PAD_X).clamp(44.0, max_w).ceil();
+    let height = TOOLTIP_HEIGHT;
+    let (x, y) = place_tooltip(tip.at, tip.edge, screen, (width, height));
+
+    let pill = Rectangle::new()
+        .width(width)
+        .height(height)
+        .radius(height / 2.0)
+        .continuous()
+        .fill(crate::pane::body_fill())
+        .border(1.0, theme::faded(roles.outline, 0.72))
+        .shadow(
+            Shadow::drop(theme::SHADOW_AMBIENT)
+                .blur(12.0)
+                .offset(0.0, 4.0),
+        )
+        .padding(Padding {
+            left: TOOLTIP_PAD_X,
+            right: TOOLTIP_PAD_X,
+            ..Padding::default()
+        })
+        .align_child(Center, Center)
+        .child(
+            Text::new(&tip.label)
+                .size(theme::text::LABEL)
+                .weight(theme::text::MEDIUM)
+                .color(roles.on_surface)
+                .elide(),
+        );
+
+    LayerWindow::new()
+        .width(width)
+        .height(height)
+        .anchor_vertical(Vertical::Top)
+        .anchor_horizontal(Horizontal::Left)
+        .margin(Margin {
+            top: y.round() as i32,
+            left: x.round() as i32,
+            ..Margin::default()
+        })
+        .layer(Layer::Overlay)
+        .keyboard(Keyboard::None)
+        .space(Zone::Ignore)
+        .namespace("kanade-dock-menu")
+        .click_through()
+        .child(pill)
+}
+
+fn place_tooltip(at: Rect, edge: Edge, screen: (f32, f32), pill: (f32, f32)) -> (f32, f32) {
+    let (width, height) = pill;
+    let x = match edge {
+        Edge::Left => at.x + at.width + TOOLTIP_GAP,
+        Edge::Right => at.x - width - TOOLTIP_GAP,
+        Edge::Top | Edge::Bottom => at.x + (at.width - width) / 2.0,
+    };
+    let y = match edge {
+        Edge::Top => at.y + at.height + TOOLTIP_GAP,
+        Edge::Bottom => at.y - height - TOOLTIP_GAP,
+        Edge::Left | Edge::Right => at.y + (at.height - height) / 2.0,
+    };
+    let (left, right) = within(width, screen.0);
+    let (low, high) = within(height, screen.1);
+
+    (x.clamp(left, right), y.clamp(low, high))
+}
+
+// logical macOS menu section: Dock/notification options, open windows, app desktop actions
+fn section(entry: &Entry<'_>) -> u8 {
+    match entry {
+        Entry::Pin | Entry::Silence => 0,
+        Entry::Window(_) => 1,
+        Entry::Action(_) => 2,
+    }
+}
+
+fn has_divider_after(entries: &[Entry<'_>], index: usize, end: usize, windows_only: bool) -> bool {
+    !windows_only
+        && index + 1 < end
+        && index + 1 < entries.len()
+        && section(&entries[index]) != section(&entries[index + 1])
+}
+
+fn divider_count(open: &Open, start: usize, end: usize) -> usize {
+    if open.windows_only {
+        return 0;
+    }
+    let all = entries(open);
+    let end = end.min(all.len());
+    (start..end)
+        .filter(|&i| has_divider_after(&all, i, end, open.windows_only))
+        .count()
+}
+
 fn rows(
     open: &Open,
     start: usize,
@@ -508,21 +703,30 @@ fn rows(
     width: f32,
     roles: ThemeRoles,
 ) -> Vec<Box<dyn Widget>> {
+    let all = entries(open);
+    let end = end.min(all.len());
     let mut rows = Vec::new();
 
     for index in start..end {
-        let Some(entry) = row(open, index) else {
-            break;
-        };
-        let (label, closable) = match &entry {
-            Entry::Pin if open.item.pinned() => ("Unpin from Dock".to_owned(), false),
-            Entry::Pin => ("Pin to Dock".to_owned(), false),
-            Entry::Window(window) if window.title.is_empty() => {
-                let name = desktop(&open.item.app).map_or("Window", |entry| entry.name.as_str());
-
-                (name.to_owned(), true)
+        let entry = &all[index];
+        let (label, closable, focused) = match entry {
+            Entry::Pin if open.item.pinned() => ("Unpin from Dock".to_owned(), false, false),
+            Entry::Pin => ("Pin to Dock".to_owned(), false, false),
+            Entry::Window(window) => {
+                let is_focused = open
+                    .item
+                    .windows
+                    .iter()
+                    .any(|w| w.id == window.id && w.focused);
+                let title = if window.title.is_empty() {
+                    desktop(&open.item.app)
+                        .map_or("Window", |entry| entry.name.as_str())
+                        .to_owned()
+                } else {
+                    window.title.clone()
+                };
+                (title, true, is_focused)
             }
-            Entry::Window(window) => (window.title.clone(), true),
             Entry::Silence => {
                 let silenced = silence_target(&open.item)
                     .is_some_and(|app| crate::sources::notifications::silence::covers_app(&app));
@@ -533,11 +737,13 @@ fn rows(
                         "Silence".to_owned()
                     },
                     false,
+                    false,
                 )
             }
             Entry::Action(action) => (
                 desktop(&open.item.app)
                     .map_or_else(String::new, |entry| entry.actions[*action].name.clone()),
+                false,
                 false,
             ),
         };
@@ -546,6 +752,7 @@ fn rows(
             index,
             &label,
             closable,
+            focused,
             open.selected == Some(index),
             width,
             roles,
@@ -567,12 +774,19 @@ fn rows(
 
         rows.push(Box::new(row) as Box<dyn Widget>);
 
-        if index == 0 && !open.windows_only && end > 1 {
+        if has_divider_after(&all, index, end, open.windows_only) {
             rows.push(Box::new(
                 Rectangle::new()
                     .width(width)
                     .height(SEPARATOR)
-                    .fill(roles.outline),
+                    .align_child(Center, Center)
+                    .child(
+                        Rectangle::new()
+                            .width((width - 16.0).max(1.0))
+                            .height(1.0)
+                            .radius(0.5)
+                            .fill(theme::faded(roles.outline, 0.55)),
+                    ),
             ));
         }
     }
@@ -580,10 +794,12 @@ fn rows(
     rows
 }
 
+#[allow(clippy::too_many_arguments)]
 fn action_row(
     index: usize,
     label: &str,
     closable: bool,
+    focused: bool,
     selected: bool,
     width: f32,
     roles: ThemeRoles,
@@ -598,37 +814,64 @@ fn action_row(
     let hover_monitor = monitor.clone();
     let click_monitor = monitor.clone();
 
-    // the pointer's way to close a window, over the row's own click, which focuses it
-    let mut parts = children![
-        Text::new(label)
-            .size(theme::text::BODY)
-            .color(color)
-            .elide()
-    ];
+    let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
-    if closable {
+    if focused {
         parts.push(Box::new(
             Rectangle::new()
-                .width(CLOSE)
-                .height(CLOSE)
-                .radius(radius::ICON)
-                .cursor(Cursor::Pointer)
-                .identity(("dock-context-close", index))
-                .semantics(|| Semantics::new(Role::Button, "close"))
-                .on_click(move |button| {
-                    if button == Button::Left {
-                        close_window(&monitor, index);
-                    }
-                })
-                .align_child(Center, Center)
-                .child(Text::new("\u{d7}").size(theme::text::BODY).color(color)),
+                .width(5.0)
+                .height(5.0)
+                .radius(2.5)
+                .fill(if selected {
+                    roles.on_primary
+                } else {
+                    roles.primary
+                }),
         ));
+    }
+
+    // the pointer's way to close a window, over the row's own click, which focuses it
+    parts.push(Box::new(
+        Text::new(label)
+            .size(theme::text::LABEL)
+            .weight(theme::text::MEDIUM)
+            .color(color)
+            .elide(),
+    ));
+
+    if closable {
+        let mut close_btn = Rectangle::new()
+            .width(CLOSE)
+            .height(CLOSE)
+            .radius(CLOSE / 2.0)
+            .cursor(Cursor::Pointer)
+            .identity(("dock-context-close", index))
+            .semantics(|| Semantics::new(Role::Button, "close"))
+            .on_click(move |button| {
+                if button == Button::Left {
+                    close_window(&monitor, index);
+                }
+            })
+            .align_child(Center, Center)
+            .child(
+                Text::new("\u{d7}")
+                    .size(theme::text::LABEL)
+                    .weight(theme::text::MEDIUM)
+                    .color(color),
+            );
+
+        if selected {
+            close_btn = close_btn.fill(theme::faded(roles.on_primary, 0.18));
+        }
+
+        parts.push(Box::new(close_btn));
     }
 
     let mut row = Rectangle::new()
         .width(width)
         .height(ROW)
-        .radius(radius::ICON);
+        .radius(ROW_RADIUS)
+        .continuous();
 
     if selected {
         row = row.fill(roles.primary);
@@ -639,6 +882,8 @@ fn action_row(
         .on_hover(move |inside| {
             if inside {
                 select(&hover_monitor, index);
+            } else {
+                deselect(&hover_monitor, index);
             }
         })
         .on_click(move |button| {
@@ -648,11 +893,11 @@ fn action_row(
         })
         .padding(Padding {
             left: 10.0,
-            right: 10.0,
+            right: 8.0,
             ..Padding::default()
         })
         .align_child(Start, Center)
-        .child(Row::new(parts).width(Parent).align(Center))
+        .child(Row::new(parts).width(Parent).gap(6.0).align(Center))
 }
 
 fn select(monitor: &str, index: usize) {
@@ -667,6 +912,21 @@ fn select(monitor: &str, index: usize) {
         menu.quiet();
     } else {
         open.selected = Some(index);
+    }
+}
+
+fn deselect(monitor: &str, index: usize) {
+    let mut menu = Menu::write();
+
+    let Some(open) = menu.open.as_mut().filter(|open| open.monitor == monitor) else {
+        menu.quiet();
+        return;
+    };
+
+    if open.selected == Some(index) {
+        open.selected = None;
+    } else {
+        menu.quiet();
     }
 }
 
@@ -1237,5 +1497,49 @@ mod tests {
             .iter()
             .any(|entry| matches!(entry, Entry::Silence));
         assert_eq!(has_silence, !off);
+    }
+
+    #[test]
+    fn section_dividers_separate_logical_groups() {
+        let win = Titled {
+            id: WindowId(1),
+            title: "Editor".to_owned(),
+        };
+        let list = vec![
+            Entry::Pin,
+            Entry::Silence,
+            Entry::Window(&win),
+            Entry::Action(0),
+        ];
+
+        assert!(!has_divider_after(&list, 0, list.len(), false));
+        assert!(has_divider_after(&list, 1, list.len(), false));
+        assert!(has_divider_after(&list, 2, list.len(), false));
+        assert!(!has_divider_after(&list, 3, list.len(), false));
+        // windows-only hover preview never renders section dividers
+        assert!(!has_divider_after(&list, 1, list.len(), true));
+    }
+
+    #[test]
+    fn tooltip_pill_centers_above_icon_and_clamps_to_screen() {
+        let at = Rect {
+            x: 940.0,
+            y: 1010.0,
+            width: 56.0,
+            height: 56.0,
+        };
+        let (x, y) = place_tooltip(at, Edge::Bottom, SCREEN, (100.0, TOOLTIP_HEIGHT));
+        assert!((x - (940.0 + 28.0 - 50.0)).abs() < 1e-3);
+        assert_eq!(y, 1010.0 - TOOLTIP_HEIGHT - TOOLTIP_GAP);
+
+        // near the left screen edge, clamps cleanly inside SCREEN_GAP
+        let left_at = Rect {
+            x: 2.0,
+            y: 1010.0,
+            width: 40.0,
+            height: 40.0,
+        };
+        let (clamped_x, _) = place_tooltip(left_at, Edge::Bottom, SCREEN, (120.0, TOOLTIP_HEIGHT));
+        assert_eq!(clamped_x, SCREEN_GAP);
     }
 }

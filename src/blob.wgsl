@@ -21,20 +21,26 @@ fn body(p: vec2<f32>) -> f32 {
     return rounded(p - (rect.xy + rect.zw * 0.5), rect.zw * 0.5, values[1].x);
 }
 
-// the exact circular fillet of two distances, as `pane.wgsl`'s `united`: where both contours are
-// within `blend`, their edges meet in an arc of radius `blend` tangent to both; beyond that arc's
-// band the nearer one alone
-fn united(a: f32, b: f32, blend: f32) -> f32 {
-    if abs(a - b) >= blend {
+// C2-continuous cubic polynomial smooth minimum for organic liquid metaball neck blending.
+// Beyond `k`, the contours separate with zero value, slope, or curvature discontinuity.
+fn liquid_union(a: f32, b: f32, k: f32) -> f32 {
+    if k <= 1e-4 {
         return min(a, b);
     }
-
-    return max(blend, min(a, b)) - length(max(vec2<f32>(blend) - vec2<f32>(a, b), vec2<f32>(0.0)));
+    let h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * h * k * (1.0 / 6.0);
 }
 
+// DPI-aware subpixel coverage from a signed distance, crisp on both 1x and HiDPI displays.
 fn cover(d: f32) -> f32 {
-    let aa = max(fwidth(d) * 0.5, 0.5);
+    let aa = clamp(fwidth(d) * 0.75, 0.35, 1.0);
     return smoothstep(aa, -aa, d);
+}
+
+// Deterministic interleaved gradient noise for 8-bit anti-banding (no clock, zero idle frames).
+fn dither(pos: vec2<f32>) -> f32 {
+    let f = fract(52.9829189 * fract(dot(pos, vec2<f32>(0.06711056, 0.00583715))));
+    return (f - 0.5) / 255.0;
 }
 
 @fragment
@@ -65,13 +71,14 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             apart = min(apart, distance(center, earlier.xy) - earlier.z);
         }
 
-        // the neck is wide while the dot is within the body and thins as it parts, to none at the snap
-        // and as faint as the dot is, so one fading in pulls a small neck, not a wide faint one
-        let reach = values[1].y * (1.0 - clamp((apart - bud.z) / max(values[1].z, 1e-4), 0.0, 1.0)) * bud.w;
+        // Organic surface-tension falloff: holds a plump meniscus while near the body, then
+        // pinches thin and snaps cleanly to zero at the resting gap.
+        let sep = clamp((apart - bud.z) / max(values[1].z, 1e-4), 0.0, 1.0);
+        let tension = 1.0 - smoothstep(0.0, 1.0, sep);
+        let elastic = tension * tension * (1.4 - 0.4 * tension);
+        let reach = values[1].y * elastic * bud.w;
 
-        // the fillet's radius is the circular one's: 0.62 of the old blend draws the same depth,
-        // while `reach` itself still sets the neck's extent and its fade
-        d = united(d, own, reach * 0.62);
+        d = liquid_union(d, own, reach * 0.92);
         dots = max(dots, cover(own) * bud.w);
 
         // a neck is as opaque as the dots near it, each fading out over a reach from its edge, so it
@@ -89,7 +96,9 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     neck_opacity = mix(nearest_opacity, neck_opacity, clamp(nearest / max(values[1].y, 1e-4), 0.0, 1.0));
 
     // the neck lies outside the body, which draws its own fill
-    let neck = cover(d) * (1.0 - cover(from_body)) * neck_opacity;
+    let body_mask = cover(from_body);
+    let shape_mask = cover(d);
+    let neck = shape_mask * (1.0 - body_mask) * neck_opacity;
     let alpha = max(dots, neck);
 
     // the body's color where the shape leaves the body, the dot's where it reaches the dot
@@ -101,5 +110,20 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     let blend = smoothstep(0.0, 1.0, far);
-    return vec4<f32>(mix(values[2].rgb, values[3].rgb, blend), alpha);
+    var color = mix(values[2].rgb, values[3].rgb, blend);
+
+    // Subtle Dynamic Island machined-glass inner specular rim matching `pane.wgsl`'s overhead light.
+    let grad = vec2<f32>(dpdx(d), dpdy(d));
+    let normal = grad / max(length(grad), 1e-5);
+    let light = normalize(vec2<f32>(-0.45, -0.89));
+    let lit = max(dot(normal, light), 0.0);
+    let spec = lit * lit * lit;
+    let bounce = max(dot(normal, -light), 0.0) * 0.14;
+    let rim_band = shape_mask * (1.0 - cover(d + 1.15)) * (1.0 - body_mask);
+    let rim_glow = (0.045 + 0.075 * lit + 0.065 * spec + 0.02 * bounce) * rim_band;
+
+    color = mix(color, vec3<f32>(1.0), clamp(rim_glow, 0.0, 0.22));
+    color = clamp(color + vec3<f32>(dither(p)), vec3<f32>(0.0), vec3<f32>(1.0));
+
+    return vec4<f32>(color, alpha);
 }

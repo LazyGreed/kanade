@@ -50,22 +50,27 @@ pub(super) fn rest(monitor: &str, content: &Content) -> Option<Rectangle> {
 
     let row = |level: Option<Charge>| {
         let mut items: Vec<Box<dyn Widget>> = Vec::new();
+        let island = theme::island();
 
         if config.rest.clock {
             items.push(Box::new(
                 Text::new(clock::now(config.clock))
                     .tabular()
                     .size(theme::text::LABEL)
-                    .color(theme::island().on_surface)
+                    .color(island.on_surface)
                     .weight(theme::text::SEMIBOLD),
             ));
+        }
+
+        if config.rest.clock && level.is_some() {
+            items.push(Box::new(rest_separator(island.on_surface_variant)));
         }
 
         if let Some(charge) = level {
             items.push(Box::new(battery_readout(charge)));
         }
 
-        Row::new(items).gap(8.0).align(Center)
+        Row::new(items).gap(7.0).align(Center)
     };
 
     // the dots take room from the form: the battery is the first to go where the rest no longer fits
@@ -108,23 +113,60 @@ pub(super) fn shown(enabled: bool) -> Option<Charge> {
     })
 }
 
-// the battery's percent and its icon, in the Island's quiet tone, after a bolt while it charges
+// visual state for the Rest battery indicator: charging green, critical red, low amber, or quiet
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestBatteryState {
+    Charging,
+    Critical,
+    Low,
+    Normal,
+}
+
+fn rest_battery_state(charge: Charge) -> RestBatteryState {
+    if charge.charging {
+        RestBatteryState::Charging
+    } else if charge.percent <= 10 {
+        RestBatteryState::Critical
+    } else if charge.percent <= 20 {
+        RestBatteryState::Low
+    } else {
+        RestBatteryState::Normal
+    }
+}
+
+// subtle 3px dot divider between clock and battery in the Rest pill
+fn rest_separator(color: kanade_runtime::Color) -> Rectangle {
+    Rectangle::new()
+        .width(3.0)
+        .height(3.0)
+        .radius(1.5)
+        .fill(theme::faded(color, 0.35))
+}
+
+// the battery's percent and its icon, tinted semantically while charging or low
 fn battery_readout(charge: Charge) -> Row {
-    let tone = theme::island().on_surface_variant;
+    let island = theme::island();
+    let signals = theme::signals();
+    let (icon_tone, text_tone) = match rest_battery_state(charge) {
+        RestBatteryState::Charging => (signals.privacy, island.on_surface_variant),
+        RestBatteryState::Critical => (signals.critical, signals.critical),
+        RestBatteryState::Low => (signals.warning, signals.warning),
+        RestBatteryState::Normal => (island.on_surface_variant, island.on_surface_variant),
+    };
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
     if charge.charging {
-        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, tone)));
+        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, signals.privacy)));
     }
 
     parts.push(Box::new(
         Text::new(format!("{}%", charge.percent))
             .tabular()
             .size(theme::text::LABEL_SMALL)
-            .color(tone)
+            .color(text_tone)
             .weight(theme::text::SEMIBOLD),
     ));
-    parts.push(Box::new(battery_icon(20.0, charge.percent, tone)));
+    parts.push(Box::new(battery_icon(20.0, charge.percent, icon_tone)));
 
     Row::new(parts).gap(4.0).align(Center)
 }
@@ -237,6 +279,7 @@ fn next_event_in(events: &[calendar::Occurrence], now: i64, hours: Hours) -> Opt
 
 fn agenda_line(label: String) -> Text {
     Text::new(label)
+        .tabular()
         .size(theme::text::LABEL_SMALL)
         .weight(theme::text::MEDIUM)
 }
@@ -448,5 +491,44 @@ mod tests {
             &config,
             std::slice::from_ref(&monitor)
         ));
+    }
+
+    #[test]
+    fn rest_battery_state_classifies_charging_and_thresholds() {
+        assert_eq!(
+            rest_battery_state(Charge {
+                percent: 5,
+                charging: true,
+            }),
+            RestBatteryState::Charging
+        );
+        assert_eq!(
+            rest_battery_state(Charge {
+                percent: 10,
+                charging: false,
+            }),
+            RestBatteryState::Critical
+        );
+        assert_eq!(
+            rest_battery_state(Charge {
+                percent: 18,
+                charging: false,
+            }),
+            RestBatteryState::Low
+        );
+        assert_eq!(
+            rest_battery_state(Charge {
+                percent: 72,
+                charging: false,
+            }),
+            RestBatteryState::Normal
+        );
+    }
+
+    #[test]
+    fn overflows_checks_fixed_size_against_room() {
+        assert!(overflows(Size::Fixed(140.0), 120.0));
+        assert!(!overflows(Size::Fixed(120.0), 120.0));
+        assert!(!overflows(Size::Fixed(90.0), 120.0));
     }
 }

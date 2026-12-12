@@ -17,6 +17,43 @@ pub const MOST: usize = 3;
 const LOW: Duration = Duration::from_secs(4);
 const NORMAL: Duration = Duration::from_secs(6);
 
+// macOS stacked-card depth curve for visible banners behind the frontmost one
+const MAX_DEPTH: f32 = (MOST - 1) as f32;
+const DEPTH_SCALE_STEP: f32 = 0.03;
+const DEPTH_OPACITY_STEP: f32 = 0.12;
+const DEPTH_PEEK_STEP: f32 = 3.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StackDepth {
+    // horizontal scale factor (1.0 frontmost, progressively narrower behind)
+    pub scale: f32,
+    // opacity multiplier (1.0 frontmost, gently dimmed behind)
+    pub opacity: f32,
+    // subtle vertical tuck offset toward the Island edge for layered stack depth
+    pub peek_offset: f32,
+}
+
+// discrete macOS stack depth styling for a banner at `index` (0 is frontmost)
+#[allow(dead_code)]
+pub fn stack_depth(index: usize) -> StackDepth {
+    stack_depth_interpolated(index as f32)
+}
+
+// continuous macOS stack depth styling for a spring-animated `depth`
+pub fn stack_depth_interpolated(depth: f32) -> StackDepth {
+    let d = if depth.is_finite() {
+        depth.clamp(0.0, MAX_DEPTH)
+    } else {
+        0.0
+    };
+
+    StackDepth {
+        scale: (1.0 - DEPTH_SCALE_STEP * d).clamp(0.85, 1.0),
+        opacity: (1.0 - DEPTH_OPACITY_STEP * d).clamp(0.6, 1.0),
+        peek_offset: DEPTH_PEEK_STEP * d,
+    }
+}
+
 // one notification as a Banner shows it
 #[derive(Debug, Clone, PartialEq)]
 pub struct Banner {
@@ -977,5 +1014,26 @@ mod tests {
         assert_eq!(stack.queued(), 0);
         assert!(stack.shown().any(|banner| banner.id == 4));
         assert_eq!(stack.deadline(), Some(back + NORMAL));
+    }
+
+    #[test]
+    fn stack_depth_scales_dims_and_peeks_monotonically() {
+        let d0 = stack_depth(0);
+        let d1 = stack_depth(1);
+        let d2 = stack_depth(2);
+        let d5 = stack_depth(5);
+
+        assert_eq!(d0.scale, 1.0);
+        assert_eq!(d0.opacity, 1.0);
+        assert_eq!(d0.peek_offset, 0.0);
+
+        assert!(d1.scale < d0.scale && d2.scale < d1.scale);
+        assert!(d1.opacity < d0.opacity && d2.opacity < d1.opacity);
+        assert!(d1.peek_offset > d0.peek_offset && d2.peek_offset > d1.peek_offset);
+
+        // Clamped past MAX_DEPTH and resilient to non-finite inputs
+        assert_eq!(d5, d2);
+        assert_eq!(stack_depth_interpolated(f32::NAN), d0);
+        assert_eq!(stack_depth_interpolated(-1.0), d0);
     }
 }

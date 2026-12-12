@@ -43,3 +43,34 @@ impl Body {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounds_matches_standalone_and_united_geometry() {
+        let solo = Body {
+            x: 10.0,
+            y: 20.0,
+            width: 120.0,
+            height: 44.0,
+            radius: 18.0,
+            join: None,
+        };
+        assert_eq!(solo.bounds(), (10.0, 20.0, 120.0, 44.0));
+
+        let united = Body {
+            join: Some(Join {
+                x: 4.0,
+                y: 50.0,
+                width: 180.0,
+                height: 36.0,
+                radius: 16.0,
+                blend: 10.0,
+            }),
+            ..solo
+        };
+        assert_eq!(united.bounds(), (4.0, 20.0, 180.0, 66.0));
+    }
+}

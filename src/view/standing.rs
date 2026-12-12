@@ -42,7 +42,7 @@ pub(super) fn stacked(parts: Vec<Box<dyn Widget>>) -> Rectangle {
     sized(Presentation::Compact)
         .padding(Padding {
             top: STACK_INSET,
-            bottom: STACK_INSET + 5.0,
+            bottom: STACK_INSET + 4.0,
             ..Padding::default()
         })
         .align_child(Center, Start)
@@ -67,6 +67,7 @@ pub(super) fn stacked_tile() -> f32 {
  * seconds, as the clock
  */
 pub(super) fn timer(countdown: &Countdown, now: Instant) -> Rectangle {
+    let tone = timer_tone(countdown);
     let mut clock: Vec<Box<dyn Widget>> = Vec::new();
 
     for part in timer::clock(countdown, now).split(':') {
@@ -74,14 +75,14 @@ pub(super) fn timer(countdown: &Countdown, now: Instant) -> Rectangle {
             Text::new(part)
                 .tabular()
                 .size(theme::text::BODY_LARGE)
-                .color(timer_tone(countdown))
+                .color(tone)
                 .weight(theme::text::SEMIBOLD),
         ));
     }
 
     stacked(children![
-        Icon::Stopwatch.draw(18.0),
-        Column::new(clock).gap(3.0).align(Center),
+        Icon::Stopwatch.on(18.0, tone),
+        Column::new(clock).gap(2.0).align(Center),
     ])
 }
 
@@ -109,6 +110,7 @@ pub(super) fn workspace(workspace: &Workspace) -> Rectangle {
 
     let number = |text: String, tone: Color| {
         Text::new(text)
+            .tabular()
             .size(theme::text::LABEL)
             .color(tone)
             .weight(theme::text::SEMIBOLD)
@@ -121,6 +123,7 @@ pub(super) fn workspace(workspace: &Workspace) -> Rectangle {
         )));
         parts.push(Box::new(
             Text::new(format!("of {}", workspace.count))
+                .tabular()
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface_variant)
                 .weight(theme::text::SEMIBOLD),
@@ -129,6 +132,8 @@ pub(super) fn workspace(workspace: &Workspace) -> Rectangle {
         return stacked(parts);
     }
 
+    let island = theme::island();
+    let inactive = theme::faded(island.on_surface_variant, 0.45);
     let (mark, gap) = (dot * 8.0 / 3.0, dot * 5.0 / 6.0);
     let dots = (1..=workspace.count)
         .map(|index| {
@@ -139,11 +144,7 @@ pub(super) fn workspace(workspace: &Workspace) -> Rectangle {
                     .width(dot)
                     .height(if focused { mark } else { dot })
                     .radius(dot / 2.0)
-                    .fill(if focused {
-                        theme::island().on_surface
-                    } else {
-                        theme::island().on_surface_variant
-                    }),
+                    .fill(if focused { island.on_surface } else { inactive }),
             ) as Box<dyn Widget>
         })
         .collect();
@@ -158,7 +159,7 @@ pub(super) fn level(icon: Icon, percent: u8, fraction: f32, tone: Color) -> Rect
     let length = shape(Presentation::Compact).height - 100.0;
 
     stacked(children![
-        icon.draw(20.0),
+        icon.on(20.0, tone),
         rising(length, fraction, tone),
         Text::new(percent.to_string())
             .tabular()
@@ -170,14 +171,22 @@ pub(super) fn level(icon: Icon, percent: u8, fraction: f32, tone: Color) -> Rect
 
 // `bar` standing, filled from the bottom, for a level along a side edge
 fn rising(length: f32, fraction: f32, tone: Color) -> Rectangle {
-    let width = 6.0;
-    let filled = length * fraction.clamp(0.0, 1.0);
+    let width = 7.0;
+    let clamped = fraction.clamp(0.0, 1.0);
+    let filled = if clamped > 0.0 {
+        (length * clamped).max(width * 0.6)
+    } else {
+        0.0
+    };
+    let island = theme::island();
 
     let track = Rectangle::new()
         .width(width)
         .height(length)
         .radius(width / 2.0)
-        .fill(theme::island().surface_container_high)
+        .continuous()
+        .fill(island.surface_container_high)
+        .border(1.0, theme::faded(island.on_surface_variant, 0.22))
         .align_child(Center, End);
 
     if filled > 0.0 {
@@ -186,6 +195,7 @@ fn rising(length: f32, fraction: f32, tone: Color) -> Rectangle {
                 .width(width)
                 .height(filled)
                 .radius((filled / 2.0).min(width / 2.0))
+                .continuous()
                 .fill(tone),
         )
     } else {
@@ -225,33 +235,51 @@ pub(super) fn rest(monitor: &str, level: Option<Charge>) -> Rectangle {
 
 // the battery's icon over its percent, under a bolt while it charges
 fn battery_stack(charge: Charge) -> Column {
-    let tone = theme::island().on_surface_variant;
+    let island = theme::island();
+    let signals = theme::signals();
+    let (icon_tone, text_tone) = if charge.charging {
+        (signals.privacy, island.on_surface_variant)
+    } else if charge.percent <= 10 {
+        (signals.critical, signals.critical)
+    } else if charge.percent <= 20 {
+        (signals.warning, signals.warning)
+    } else {
+        (island.on_surface_variant, island.on_surface_variant)
+    };
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
     if charge.charging {
-        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, tone)));
+        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, signals.privacy)));
     }
 
-    parts.push(Box::new(battery_icon(20.0, charge.percent, tone)));
+    parts.push(Box::new(battery_icon(20.0, charge.percent, icon_tone)));
     parts.push(Box::new(
         Text::new(format!("{}%", charge.percent))
             .tabular()
             .size(theme::text::LABEL_SMALL)
-            .color(tone)
+            .color(text_tone)
             .weight(theme::text::SEMIBOLD),
     ));
 
     Column::new(parts).gap(3.0).align(Center)
 }
 
+// splits a formatted clock string into zero-padded parts for vertical stacking
+fn format_stacked_time_parts(time: &str) -> Vec<String> {
+    time.split([':', ' '])
+        .filter(|part| !part.is_empty())
+        .map(|part| format!("{part:0>2}"))
+        .collect()
+}
+
 // the local time a part a line, the hours over the minutes and any AM or PM; a digit alone gets a 0
 fn stacked_time(monitor: &str, size: f32) -> Column {
     let time = clock::now(config::on(monitor).clock);
-    let parts = time
-        .split([':', ' '])
+    let parts = format_stacked_time_parts(&time)
+        .into_iter()
         .map(|part| {
             Box::new(
-                Text::new(format!("{part:0>2}"))
+                Text::new(part)
                     .tabular()
                     .size(size)
                     .color(theme::island().on_surface)
@@ -284,6 +312,7 @@ pub(crate) fn time_peek(monitor: &str, slots: bool) -> Rectangle {
                 surfaces::weather::icon(current.condition, current.day)
                     .on(14.0, island.on_surface_variant),
                 Text::new(config.units.temperature(current.temperature))
+                    .tabular()
                     .size(theme::text::LABEL_SMALL)
                     .color(island.on_surface_variant)
                     .weight(theme::text::MEDIUM),
@@ -311,10 +340,10 @@ pub(crate) fn time_peek(monitor: &str, slots: bool) -> Rectangle {
 
     // the line sits at the lead's foot, just before the first slot
     let line = Rectangle::new()
-        .width(20.0)
+        .width(18.0)
         .height(1.0)
-        .fill(island.on_surface_variant)
-        .opacity(0.4);
+        .radius(0.5)
+        .fill(theme::faded(island.on_surface_variant, 0.35));
 
     Rectangle::new()
         .width(Parent)
@@ -325,4 +354,16 @@ pub(crate) fn time_peek(monitor: &str, slots: bool) -> Rectangle {
                 .gap((geometry::UPRIGHT_DIVIDER - 1.0) / 2.0)
                 .align(Center),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stacked_time_parts_zero_pad_single_digits() {
+        assert_eq!(format_stacked_time_parts("9:05"), vec!["09", "05"]);
+        assert_eq!(format_stacked_time_parts("7:30 PM"), vec!["07", "30", "PM"]);
+        assert_eq!(format_stacked_time_parts("19:45"), vec!["19", "45"]);
+    }
 }

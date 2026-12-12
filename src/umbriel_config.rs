@@ -304,8 +304,8 @@ impl Editor<'_> {
 
     /// Lists `[keybinds]` entries from the config file.
     pub fn list_bindings(&self) -> Result<Vec<Binding>, String> {
-        let text = fs::read_to_string(&self.file)
-            .map_err(|e| format!("{}: {e}", self.file.display()))?;
+        let text =
+            fs::read_to_string(&self.file).map_err(|e| format!("{}: {e}", self.file.display()))?;
         edit::list_bindings(&text)
     }
 

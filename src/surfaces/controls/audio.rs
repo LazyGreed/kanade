@@ -13,7 +13,7 @@ use crate::sources::pulse::Audio;
 
 use super::WIDTH;
 use super::focus::{Act, At};
-use super::list::{self, GAP, ICON, ICON_GAP, ROW_INSET};
+use super::list::{self, BADGE, GAP, ICON, ICON_GAP, ROW_INSET};
 use crate::icon::Icon;
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
 use crate::surfaces::slider::Slider;
@@ -23,8 +23,8 @@ use crate::theme::space::TARGET;
 // room for "100"
 const NUMBER: f32 = 30.0;
 
-// a level's bar, between its icon and its number
-const BAR: f32 = WIDTH - 2.0 * ROW_INSET - ICON - NUMBER - 2.0 * ICON_GAP;
+// a level's bar, between its badge and its number
+const BAR: f32 = WIDTH - 2.0 * ROW_INSET - BADGE - NUMBER - 2.0 * ICON_GAP;
 
 // one row, as they show
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,7 +157,7 @@ fn route(stream: &Stream, outputs: &[Device], at: At, ring: bool) -> Rectangle {
     };
 
     list::row(
-        Box::new(Icon::Speaker(100).on(ICON, theme::island().on_surface_variant)),
+        Box::new(list::badge(Icon::Speaker(100), stream.target.is_some())),
         name,
         Some((status, false)),
         Vec::new(),
@@ -285,17 +285,13 @@ fn level(
         theme::island().on_surface
     };
 
-    // as wide as a device's icon, so the names line up
-    let icon = Rectangle::new()
-        .width(ICON)
-        .height(TARGET)
-        .align_child(Center, Center)
+    // as wide as a device's badge, so the names line up
+    let icon = list::badge(icon, !muted)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Toggle, "mute").checked(muted))
         .on_click(super::super::on_left(move || {
             super::click(Act::Press(at.clone()));
-        }))
-        .child(icon.on(ICON, tone));
+        }));
 
     // only what it plays elides, so it follows the name
     let mut words = children![
@@ -384,7 +380,7 @@ fn device(
     }
 
     list::row(
-        Box::new(icon.on(ICON, theme::island().on_surface)),
+        Box::new(list::badge(icon, device.default)),
         &device.name,
         status(device, direction, switching),
         trailing,

@@ -32,6 +32,9 @@ pub enum Subsurface {
     // the sound devices and the apps playing or recording
     Audio,
 
+    // Focus & Do Not Disturb detail drawer (DND, timed DND, Caffeine, Night Light)
+    Focus,
+
     // the tiles being arranged: the draft, not yet saved, and the one chosen (ADR 0067)
     Arrange { draft: Vec<Placed>, chosen: usize },
 }
@@ -53,6 +56,7 @@ pub enum At {
     NightLight,
     ChargeLimit,
     PowerProfile,
+    FocusSwitch,
     Focus,
     Speaker,
 
@@ -88,6 +92,12 @@ pub enum At {
 
     // the row under a playing app's level, pressed to move it to the next output
     Route(Node),
+
+    // the Focus detail drawer rows
+    FocusDnd,
+    FocusDndHour,
+    FocusCaffeine,
+    FocusNightLight,
 
     /*
      * the arrangement's: a tile to choose, what moves, resizes or takes out the chosen one, a tile
@@ -179,7 +189,7 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             ]);
             grid
         }
-        Some(Subsurface::Wifi | Subsurface::Bluetooth) => {
+        Some(Subsurface::Wifi | Subsurface::Bluetooth | Subsurface::Focus) => {
             let mut grid = vec![vec![(At::Back, 0.0), (At::Radio, 1.0)]];
 
             grid.extend(rows);
@@ -217,7 +227,7 @@ impl Focus {
     pub fn listing(&self) -> bool {
         matches!(
             self.sub,
-            Some(Subsurface::Wifi | Subsurface::Bluetooth | Subsurface::Audio)
+            Some(Subsurface::Wifi | Subsurface::Bluetooth | Subsurface::Audio | Subsurface::Focus)
         )
     }
 
@@ -317,6 +327,11 @@ impl Focus {
             },
             Some(Subsurface::Audio) => Focus {
                 ring: self.ring.onto(At::Audio),
+                sub: None,
+                offset: 0.0,
+            },
+            Some(Subsurface::Focus) => Focus {
+                ring: self.ring.onto(At::Focus),
                 sub: None,
                 offset: 0.0,
             },

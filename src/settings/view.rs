@@ -201,11 +201,7 @@ fn header(page: &'static Page, searching: bool, title: &str, roles: &ThemeRoles)
             left: column_left(),
         })
         .align_child(Start, Center)
-        .child(
-            Row::new(children![badge, title])
-                .gap(10.0)
-                .align(Center),
-        )
+        .child(Row::new(children![badge, title]).gap(10.0).align(Center))
 }
 
 // where the page's column starts in the main area; a window wider than the column centers it

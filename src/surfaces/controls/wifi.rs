@@ -6,7 +6,7 @@ use kanade_runtime::{Center, Column, End, Rectangle, Row, Stack, Text, Widget, c
 
 use super::WIDTH;
 use super::focus::{Act, At};
-use super::list::{self, GAP, HEADER, ICON};
+use super::list::{self, BADGE, GAP, HEADER};
 use crate::icon::Icon;
 use crate::sources::system::Radio;
 use crate::sources::wifi::{self, Failure, Join, Link, Networks, Secret, Security};
@@ -102,13 +102,39 @@ fn row(network: &wifi::Network, join: &Join, ring: bool) -> Rectangle {
     let joined = network.link == Link::Joined;
     let at = At::Network(network.ssid.clone());
 
-    // the full fan faint behind the bars it has
-    let signal = Stack::new(children![
-        Icon::Wifi.on(ICON, theme::island().surface_container_high),
-        Icon::Signal(network.bars).on(ICON, theme::island().on_surface),
+    let roles = theme::island();
+    // circular tinted signal badge: accent-filled when joined, muted glass otherwise
+    let (badge_fill, fan_ink, bar_ink) = if joined {
+        (
+            roles.primary,
+            theme::faded(roles.on_primary, 0.3),
+            roles.on_primary,
+        )
+    } else {
+        (
+            theme::faded(roles.surface_container_high, 0.85),
+            theme::faded(roles.on_surface_variant, 0.35),
+            roles.on_surface,
+        )
+    };
+    let signal_glyph = Stack::new(children![
+        Icon::Wifi.on(16.0, fan_ink),
+        Icon::Signal(network.bars).on(16.0, bar_ink),
     ])
-    .width(ICON)
-    .height(ICON);
+    .width(16.0)
+    .height(16.0);
+    let signal = Rectangle::new()
+        .width(BADGE)
+        .height(BADGE)
+        .radius(BADGE / 2.0)
+        .fill(badge_fill)
+        .align_child(Center, Center)
+        .child(signal_glyph);
+    let signal = if joined {
+        signal
+    } else {
+        signal.border(1.0, theme::faded(roles.outline, 0.4))
+    };
 
     let mut trailing: Vec<Box<dyn Widget>> = Vec::new();
 

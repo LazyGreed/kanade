@@ -11,9 +11,7 @@ use crate::settings::{SEARCH, Settings, hover, search, turn_to};
 use crate::sources::icons;
 use crate::theme::{self, ThemeRoles, radius};
 
-use super::{
-    FIELD, backdrop, fixed, hairline, hover_wash, left, outlined, scroll_id, sides,
-};
+use super::{FIELD, backdrop, fixed, hairline, hover_wash, left, outlined, scroll_id, sides};
 
 pub(crate) const COMPACT_BREAKPOINT: f32 = 820.0;
 pub(crate) const RAIL: f32 = 64.0;

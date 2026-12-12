@@ -121,44 +121,46 @@ pub(super) fn measure_compact(island: &IslandService) -> HashMap<Id, u16> {
                     68.0 + super::media::compact_state_width(track.playing) + width(&track.title)
                 }
                 Detail::Notification(toast) => {
-                    55.0 + width(&toast.summary)
+                    58.0 + width(&toast.summary)
                         + if activity.priority() == crate::island::activity::Priority::Critical {
-                            width("!") + 7.0
+                            width("Critical") + 22.0
                         } else {
                             0.0
                         }
                 }
                 Detail::Live(job) => {
-                    59.0 + width(&job.title) + if job.progress.is_some() { 55.0 } else { 0.0 }
+                    68.0 + width(&job.title) + if job.progress.is_some() { 56.0 } else { 0.0 }
                 }
                 Detail::Timer(countdown, round) => {
                     super::status::compact_timer_width(countdown, round.as_ref())
                 }
-                Detail::Volume(_) | Detail::Brightness(_) | Detail::Keyboard(_) => 180.0,
+                Detail::Volume(_) | Detail::Brightness(_) | Detail::Keyboard(_) => 196.0,
                 Detail::Battery(charge) => {
-                    114.0
+                    116.0
                         + width(if charge.critical {
                             "Battery critical"
                         } else {
                             "Low battery"
                         })
                 }
-                Detail::NightLight(line) | Detail::ScreenTime(line) => 58.0 + width(line),
-                Detail::Hardware(shown) => 58.0 + width(&shown.title),
-                Detail::Reminder(shown) => 58.0 + width(&shown.title),
-                Detail::Layout(shown) => 58.0 + width(&shown.short),
-                Detail::Caffeine(_) => 58.0 + width("Caffeine"),
+                Detail::NightLight(line) | Detail::ScreenTime(line) => 60.0 + width(line),
+                Detail::Hardware(shown) => 60.0 + width(&shown.title),
+                Detail::Reminder(shown) => 60.0 + width(&shown.title),
+                Detail::Layout(shown) => 60.0 + width(&shown.short),
+                Detail::Caffeine(_) => 60.0 + width("Caffeine"),
                 Detail::None => 96.0,
                 _ => geometry::COMPACT.width,
             };
-            (
-                activity.id().clone(),
-                (natural + privacy)
-                    .ceil()
-                    .clamp(96.0, geometry::COMPACT.width) as u16,
-            )
+            (activity.id().clone(), compact_clamp(natural, privacy))
         })
         .collect()
+}
+
+// clamp a measured compact width into the pill's floor and ceiling, reserving privacy dot room
+fn compact_clamp(natural: f32, privacy: f32) -> u16 {
+    (natural + privacy)
+        .ceil()
+        .clamp(96.0, geometry::COMPACT.width) as u16
 }
 
 /*
@@ -311,4 +313,19 @@ pub(crate) fn hang() -> Hang {
 // along a side edge the small forms stand upright, their content stacked
 pub(crate) fn upright() -> bool {
     hang().sideways()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_clamp_respects_floor_ceiling_and_privacy_room() {
+        assert_eq!(compact_clamp(40.0, 0.0), 96);
+        assert_eq!(compact_clamp(120.2, 18.0), 139);
+        assert_eq!(
+            compact_clamp(geometry::COMPACT.width + 80.0, 24.0),
+            geometry::COMPACT.width as u16
+        );
+    }
 }
