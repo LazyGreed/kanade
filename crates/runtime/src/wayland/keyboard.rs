@@ -1,9 +1,19 @@
+use std::cell::RefCell;
+use std::io::Write;
+
+use smithay_client_toolkit::data_device_manager::WritePipe;
+use smithay_client_toolkit::data_device_manager::data_source::{
+    CopyPasteSource, DataSourceHandler,
+};
 use smithay_client_toolkit::seat::keyboard::{
     KeyEvent, KeyboardHandler, Keysym, Modifiers as SctkModifiers, RawModifiers,
 };
 use wayland_client::{
     Connection, QueueHandle,
-    protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
+    protocol::{
+        wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard::WlKeyboard,
+        wl_surface::WlSurface,
+    },
 };
 
 use crate::input::{KeyboardState, focus, paste, released};
@@ -11,6 +21,16 @@ use crate::service::Service;
 use crate::{Key, Modifiers};
 
 use super::WaylandState;
+
+// the text the runtime offers a selection as, which is what it pastes too; the plain type is
+// there for the programs that ask for it alone
+const TEXT: &str = "text/plain;charset=utf-8";
+const PLAIN: &str = "text/plain";
+
+thread_local! {
+    // the selection's source and text, kept while the compositor serves it
+    static SELECTION: RefCell<Option<(CopyPasteSource, String)>> = const { RefCell::new(None) };
+}
 
 impl KeyboardHandler for WaylandState {
     // keys only say which keyboard they came from, so the focused window is kept here
@@ -69,9 +89,12 @@ impl KeyboardHandler for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        // setting the selection needs the serial of the key that asked for it
+        paste::hold_serial(serial);
+
         self.deliver(to_key(&event, self.modifiers), self.modifiers);
     }
 
@@ -154,6 +177,8 @@ impl WaylandState {
                 self.paste(done, surface);
             }
 
+            self.copy_selection();
+
             self.request_frame_on(surface);
 
             return;
@@ -189,8 +214,32 @@ impl WaylandState {
             self.paste(done, surface);
         }
 
+        self.copy_selection();
+
         // a service the handler changed wakes its own readers, this window redraws for the rest
         self.request_frame_on(surface);
+    }
+
+    // a copy or cut the key handler asked for goes on the selection, with the key's serial
+    fn copy_selection(&mut self) {
+        let Some(text) = paste::take_copy() else {
+            return;
+        };
+
+        let (Some(manager), Some(device)) = (&self.data_device_manager, &self.data_device) else {
+            return;
+        };
+
+        let Some(serial) = paste::serial() else {
+            return;
+        };
+
+        let source = manager.create_copy_paste_source(&self.qh, [TEXT, PLAIN]);
+
+        source.set_selection(device, serial);
+
+        // the selection is served from the source, so it is kept until another replaces it
+        SELECTION.with_borrow_mut(|selection| *selection = Some((source, text)));
     }
 }
 
@@ -235,11 +284,69 @@ fn shortcut(event: &KeyEvent) -> Key {
 
     let mut lower = letter.to_lowercase();
 
-    match (lower.next(), lower.next()) {
-        (Some('a'), None) => Key::SelectAll,
-        (Some(letter), None) => Key::Character(letter),
-        _ => Key::Other,
+    let Some(letter) = (match (lower.next(), lower.next()) {
+        (Some(letter), None) => Some(letter),
+        _ => None,
+    }) else {
+        return Key::Other;
+    };
+
+    // a layout of another script types no Latin letter, so the key's place names the shortcut
+    let letter = match letter.is_ascii() {
+        true => letter,
+        false => latin(event.raw_code).unwrap_or(letter),
+    };
+
+    match letter {
+        'a' => Key::SelectAll,
+        letter => Key::Character(letter),
     }
+}
+
+// the letter at a key's place on a US keyboard, for a layout that types another script there;
+// a wayland key is the kernel's evdev code, which the protocol has clients add 8 to for xkb
+fn latin(raw_code: u32) -> Option<char> {
+    let letter = match raw_code {
+        2 => '1',
+        3 => '2',
+        4 => '3',
+        5 => '4',
+        6 => '5',
+        7 => '6',
+        8 => '7',
+        9 => '8',
+        10 => '9',
+        11 => '0',
+        16 => 'q',
+        17 => 'w',
+        18 => 'e',
+        19 => 'r',
+        20 => 't',
+        21 => 'y',
+        22 => 'u',
+        23 => 'i',
+        24 => 'o',
+        25 => 'p',
+        30 => 'a',
+        31 => 's',
+        32 => 'd',
+        33 => 'f',
+        34 => 'g',
+        35 => 'h',
+        36 => 'j',
+        37 => 'k',
+        38 => 'l',
+        44 => 'z',
+        45 => 'x',
+        46 => 'c',
+        47 => 'v',
+        48 => 'b',
+        49 => 'n',
+        50 => 'm',
+        _ => return None,
+    };
+
+    Some(letter)
 }
 
 // the text a key types already has shift and the keyboard layout applied
@@ -261,4 +368,65 @@ fn character(event: &KeyEvent) -> Key {
     }
 
     Key::Character(letter)
+}
+
+// the runtime serves the selection it set as a data source, with the text kept for it
+impl DataSourceHandler for WaylandState {
+    fn accept_mime(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: Option<String>,
+    ) {
+    }
+
+    fn send_request(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlDataSource,
+        _: String,
+        mut pipe: WritePipe,
+    ) {
+        let _ = SELECTION.with_borrow(|selection| {
+            let Some((_, text)) = selection else {
+                return Ok(());
+            };
+
+            pipe.write_all(text.as_bytes())?;
+
+            pipe.flush()
+        });
+
+        // the pipe closes on drop, which the reader takes as the end of the text
+    }
+
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
+        SELECTION.take();
+    }
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+
+    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // the codes the kernel gives the letters
+    #[test]
+    fn a_key_of_another_script_is_named_by_its_place() {
+        assert_eq!(latin(30), Some('a'));
+        assert_eq!(latin(46), Some('c'));
+        assert_eq!(latin(45), Some('x'));
+        assert_eq!(latin(47), Some('v'));
+
+        // a key that is no letter has no name to give
+        assert_eq!(latin(1), None);
+        assert_eq!(latin(0), None);
+    }
 }

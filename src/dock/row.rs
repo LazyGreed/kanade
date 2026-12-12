@@ -1,0 +1,634 @@
+//! The Dock's row as it draws: the icons' spans and scales under the pointer, the plate they sit
+//! on, and the slot each icon is drawn in.
+
+use super::pointer::*;
+use super::*;
+
+/*
+ * a running app's dot, `DOT` across and wider while one of its windows has the focus, the warning
+ * colour while one asks for attention; none for an app with no window. The unmerged row places it
+ * under its icon, a Fold at rest in the Island's body, both by this one rule
+ */
+pub(super) fn dot(item: &Item, axes: Axes, roles: &ThemeRoles) -> Option<(f32, f32, Color)> {
+    if item.windows.is_empty() {
+        return None;
+    }
+
+    let focused = item.windows.iter().any(|window| window.focused);
+    let urgent = item.windows.iter().any(|window| window.urgent);
+
+    let color = if urgent {
+        theme::signals().warning
+    } else if focused {
+        roles.on_surface
+    } else {
+        roles.on_surface_variant
+    };
+
+    let (width, height) = axes.size(if focused { FOCUSED_DOT } else { DOT }, DOT);
+
+    Some((width, height, color))
+}
+
+// a pinned slot's place in the row, and the drag moving one along it
+#[derive(Clone, Copy)]
+pub(super) struct Pins<'a> {
+    // where the pin stands among the pins, and how many there are
+    pub(super) from: usize,
+    pub(super) pinned: usize,
+
+    // the distance between two pinned slots at rest, which a moved one parts by
+    pub(super) pitch: f32,
+
+    // the drag in progress, if one is
+    pub(super) drag: Option<&'a Drag>,
+}
+
+// how a slot draws where the Dock is: its theme, whether it takes input, and icon lift/bounce
+#[derive(Clone, Copy)]
+pub(super) struct Look<'a> {
+    pub(super) roles: &'a ThemeRoles,
+    pub(super) live: bool,
+    pub(super) lift: f32,
+}
+
+// an item's icon, `side` across, its dot between it and the edge while it runs, and its click
+pub(super) fn slot(
+    item: &Item,
+    side: f32,
+    far: bool,
+    axes: Axes,
+    look: Look<'_>,
+    target: ContextTarget,
+    pins: Option<Pins<'_>>,
+) -> Rectangle {
+    let Look { roles, live, lift } = look;
+    let icon: Box<dyn Widget> = if lift > 0.0 {
+        let delta = if far { -lift } else { lift };
+        let (dx, dy) = if axes.sideways {
+            (delta, 0.0)
+        } else {
+            (0.0, delta)
+        };
+        Box::new(
+            Rectangle::new()
+                .width(side)
+                .height(side)
+                .align_child(Center, Center)
+                .translate(dx, dy)
+                .child(mark(&item.app, side, roles)),
+        )
+    } else {
+        mark(&item.app, side, roles)
+    };
+    let mut column: Vec<Box<dyn Widget>> = vec![icon];
+
+    if let Some((width, height, color)) = dot(item, axes, roles) {
+        let dot = Rectangle::new()
+            .width(width)
+            .height(height)
+            .radius(DOT / 2.0)
+            .fill(color);
+
+        if far {
+            column.push(Box::new(dot));
+        } else {
+            column.insert(0, Box::new(dot));
+        }
+    }
+
+    let press = press(item);
+    let fresh = new_instance(item);
+
+    let (width, height) = axes.size(side, side + DOT_ROOM);
+    // by the app, as the icons before it come and go with the apps that open and close
+    let identity = match (&item.app, item.windows.first()) {
+        _ if item.missing() => (3, item.pin.as_deref(), None),
+        (App::Desktop(entry), _) => (0, Some(entry.id.as_str()), None),
+        (App::Unmatched(app_id), _) if app_id.is_some() => (1, app_id.as_deref(), None),
+        // a window with no app id is an item of its own
+        (App::Unmatched(_), window) => (2, None, window.map(|window| window.id)),
+    };
+
+    let slot = Rectangle::new()
+        .width(width)
+        .height(height)
+        .identity(identity);
+
+    // the dot `BELOW` off the edge, the icon past it
+    let (near, away) = if far { (BELOW, 0.0) } else { (0.0, BELOW) };
+    let slot = match (axes.sideways, far) {
+        (false, true) => slot.align_child(Center, Start),
+        (false, false) => slot.align_child(Center, End),
+        (true, true) => slot.align_child(Start, Center),
+        (true, false) => slot.align_child(End, Center),
+    };
+    let padding = if axes.sideways {
+        Padding {
+            left: away,
+            right: near,
+            ..Padding::default()
+        }
+    } else {
+        Padding {
+            top: away,
+            bottom: near,
+            ..Padding::default()
+        }
+    };
+    let pieces: Box<dyn Widget> = if axes.sideways {
+        Box::new(Line::new(column).gap(BELOW).align(Center))
+    } else {
+        Box::new(Column::new(column).gap(BELOW).align(Center))
+    };
+
+    /*
+     * dragged along the row, the icon and its dot move with the pointer while the slot that takes
+     * the press stays where it is, so its hit area never follows the icon and the press is kept
+     */
+    let moved = pins
+        .and_then(|pins| pins.drag.map(|drag| offset(pins.from, drag)))
+        .unwrap_or(0.0);
+    let step = if axes.sideways {
+        (0.0, moved)
+    } else {
+        (moved, 0.0)
+    };
+
+    let visual = Rectangle::new().width(width).height(height);
+    let visual = match (axes.sideways, far) {
+        (false, true) => visual.align_child(Center, Start),
+        (false, false) => visual.align_child(Center, End),
+        (true, true) => visual.align_child(Start, Center),
+        (true, false) => visual.align_child(End, Center),
+    };
+
+    let visual = visual
+        .translate(step.0, step.1)
+        .padding(padding)
+        .child(Stack::new(vec![pieces]));
+
+    let slot = slot.align_child(Start, Start).child(visual);
+
+    // one faded into the Island takes no click, which is the Island's
+    if !live {
+        return slot;
+    }
+
+    let context = item.clone();
+    let hover_item = context.clone();
+    let hover_target = target.clone();
+    let monitor = target.monitor.clone();
+    // a drag that moved ends in a click on the slot it started on, which launches nothing
+    let movable = item.pin.is_some() && pins.is_some();
+
+    let slot = slot
+        .cursor(Cursor::Pointer)
+        .semantics(|| {
+            let app = Semantics::new(Role::Item, "app")
+                .selected(context.windows.iter().any(|window| window.focused));
+
+            match &context.app {
+                App::Desktop(entry) => app.label(entry.name.as_str()),
+                App::Unmatched(Some(app_id)) => app.label(app_id.as_str()),
+                App::Unmatched(None) => app,
+            }
+        })
+        .on_click(move |button| {
+            if button == Button::Left && movable && took_drag() {
+                return;
+            }
+
+            match button {
+                Button::Left => {
+                    if let Some(press) = press.clone() {
+                        if matches!(press, Press::Launch(_)) {
+                            trigger_bounce(&context);
+                        }
+                        carry_out(press);
+                    }
+                }
+                Button::Right => {
+                    context_menu::open(&target.monitor, &context, target.at, target.edge)
+                }
+                Button::Middle => {
+                    if let Some(press) = fresh.clone() {
+                        trigger_bounce(&context);
+                        carry_out(press);
+                    }
+                }
+            }
+        })
+        .on_hover(move |inside| {
+            if inside {
+                context_menu::show_tooltip(
+                    &hover_target.monitor,
+                    &hover_item,
+                    hover_target.at,
+                    hover_target.edge,
+                );
+                context_menu::preview(
+                    &hover_target.monitor,
+                    &hover_item,
+                    hover_target.at,
+                    hover_target.edge,
+                );
+            } else {
+                context_menu::hide_tooltip(&hover_target.monitor);
+                context_menu::leave_icon();
+            }
+        });
+
+    /*
+     * only a pinned icon drags along the row: a running app that is not pinned stays where it is,
+     * as its place is not in `dock.pinned`
+     */
+    let slot = match (item.pin.clone(), pins) {
+        (Some(pin), Some(pins)) => {
+            let (from, pinned, pitch) = (pins.from, pins.pinned, pins.pitch);
+            let end_monitor = monitor.clone();
+            let end_pin = pin.clone();
+
+            slot.on_drag(move |point| {
+                dragged(
+                    &monitor,
+                    &pin,
+                    from,
+                    pinned,
+                    pitch,
+                    axes.along(point.x, point.y),
+                );
+            })
+            .on_drag_end(move |released| drag_end(&end_monitor, &end_pin, released))
+        }
+        _ => slot,
+    };
+
+    // only an app whose `Exec` has a file code takes files, so a drag over any other is turned down
+    match desktop(&item.app)
+        .and_then(|entry| entry.launch.clone())
+        .filter(Launch::takes_files)
+    {
+        Some(launch) => {
+            let drop_item = item.clone();
+            slot.on_drop(move |files| {
+                trigger_bounce(&drop_item);
+                carry_out(Press::Open {
+                    launch: launch.clone(),
+                    files,
+                })
+            })
+        }
+        None => slot,
+    }
+}
+
+// the app's icon, `side` across (Kanade's own windows, with no entry, show Kanade's), or its initial
+// on the quiet tile; `?` with no name, as of a pin no entry has
+pub(super) fn mark(app: &App, side: f32, roles: &ThemeRoles) -> Box<dyn Widget> {
+    let own = match app {
+        App::Unmatched(Some(app_id)) if app_id == "kanade" => icons::own_icon(),
+        _ => None,
+    };
+
+    if let Some(path) = desktop(app)
+        .and_then(|entry| entry.icon_file.clone())
+        .or(own)
+    {
+        /*
+         * decoded once, at twice the largest any icon grows to, crisp at scale 2, rather than anew
+         * at each size it passes through
+         */
+        let pixels = (DockSize::Large.icon() * Magnify::Large.most() * 2.0) as u32;
+
+        return Box::new(
+            Rectangle::new()
+                .width(side)
+                .height(side)
+                .fill(kanade_runtime::Image::contain(path).thumbnail(pixels, pixels)),
+        );
+    }
+
+    let name = match app {
+        App::Desktop(entry) => Some(entry.name.as_str()),
+        App::Unmatched(app_id) => app_id.as_deref(),
+    };
+
+    let initial = name
+        .and_then(|name| name.chars().next())
+        .map_or_else(|| String::from("?"), |char| char.to_uppercase().collect());
+
+    // in half pixels, so a growing tile sets its letter at few sizes rather than one per frame
+    let side = (side * 2.0).round() / 2.0;
+
+    Box::new(view::tile(
+        None,
+        &initial,
+        side,
+        radius::TILE * side / TILE_SIDE,
+        roles,
+    ))
+}
+
+// what the Dock's row holds, left to right
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Piece {
+    Icon,
+
+    // between the pinned and the other running apps; it never grows
+    Divider,
+}
+
+impl Piece {
+    pub(super) fn width(self, size: Size, scale: f32) -> f32 {
+        match self {
+            Piece::Icon => size.icon * scale,
+            Piece::Divider => DIVIDER,
+        }
+    }
+}
+
+// where a piece sits, from the strip's left edge
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Span {
+    pub(super) x: f32,
+    pub(super) width: f32,
+}
+
+// the pieces laid out at their scales, and the strip around them
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Row {
+    pub(super) spans: Vec<Span>,
+    pub(super) width: f32,
+}
+
+pub(super) fn spans(pieces: &[Piece], size: Size, scales: &[f32]) -> Row {
+    let mut x = size.inset();
+    let mut spans = Vec::with_capacity(pieces.len());
+
+    for (index, (piece, scale)) in pieces.iter().zip(scales).enumerate() {
+        if index > 0 {
+            x += size.gap;
+        }
+
+        let width = piece.width(size, *scale);
+        spans.push(Span { x, width });
+        x += width;
+    }
+
+    Row {
+        spans,
+        width: x + size.inset(),
+    }
+}
+
+/*
+ * icons grow by a raised-cosine (Hann) bell integral over their rest-width and `reach`, giving the
+ * centered icon `extra` growth with C1-smooth zero slope at both peak and reach boundary. distance
+ * is measured in the grown row, so icons pushed aside grow less and the swell stays natural around
+ * the pointer, matching macOS Dock magnification physics
+ */
+pub(super) fn scales(pieces: &[Piece], size: Size, pointer: f32, extra: f32) -> Vec<f32> {
+    let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
+
+    // antiderivative of 0.5 * (1 + cos(pi * u)) on [-1, 1], flat beyond reach
+    let rise = |offset: f32| {
+        let u = (offset / size.reach).clamp(-1.0, 1.0);
+        0.5 * (u + (PI * u).sin() / PI)
+    };
+    let half = size.icon / 2.0;
+    let centered = 2.0 * rise(half);
+
+    let mut scales = vec![1.0; pieces.len()];
+
+    // each round lays the row out at the last scales; it settles within a few, everywhere
+    for _ in 0..SETTLE_ROUNDS {
+        let grown = spans(pieces, size, &scales);
+        // past the row's ends, as far past the grown row's
+        let inside = pointer.clamp(0.0, rest.width);
+        let pointer = follow(&rest, &grown, inside) + pointer - inside;
+
+        scales = pieces
+            .iter()
+            .zip(&grown.spans)
+            .map(|(piece, span)| match piece {
+                Piece::Divider => 1.0,
+                Piece::Icon => {
+                    let center = span.x + span.width / 2.0 - pointer;
+                    let near = (rise(center + half) - rise(center - half)) / centered;
+
+                    1.0 + extra * near
+                }
+            })
+            .collect();
+    }
+
+    scales
+}
+
+/*
+ * how many times its size each piece of a side of the row is with the pointer `inward` of the
+ * side's inner end, by the body: laid out outward from it, the nearest piece first, so a side to
+ * the body's left is turned around and back. Behind the end, as over the body, the pointer still
+ * reaches the pieces near it
+ */
+pub(super) fn swell(
+    pieces: &[Piece],
+    size: Size,
+    inward: f32,
+    extra: f32,
+    mirrored: bool,
+) -> Vec<f32> {
+    let mut outward = pieces.to_vec();
+
+    if mirrored {
+        outward.reverse();
+    }
+
+    let at = if inward <= 0.0 {
+        inward
+    } else {
+        let none = Canvas {
+            width: 0.0,
+            height: 0.0,
+        };
+
+        under(&outward, size, none, Along::Left, inward, 0.0, extra)
+    };
+    let mut scales = scales(&outward, size, at, extra);
+
+    if mirrored {
+        scales.reverse();
+    }
+
+    scales
+}
+
+/*
+ * where `at`, a point along the row at rest, lands in the grown row: as far through the same piece,
+ * or the same gap or inset, so what was under the pointer still is
+ */
+pub(super) fn follow(rest: &Row, grown: &Row, at: f32) -> f32 {
+    let mut edges = vec![(0.0, 0.0)];
+
+    for (rest, grown) in rest.spans.iter().zip(&grown.spans) {
+        edges.push((rest.x, grown.x));
+        edges.push((rest.x + rest.width, grown.x + grown.width));
+    }
+
+    edges.push((rest.width, grown.width));
+
+    let at = at.clamp(0.0, rest.width);
+
+    edges
+        .windows(2)
+        .find(|pair| at <= pair[1].0)
+        .map_or(grown.width, |pair| {
+            let ((rest_from, grown_from), (rest_to, grown_to)) = (pair[0], pair[1]);
+            let through = if rest_to > rest_from {
+                (at - rest_from) / (rest_to - rest_from)
+            } else {
+                0.0
+            };
+
+            grown_from + through * (grown_to - grown_from)
+        })
+}
+
+/*
+ * the point along the row at rest, from the strip's left edge, that the pointer is on once the row
+ * has grown around it by `extra`, `pointer` being across the row at rest. Centered, the row grows
+ * around the point under the pointer, which stays put; against a side it grows away from that
+ * side, so the point is found that lands under the pointer
+ */
+pub(super) fn under(
+    pieces: &[Piece],
+    size: Size,
+    canvas: Canvas,
+    along: Along,
+    pointer: f32,
+    rest_left: f32,
+    extra: f32,
+) -> f32 {
+    let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
+
+    if along == Along::Center || extra == 0.0 {
+        return pointer.clamp(0.0, rest.width);
+    }
+
+    // not clamped to the row at rest, which a row growing from a side reaches past
+    let x = rest_left + pointer;
+
+    // where the point `at` lands across the window; it moves on as `at` does
+    let lands = |at: f32| {
+        let grown = spans(pieces, size, &scales(pieces, size, at, extra));
+
+        canvas.left(along, grown.width, None) + follow(&rest, &grown, at)
+    };
+
+    let (mut low, mut high) = (0.0, rest.width);
+
+    for _ in 0..32 {
+        let middle = (low + high) / 2.0;
+
+        if lands(middle) < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+
+    (low + high) / 2.0
+}
+
+/*
+ * the Dock laid out along its edge as `x` and off it as `y`, as on the top or bottom; on a side
+ * edge each turned a quarter, so its row runs down the edge
+ */
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Axes {
+    pub(super) sideways: bool,
+}
+
+impl Axes {
+    pub(super) fn of(anchor: Anchor) -> Self {
+        Self {
+            sideways: anchor.sideways(),
+        }
+    }
+
+    // a size `along` its edge and `across` it, as a width and a height
+    pub(super) fn size(self, along: f32, across: f32) -> (f32, f32) {
+        if self.sideways {
+            (across, along)
+        } else {
+            (along, across)
+        }
+    }
+
+    // a rect laid out along the edge as `x`, as it stands in the window
+    pub(super) fn rect(self, rect: Rect) -> Rect {
+        if self.sideways {
+            Rect {
+                x: rect.y,
+                y: rect.x,
+                width: rect.height,
+                height: rect.width,
+            }
+        } else {
+            rect
+        }
+    }
+
+    // of a point or size in the window, the part along the edge
+    pub(super) fn along(self, x: f32, y: f32) -> f32 {
+        if self.sideways { y } else { x }
+    }
+}
+
+// how wide the row is at its widest, with the pointer on a piece's middle or between two
+pub(super) fn widest(pieces: &[Piece], size: Size, most: f32) -> f32 {
+    let row = spans(pieces, size, &vec![1.0; pieces.len()]);
+    let middles = row.spans.iter().map(|span| span.x + span.width / 2.0);
+    let gaps = row.spans.iter().map(|span| span.x - size.gap / 2.0);
+
+    middles
+        .chain(gaps)
+        .chain([row.width - size.inset() + size.gap / 2.0])
+        .map(|at| spans(pieces, size, &scales(pieces, size, at, most - 1.0)).width)
+        .fold(row.width, f32::max)
+}
+
+// the Dock's window: as wide as the row at its widest, as tall as its icons at their largest
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Canvas {
+    pub(super) width: f32,
+    pub(super) height: f32,
+}
+
+impl Canvas {
+    pub(super) fn of(pieces: &[Piece], size: Size, most: f32) -> Self {
+        let rest = spans(pieces, size, &vec![1.0; pieces.len()]).width;
+        let widest = widest(pieces, size, most);
+
+        Self {
+            // room for it to grow to either side while centered under the pointer
+            width: (rest + 2.0 * (widest - rest)).ceil(),
+            height: (EDGE_GAP + size.body() + size.icon * (most - 1.0) + BOUNCE).ceil(),
+        }
+    }
+
+    /*
+     * where a row `width` wide starts: against the window's side, or centered; while `held`, the
+     * pointer's x and the point of the row it is on, which then stays under it
+     */
+    pub(super) fn left(self, along: Along, width: f32, held: Option<(f32, f32)>) -> f32 {
+        match along {
+            Along::Left => 0.0,
+            Along::Right => self.width - width,
+            Along::Center => held
+                .map_or((self.width - width) / 2.0, |(x, on)| x - on)
+                .clamp(0.0, (self.width - width).max(0.0)),
+        }
+    }
+}

@@ -6,16 +6,18 @@
 //! without a pointer. It says when another daemon has the notifications, and when there are none.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Instant, SystemTime};
 
 use crate::sources::notifications::{Notification, Notifications, Urgency};
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Key, Padding, Rectangle, Row, Scroll, Size, SpaceBetween, Stack, Start,
-    Text, Widget, children,
+    Center, Column, Cursor, Key, MutexExt, Padding, Rectangle, Row, Scroll, Size, SpaceBetween,
+    Stack, Start, Text, TextInput, Widget, children,
 };
 
 use crate::icon::Icon;
@@ -59,6 +61,9 @@ const CARD_INSET: f32 = 12.0;
 // the action row a card with actions adds under its text
 const ACTIONS: f32 = 32.0;
 
+// the reply field a card whose sender takes one adds under its actions, on the card's own gap
+const REPLY: f32 = TARGET + 8.0;
+
 // past this many a card shows only the first ones; the sender's own window has the rest
 const MOST_ACTIONS: usize = 3;
 const ACTION_WIDTH: f32 = 120.0;
@@ -71,6 +76,32 @@ const QUIET: f32 = 78.0;
 
 // pixels per wheel line
 const WHEEL: f32 = 40.0;
+
+/*
+ * the reply fields there may be at once, across outputs: the runtime names a field by a static
+ * string, so the pool is fixed rather than one name per notification, which never ends. What the
+ * drawn part of a list can show is a handful, so this is more than one output asks
+ */
+const SLOTS: usize = 16;
+
+const SLOT_NAMES: [&str; SLOTS] = [
+    "notifications reply 0",
+    "notifications reply 1",
+    "notifications reply 2",
+    "notifications reply 3",
+    "notifications reply 4",
+    "notifications reply 5",
+    "notifications reply 6",
+    "notifications reply 7",
+    "notifications reply 8",
+    "notifications reply 9",
+    "notifications reply 10",
+    "notifications reply 11",
+    "notifications reply 12",
+    "notifications reply 13",
+    "notifications reply 14",
+    "notifications reply 15",
+];
 
 /*
  * the ring and the scroll for one visit of the Surface (`IslandService::visit`), so every opening
@@ -131,6 +162,10 @@ enum Item {
 enum Part {
     Body,
     Action(usize),
+
+    // the field to type a reply in
+    Reply,
+
     // no Banner and no sound for this app, history kept
     Silence,
     Dismiss,
@@ -167,20 +202,25 @@ struct Shape {
     item: Item,
     look: Look,
     actions: usize,
+
+    // the sender takes a typed reply, so the card has a field for it
+    reply: bool,
 }
 
 impl Shape {
-    // the body, every action shown, silence, then the dismiss
+    // the body, every action shown, the reply field, silence, then the dismiss
     fn columns(&self) -> usize {
-        self.actions + 3
+        self.actions + 3 + usize::from(self.reply)
     }
 
     fn height(&self) -> f32 {
         match (self.look, self.actions) {
             (Look::Stack, _) => CARD + STACK,
             (Look::Head, _) => HEAD,
-            (Look::Card, 0) => CARD,
-            (Look::Card, _) => CARD + ACTIONS,
+            (Look::Card, _) => {
+                CARD + if self.actions == 0 { 0.0 } else { ACTIONS }
+                    + if self.reply { REPLY } else { 0.0 }
+            }
         }
     }
 }
@@ -218,6 +258,7 @@ impl At {
 
                 let column = match (cards.get(row), part) {
                     (_, Part::Body) => 0,
+                    (Some(card), Part::Reply) if card.reply => last.saturating_sub(2),
                     (_, Part::Silence) => last.saturating_sub(1),
                     (_, Part::Dismiss) => last,
                     (Some(card), Part::Action(index))
@@ -253,6 +294,7 @@ impl At {
                         0 => Part::Body,
                         column if column + 1 == columns => Part::Dismiss,
                         column if column + 2 == columns => Part::Silence,
+                        column if card.reply && column + 3 == columns => Part::Reply,
                         column => Part::Action(column.saturating_sub(1)),
                     },
                 }
@@ -419,6 +461,9 @@ enum Press {
     Action { id: u32, key: String },
     Dismiss(u32),
 
+    // the reply field of the notification, given the keyboard
+    Reply(u32),
+
     // no Banner and no sound for this app, including Critical; history stays
     Silence { app: String, desktop: String },
 
@@ -444,6 +489,9 @@ struct Card {
     // key and label, at most `MOST_ACTIONS`
     actions: Vec<(String, String)>,
 
+    // the placeholder of the reply field, when the sender takes a typed reply
+    reply: Option<String>,
+
     received: SystemTime,
 }
 
@@ -462,6 +510,7 @@ impl Card {
                 .take(MOST_ACTIONS)
                 .map(|action| (action.key().to_owned(), action.label().to_owned()))
                 .collect(),
+            reply: notification.reply().map(str::to_owned),
             received: notification.received(),
         }
     }
@@ -471,6 +520,7 @@ impl Card {
             item: Item::Card(self.id),
             look: Look::Card,
             actions: self.actions.len(),
+            reply: self.reply.is_some(),
         }
     }
 
@@ -484,6 +534,7 @@ impl Card {
                 id: self.id,
                 key: self.actions[index].0.clone(),
             },
+            Part::Reply => Press::Reply(self.id),
             Part::Silence => Press::Silence {
                 app: self.toast.app.clone(),
                 desktop: self.desktop.clone(),
@@ -528,7 +579,7 @@ impl Entry {
                     app: group.front.toast.app.clone(),
                     desktop: group.front.desktop.clone(),
                 },
-                Part::Body | Part::Action(_) => Press::Toggle(group.key),
+                Part::Body | Part::Action(_) | Part::Reply => Press::Toggle(group.key),
             },
         }
     }
@@ -540,6 +591,7 @@ impl Group {
             item: Item::Group(self.key),
             look,
             actions: 0,
+            reply: false,
         }
     }
 }
@@ -631,6 +683,14 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
 
     let ring = (open && focus.ring.shown).then(|| At::place(focus.ring.at, &shapes));
     let offset = focus.offset.clamp(0.0, most(&shapes));
+    let fields = reply_fields(
+        monitor,
+        visit,
+        &cards,
+        &shapes,
+        offset,
+        ring.map(|place| place.row),
+    );
 
     let list: Box<dyn Widget> = match daemon {
         Daemon::Conflict(other) => Box::new(state(
@@ -651,7 +711,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
                 "New ones show here"
             },
         )),
-        Daemon::Running => Box::new(list(monitor, &cards, &shapes, ring, offset)),
+        Daemon::Running => Box::new(list(monitor, visit, &cards, &shapes, ring, offset, &fields)),
     };
 
     let footer_ring = ring
@@ -743,10 +803,12 @@ fn state(icon: Rectangle, title: &str, detail: &str) -> Rectangle {
  */
 fn list(
     monitor: &str,
+    visit: u64,
     cards: &[Entry],
     shapes: &[Shape],
     ring: Option<Place>,
     offset: f32,
+    fields: &HashMap<u32, Field>,
 ) -> Stack {
     let column = Column::new(
         cards
@@ -758,9 +820,13 @@ fn list(
                     .map(|place| place.column);
 
                 match card {
-                    Entry::Card(card) => {
-                        Box::new(self::card(monitor, card, ring)) as Box<dyn Widget>
-                    }
+                    Entry::Card(card) => Box::new(self::card(
+                        monitor,
+                        visit,
+                        card,
+                        ring,
+                        fields.get(&card.id).copied(),
+                    )) as Box<dyn Widget>,
                     Entry::Stack(group) => Box::new(stack(monitor, group, ring)),
                     Entry::Head(group) => Box::new(head(monitor, group, ring)),
                 }
@@ -933,9 +999,18 @@ fn badge(count: usize) -> Rectangle {
  * the sender's picture, who sent it, the summary and the body, a dismiss in the corner, and the
  * actions under the text. Pressing it opens it. `ring` is the column the ring is on
  */
-fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
+fn card(
+    monitor: &str,
+    visit: u64,
+    card: &Card,
+    ring: Option<usize>,
+    field: Option<Field>,
+) -> Rectangle {
     let roles = theme::island();
     let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
+
+    // the ring column after the actions: the reply field when there is one, then silence, dismiss
+    let tail = card.actions.len() + 1 + usize::from(card.reply.is_some());
 
     let top = Row::new(children![
         view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
@@ -946,13 +1021,9 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
             monitor,
             card.press(Part::Silence),
             notifications::silence::covers(&card.toast.app, &card.desktop),
-            ring == Some(card.actions.len() + 1),
+            ring == Some(tail),
         ),
-        dismiss(
-            monitor,
-            Press::Dismiss(card.id),
-            ring == Some(card.actions.len() + 2)
-        ),
+        dismiss(monitor, Press::Dismiss(card.id), ring == Some(tail + 1)),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -961,6 +1032,18 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
 
     if !card.actions.is_empty() {
         parts.push(Box::new(actions(monitor, card, ring, words + TARGET)));
+    }
+
+    if let Some(placeholder) = &card.reply {
+        parts.push(Box::new(reply(
+            monitor,
+            visit,
+            card,
+            placeholder,
+            ring == Some(card.actions.len() + 1),
+            words + TARGET,
+            field,
+        )));
     }
 
     let press = card.press(Part::Body);
@@ -1183,6 +1266,75 @@ fn actions(monitor: &str, card: &Card, ring: Option<usize>, width: f32) -> Row {
     .gap(TILE_GAP)
 }
 
+/*
+ * the reply field under a card's actions: a click on it, or on the pill around it, gives it the
+ * keyboard, and Enter sends. `ring` is whether the keyboard ring is on it; without a field (the
+ * pool spent on what shows) the pill says it is there but takes nothing
+ */
+fn reply(
+    monitor: &str,
+    visit: u64,
+    card: &Card,
+    placeholder: &str,
+    ring: bool,
+    width: f32,
+    field: Option<Field>,
+) -> Row {
+    let roles = theme::island();
+    let placeholder = if placeholder.is_empty() {
+        "Reply"
+    } else {
+        placeholder
+    };
+
+    let pill = Rectangle::new()
+        .width(width)
+        .height(TARGET)
+        .radius(TARGET / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.55))
+        .padding(Padding {
+            top: 0.0,
+            right: PILL_PADDING,
+            bottom: 0.0,
+            left: PILL_PADDING,
+        })
+        .align_child(Start, Center)
+        .cursor(Cursor::Text);
+
+    let pill = match field {
+        Some(field) => {
+            let output = monitor.to_owned();
+            let sent = monitor.to_owned();
+            let id = card.id;
+
+            let input = TextInput::new(field.name())
+                .width(width - 2.0 * PILL_PADDING - 2.0)
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface)
+                .placeholder(placeholder)
+                .on_change(move |_| typing(&output))
+                .on_submit(move |text| send(&sent, visit, id, field, &text));
+
+            pill.on_click(super::on_left(move || TextInput::focus(field.name())))
+                .child(input)
+        }
+        None => pill.opacity(DISABLED).child(
+            Text::new(placeholder)
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface_variant)
+                .weight(theme::text::MEDIUM),
+        ),
+    };
+
+    let pill = if ring {
+        pill.border(RING, roles.on_surface)
+    } else {
+        pill.border(1.0, theme::faded(roles.outline, 0.30))
+    };
+
+    Row::new(children![Rectangle::new().width(TILE).height(TARGET), pill,]).gap(TILE_GAP)
+}
+
 // centred while it fits, elided only when it does not, since elided text fills its width
 fn label_in(label: &str, width: f32) -> Text {
     let text = Text::new(label)
@@ -1383,6 +1535,14 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let cards = rows(&focus.open);
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
 
+    // a key the field does not take leaves it, so the ring moves instead of typing on
+    if matches!(
+        key,
+        Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Tab | Key::BackTab
+    ) {
+        TextInput::blur();
+    }
+
     let Some((focus, press)) = focus.step(key, &cards, &shapes) else {
         return false;
     };
@@ -1410,10 +1570,22 @@ impl Focus {
         shapes: &[Shape],
     ) -> Option<(Focus, Option<Press>)> {
         let place = At::place(self.ring.at, shapes);
+        let at = At::on(place, shapes);
 
         let press = match key {
             Key::Enter | Key::Space => Some(press(cards, shapes, place)),
-            Key::Backspace => cards.get(place.row).map(|card| card.press(Part::Dismiss)),
+            // a backspace on the reply field would close the notification before it is typed in
+            Key::Backspace
+                if !matches!(
+                    at,
+                    At::Card {
+                        part: Part::Reply,
+                        ..
+                    }
+                ) =>
+            {
+                cards.get(place.row).map(|card| card.press(Part::Dismiss))
+            }
             _ => None,
         };
 
@@ -1474,6 +1646,11 @@ fn run(monitor: &str, press: Press) {
         }
         Press::Dismiss(id) => Notifications::dismiss(id),
         Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
+        Press::Reply(id) => {
+            if let Some(field) = reply_field(monitor, id) {
+                TextInput::focus(field.name());
+            }
+        }
         Press::Silence { app, desktop } => notifications::silence::toggle_named(&app, &desktop),
         Press::Toggle(key) => {
             let mut focus = focus(monitor);
@@ -1519,11 +1696,238 @@ fn focus(monitor: &str) -> Focus {
     Focus::read().of(visit, held)
 }
 
+// one of the fixed reply fields, by its place in the pool
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Field(usize);
+
+impl Field {
+    fn name(self) -> &'static str {
+        SLOT_NAMES[self.0]
+    }
+}
+
+// whose text a slot holds: a card of one output, in one visit of the Surface
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Owner {
+    monitor: String,
+    id: u32,
+    visit: u64,
+}
+
+// the pool: who each slot is for, and the visit each output last showed
+#[derive(Debug)]
+struct Fields {
+    owners: [Option<Owner>; SLOTS],
+    visits: HashMap<String, u64>,
+}
+
+impl Default for Fields {
+    fn default() -> Fields {
+        Fields {
+            owners: std::array::from_fn(|_| None),
+            visits: HashMap::new(),
+        }
+    }
+}
+
+static FIELDS: LazyLock<Mutex<Fields>> = LazyLock::new(Mutex::default);
+
+/*
+ * the field of each reply card the list shows, kept from the last draw while its card stays, and
+ * let go when the card leaves or the visit ends: what was typed in a slot is never the next card's
+ */
+fn reply_fields(
+    monitor: &str,
+    visit: u64,
+    cards: &[Entry],
+    shapes: &[Shape],
+    offset: f32,
+    ring: Option<usize>,
+) -> HashMap<u32, Field> {
+    // every reply card the list holds, so one that left lets its slot go
+    let present: Vec<u32> = cards
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Card(card) if card.reply.is_some() => Some(card.id),
+            _ => None,
+        })
+        .collect();
+
+    // what the drawn part shows, first, then the ring's; the rest keeps its text while a slot is free
+    let mut wanted = Vec::new();
+
+    for (row, entry) in cards.iter().enumerate() {
+        let Entry::Card(card) = entry else {
+            continue;
+        };
+
+        if card.reply.is_none() {
+            continue;
+        }
+
+        let top = top(shapes, row);
+
+        if top < offset + room() && top + shapes[row].height() > offset {
+            wanted.push(card.id);
+        }
+    }
+
+    if let Some(row) = ring
+        && let Some(Entry::Card(card)) = cards.get(row)
+        && card.reply.is_some()
+        && !wanted.contains(&card.id)
+    {
+        wanted.push(card.id);
+    }
+
+    FIELDS.locked().fill(monitor, visit, &present, &wanted)
+}
+
+// the field of the reply card `id`, giving it a slot if it has none: a key may reach a card the
+// last draw did not show yet
+fn reply_field(monitor: &str, id: u32) -> Option<Field> {
+    let visit = IslandService::read().visit();
+    let mut fields = FIELDS.locked();
+
+    fields.begin(monitor, visit);
+    fields.give(monitor, id, visit, &[])
+}
+
+impl Fields {
+    // an earlier visit's slots are all let go, the Surface starting fresh
+    fn begin(&mut self, monitor: &str, visit: u64) {
+        if self.visits.insert(monitor.to_owned(), visit) == Some(visit) {
+            return;
+        }
+
+        for slot in 0..SLOTS {
+            if self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor)
+            {
+                self.clear(slot);
+            }
+        }
+    }
+
+    // a card gone from the list keeps nothing of what was typed in its slot
+    fn keep(&mut self, monitor: &str, present: &[u32]) {
+        for slot in 0..SLOTS {
+            let stale = self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor && !present.contains(&owner.id));
+
+            if stale {
+                self.clear(slot);
+            }
+        }
+    }
+
+    // who each card of `monitor` in `present` has, giving the `wanted` ones a slot
+    fn fill(
+        &mut self,
+        monitor: &str,
+        visit: u64,
+        present: &[u32],
+        wanted: &[u32],
+    ) -> HashMap<u32, Field> {
+        self.begin(monitor, visit);
+        self.keep(monitor, present);
+
+        for id in wanted {
+            let _ = self.give(monitor, *id, visit, wanted);
+        }
+
+        let mut fields = HashMap::new();
+
+        for slot in 0..SLOTS {
+            if let Some(owner) = &self.owners[slot]
+                && owner.monitor == monitor
+                && present.contains(&owner.id)
+            {
+                fields.insert(owner.id, Field(slot));
+            }
+        }
+
+        fields
+    }
+
+    // the slot of this card, giving it a free one, or one of this output's that `protected` does not name
+    fn give(&mut self, monitor: &str, id: u32, visit: u64, protected: &[u32]) -> Option<Field> {
+        if let Some(slot) = (0..SLOTS).find(|&slot| {
+            self.owners[slot]
+                .as_ref()
+                .is_some_and(|owner| owner.monitor == monitor && owner.id == id)
+        }) {
+            return Some(Field(slot));
+        }
+
+        let slot = (0..SLOTS)
+            .find(|&slot| self.owners[slot].is_none())
+            .or_else(|| {
+                (0..SLOTS).find(|&slot| {
+                    self.owners[slot].as_ref().is_some_and(|owner| {
+                        owner.monitor == monitor && !protected.contains(&owner.id)
+                    })
+                })
+            })?;
+
+        self.clear(slot);
+        self.owners[slot] = Some(Owner {
+            monitor: monitor.to_owned(),
+            id,
+            visit,
+        });
+
+        Some(Field(slot))
+    }
+
+    // the slot is empty again, and what it held is not shown as another's
+    fn clear(&mut self, slot: usize) {
+        if self.owners[slot].take().is_none() {
+            return;
+        }
+
+        let name = SLOT_NAMES[slot];
+
+        TextInput::blur_if_focused(name);
+
+        if !TextInput::text(name).is_empty() {
+            TextInput::set_text(name, "");
+        }
+    }
+}
+
+// a key in a reply field: someone is using the island, so a held one waits the whole hold again
+fn typing(monitor: &str) {
+    IslandService::write().attend(monitor, Instant::now());
+}
+
+/*
+ * the reply typed on a card goes to its sender, and the field is done; the card goes with the
+ * notification when it closes. A callback kept from a field since given to another card, or since
+ * an earlier visit, sends nothing
+ */
+fn send(monitor: &str, visit: u64, id: u32, field: Field, text: &str) {
+    let owns = FIELDS.locked().owners[field.0]
+        .as_ref()
+        .is_some_and(|owner| owner.monitor == monitor && owner.id == id && owner.visit == visit);
+
+    if !owns {
+        return;
+    }
+
+    Notifications::reply(id, text);
+
+    TextInput::set_text(field.name(), "");
+    TextInput::blur_if_focused(field.name());
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::relative_timestamp;
+    use super::{Field, Fields, SLOTS, TextInput, relative_timestamp};
 
     #[test]
     fn relative_timestamp_formats_macos_intervals() {
@@ -1545,5 +1949,55 @@ mod tests {
             relative_timestamp(now - Duration::from_secs(172_800), now),
             "2d"
         );
+    }
+
+    #[test]
+    fn a_reply_slot_is_never_another_cards() {
+        let mut fields = Fields::default();
+        let monitor = "m";
+
+        let first = fields.fill(monitor, 1, &[1, 2], &[1, 2]);
+
+        assert_eq!(first.get(&1), Some(&Field(0)));
+        assert_eq!(first.get(&2), Some(&Field(1)));
+
+        TextInput::set_text(Field(0).name(), "draft");
+
+        // reordered, each keeps its own slot and what was typed in it
+        let again = fields.fill(monitor, 1, &[2, 1], &[2, 1]);
+
+        assert_eq!(again.get(&1), Some(&Field(0)));
+        assert_eq!(again.get(&2), Some(&Field(1)));
+        assert_eq!(TextInput::text(Field(0).name()), "draft");
+
+        // gone, its text goes with it, and a new card takes the slot empty
+        let left = fields.fill(monitor, 1, &[2, 3], &[2, 3]);
+
+        assert_eq!(TextInput::text(Field(0).name()), "");
+        assert_eq!(left.get(&3), Some(&Field(0)));
+
+        // a new visit starts every slot of the output empty
+        TextInput::set_text(Field(0).name(), "draft");
+
+        let visit = fields.fill(monitor, 2, &[3], &[3]);
+
+        assert_eq!(TextInput::text(Field(0).name()), "");
+        assert_eq!(visit.get(&3), Some(&Field(0)));
+    }
+
+    #[test]
+    fn reply_slots_are_bounded_and_never_shared() {
+        let mut fields = Fields::default();
+        let ids: Vec<u32> = (0..SLOTS as u32 + 5).collect();
+        let filled = fields.fill("m", 1, &ids, &ids);
+
+        assert!(filled.len() <= SLOTS);
+
+        let mut slots: Vec<usize> = filled.values().map(|field| field.0).collect();
+
+        slots.sort_unstable();
+        slots.dedup();
+
+        assert_eq!(slots.len(), filled.len());
     }
 }

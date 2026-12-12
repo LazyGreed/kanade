@@ -3,23 +3,136 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::timing;
 use crate::unpoisoned::MutexExt;
 
-// the backend sets this once, so services never name the event loop's types
-static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
-
 /*
- * which services changed since the windows last looked, and whether
- * something changed that no service names, which every window may show
+ * One runtime's pending redraws: which services changed since its windows last looked, and
+ * whether something changed that no service names, which every window may show. A process can
+ * run more than one runtime (tests, a second shell), so this is owned by `service::Runtime`
+ * rather than shared by every instance.
  */
-static CHANGED: Mutex<Changes> = Mutex::new(Changes {
-    changed: None,
-    everything: false,
-    notified: false,
-});
+pub(crate) struct Invalidation {
+    // the backend sets this once per runtime, so services never name the event loop's types
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    state: Mutex<Changes>,
+}
+
+impl Invalidation {
+    pub(crate) const fn new() -> Self {
+        Self {
+            wake: Mutex::new(None),
+            state: Mutex::new(Changes {
+                changed: None,
+                everything: false,
+                notified: false,
+            }),
+        }
+    }
+
+    pub(crate) fn set_waker(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let mut slot = self.wake.locked();
+
+        if slot.is_some() {
+            panic!("failed to set wake: already set");
+        }
+
+        *slot = Some(Arc::new(wake));
+    }
+
+    // asks this runtime to draw every window again, from any thread
+    pub(crate) fn mark_all(&self) {
+        let should_ping = {
+            let mut changes = self.state.locked();
+            changes.everything = true;
+            self.claim_wake(&mut changes)
+        };
+
+        if should_ping {
+            self.ping();
+        }
+    }
+
+    // only the windows that read this service are drawn again
+    pub(crate) fn mark(&self, service: TypeId) {
+        let should_ping = {
+            let mut changes = self.state.locked();
+            if !changes.everything {
+                changes
+                    .changed
+                    .get_or_insert_default()
+                    .services
+                    .insert(service);
+            }
+            self.claim_wake(&mut changes)
+        };
+
+        if should_ping {
+            self.ping();
+        }
+    }
+
+    // only the windows that read these parts, or the whole service, are drawn again
+    pub(crate) fn mark_scopes(&self, scopes: impl IntoIterator<Item = Scope>) {
+        let mut iter = scopes.into_iter();
+        let Some(first) = iter.next() else {
+            return;
+        };
+
+        let should_ping = {
+            let mut changes = self.state.locked();
+            if !changes.everything {
+                let set = &mut changes.changed.get_or_insert_default().scopes;
+                set.insert(first);
+                set.extend(iter);
+            }
+            self.claim_wake(&mut changes)
+        };
+
+        if should_ping {
+            self.ping();
+        }
+    }
+
+    // coalesces repeated wakeups while a previous change ping is still unread by the event loop
+    fn claim_wake(&self, changes: &mut Changes) -> bool {
+        if self.wake.locked().is_none() || changes.notified {
+            return false;
+        }
+        changes.notified = true;
+        true
+    }
+
+    // none means every window should draw
+    pub(crate) fn take(&self) -> Option<Changed> {
+        let mut changes = self.state.locked();
+        changes.notified = false;
+
+        let changed = changes.changed.take().unwrap_or_default();
+
+        if std::mem::take(&mut changes.everything) {
+            return None;
+        }
+
+        Some(changed)
+    }
+
+    // wakes the event loop, from any thread, to pick up what was asked of it without drawing
+    pub(crate) fn wake(&self) {
+        self.ping();
+    }
+
+    fn ping(&self) {
+        let wake = self.wake.locked().clone();
+
+        // a write before the loop exists is picked up by the first frame anyway
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+}
 
 struct Changes {
     changed: Option<Changed>,
@@ -124,9 +237,7 @@ thread_local! {
 }
 
 pub fn set_waker(wake: impl Fn() + Send + Sync + 'static) {
-    if WAKE.set(Box::new(wake)).is_err() {
-        panic!("failed to set wake: already set");
-    }
+    crate::service::Runtime::current().changes.set_waker(wake);
 }
 
 // asks the event loop to draw every window again, from any thread
@@ -135,79 +246,21 @@ pub fn mark_all() {
         eprintln!("change everything");
     }
 
-    let should_ping = {
-        let mut changes = CHANGED.locked();
-        changes.everything = true;
-        claim_wake(&mut changes)
-    };
-
-    if should_ping {
-        ping();
+    for runtime in crate::service::Runtime::targets() {
+        runtime.changes.mark_all();
     }
 }
 
 // only the windows that read this service are drawn again
 pub fn mark(service: TypeId) {
-    let should_ping = {
-        let mut changes = CHANGED.locked();
-        if !changes.everything {
-            changes
-                .changed
-                .get_or_insert_default()
-                .services
-                .insert(service);
-        }
-        claim_wake(&mut changes)
-    };
-
-    if should_ping {
-        ping();
+    for runtime in crate::service::Runtime::targets() {
+        runtime.changes.mark(service);
     }
-}
-
-// only the windows that read these parts, or the whole service, are drawn again
-pub fn mark_scopes(scopes: impl IntoIterator<Item = Scope>) {
-    let mut iter = scopes.into_iter();
-    let Some(first) = iter.next() else {
-        return;
-    };
-
-    let should_ping = {
-        let mut changes = CHANGED.locked();
-        if !changes.everything {
-            let set = &mut changes.changed.get_or_insert_default().scopes;
-            set.insert(first);
-            set.extend(iter);
-        }
-        claim_wake(&mut changes)
-    };
-
-    if should_ping {
-        ping();
-    }
-}
-
-// coalesces repeated wakeups while a previous change ping is still unread by the event loop
-fn claim_wake(changes: &mut Changes) -> bool {
-    if WAKE.get().is_none() || changes.notified {
-        return false;
-    }
-    changes.notified = true;
-    true
 }
 
 // none means every window should draw
 pub fn take() -> Option<Changed> {
-    let mut changes = CHANGED.locked();
-    changes.notified = false;
-
-    let changed = changes.changed.take().unwrap_or_default();
-
-    if std::mem::take(&mut changes.everything) {
-        return None;
-    }
-
-    Some(changed)
+    crate::service::Runtime::current().changes.take()
 }
 
 pub fn note_read(service: TypeId) {
@@ -239,16 +292,9 @@ pub fn take_read() -> Reads {
 
 // wakes the event loop, from any thread, to pick up what was asked of it without drawing
 pub fn wake() {
-    ping();
-}
-
-fn ping() {
-    // a write before the loop exists is picked up by the first frame anyway
-    let Some(wake) = WAKE.get() else {
-        return;
-    };
-
-    wake();
+    for runtime in crate::service::Runtime::targets() {
+        runtime.changes.wake();
+    }
 }
 
 #[cfg(test)]

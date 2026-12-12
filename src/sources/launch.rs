@@ -2,28 +2,39 @@
 //! over D-Bus for `DBusActivatable=true`, else `Exec` split into its arguments, its field
 //! codes expanded for a launch with no file or URL, run in `Path` and, for `Terminal=true`, in a
 //! terminal through `xdg-terminal-exec`. Files dropped on an app start it with them as arguments,
-//! through niri's `Spawn`, which no shell reads. niri runs the command, so the app gets niri's
-//! environment, not Kanade's. An activatable app runs `Exec` only when the bus could not deliver `Activate`: one
+//! through niri's `Spawn`, which no shell reads; an entry with `Path` gets it through `env --chdir`,
+//! and one with no file code gets the files appended unless it is an interpreter, which would read
+//! one as code. niri runs the command, so the app gets niri's environment, not Kanade's. An activatable app runs `Exec` only when the bus could not deliver `Activate`: one
 //! that got it but has not answered may be starting, and a second start would open it twice.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use zbus::blocking::{Connection, connection};
 use zbus::zvariant::{OwnedValue, Value};
 
+use kanade_runtime::service::Service;
+
 use super::json;
 use super::niri::{self, Acted};
 use super::wake;
+use crate::island::service::IslandService;
 
 // what runs a `Terminal=true` app, as the proposed terminal spec names it
 pub const TERMINAL: &str = "xdg-terminal-exec";
+
+// what sets a working directory without a shell, for niri's `Spawn`, which takes none
+const ENV: &str = "env";
 
 const APPLICATION: &str = "org.freedesktop.Application";
 
 // how long an app has to answer `Activate`, as long as libdbus waits by default
 const ANSWER: Duration = Duration::from_secs(25);
+
+// an app that got `Activate` may have started anyway, so its error is not a failure to show
+const UNCLEAR: &str = "may still start";
 
 // the bus's own errors for a call it could not deliver: no such app, or it failed to start one
 const UNDELIVERED: [&str; 2] = [
@@ -32,13 +43,29 @@ const UNDELIVERED: [&str; 2] = [
 ];
 const SPAWN: &str = "org.freedesktop.DBus.Error.Spawn.";
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Launch {
     // the bus name to activate, the file id without `.desktop`, for `DBusActivatable=true`
     activate: Option<String>,
 
     // `Exec`; for an activatable entry, what runs when the bus could not deliver `Activate`
     command: Option<Box<Command>>,
+}
+
+/*
+ * what it starts, never its arguments: one may be a secret, and a Launch is printed in the error
+ * line of a start that failed, which is kept and shown
+ */
+impl fmt::Debug for Launch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Launch")
+            .field("activate", &self.activate)
+            .field(
+                "program",
+                &self.command.as_ref().map(|command| command.program()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -130,11 +157,12 @@ pub struct Fields<'a> {
 }
 
 impl Launch {
-    // whether the entry's `Exec` has a file code and no `Path`, so a drop on it starts something
+    // whether a drop on it starts something: an `Exec` that takes files, or one that can be given
+    // them as arguments
     pub fn takes_files(&self) -> bool {
         self.command
             .as_ref()
-            .is_some_and(|command| command.files.is_some() && command.dir.is_none())
+            .is_some_and(|command| command.files.is_some() || command.appends_files())
     }
 
     // none for an entry that cannot start: no `Exec` that parses, nor a bus name to activate
@@ -204,7 +232,7 @@ impl Launch {
 
     // starts it; blocks on the bus and niri, so off the view thread
     pub fn run(&self) -> Result<(), String> {
-        self.start(
+        let result = self.start(
             |name| match connection::Builder::session()
                 .and_then(|bus| bus.method_timeout(ANSWER).build())
             {
@@ -212,12 +240,14 @@ impl Launch {
                 Err(error) => Activation::Undelivered(format!("no session bus: {error}")),
             },
             Command::run,
-        )
+        );
+
+        self.surfaced(result)
     }
 
     // invokes the declared Desktop Action, using ActivateAction or its Exec fallback
     pub fn run_action(&self, action: &str) -> Result<(), String> {
-        self.start_action(
+        let result = self.start_action(
             action,
             |name, action| match connection::Builder::session()
                 .and_then(|bus| bus.method_timeout(ANSWER).build())
@@ -226,31 +256,33 @@ impl Launch {
                 Err(error) => Activation::Undelivered(format!("no session bus: {error}")),
             },
             Command::run,
-        )
+        );
+
+        self.surfaced(result)
     }
 
     /*
      * passes absolute existing paths as arguments directly (niri's `Spawn`, or direct argv process
-     * spawn under Umbriel), never through a shell; entries needing `Path` or that take no files
-     * are skipped. This blocks on niri, so run it off the view thread.
+     * spawn under Umbriel), never through a shell; `Path` is the working directory, and an entry
+     * with no file code gets the files appended. This blocks on niri, so run it off the view
+     * thread.
      */
     pub fn run_files(&self, files: &[PathBuf]) -> Result<(), String> {
+        let result = self.start_files(files);
+
+        self.surfaced(result)
+    }
+
+    fn start_files(&self, files: &[PathBuf]) -> Result<(), String> {
         let command = self
             .command
             .as_ref()
             .ok_or("it has no Exec, so it takes no files")?;
-        let takes = command
-            .files
-            .as_ref()
-            .ok_or("its Exec has no %f, %F, %u or %U argument, so it takes no files")?;
 
-        if command.dir.is_some() {
-            return Err(String::from(
-                "its Path needs a shell, which files never go through",
-            ));
-        }
+        command.validate()?;
 
-        let argvs = takes.argvs(&named(files)?);
+        let named = named(files)?;
+        let argvs = command.file_argvs(&named)?;
 
         if argvs.len() > MAX_STARTS {
             return Err(format!(
@@ -260,25 +292,74 @@ impl Launch {
             ));
         }
 
-        if command.terminal && !wake::found(TERMINAL) {
+        let umbriel = super::compositor::active() == super::compositor::Compositor::Umbriel;
+
+        // niri's `Spawn` takes no working directory, so `env --chdir` sets it without a shell
+        if !umbriel && command.dir.is_some() && !wake::found(ENV) {
             return Err(format!(
-                "{TERMINAL} is missing, so a terminal app cannot start"
+                "{ENV} is missing, so its Path cannot be the working directory"
             ));
         }
+
+        // the entry's arguments, never its program: one may be a secret
+        let arguments: Vec<&str> = command
+            .argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .chain(named.iter().map(String::as_str))
+            .chain(command.dir.iter().map(String::as_str))
+            .collect();
 
         for mut argv in argvs {
             if command.terminal {
                 argv.insert(0, String::from(TERMINAL));
             }
 
-            if super::compositor::active() == super::compositor::Compositor::Umbriel {
-                spawn_direct(&argv)?;
+            if umbriel {
+                spawn_direct(&argv, command.dir.as_deref())?;
             } else {
-                act(&spawn(&argv))?;
+                act(&spawn(&in_dir(argv, command.dir.as_deref())))
+                    .map_err(|why| without_arguments(why, &arguments))?;
             }
         }
 
         Ok(())
+    }
+
+    /*
+     * a start's error, also shown on the Island when it is a failure: one where the app may have
+     * started anyway is only the caller's to say
+     */
+    fn surfaced(&self, result: Result<(), String>) -> Result<(), String> {
+        if let Err(why) = &result
+            && !why.contains(UNCLEAR)
+        {
+            self.say(why);
+        }
+
+        result
+    }
+
+    /*
+     * shows why it did not start as a failed Live Activity, unless a Surface is open to say it
+     * there: the Launcher keeps its own row, and the Dock has none
+     */
+    fn say(&self, why: &str) {
+        if IslandService::read().expanded_on().is_some() {
+            return;
+        }
+
+        super::live::launch_failed(self.name(), why);
+    }
+
+    // what it starts, for a message: the bus name, or the program, never its arguments
+    fn name(&self) -> &str {
+        match (&self.activate, &self.command) {
+            (Some(name), _) => name,
+            (None, Some(command)) => command.program(),
+            (None, None) => "",
+        }
     }
 
     // activates it when it is activatable, running `Exec` only when that was not delivered
@@ -318,7 +399,7 @@ impl Launch {
                     |action| format!("action {action} of {name}"),
                 );
                 Err(format!(
-                    "activating {target}: {why}; it may still start, so Exec does not run"
+                    "activating {target}: {why}; {UNCLEAR}, so Exec does not run"
                 ))
             }
             (Some((name, Activation::Undelivered(why))), None) => {
@@ -382,6 +463,29 @@ where
 }
 
 impl Command {
+    fn program(&self) -> &str {
+        self.argv.first().map_or("", String::as_str)
+    }
+
+    // whether a dropped file is appended to its arguments: an entry with no file code whose
+    // arguments name no interpreter, which would read the file as code
+    fn appends_files(&self) -> bool {
+        self.files.is_none() && !self.argv.iter().any(|argument| interpreter(argument))
+    }
+
+    // each start's arguments for a drop of `files`, absolute and named already
+    fn file_argvs(&self, files: &[String]) -> Result<Vec<Vec<String>>, String> {
+        match &self.files {
+            Some(takes) => Ok(takes.argvs(files)),
+            None if self.appends_files() => {
+                Ok(vec![self.argv.iter().chain(files).cloned().collect()])
+            }
+            None => Err(String::from(
+                "its Exec has no %f, %F, %u or %U argument and it is an interpreter, so a file would run as code",
+            )),
+        }
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.terminal && !wake::found(TERMINAL) {
             return Err(format!(
@@ -404,7 +508,7 @@ impl Command {
         let shell = self.shell();
 
         if super::compositor::active() == super::compositor::Compositor::Umbriel {
-            return super::umbriel::spawn(&shell);
+            return super::umbriel::spawn(&shell).map_err(|why| self.without_arguments(why));
         }
 
         let action = format!(
@@ -412,7 +516,23 @@ impl Command {
             json::quote(&shell)
         );
 
-        act(&action)
+        act(&action).map_err(|why| self.without_arguments(why))
+    }
+
+    /*
+     * an error from the compositor may quote the command line it was given; the arguments are
+     * never shown, as one may be a secret
+     */
+    fn without_arguments(&self, why: String) -> String {
+        let arguments: Vec<&str> = self
+            .argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .chain(self.dir.iter().map(String::as_str))
+            .collect();
+
+        without_arguments(why, &arguments)
     }
 
     // a shell line, since niri's `Spawn` takes no working directory
@@ -440,6 +560,49 @@ fn act(action: &str) -> Result<(), String> {
     }
 }
 
+// an error from the compositor may quote the command line it was given; `arguments` are never
+// shown in it, as one may be a secret, in any of the forms it may quote them in
+fn without_arguments(why: String, arguments: &[&str]) -> String {
+    arguments
+        .iter()
+        .flat_map(|argument| forms(argument))
+        .filter(|form| form.chars().count() > 2)
+        .fold(why, |why, form| why.replace(&form, "…"))
+}
+
+// the forms an argument may be quoted in: as it is, JSON-escaped, shell-quoted, and with every
+// character a shell reads escaped
+fn forms(argument: &str) -> Vec<String> {
+    let json = json::quote(argument);
+    let shell = quoted(argument);
+    let escaped: String = argument
+        .chars()
+        .map(|char| {
+            if char.is_ascii_alphanumeric() || "-_./:=%+,@".contains(char) {
+                char.to_string()
+            } else {
+                format!("\\{char}")
+            }
+        })
+        .collect();
+
+    vec![
+        argument.to_owned(),
+        unquoted(&json, '"'),
+        shell.clone(),
+        unquoted(&shell, '\''),
+        escaped,
+    ]
+}
+
+fn unquoted(quoted: &str, quote: char) -> String {
+    quoted
+        .strip_prefix(quote)
+        .and_then(|rest| rest.strip_suffix(quote))
+        .unwrap_or(quoted)
+        .to_owned()
+}
+
 // niri's `Spawn`: the arguments as a JSON list, run as they are
 fn spawn(argv: &[String]) -> String {
     format!(
@@ -448,8 +611,38 @@ fn spawn(argv: &[String]) -> String {
     )
 }
 
-// spawns `argv` directly without a shell and reaps the child in a detached thread
-fn spawn_direct(argv: &[String]) -> Result<(), String> {
+// niri's `Spawn` takes no working directory, so `env --chdir` sets it without a shell
+fn in_dir(argv: Vec<String>, dir: Option<&str>) -> Vec<String> {
+    match dir {
+        Some(dir) => [
+            vec![String::from(ENV), String::from("--chdir"), dir.to_owned()],
+            argv,
+        ]
+        .concat(),
+        None => argv,
+    }
+}
+
+/*
+ * programs that read a file they are given as code: a shell, an interpreter, or `env`, which runs
+ * one. Every argument is checked, as a wrapper like `nice` runs what follows it
+ */
+const INTERPRETERS: [&str; 19] = [
+    "sh", "bash", "dash", "zsh", "ksh", "mksh", "fish", "csh", "tcsh", "env", "awk", "gawk",
+    "mawk", "sed", "perl", "ruby", "node", "php", "lua",
+];
+
+fn interpreter(program: &str) -> bool {
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+
+    INTERPRETERS.contains(&name) || name.starts_with("python")
+}
+
+// spawns `argv` directly without a shell, in `dir`, and reaps the child in a detached thread
+fn spawn_direct(argv: &[String], dir: Option<&str>) -> Result<(), String> {
     let Some((program, args)) = argv.split_first() else {
         return Err(String::from("empty argv"));
     };
@@ -460,6 +653,10 @@ fn spawn_direct(argv: &[String]) -> Result<(), String> {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
 
     let mut child = command
         .spawn()
@@ -649,6 +846,47 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_prints_what_it_starts_and_never_its_arguments() {
+        let launch = Launch::of(&fields("app --token hunter2")).unwrap();
+
+        let shown = format!("{launch:?}");
+
+        assert!(shown.contains("app"));
+        assert!(!shown.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_compositor_error_loses_the_command_lines_arguments() {
+        let launch = Launch::of(&fields("app --token hunter2")).unwrap();
+        let command = launch.command.unwrap();
+
+        let said =
+            command.without_arguments(String::from("spawn failed: exec 'app' '--token' 'hunter2'"));
+
+        assert!(said.contains("app"));
+        assert!(!said.contains("hunter2"));
+    }
+
+    // an error may quote an argument escaped, which the plain text does not match
+    #[test]
+    fn a_compositor_error_loses_arguments_in_escaped_forms_too() {
+        let secret = "it's s3cr3t";
+        let shown = format!(
+            "spawn failed: exec {} {}",
+            quoted(secret),
+            json::quote(secret)
+        );
+
+        let said = without_arguments(shown, &[secret]);
+
+        assert!(!said.contains("s3cr3t"));
+        assert!(said.contains("spawn failed"));
+
+        let said = without_arguments(String::from("spawn failed: a\\ b"), &["a b"]);
+        assert_eq!(said, "spawn failed: …");
+    }
+
+    #[test]
     fn file_and_url_codes_alone_drop_their_argument() {
         assert_eq!(argv("firefox %u"), strings(&["firefox"]));
         assert_eq!(
@@ -758,9 +996,9 @@ mod tests {
         );
     }
 
-    // only a code standing alone takes the files; the entry is not guessed at
+    // only a code standing alone is a file code; an entry without one is given the files appended
     #[test]
-    fn an_exec_without_a_standing_file_code_takes_no_files() {
+    fn an_exec_without_a_standing_file_code_has_no_file_code() {
         assert_eq!(starts("viewer", &["/tmp/a"]), None);
         assert_eq!(starts("viewer --file=%f", &["/tmp/a"]), None);
         assert_eq!(starts("%F", &["/tmp/a"]), None);
@@ -1152,16 +1390,62 @@ mod tests {
     }
 
     #[test]
-    fn takes_files_rejects_entries_with_path() {
-        let without_path = Launch::of(&fields("viewer %F")).unwrap();
-        assert!(without_path.takes_files());
+    fn takes_files_accepts_a_path_and_an_entry_that_is_given_them() {
+        let takes = |exec: &str| Launch::of(&fields(exec)).unwrap().takes_files();
 
-        let with_path = Launch::of(&Fields {
-            path: Some("/tmp"),
-            ..fields("viewer %F")
-        })
-        .unwrap();
-        assert!(!with_path.takes_files());
+        assert!(takes("viewer %F"));
+        assert!(takes("viewer"));
+        assert!(
+            Launch::of(&Fields {
+                path: Some("/tmp"),
+                ..fields("viewer %F")
+            })
+            .unwrap()
+            .takes_files()
+        );
+
+        // an interpreter would read a dropped file as code
+        assert!(!takes("bash -c app"));
+        assert!(!takes("python3 app.py"));
+        assert!(!takes("nice python3 app.py"));
+        assert!(!takes("/usr/bin/env viewer"));
+    }
+
+    fn dropped(exec: &str, files: &[&str]) -> Option<Result<Vec<Vec<String>>, String>> {
+        let files: Vec<String> = files.iter().map(|file| String::from(*file)).collect();
+
+        Launch::of(&fields(exec))
+            .and_then(|launch| launch.command)
+            .map(|command| command.file_argvs(&files))
+    }
+
+    #[test]
+    fn an_entry_without_a_file_code_is_given_the_files_last() {
+        assert_eq!(
+            dropped("editor --new", &["/tmp/a b", "/tmp/c"]),
+            Some(Ok(vec![vec![
+                "editor".to_owned(),
+                "--new".to_owned(),
+                "/tmp/a b".to_owned(),
+                "/tmp/c".to_owned()
+            ]]))
+        );
+        assert!(dropped("bash -c app", &["/tmp/a"]).unwrap().is_err());
+    }
+
+    #[test]
+    fn a_path_is_the_working_directory_without_a_shell() {
+        assert_eq!(
+            in_dir(
+                vec![String::from("viewer"), String::from("/tmp/a b")],
+                Some("/srv/my dir")
+            ),
+            strings(&["env", "--chdir", "/srv/my dir", "viewer", "/tmp/a b"]).unwrap()
+        );
+        assert_eq!(
+            in_dir(vec![String::from("viewer")], None),
+            vec![String::from("viewer")]
+        );
     }
 
     #[test]

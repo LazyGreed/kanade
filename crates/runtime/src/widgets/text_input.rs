@@ -1,3 +1,4 @@
+mod caret;
 mod field;
 pub(crate) mod fields;
 mod targets;
@@ -6,12 +7,13 @@ pub use field::single_line;
 
 use std::rc::Rc;
 
-use crate::graphics::{Area, Renderer, font, shape};
+use crate::graphics::{Area, Renderer};
 use crate::input::{Target, focus};
-use crate::{Color, Size, Text, Weight};
+use crate::{Color, Size, Text};
 
 use super::Widget;
 
+use caret::Line;
 use field::Field;
 
 // shared, so the key handler kept after a redraw still reaches it
@@ -180,15 +182,6 @@ impl TextInput {
         text
     }
 
-    // how far from the input's left edge the first `index` letters of the composed text reach
-    fn offset(&self, text: &str, index: usize) -> f32 {
-        let before: String = text.chars().take(index).collect();
-
-        let face = font::load_weighted(None, Weight::Regular);
-
-        shape::width(&self.shown(&before), face, self.size)
-    }
-
     // the letters of the composed text the preedit takes, and where its cursor sits among them
     fn composing(field: &Field) -> Option<Composing> {
         let preedit = field.preedit.as_ref()?;
@@ -214,55 +207,75 @@ impl TextInput {
         }
     }
 
-    fn draw_cursor(&self, renderer: &mut Renderer, text: &str, at: usize, area: Area) {
-        let offset = self.offset(text, at);
-
-        let cursor = Area::new(area.x + offset, area.y, CURSOR_WIDTH, area.height);
+    fn draw_cursor(&self, renderer: &mut Renderer, x: f32, area: Area) {
+        let cursor = Area::new(area.x + x, area.y, CURSOR_WIDTH, area.height);
 
         renderer.rectangle(cursor, self.color, 0.0);
     }
 
-    // the text color at a third of its strength, behind the letters
-    fn draw_selection(
+    // the text color at a third of its strength, behind the letters a range covers
+    fn tint(
         &self,
         renderer: &mut Renderer,
-        text: &str,
-        range: (usize, usize),
+        line: &Line,
+        from: usize,
+        to: usize,
+        scroll: f32,
         area: Area,
     ) {
-        let from = self.offset(text, range.0);
-        let to = self.offset(text, range.1);
-
         let tint = Color::rgba(self.color.r, self.color.g, self.color.b, self.color.a / 3);
 
-        renderer.rectangle(
-            Area::new(area.x + from, area.y, to - from, area.height),
-            tint,
-            0.0,
-        );
+        for (left, right) in line.selection(from, to) {
+            renderer.rectangle(
+                Area::new(area.x + left - scroll, area.y, right - left, area.height),
+                tint,
+                0.0,
+            );
+        }
     }
 
     // an underline below the letters an input method is composing, the marked part tinted
-    fn draw_preedit(&self, renderer: &mut Renderer, text: &str, field: &Field, area: Area) {
+    fn draw_preedit(
+        &self,
+        renderer: &mut Renderer,
+        shown: &str,
+        line: &Line,
+        field: &Field,
+        scroll: f32,
+        area: Area,
+    ) {
         let Some(Composing { from, to, marked }) = Self::composing(field) else {
             return;
         };
 
         if let Some((begin, end)) = marked.filter(|(begin, end)| begin != end) {
-            self.draw_selection(renderer, text, (from + begin, from + end), area);
+            self.tint(
+                renderer,
+                line,
+                byte_index(shown, from + begin),
+                byte_index(shown, from + end),
+                scroll,
+                area,
+            );
         }
 
-        let left = self.offset(text, from);
-        let right = self.offset(text, to);
+        for (left, right) in line.selection(byte_index(shown, from), byte_index(shown, to)) {
+            let underline = Area::new(
+                area.x + left - scroll,
+                area.y + area.height - 1.0,
+                right - left,
+                1.0,
+            );
 
-        let underline = Area::new(area.x + left, area.y + area.height - 1.0, right - left, 1.0);
-
-        renderer.rectangle(underline, self.color, 0.0);
+            renderer.rectangle(underline, self.color, 0.0);
+        }
     }
 
     // where the caret is, for an input method's popup to sit by; wide enough to point at
     fn caret_area(&self, field: &Field, area: Area) -> Area {
         let text = Self::composed(field);
+        let shown = self.shown(&text);
+        let line = Line::new(&shown, self.size);
 
         let at = Self::caret_at(field)
             .or_else(|| Self::composing(field).map(|composing| composing.to))
@@ -271,11 +284,40 @@ impl TextInput {
         // a password's caret would tell its length to the input method, so it stays at the start
         let offset = match self.password {
             true => 0.0,
-            false => self.offset(&text, at).min(area.width),
+            false => {
+                let caret = line.caret(byte_index(&shown, at));
+
+                (caret - scrolled(field, &line, caret, area)).clamp(0.0, area.width)
+            }
         };
 
         Area::new(area.x + offset, area.y, 1.0, area.height)
     }
+}
+
+// a String is indexed by bytes, and one letter can take several
+fn byte_index(text: &str, index: usize) -> usize {
+    text.char_indices()
+        .nth(index)
+        .map_or(text.len(), |(at, _)| at)
+}
+
+// how far the text is scrolled left so the caret stays in the input, from the scroll it had
+fn scrolled(field: &Field, line: &Line, caret: f32, area: Area) -> f32 {
+    let room = (area.width - CURSOR_WIDTH).max(0.0);
+
+    // the most it can scroll without leaving a gap past the text's end
+    let most = (line.width() - area.width).max(0.0);
+
+    let mut scroll = field.scroll;
+
+    if caret < scroll {
+        scroll = caret;
+    } else if caret > scroll + room {
+        scroll = caret - room;
+    }
+
+    scroll.clamp(0.0, most)
 }
 
 impl Widget for TextInput {
@@ -288,8 +330,21 @@ impl Widget for TextInput {
     }
 
     fn draw(&self, renderer: &mut Renderer, area: Area) {
-        let field = fields::get(self.id);
+        let mut field = fields::get(self.id);
+
         let text = Self::composed(&field);
+        let shown = self.shown(&text);
+        let line = Line::new(&shown, self.size);
+
+        let caret = Self::caret_at(&field).map(|at| line.caret(byte_index(&shown, at)));
+
+        // the widget is built again every redraw, so how far the text is scrolled is kept in the field
+        let scroll = scrolled(&field, &line, caret.unwrap_or(0.0), area);
+
+        if scroll != field.scroll {
+            field.scroll = scroll;
+            fields::set(self.id, field.clone());
+        }
 
         // the placeholder is the text color at half strength
         let faded = Color::rgba(self.color.r, self.color.g, self.color.b, self.color.a / 2);
@@ -297,25 +352,34 @@ impl Widget for TextInput {
         let label = if text.is_empty() {
             self.label(self.placeholder.as_str(), faded)
         } else {
-            self.label(self.shown(&text), self.color)
+            self.label(shown.as_str(), self.color)
         };
 
-        // text longer than the input is cut off at its edge
+        // text longer than the input is scrolled under its edge, which cuts it
         let mut inside = renderer.group();
 
         let focused = focus::has(self.id);
 
-        if focused && let Some(range) = field.selection() {
-            self.draw_selection(&mut inside, &text, range, area);
+        if focused && let Some((from, to)) = field.selection() {
+            self.tint(
+                &mut inside,
+                &line,
+                byte_index(&shown, from),
+                byte_index(&shown, to),
+                scroll,
+                area,
+            );
         }
 
-        label.draw(&mut inside, area);
+        let at = Area::new(area.x - scroll, area.y, area.width, area.height);
+
+        label.draw(&mut inside, at);
 
         if focused {
-            self.draw_preedit(&mut inside, &text, &field, area);
+            self.draw_preedit(&mut inside, &shown, &line, &field, scroll, area);
 
-            if let Some(at) = Self::caret_at(&field) {
-                self.draw_cursor(&mut inside, &text, at, area);
+            if let Some(x) = caret {
+                self.draw_cursor(&mut inside, x - scroll, area);
             }
         }
 

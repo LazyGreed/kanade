@@ -1,12 +1,16 @@
 //! Test-only structural checks. `island/` is pure: every file except `island/service.rs`
 //! must not name the runtime, the service module, or anything in Kanade outside `island/`.
 //! Parsed with syn, so aliases (`use kanade_runtime as ui`), nesting, and test code are all covered.
-//! And `wayland_client` stays in `doctor/`: the runtime owns Kanade's Wayland, doctor only inspects it;
-//! `crates/lock`, outside `src/`, has its own connection, for the lock screen (ADR 0025).
+//! And `wayland_client` stays where a Wayland connection lives: `doctor/` inspects the compositor,
+//! `crates/runtime` owns Kanade's, and `crates/lock` has its own for the lock screen (ADR 0025).
+//! No other workspace crate, and no other part of `src/`, may name it.
 //! And no color literal outside `theme.rs`: components draw theme tokens. Test code may.
-//! And every `modules::on("name")` names a Module in the catalog: an unknown name is just off.
+//! And every `modules::on(..)` names a Module in the catalog, also when its argument is dynamic:
+//! an unknown name is just off.
+//! Cargo may rename a dependency, so the checks read the manifests for every name a crate is
+//! reachable by instead of assuming its package name.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::iter::Peekable;
 use std::path::{Path, PathBuf};
@@ -58,23 +62,25 @@ fn strip_semantic_labels_cannot_publish_window_content() {
 
 const SERVICE: &str = "service";
 
-// the runtime that draws, which island/ never names
+// the runtime that draws, which island/ never names, unless Cargo.toml renames it
 const RUNTIME: &str = "kanade_runtime";
 
-struct Checker {
+struct Checker<'names> {
     // how deep the current module sits below `island`, `super` may not climb above 0
     depth: usize,
+    // every name the runtime is reachable by from the root package
+    runtime: &'names HashSet<String>,
     violations: Vec<String>,
 }
 
-impl Checker {
+impl Checker<'_> {
     // `path` is the segments of a path or a flattened use tree, in order
     fn check_segments(&mut self, segments: &[String]) {
         let first = segments.first().map(String::as_str);
 
         let supers = segments.iter().take_while(|s| *s == "super").count();
 
-        if first == Some(RUNTIME) {
+        if first.is_some_and(|name| self.runtime.contains(name)) {
             self.violations
                 .push(format!("uses the runtime: {}", segments.join("::")));
         }
@@ -122,7 +128,7 @@ impl Checker {
                         segments.push(next);
                     }
 
-                    if segments.len() == 1 && segments[0] == RUNTIME {
+                    if segments.len() == 1 && self.runtime.contains(&segments[0]) {
                         self.violations.push("macro mentions the runtime".into());
                     }
 
@@ -175,7 +181,7 @@ fn flatten(tree: &UseTree, prefix: &mut Vec<String>, out: &mut Vec<Vec<String>>)
     }
 }
 
-impl<'ast> Visit<'ast> for Checker {
+impl<'ast> Visit<'ast> for Checker<'_> {
     fn visit_item_use(&mut self, item: &'ast ItemUse) {
         let mut paths = Vec::new();
 
@@ -248,21 +254,32 @@ fn has_path_attr(attrs: &[Attribute]) -> bool {
     })
 }
 
-// whether any identifier, in a macro too, is `name`; comments are no tokens
-fn mentions(tokens: TokenStream, name: &str) -> bool {
+// whether any identifier, in a macro too, is one of `names`; comments are no tokens
+fn mentions_any(tokens: TokenStream, names: &HashSet<String>) -> bool {
     tokens.into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident_name(&ident) == name,
-        TokenTree::Group(group) => mentions(group.stream(), name),
+        TokenTree::Ident(ident) => names.contains(&ident_name(&ident)),
+        TokenTree::Group(group) => mentions_any(group.stream(), names),
         _ => false,
     })
 }
 
+// whether any identifier, in a macro too, is `name`
+fn mentions(tokens: TokenStream, name: &str) -> bool {
+    mentions_any(tokens, &HashSet::from([name.to_owned()]))
+}
+
 // violations in one file, `depth` is the file's module depth below `island`
 pub fn violations(source: &str, depth: usize) -> Vec<String> {
+    violations_as(source, depth, &HashSet::from([RUNTIME.to_owned()]))
+}
+
+// the same, against every name the runtime is reachable by
+pub fn violations_as(source: &str, depth: usize, runtime: &HashSet<String>) -> Vec<String> {
     let file = syn::parse_file(source).expect("island file must parse");
 
     let mut checker = Checker {
         depth,
+        runtime,
         violations: Vec::new(),
     };
 
@@ -300,7 +317,9 @@ fn island_files(folder: &Path, depth: usize, out: &mut Vec<(PathBuf, usize)>) {
 
 #[test]
 fn island_is_pure() {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/island");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let folder = root.join("src/island");
+    let runtime = package_names(root, RUNTIME_PACKAGE);
 
     let mut files = Vec::new();
 
@@ -312,53 +331,259 @@ fn island_is_pure() {
     for (path, depth) in files {
         let source = fs::read_to_string(&path).unwrap();
 
-        let found = violations(&source, depth);
+        let found = violations_as(&source, depth, &runtime);
 
         assert!(found.is_empty(), "{}: {found:?}", path.display());
     }
 }
 
-// every .rs under `folder`, outside `skip`
-fn rust_files(folder: &Path, skip: &Path, out: &mut Vec<PathBuf>) {
+// every .rs under `folder`
+fn rust_files(folder: &Path, out: &mut Vec<PathBuf>) {
     for path in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
-        if path == skip {
-            continue;
-        }
-
         if path.is_dir() {
-            rust_files(&path, skip, out);
+            rust_files(&path, out);
         } else if path.extension().is_some_and(|e| e == "rs") {
             out.push(path);
         }
     }
 }
 
+/*
+ * Cargo lets a dependency be renamed, `ui = { package = "kanade-runtime" }`, and a crate is then
+ * reached by the manifest's name, not the package's. The checks read the manifests for every name
+ * a crate is reachable by, and follow `workspace = true` into the workspace's own table.
+ */
+const RUNTIME_PACKAGE: &str = "kanade-runtime";
+const WAYLAND_PACKAGE: &str = "wayland-client";
+
+// a parsed Cargo.toml
+fn manifest(path: &Path) -> toml::Value {
+    let text =
+        fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+
+    toml::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+// every dependency table: the three kinds, `[workspace.dependencies]`, and the same under `[target.<cfg>]`
+fn dependency_tables(manifest: &toml::Value) -> Vec<&toml::Table> {
+    fn add<'a>(value: &'a toml::Value, tables: &mut Vec<&'a toml::Table>) {
+        const KINDS: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+
+        for kind in KINDS {
+            if let Some(table) = value.get(kind).and_then(toml::Value::as_table) {
+                tables.push(table);
+            }
+        }
+    }
+
+    let mut tables = Vec::new();
+
+    add(manifest, &mut tables);
+
+    if let Some(workspace) = manifest.get("workspace") {
+        add(workspace, &mut tables);
+    }
+
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values() {
+            add(target, &mut tables);
+        }
+    }
+
+    tables
+}
+
+// the package a dependency entry comes from: `ui = { package = "kanade-runtime" }` is
+// kanade-runtime, `kanade-runtime = "0.1"` is itself, and `{ workspace = true }` is whatever the
+// workspace's entry of the same name says
+fn dependency_package<'a>(
+    name: &'a str,
+    spec: &'a toml::Value,
+    workspace: Option<&'a toml::Table>,
+) -> &'a str {
+    let Some(table) = spec.as_table() else {
+        return name;
+    };
+
+    if let Some(package) = table.get("package").and_then(toml::Value::as_str) {
+        return package;
+    }
+
+    if table.get("workspace").and_then(toml::Value::as_bool) == Some(true)
+        && let Some(spec) = workspace.and_then(|workspace| workspace.get(name))
+    {
+        return dependency_package(name, spec, None);
+    }
+
+    name
+}
+
+// every name `package` is written as from this manifest: the key of each dependency on it, dashed
+// as Cargo writes it, and the library name its manifest gives it, if any
+fn crate_names(
+    manifest: &toml::Value,
+    workspace: Option<&toml::Table>,
+    libraries: &HashMap<String, String>,
+    package: &str,
+) -> HashSet<String> {
+    let mut names = HashSet::new();
+
+    for table in dependency_tables(manifest) {
+        for (name, spec) in table {
+            if dependency_package(name, spec, workspace) != package {
+                continue;
+            }
+
+            names.insert(name.replace('-', "_"));
+
+            if let Some(library) = libraries.get(package) {
+                names.insert(library.clone());
+            }
+        }
+    }
+
+    names
+}
+
+// package name -> the name of its library target, from `[lib] name`
+fn library_names(manifests: &[(PathBuf, toml::Value)]) -> HashMap<String, String> {
+    manifests
+        .iter()
+        .filter_map(|(_, manifest)| {
+            let package = manifest.get("package")?.get("name")?.as_str()?;
+            let library = manifest.get("lib")?.get("name")?.as_str()?;
+
+            Some((package.to_owned(), library.replace('-', "_")))
+        })
+        .collect()
+}
+
+// the root package's manifest and each workspace member's
+fn workspace_manifests(root: &Path) -> Vec<(PathBuf, toml::Value)> {
+    let path = root.join("Cargo.toml");
+    let root_manifest = manifest(&path);
+
+    let members: Vec<String> = root_manifest
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+        .map(|members| {
+            members
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut manifests = vec![(path, root_manifest)];
+
+    for member in &members {
+        for folder in expand(root, member) {
+            let path = folder.join("Cargo.toml");
+            let manifest = manifest(&path);
+
+            manifests.push((path, manifest));
+        }
+    }
+
+    manifests
+}
+
+// a member path ending in `/*` is every folder its parent holds
+fn expand(root: &Path, member: &str) -> Vec<PathBuf> {
+    let Some(parent) = member.strip_suffix("/*") else {
+        return vec![root.join(member)];
+    };
+
+    let mut folders: Vec<PathBuf> = fs::read_dir(root.join(parent))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
+        .collect();
+
+    folders.sort();
+
+    folders
+}
+
+// `[workspace.dependencies]`, which a member's `{ workspace = true }` resolves against
+fn workspace_dependencies(manifest: &toml::Value) -> Option<&toml::Table> {
+    manifest.get("workspace")?.get("dependencies")?.as_table()
+}
+
+// every name the root package reaches `package` by
+fn package_names(root: &Path, package: &str) -> HashSet<String> {
+    let manifests = workspace_manifests(root);
+    let libraries = library_names(&manifests);
+
+    let root_manifest = &manifests[0].1;
+
+    crate_names(
+        root_manifest,
+        workspace_dependencies(root_manifest),
+        &libraries,
+        package,
+    )
+}
+
 // a crate is reached only by its name, `extern crate wayland_client as w` too
 const WAYLAND: &str = "wayland_client";
 
+// where a Wayland connection lives: doctor inspects the compositor, and the runtime and the lock
+// screen each own one (ADR 0025, ADR 0028)
+const WAYLAND_HOMES: [&str; 3] = ["crates/lock", "crates/runtime", "src/doctor"];
+
 #[test]
-fn wayland_stays_in_doctor() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+fn wayland_stays_where_it_belongs() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifests = workspace_manifests(root);
+    let libraries = library_names(&manifests);
+    let workspace = workspace_dependencies(&manifests[0].1);
 
-    let mut files = Vec::new();
+    let mut seen = HashSet::new();
 
-    rust_files(&src, &src.join("doctor"), &mut files);
+    for (path, manifest) in &manifests {
+        let folder = path.parent().unwrap();
+        let names = crate_names(manifest, workspace, &libraries, WAYLAND_PACKAGE);
 
-    assert!(files.iter().any(|path| path.ends_with("main.rs")));
+        let mut files = Vec::new();
 
-    for path in files {
-        let tokens: TokenStream = fs::read_to_string(&path).unwrap().parse().unwrap();
+        for part in ["src", "tests", "examples", "benches"] {
+            if folder.join(part).is_dir() {
+                rust_files(&folder.join(part), &mut files);
+            }
+        }
 
-        assert!(
-            !mentions(tokens, WAYLAND),
-            "{} uses {WAYLAND}",
-            path.display()
-        );
+        assert!(!files.is_empty(), "no sources in {}", folder.display());
+
+        for file in files {
+            let inside = file.strip_prefix(root).unwrap();
+
+            if let Some(home) = WAYLAND_HOMES.iter().find(|home| inside.starts_with(home)) {
+                seen.insert(*home);
+                continue;
+            }
+
+            let tokens: TokenStream = fs::read_to_string(&file).unwrap().parse().unwrap();
+
+            assert!(
+                !mentions_any(tokens, &names),
+                "{} uses {WAYLAND_PACKAGE}",
+                file.display()
+            );
+        }
     }
 
-    let doctor = fs::read_to_string(src.join("doctor/wayland.rs")).unwrap();
+    // every home is scanned, so the check is not vacuous
+    for home in WAYLAND_HOMES {
+        assert!(seen.contains(home), "no Wayland file under {home}");
+    }
 
-    assert!(mentions(doctor.parse().unwrap(), WAYLAND));
+    let doctor = fs::read_to_string(root.join("src/doctor/wayland.rs")).unwrap();
+    let names = crate_names(&manifests[0].1, workspace, &libraries, WAYLAND_PACKAGE);
+
+    assert!(mentions_any(doctor.parse().unwrap(), &names));
 }
 
 // the runtime's color type, and what makes one from literals
@@ -665,7 +890,9 @@ fn colors_stay_in_theme() {
 
     let mut files = Vec::new();
 
-    rust_files(&src, &theme, &mut files);
+    rust_files(&src, &mut files);
+
+    files.retain(|path| path != &theme);
 
     assert!(files.iter().any(|path| path.ends_with("view.rs")));
 
@@ -678,13 +905,27 @@ fn colors_stay_in_theme() {
     assert!(!color_literals(&fs::read_to_string(theme).unwrap()).is_empty());
 }
 
-// the string literals handed to `modules::on(..)`, macro bodies included
-fn module_names(tokens: TokenStream, out: &mut Vec<String>) {
+// what a `modules::on(..)` call passes, as far as the tokens say
+enum Argument {
+    // "name"
+    Literal(String),
+    // NAME, a constant of the file
+    Constant(String),
+    // <module>.name, which is a catalog name by construction
+    Name,
+    // self.method(), whose string literals the file holds
+    Method(String),
+    // anything else, which no check can resolve
+    Unknown(String),
+}
+
+// the `modules::on(..)` calls in a token stream, macro bodies included
+fn module_calls(tokens: TokenStream, out: &mut Vec<Argument>) {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
 
     for (at, token) in tokens.iter().enumerate() {
         if let TokenTree::Group(group) = token {
-            module_names(group.stream(), out);
+            module_calls(group.stream(), out);
         }
 
         let [
@@ -707,12 +948,136 @@ fn module_names(tokens: TokenStream, out: &mut Vec<String>) {
             continue;
         }
 
-        if let Some(TokenTree::Literal(name)) = call.stream().into_iter().next()
-            && let Ok(text) = syn::parse_str::<LitStr>(&name.to_string())
+        out.push(argument(call.stream()));
+    }
+}
+
+// what one call passes
+fn argument(tokens: TokenStream) -> Argument {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+
+    match tokens.as_slice() {
+        [TokenTree::Literal(literal)] => match syn::parse_str::<LitStr>(&literal.to_string()) {
+            Ok(text) => Argument::Literal(text.value()),
+            Err(_) => Argument::Unknown(literal.to_string()),
+        },
+        [TokenTree::Ident(name)] => Argument::Constant(ident_name(name)),
+        [
+            TokenTree::Ident(_),
+            TokenTree::Punct(dot),
+            TokenTree::Ident(field),
+        ] if dot.as_char() == '.' && ident_name(field) == "name" => Argument::Name,
+        [
+            TokenTree::Ident(receiver),
+            TokenTree::Punct(dot),
+            TokenTree::Ident(method),
+            TokenTree::Group(args),
+        ] if dot.as_char() == '.'
+            && ident_name(receiver) == "self"
+            && args.delimiter() == Delimiter::Parenthesis =>
         {
-            out.push(text.value());
+            Argument::Method(ident_name(method))
+        }
+        _ => Argument::Unknown(
+            tokens
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+    }
+}
+
+// the names a file itself gives: its `const NAME: &str = ".."`, and the string literals of each
+// `fn`, so that a dynamic `modules::on(..)` can be resolved
+#[derive(Default)]
+struct Declarations {
+    constants: HashMap<String, String>,
+    methods: HashMap<String, Vec<String>>,
+    // the fn being visited
+    method: Option<String>,
+}
+
+impl Declarations {
+    fn of(file: &syn::File) -> Self {
+        let mut declarations = Self::default();
+
+        declarations.visit_file(file);
+
+        declarations
+    }
+}
+
+impl<'ast> Visit<'ast> for Declarations {
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if let Expr::Lit(literal) = &*item.expr
+            && let Lit::Str(text) = &literal.lit
+        {
+            self.constants.insert(ident_name(&item.ident), text.value());
+        }
+
+        visit::visit_item_const(self, item);
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        let outer = self.method.replace(ident_name(&item.sig.ident));
+
+        visit::visit_item_fn(self, item);
+
+        self.method = outer;
+    }
+
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        let outer = self.method.replace(ident_name(&item.sig.ident));
+
+        visit::visit_impl_item_fn(self, item);
+
+        self.method = outer;
+    }
+
+    fn visit_lit_str(&mut self, text: &'ast LitStr) {
+        if let Some(method) = &self.method {
+            self.methods
+                .entry(method.clone())
+                .or_default()
+                .push(text.value());
+        }
+
+        visit::visit_lit_str(self, text);
+    }
+}
+
+// the Module names a file's `modules::on(..)` calls use, and the arguments it cannot resolve
+fn module_arguments(source: &str) -> (Vec<String>, Vec<String>) {
+    let file = syn::parse_file(source).expect("source file must parse");
+    let declarations = Declarations::of(&file);
+
+    let mut calls = Vec::new();
+
+    module_calls(source.parse().unwrap(), &mut calls);
+
+    let mut names = Vec::new();
+    let mut unresolved = Vec::new();
+
+    for call in calls {
+        match call {
+            Argument::Literal(name) => names.push(name),
+            Argument::Constant(name) => match declarations.constants.get(&name) {
+                Some(value) => names.push(value.clone()),
+                None => unresolved.push(format!("{name}, which the file does not define")),
+            },
+            // a Module's `name` field is its catalog name
+            Argument::Name => {}
+            Argument::Method(name) => match declarations.methods.get(&name) {
+                Some(values) if !values.is_empty() => names.extend(values.iter().cloned()),
+                Some(_) => unresolved.push(format!("self.{name}(), which names no Module")),
+                None => unresolved.push(format!("self.{name}(), which the file does not define")),
+            },
+            Argument::Unknown(text) => unresolved.push(format!("cannot resolve {text}")),
         }
     }
+
+    (names, unresolved)
 }
 
 #[test]
@@ -721,19 +1086,23 @@ fn module_names_are_in_the_catalog() {
 
     let mut files = Vec::new();
 
-    rust_files(&src, &src.join("modules"), &mut files);
+    rust_files(&src, &mut files);
+
+    files.retain(|path| !path.starts_with(src.join("modules")));
 
     let mut names = Vec::new();
 
     for path in files {
-        module_names(
-            fs::read_to_string(path).unwrap().parse().unwrap(),
-            &mut names,
-        );
+        let source = fs::read_to_string(&path).unwrap();
+        let (found, unresolved) = module_arguments(&source);
+
+        assert!(unresolved.is_empty(), "{}: {unresolved:?}", path.display());
+
+        names.extend(found);
     }
 
     // the scan finds the calls at all
-    assert!(names.len() > 50, "found only {} calls", names.len());
+    assert!(names.len() > 50, "found only {} names", names.len());
 
     let unknown: Vec<_> = names
         .iter()
@@ -749,7 +1118,11 @@ fn module_names_are_in_the_catalog() {
 
 #[cfg(test)]
 mod checker {
-    use super::{WAYLAND, color_literals, mentions, module_names, violations};
+    use super::{
+        WAYLAND, color_literals, crate_names, mentions, mentions_any, module_arguments, violations,
+        violations_as,
+    };
+    use std::collections::{HashMap, HashSet};
 
     fn flagged(source: &str, depth: usize) -> bool {
         !violations(source, depth).is_empty()
@@ -857,14 +1230,139 @@ mod checker {
             "// wayland_client\nfn f() { let _ = \"wayland_client\"; }"
         ));
 
-        let mut modules = Vec::new();
-        module_names(
-            r##"fn f() { r#modules::r#on(r#"island"#); }"##
-                .parse()
-                .unwrap(),
-            &mut modules,
+        // a Cargo rename is the name that counts too
+        let renamed = HashSet::from(["wl".to_owned()]);
+        assert!(mentions_any(
+            "use wl::Connection;".parse().unwrap(),
+            &renamed
+        ));
+
+        let (names, unresolved) = module_arguments(r##"fn f() { r#modules::r#on(r#"island"#); }"##);
+        assert_eq!(names, ["island"]);
+        assert!(unresolved.is_empty());
+    }
+
+    #[test]
+    fn resolves_dynamic_module_arguments() {
+        let source = r#"
+            const MODULE: &str = "hooks";
+
+            impl S {
+                fn module(self) -> &'static str {
+                    match self {
+                        S::A => "audio",
+                        S::B => "brightness",
+                    }
+                }
+            }
+
+            fn f(module: &Module, owner: &Module) {
+                modules::on("island");
+                modules::on(MODULE);
+                modules::on(module.name);
+                modules::on(owner.name);
+                modules::on(self.module());
+            }
+        "#;
+
+        let (names, unresolved) = module_arguments(source);
+
+        assert!(unresolved.is_empty(), "{unresolved:?}");
+        assert_eq!(names, ["island", "hooks", "audio", "brightness"]);
+    }
+
+    #[test]
+    fn refuses_unresolved_module_arguments() {
+        let (_, unresolved) = module_arguments("fn f(x: &str) { modules::on(x); }");
+        assert_eq!(unresolved.len(), 1);
+
+        // a constant's value is checked against the catalog by the file test
+        let (names, unresolved) =
+            module_arguments("const M: &str = \"nope\"; fn f() { modules::on(M); }");
+        assert_eq!(names, ["nope"]);
+        assert!(unresolved.is_empty());
+
+        let (_, unresolved) = module_arguments("fn f() { modules::on(&format!(\"{}\", x)); }");
+        assert_eq!(unresolved.len(), 1);
+
+        let (_, unresolved) =
+            module_arguments("impl S { fn f(self) { modules::on(self.module()); } }");
+        assert_eq!(unresolved.len(), 1);
+
+        let (_, unresolved) = module_arguments(
+            "impl S { fn module(self) {} fn f(self) { modules::on(self.module()); } }",
         );
-        assert_eq!(modules, ["island"]);
+        assert_eq!(unresolved.len(), 1);
+    }
+
+    #[test]
+    fn catches_a_cargo_renamed_runtime() {
+        let names = HashSet::from(["ui".to_owned()]);
+
+        assert!(!violations_as("use ui::Color;", 1, &names).is_empty());
+        assert!(!violations_as("use ui as app;", 1, &names).is_empty());
+        assert!(!violations_as("use {ui::Color, std::fmt};", 1, &names).is_empty());
+        assert!(!violations_as("fn f() -> ui::Color { todo!() }", 1, &names).is_empty());
+        assert!(
+            !violations_as(
+                "fn f() { let _ = format!(\"{}\", ui::Color::RED); }",
+                1,
+                &names
+            )
+            .is_empty()
+        );
+
+        // the package name alone is not the manifest's name
+        assert!(violations_as("use kanade_runtime::Color;", 1, &names).is_empty());
+    }
+
+    #[test]
+    fn reads_cargo_renames() {
+        let libraries = HashMap::new();
+        let manifest: toml::Value = toml::from_str(
+            r#"
+            [dependencies]
+            ui = { package = "kanade-runtime", path = "crates/runtime" }
+            wl = { package = "wayland-client" }
+            serde = "1"
+        "#,
+        )
+        .unwrap();
+
+        assert_eq!(
+            crate_names(&manifest, None, &libraries, "kanade-runtime"),
+            HashSet::from(["ui".to_owned()])
+        );
+        assert_eq!(
+            crate_names(&manifest, None, &libraries, "wayland-client"),
+            HashSet::from(["wl".to_owned()])
+        );
+        assert!(crate_names(&manifest, None, &libraries, "serde").contains("serde"));
+
+        // a member inherits the workspace's rename
+        let root: toml::Value = toml::from_str(
+            r#"
+            [workspace.dependencies]
+            ui = { package = "kanade-runtime" }
+        "#,
+        )
+        .unwrap();
+        let workspace = super::workspace_dependencies(&root);
+        let member: toml::Value =
+            toml::from_str("[dependencies]\nui = { workspace = true }").unwrap();
+
+        assert_eq!(
+            crate_names(&member, workspace, &libraries, "kanade-runtime"),
+            HashSet::from(["ui".to_owned()])
+        );
+
+        // `[lib] name` is another name the package is reached by
+        let libraries = HashMap::from([("kanade-runtime".to_owned(), "shell".to_owned())]);
+        let manifest: toml::Value =
+            toml::from_str("[dependencies]\nkanade-runtime = { path = \"crates/runtime\" }")
+                .unwrap();
+
+        assert!(crate_names(&manifest, None, &libraries, "kanade-runtime").contains("shell"));
     }
 
     #[test]
