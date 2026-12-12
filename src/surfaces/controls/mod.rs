@@ -14,7 +14,7 @@
 //! the tiles (`arrange`): move, resize, hide or bring back, saved by Done.
 
 use std::collections::BTreeSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::sources::brightness::Brightness;
 use crate::sources::pulse::Audio;
@@ -52,9 +52,9 @@ use crate::sources::privacy::{self, Privacy};
 use crate::sources::system::Radio;
 use crate::sources::wifi::{self as wireless, Failure, Join, Link, Networks, Security};
 use crate::theme::space::{INSET, TARGET};
-use crate::theme::{self, DISABLED};
+use crate::theme::{self, DISABLED, radius};
 use crate::tiles::{self, Placed, Size, Tile};
-use crate::view::{bar, rise};
+use crate::view::rise;
 
 mod arrange;
 mod audio;
@@ -144,6 +144,7 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
         Some(Subsurface::Audio) => {
             audio::sound(&mixer(), *Switching::read(), focus.offset, ring.as_ref())
         }
+        Some(Subsurface::Focus) => focus_drawer(dnd, focus.offset, ring.as_ref()),
         Some(Subsurface::Arrange { draft, chosen }) => arrange::view(draft, *chosen, ring.as_ref()),
     };
 
@@ -210,11 +211,11 @@ fn tile_rows() -> Vec<Vec<(At, f32)>> {
                 let at = |across: f32| (left + across) / WIDTH;
 
                 match placed.tile {
-                    Tile::Wifi | Tile::Bluetooth => {
-                        let (knob, tile) = if placed.tile == Tile::Wifi {
-                            (At::WifiSwitch, At::Wifi)
-                        } else {
-                            (At::BluetoothSwitch, At::Bluetooth)
+                    Tile::Wifi | Tile::Bluetooth | Tile::Focus => {
+                        let (knob, tile) = match placed.tile {
+                            Tile::Wifi => (At::WifiSwitch, At::Wifi),
+                            Tile::Bluetooth => (At::BluetoothSwitch, At::Bluetooth),
+                            _ => (At::FocusSwitch, At::Focus),
                         };
 
                         targets.push((knob, at(KNOB_INSET + KNOB / 2.0)));
@@ -266,6 +267,7 @@ fn rows(sub: Option<&Subsurface>) -> Vec<Vec<(At, f32)>> {
         Some(Subsurface::Wifi) => wifi::rows(Connectivity::read().wifi, &Networks::read()),
         Some(Subsurface::Bluetooth) => bluetooth::rows(&Adapter::read(), &Prompt::read()),
         Some(Subsurface::Audio) => audio::rows(&mixer()),
+        Some(Subsurface::Focus) => focus_rows(),
         Some(Subsurface::Arrange { draft, chosen }) => arrange::rows(draft, *chosen),
         _ => Vec::new(),
     }
@@ -453,7 +455,7 @@ fn tile(
         ),
         Tile::Dnd => (self::dnd(dnd), false, None),
         Tile::NightLight => (self::night_light(), false, None),
-        Tile::Focus => (self::focus(), false, None),
+        Tile::Focus => (self::focus(), on(At::FocusSwitch), Some(At::Focus)),
         Tile::ChargeLimit => (self::charge_limit()?, false, None),
         Tile::PowerProfile => (self::power_profile(), false, None),
     };
@@ -646,13 +648,11 @@ fn focus() -> Switch {
 
 // a switch as a round button, filled while on, faded and not pressable while unavailable
 fn round(item: Switch, ring: bool) -> Rectangle {
+    let roles = theme::island();
     let (fill, ink) = if item.on {
-        (theme::island().primary, theme::island().on_primary)
+        (roles.primary, roles.on_primary)
     } else {
-        (
-            theme::island().surface_container,
-            theme::island().on_surface_variant,
-        )
+        (roles.surface_container, roles.on_surface_variant)
     };
 
     let round = Rectangle::new()
@@ -661,8 +661,15 @@ fn round(item: Switch, ring: bool) -> Rectangle {
         .radius(SWITCH / 2.0)
         .fill(fill)
         .align_child(Center, Center)
-        .border_if(ring)
         .child(item.icon.on(18.0, ink));
+
+    let round = if ring {
+        round.border_if(true)
+    } else if item.on {
+        round.border(1.0, theme::faded(roles.on_primary, 0.22))
+    } else {
+        round.border(1.0, theme::faded(roles.outline, 0.45))
+    };
 
     let round = round.semantics(|| {
         toggle(
@@ -769,12 +776,13 @@ fn charge_limit() -> Option<Switch> {
  * `knob_ring` and `ring` say the ring is on the knob or the whole of it
  */
 fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<At>) -> Rectangle {
+    let roles = theme::island();
     let (fill, ink) = if item.on {
-        (theme::island().primary, theme::island().on_primary)
+        (roles.primary, roles.on_primary)
     } else {
         (
-            theme::island().surface_container_high,
-            theme::island().on_surface_variant,
+            theme::faded(roles.surface_container_high, 0.85),
+            roles.on_surface_variant,
         )
     };
 
@@ -786,6 +794,12 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .align_child(Center, Center)
         .child(item.icon.on(18.0, ink));
 
+    let knob = if item.on {
+        knob
+    } else {
+        knob.border(1.0, theme::faded(roles.outline, 0.4))
+    };
+
     let knob = Rectangle::new()
         .width(KNOB + 2.0 * HALO)
         .height(KNOB + 2.0 * HALO)
@@ -794,7 +808,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .border_if(knob_ring)
         .child(knob);
 
-    let right = 16.0;
+    let right = 14.0;
     let chevron = if opens.is_some() {
         16.0 + ICON_GAP - HALO
     } else {
@@ -802,9 +816,9 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
     };
     // off is quiet all through: a dim glyph, a dim name, a body with no lift; on is lit
     let name = if item.on {
-        theme::island().on_surface
+        roles.on_surface
     } else {
-        theme::island().on_surface_variant
+        roles.on_surface_variant
     };
 
     let words = Column::new(children![
@@ -815,7 +829,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             .elide(),
         Text::new(&item.status)
             .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface_variant)
+            .color(roles.on_surface_variant)
             .weight(theme::text::MEDIUM)
             .elide(),
     ])
@@ -841,22 +855,18 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
     let mut parts = children![knob, words];
 
     if opens.is_some() {
-        parts.push(Box::new(
-            Icon::Forward.on(16.0, theme::island().on_surface_variant),
-        ));
+        parts.push(Box::new(Icon::Forward.on(16.0, roles.on_surface_variant)));
     }
 
     let switch = Rectangle::new()
         .width(width)
         .height(SWITCH)
-        .radius(SWITCH / 2.0)
+        .radius(radius::CARD)
+        .continuous()
         .fill(if item.on {
-            theme::over(
-                theme::faded(theme::island().primary, 0.2),
-                theme::island().surface_container,
-            )
+            theme::over(theme::faded(roles.primary, 0.22), roles.surface_container)
         } else {
-            theme::island().surface_container
+            roles.surface_container
         })
         .padding(Padding {
             top: 0.0,
@@ -865,7 +875,6 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             left: KNOB_INSET - HALO,
         })
         .align_child(Start, Center)
-        .border_if(ring)
         .semantics(|| {
             // one that opens its list is a button, and its toggle is the knob inside it
             let role = if opens.is_some() {
@@ -877,6 +886,14 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             toggle(role, item.name, &item.status, on, press.is_none())
         })
         .child(Row::new(parts).gap(ICON_GAP - HALO).align(Center));
+
+    let switch = if ring {
+        switch.border_if(true)
+    } else if item.on {
+        switch.border(1.0, theme::faded(roles.primary, 0.42))
+    } else {
+        switch.border(1.0, theme::faded(roles.outline, 0.45))
+    };
 
     match (press, opens) {
         (None, _) => switch.opacity(DISABLED),
@@ -925,8 +942,9 @@ fn run(press: Press) {
 }
 
 /*
- * the speaker, its icon pressed to mute and its chevron to open the Audio sub-surface, then the
- * screen; with `audio` or `brightness` off its Service is never read, and its row is faded and empty
+ * the speaker capsule slider (with its chevron to open the Audio sub-surface), then the display
+ * brightness capsule slider; with `audio` or `brightness` off its Service is never read, and its
+ * row is faded and empty
  */
 fn levels(ring: Option<&At>) -> Column {
     let speaker = modules::on("audio").then(|| {
@@ -943,29 +961,20 @@ fn levels(ring: Option<&At>) -> Column {
         })
         .flatten();
 
-    let icon = Rectangle::new()
-        .width(TARGET)
-        .height(TARGET)
-        .align_child(Center, Center);
+    let roles = theme::island();
 
     let volume = match speaker {
         Some((volume, muted)) => {
-            let icon = icon
-                .cursor(Cursor::Pointer)
-                .semantics(|| Semantics::new(Role::Toggle, "mute").checked(muted))
-                .on_click(super::on_left(|| {
-                    Audio::toggle_mute();
-                }))
-                .child(if muted {
-                    Icon::SpeakerMuted.draw(20.0)
-                } else {
-                    Icon::Speaker(volume).draw(20.0)
-                });
+            let icon = if muted {
+                Icon::SpeakerMuted
+            } else {
+                Icon::Speaker(volume)
+            };
 
             let tone = if muted {
-                theme::island().on_surface_variant
+                roles.on_surface_variant
             } else {
-                theme::island().on_surface
+                roles.on_surface
             };
 
             level(
@@ -973,32 +982,29 @@ fn levels(ring: Option<&At>) -> Column {
                 Some(Slider::Speaker),
                 Some(volume),
                 tone,
+                muted,
                 ring == Some(&At::Speaker),
                 chevron(ring == Some(&At::Audio), true),
             )
         }
         None => level(
-            icon.child(Icon::Speaker(0).draw(20.0)),
+            Icon::Speaker(0),
             None,
             None,
-            theme::island().on_surface,
+            roles.on_surface,
+            false,
             ring == Some(&At::Speaker),
             chevron(ring == Some(&At::Audio), false),
         ),
     };
 
-    let sun = Rectangle::new()
-        .width(TARGET)
-        .height(TARGET)
-        .align_child(Center, Center)
-        .child(Icon::Sun.draw(20.0));
-
     // a desktop monitor has no backlight to set
     let brightness = level(
-        sun,
+        Icon::Sun,
         screen.map(|_| Slider::Brightness),
         screen,
-        theme::island().on_surface,
+        roles.on_surface,
+        false,
         ring == Some(&At::Brightness),
         Rectangle::new().width(TARGET).height(TARGET),
     );
@@ -1008,14 +1014,21 @@ fn levels(ring: Option<&At>) -> Column {
 
 // opens the Audio sub-surface, faded and not pressable while `audio` is off
 fn chevron(ring: bool, on: bool) -> Rectangle {
+    let roles = theme::island();
     let chevron = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
         .radius(TARGET / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.55))
         .align_child(Center, Center)
-        .border_if(ring)
         .semantics(|| Semantics::new(Role::Button, "sound").disabled(!on))
-        .child(Icon::Forward.on(16.0, theme::island().on_surface_variant));
+        .child(Icon::Forward.on(16.0, roles.on_surface_variant));
+
+    let chevron = if ring {
+        chevron.border_if(true)
+    } else {
+        chevron.border(1.0, theme::faded(roles.outline, 0.4))
+    };
 
     if !on {
         return chevron.opacity(DISABLED);
@@ -1027,28 +1040,25 @@ fn chevron(ring: bool, on: bool) -> Rectangle {
 }
 
 /*
- * its icon, its bar, its number, then `end`, a chevron or the room one takes; the wheel on the
- * row before `end` moves it, as Left and Right do with the ring on it. None to set leaves that faded
- * and empty
+ * macOS Control Center capsule slider with embedded left icon, its tabular number, then `end` (a
+ * chevron or spacer); the wheel on the row before `end` moves it, as Left and Right do with the
+ * ring on it. None to set leaves that faded and empty
  */
 fn level(
-    icon: Rectangle,
+    icon: Icon,
     slider: Option<Slider>,
     percent: Option<u8>,
     tone: Color,
+    muted: bool,
     ring: bool,
     end: Rectangle,
 ) -> Row {
-    let width = WIDTH - TARGET - NUMBER - 3.0 * ICON_GAP - TARGET;
+    let width = WIDTH - NUMBER - 2.0 * ICON_GAP - TARGET;
     let fraction = f32::from(percent.unwrap_or(0)) / 100.0;
 
-    let bar = match slider {
-        Some(slider) => slider.bar_ringed(width, fraction, tone, ring),
-        None => Rectangle::new()
-            .width(width)
-            .height(TARGET)
-            .align_child(Start, Center)
-            .child(bar(width, 0.0, tone)),
+    let capsule = match slider {
+        Some(slider) => slider.capsule(width, fraction, tone, icon, muted, ring),
+        None => Slider::disabled_capsule(width, icon),
     };
 
     let number = Rectangle::new()
@@ -1057,6 +1067,7 @@ fn level(
         .align_child(End, Center)
         .child(
             Text::new(percent.map_or_else(String::new, |percent| percent.to_string()))
+                .tabular()
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface_variant)
                 .weight(theme::text::SEMIBOLD),
@@ -1069,7 +1080,7 @@ fn level(
         .align_child(Start, Center)
         .border_if(ring)
         .child(
-            Row::new(children![icon, bar, number])
+            Row::new(children![capsule, number])
                 .gap(ICON_GAP)
                 .align(Center),
         );
@@ -1091,6 +1102,7 @@ fn level(
  */
 fn profiles(ring: Option<&At>) -> Rectangle {
     let profiles = Profiles::read().clone();
+    let roles = theme::island();
 
     let width = WIDTH - TARGET - ICON_GAP;
     let segment = (width - 2.0 * TRACK_INSET) / Profile::ALL.len() as f32;
@@ -1112,7 +1124,9 @@ fn profiles(ring: Option<&At>) -> Rectangle {
         .width(width)
         .height(TRACK)
         .radius(TRACK / 2.0)
-        .fill(theme::island().surface_container)
+        .continuous()
+        .fill(roles.surface_container)
+        .border(1.0, theme::faded(roles.outline, 0.45))
         .padding(TRACK_INSET)
         .align_child(Start, Center)
         .child(Row::new(segments));
@@ -1137,10 +1151,12 @@ fn profiles(ring: Option<&At>) -> Rectangle {
 }
 
 fn segment(profile: Profile, width: f32, active: bool, available: bool, ring: bool) -> Rectangle {
+    let roles = theme::island();
     let segment = Rectangle::new()
         .width(width)
         .height(TARGET)
         .radius(TARGET / 2.0)
+        .continuous()
         .align_child(Center, Center)
         .border_if(ring)
         .semantics(|| {
@@ -1153,16 +1169,16 @@ fn segment(profile: Profile, width: f32, active: bool, available: bool, ring: bo
             Text::new(profile.label())
                 .size(theme::text::LABEL_SMALL)
                 .color(if active {
-                    theme::island().on_primary
+                    roles.on_primary
                 } else {
-                    theme::island().on_surface_variant
+                    roles.on_surface_variant
                 })
                 .weight(theme::text::SEMIBOLD),
         );
 
     // filled like a switch that is on
     if active {
-        segment.fill(theme::island().primary)
+        segment.fill(roles.primary)
     } else if available {
         segment
             .cursor(Cursor::Pointer)
@@ -1172,6 +1188,104 @@ fn segment(profile: Profile, width: f32, active: bool, available: bool, ring: bo
     } else {
         segment.opacity(DISABLED)
     }
+}
+
+// targets inside the Focus detail drawer
+fn focus_rows() -> Vec<Vec<(At, f32)>> {
+    vec![
+        vec![(At::FocusDnd, 0.5)],
+        vec![(At::FocusDndHour, 0.5)],
+        vec![(At::FocusCaffeine, 0.5)],
+        vec![(At::FocusNightLight, 0.5)],
+    ]
+}
+
+// expandable Focus detail drawer: master Focus switch in header + DND, 1-hour DND, Caffeine, Night Light
+fn focus_drawer(dnd: Option<bool>, offset: f32, ring: Option<&At>) -> Column {
+    let quiet_on = quiet::Quiet::read().on;
+    let radio = if modules::on("focus") {
+        if quiet_on { Radio::On } else { Radio::Off }
+    } else {
+        Radio::Missing
+    };
+
+    let dnd_item = self::dnd(dnd);
+    let timed_until = timed::ends().and_then(timed::label);
+    let caffeine_item =
+        self::caffeine(modules::on("caffeine").then(|| caffeine::newest().is_some()));
+    let night_item = self::night_light();
+    let check_ink = theme::island().primary;
+
+    let rows_list = list::ROOMY.list(4, offset, move |index| match index {
+        0 => {
+            let mut trailing: Vec<Box<dyn Widget>> = Vec::new();
+            if dnd_item.on {
+                trailing.push(Box::new(Icon::Check.on(list::ICON, check_ink)));
+            }
+            Box::new(list::row(
+                Box::new(list::badge(Icon::Moon, dnd_item.on)),
+                "Do Not Disturb",
+                Some((dnd_item.status.as_str(), false)),
+                trailing,
+                ring == Some(&At::FocusDnd),
+                dnd_item.press.as_ref().map(|_| At::FocusDnd),
+            ))
+        }
+        1 => {
+            let active = timed_until.is_some();
+            let status = timed_until.as_ref().map_or_else(
+                || String::from("Silence notifications for 1 hour"),
+                |at| format!("Until {at}"),
+            );
+            let mut trailing: Vec<Box<dyn Widget>> = Vec::new();
+            if active {
+                trailing.push(Box::new(Icon::Check.on(list::ICON, check_ink)));
+            }
+            Box::new(list::row(
+                Box::new(list::badge(Icon::Moon, active)),
+                "Do Not Disturb for 1 hour",
+                Some((status.as_str(), false)),
+                trailing,
+                ring == Some(&At::FocusDndHour),
+                dnd.map(|_| At::FocusDndHour),
+            ))
+        }
+        2 => {
+            let mut trailing: Vec<Box<dyn Widget>> = Vec::new();
+            if caffeine_item.on {
+                trailing.push(Box::new(Icon::Check.on(list::ICON, check_ink)));
+            }
+            Box::new(list::row(
+                Box::new(list::badge(Icon::Cup, caffeine_item.on)),
+                "Caffeine",
+                Some((caffeine_item.status.as_str(), false)),
+                trailing,
+                ring == Some(&At::FocusCaffeine),
+                caffeine_item.press.as_ref().map(|_| At::FocusCaffeine),
+            ))
+        }
+        _ => {
+            let mut trailing: Vec<Box<dyn Widget>> = Vec::new();
+            if night_item.on {
+                trailing.push(Box::new(Icon::Check.on(list::ICON, check_ink)));
+            }
+            Box::new(list::row(
+                Box::new(list::badge(Icon::Sunset, night_item.on)),
+                "Night Light",
+                Some((night_item.status.as_str(), false)),
+                trailing,
+                ring == Some(&At::FocusNightLight),
+                night_item.press.as_ref().map(|_| At::FocusNightLight),
+            ))
+        }
+    });
+
+    Column::new(vec![
+        Box::new(list::header("Focus", Some(radio), ring)) as Box<dyn Widget>,
+        Box::new(rows_list),
+    ])
+    .width(WIDTH)
+    .gap(list::GAP)
 }
 
 /*
@@ -1381,7 +1495,33 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::NightLight => night_light().press,
         At::ChargeLimit => charge_limit().and_then(|limit| limit.press),
         At::PowerProfile => power_profile().press,
-        At::Focus => modules::on("focus").then_some(Press::Focus),
+        At::FocusSwitch => modules::on("focus").then_some(Press::Focus),
+        At::Focus => {
+            if !modules::on("focus") {
+                return focus;
+            }
+
+            return focus.enter(Subsurface::Focus);
+        }
+        At::FocusDnd => {
+            let on = modules::on("notifications").then(|| IslandService::read().dnd());
+
+            dnd(on).press
+        }
+        At::FocusDndHour => {
+            if modules::on("notifications") {
+                let _ = timed::request(
+                    timed::Request::On(timed::Span::For(Duration::from_secs(3600))),
+                    Instant::now(),
+                );
+            }
+
+            None
+        }
+        At::FocusCaffeine => {
+            caffeine(modules::on("caffeine").then(|| caffeine::newest().is_some())).press
+        }
+        At::FocusNightLight => night_light().press,
         At::Edit => return focus.arrange(config::get().tiles.clone()),
         At::Pick(_)
         | At::Earlier
@@ -1466,6 +1606,9 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::Back => return focus.out(),
         At::Radio if focus.sub == Some(Subsurface::Bluetooth) => {
             self::bluetooth(&Adapter::read()).press
+        }
+        At::Radio if focus.sub == Some(Subsurface::Focus) => {
+            modules::on("focus").then_some(Press::Focus)
         }
         At::Radio => {
             let radio = Connectivity::read().wifi;

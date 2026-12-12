@@ -91,7 +91,7 @@ impl Bounce {
     // the springs' damping ratio, 1 critical
     pub fn damping(self) -> f32 {
         match self {
-            Bounce::Bouncy => 0.72,
+            Bounce::Bouncy => 0.69,
             Bounce::Smooth => 1.0,
             Bounce::Snappy => 0.86,
             Bounce::Playful => 0.56,
@@ -372,5 +372,33 @@ impl Anchor {
             (Edge::Right, _) | (Edge::Top | Edge::Bottom, Along::Right) => Horizontal::Right,
             (Edge::Top | Edge::Bottom, Along::Center) => Horizontal::Middle,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finish_solid_maps_blur_to_tone_matched_solid_finish() {
+        assert_eq!(Finish::Blur.solid(Tone::Dark), Finish::TintedSolid);
+        assert_eq!(Finish::Blur.solid(Tone::Light), Finish::Paper);
+        assert_eq!(Finish::TintedSolid.solid(Tone::Light), Finish::TintedSolid);
+        assert_eq!(Finish::Paper.solid(Tone::Dark), Finish::Paper);
+    }
+
+    #[test]
+    fn bounce_and_dock_tokens_round_trip_and_scale_monotonically() {
+        for name in Bounce::NAMES {
+            let bounce = Bounce::named(name);
+            assert_eq!(Bounce::of(bounce.damping()), bounce);
+            assert_eq!(bounce.name(), *name);
+        }
+
+        assert!(DockSize::Small.icon() < DockSize::Medium.icon());
+        assert!(DockSize::Medium.icon() < DockSize::Large.icon());
+        assert!(Magnify::Off.most() < Magnify::Subtle.most());
+        assert!(Magnify::Subtle.most() < Magnify::Classic.most());
+        assert!(Magnify::Classic.most() < Magnify::Large.most());
     }
 }

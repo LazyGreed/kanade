@@ -1,9 +1,16 @@
+use std::cell::Cell;
+
 use crate::Widget;
 use crate::animation::moving;
 use crate::changes::{self, Reads};
 use crate::graphics::{Area, Renderer};
 use crate::input::Target;
 use crate::service;
+
+thread_local! {
+    // smoothed hint for pointer target count so frames avoid repeated Vec growth reallocations
+    static TARGET_HINT: Cell<usize> = const { Cell::new(16) };
+}
 
 // one window's frame: what the gpu draws, and where the widgets take the pointer
 pub struct Frame {
@@ -25,8 +32,8 @@ pub fn run_view<T>(view: impl FnOnce() -> T, width: f32, height: f32) -> (T, Rea
     // what follows from a change is worked out before the view reads it
     service::derive();
 
-    // anything read or set moving before belongs to another window
-    changes::take_read();
+    // anything read or set moving before belongs to another window; clear in place to retain capacity
+    changes::clear_read();
 
     moving::take();
 
@@ -53,9 +60,12 @@ pub fn build(root: &dyn Widget, width: f32, height: f32, scale: f32) -> Frame {
     // read after drawing, since a shader that runs on time sets it while drawing
     let moving = moving::take();
 
-    let mut targets = Vec::new();
+    let hint = TARGET_HINT.with(Cell::get);
+    let mut targets = Vec::with_capacity(hint);
 
     root.collect_targets(area, &mut targets);
+
+    TARGET_HINT.with(|cell| cell.set(targets.len().clamp(8, 256)));
 
     Frame {
         renderer,
@@ -71,4 +81,48 @@ fn root_area(root: &dyn Widget, width: f32, height: f32) -> Area {
     let root_height = root.height().resolve(height);
 
     Area::new(0.0, 0.0, root_width, root_height)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::TypeId;
+
+    use super::*;
+    use crate::Rectangle;
+
+    struct StaleService;
+    struct ActiveService;
+
+    #[test]
+    fn run_view_discards_stale_reads_and_captures_only_current_view() {
+        changes::note_read(TypeId::of::<StaleService>());
+        moving::set();
+
+        let (result, reads) = run_view(
+            || {
+                changes::note_read(TypeId::of::<ActiveService>());
+                42
+            },
+            320.0,
+            240.0,
+        );
+
+        assert_eq!(result, 42);
+        assert!(!reads.contains_service::<StaleService>());
+        assert!(reads.contains_service::<ActiveService>());
+        assert!(!moving::take());
+    }
+
+    #[test]
+    fn build_captures_moving_flag_and_targets() {
+        moving::take();
+        let root = Rectangle::new().width(120.0).height(40.0).on_click(|_| {});
+
+        moving::set();
+        let frame = build(&root, 200.0, 100.0, 1.0);
+
+        assert!(frame.moving);
+        assert_eq!(frame.targets.len(), 1);
+        assert!(!moving::take());
+    }
 }

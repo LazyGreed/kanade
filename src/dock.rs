@@ -24,12 +24,12 @@ use std::time::{Duration, Instant};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Button, Center, Color, Column, Cursor, End, Horizontal, Layer, LayerWindow, Margin, Monitor,
-    Monitors, Padding, Parent, Rectangle, Row as Line, Stack, Start, Vertical, Widget, Zone, clock,
-    request_frame,
+    Monitors, Padding, Parent, Rectangle, Row as Line, Shadow, Stack, Start, Vertical, Widget,
+    Zone, clock, request_frame,
 };
 use kanade_runtime::{MutexExt, service::Service};
 
-use crate::autohide::{DELAY, HIDE, SHOW, TRIGGER};
+use crate::autohide::{DELAY, HIDE, REVEAL_DWELL, SHOW, TRIGGER};
 use crate::config;
 use crate::island::arbiter::SATELLITES;
 use crate::island::geometry::{self, Hang, Rect, Shape};
@@ -121,6 +121,119 @@ const BOUNCE: f32 = 8.0;
 // the icons grow fast under the pointer, as on macOS, and settle back a little slower
 const GROW: Duration = Duration::from_millis(180);
 const SHRINK: Duration = Duration::from_millis(260);
+
+// critically-damped pointer smoothing so magnification glides smoothly across icons without popping
+const POINTER_FOLLOW: Duration = Duration::from_millis(75);
+
+// gentle vertical lift of magnified icons toward the pointer (macOS Dock wave feel)
+const MAX_ICON_LIFT: f32 = 4.0;
+
+// damped parabolic launch-bounce animation when launching or dropping files onto an app
+const LAUNCH_BOUNCE_HOPS: u32 = 3;
+const LAUNCH_BOUNCE_HOP: f32 = 0.48;
+const LAUNCH_BOUNCE_HEIGHT: f32 = 16.0;
+const LAUNCH_BOUNCE_DECAY: f32 = 0.60;
+
+// refined macOS hairline divider height relative to the rest icon size
+const DIVIDER_RATIO: f32 = 0.74;
+
+// pill-rounded floating tray radius scaled to the Dock's rest depth
+fn tray_radius(size: Size) -> f32 {
+    (size.body() * 0.28).clamp(radius::CARD, 22.0)
+}
+
+// gentle upward lift proportional to an icon's normalized magnification growth
+fn icon_lift(scale: f32, most: f32) -> f32 {
+    if most <= 1.0 {
+        return 0.0;
+    }
+
+    let t = ((scale - 1.0) / (most - 1.0)).clamp(0.0, 1.0);
+    MAX_ICON_LIFT * t
+}
+
+// damped parabolic launch-bounce height at `elapsed`; None once all hops have settled
+fn launch_bounce_offset(elapsed: Duration) -> Option<f32> {
+    let total = LAUNCH_BOUNCE_HOPS as f32 * LAUNCH_BOUNCE_HOP;
+    let t = elapsed.as_secs_f32();
+
+    if t < 0.0 || t >= total {
+        return None;
+    }
+
+    let hop = (t / LAUNCH_BOUNCE_HOP).floor() as u32;
+    let u = (t - hop as f32 * LAUNCH_BOUNCE_HOP) / LAUNCH_BOUNCE_HOP;
+    let amplitude = LAUNCH_BOUNCE_HEIGHT * LAUNCH_BOUNCE_DECAY.powi(hop as i32);
+
+    Some(4.0 * u * (1.0 - u) * amplitude)
+}
+
+// active per-app launch bounce start times (kept outside Services so views never write)
+static BOUNCES: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+fn bounce_key(item: &Item) -> Option<String> {
+    if let Some(pin) = &item.pin {
+        return Some(format!("pin:{pin}"));
+    }
+
+    match &item.app {
+        App::Desktop(entry) => Some(format!("desktop:{}", entry.id)),
+        App::Unmatched(Some(app_id)) => Some(format!("app:{app_id}")),
+        App::Unmatched(None) => item.windows.first().map(|w| format!("win:{}", w.id.0)),
+    }
+}
+
+fn trigger_bounce(item: &Item) {
+    if config::get().island.motion == Mode::Reduced {
+        return;
+    }
+
+    if let Some(key) = bounce_key(item) {
+        BOUNCES.locked().insert(key, Instant::now());
+        request_frame();
+    }
+}
+
+fn active_bounce(item: &Item, now: Instant, motion: Mode) -> f32 {
+    if motion == Mode::Reduced {
+        return 0.0;
+    }
+
+    let Some(key) = bounce_key(item) else {
+        return 0.0;
+    };
+
+    let mut bounces = BOUNCES.locked();
+    let Some(&started) = bounces.get(&key) else {
+        return 0.0;
+    };
+
+    match now
+        .checked_duration_since(started)
+        .and_then(launch_bounce_offset)
+    {
+        Some(offset) => offset,
+        None => {
+            bounces.remove(&key);
+            0.0
+        }
+    }
+}
+
+fn has_active_bounce(now: Instant, motion: Mode) -> bool {
+    if motion == Mode::Reduced {
+        return false;
+    }
+
+    let mut bounces = BOUNCES.locked();
+    bounces.retain(|_, started| {
+        now.checked_duration_since(*started)
+            .and_then(launch_bounce_offset)
+            .is_some()
+    });
+
+    !bounces.is_empty()
+}
 
 // how far a pinned icon travels before its press counts as a drag, so a click that wobbles still
 // launches or focuses
@@ -574,10 +687,12 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let drag = pointers.drag().cloned();
     let autohide = autohides(place);
 
-    // our springs, so the view asks for frames until those it shows rest
+    // our springs, pointer smoothing, and launch bounces, so the view asks for frames until settled
     if pointer.is_some_and(|pointer| {
         moving(&pointer.grow, now) || autohide && moving(&pointer.shown, now)
-    }) {
+    }) || pointer_moving(&monitor.name, now)
+        || has_active_bounce(now, config.island.motion)
+    {
         request_frame();
     }
 
@@ -637,7 +752,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let extra = grow * (most - 1.0);
 
     // where along the row at rest the pointer is, so the icon that grows most is the one under it
-    let at = pointer.zip(pointer_at(&monitor.name)).map(|(_, x)| {
+    let at = pointer.zip(pointer_at(&monitor.name, now)).map(|(_, x)| {
         under(
             &pieces,
             size,
@@ -701,18 +816,21 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
 
         match piece {
             Piece::Divider => {
+                let divider_h = (size.icon * DIVIDER_RATIO).round();
+                let divider_pad = ((size.icon - divider_h) / 2.0).round();
                 let at = axes.rect(Rect {
                     x,
-                    y: strip_y + lift + if far { size.inset() } else { DOT_ROOM },
+                    y: strip_y + lift + if far { size.inset() } else { DOT_ROOM } + divider_pad,
                     width: DIVIDER,
-                    height: size.icon,
+                    height: divider_h,
                 });
 
                 layers.push(Box::new(
                     Rectangle::new()
                         .width(at.width)
                         .height(at.height)
-                        .fill(roles.outline)
+                        .radius(DIVIDER / 2.0)
+                        .fill(theme::faded(roles.outline, 0.65))
                         .translate(at.x, at.y),
                 ));
             }
@@ -730,6 +848,8 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                     }
                 });
                 let side = size.icon * scale;
+                let item_lift =
+                    icon_lift(*scale, most) + active_bounce(item, now, config.island.motion);
 
                 let at = axes.rect(Rect {
                     x,
@@ -747,6 +867,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                         Look {
                             roles: &roles,
                             live: true,
+                            lift: item_lift,
                         },
                         ContextTarget::at(&monitor.name, context_origin, place.anchor.edge, at),
                         pins,
@@ -802,7 +923,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
         canvas: (window_width, window_height),
         margin: margin(place.anchor),
         strip,
-        radius: radius::CARD,
+        radius: tray_radius(size),
         held: 1.0,
         swelled: (0.0, 0.0),
         shown,
@@ -843,6 +964,8 @@ pub(crate) fn between(
 
     if pointer
         .is_some_and(|pointer| moving(&pointer.grow, now) || folds && moving(&pointer.shown, now))
+        || pointer_moving(&monitor.name, now)
+        || has_active_bounce(now, config.island.motion)
     {
         request_frame();
     }
@@ -864,7 +987,7 @@ pub(crate) fn between(
     let extra = pointer.map_or(0.0, |pointer| pointer.grow(now))
         * (config.magnify.most() - 1.0)
         * unfold.min(1.0);
-    let (grown_before, grown_after) = pointer.zip(pointer_at(&monitor.name)).map_or_else(
+    let (grown_before, grown_after) = pointer.zip(pointer_at(&monitor.name, now)).map_or_else(
         || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
         |(_, x)| {
             (
@@ -946,6 +1069,19 @@ pub(crate) fn between(
                     continue;
                 };
                 let centre = body.x + size.inset() + pitch * (index as f32 + 0.5);
+                let focused_or_urgent = item
+                    .windows
+                    .iter()
+                    .any(|window| window.focused || window.urgent);
+                let glow = if focused_or_urgent {
+                    Shadow::drop(theme::faded(color, 0.55))
+                        .blur(4.0)
+                        .offset(0.0, 0.0)
+                } else {
+                    Shadow::drop(theme::SHADOW_CONTACT)
+                        .blur(2.0)
+                        .offset(0.0, 1.0)
+                };
 
                 layers.push(Box::new(
                     Rectangle::new()
@@ -953,6 +1089,7 @@ pub(crate) fn between(
                         .height(height)
                         .radius(DOT / 2.0)
                         .fill(color)
+                        .shadow(glow)
                         .opacity(rest)
                         .translate(
                             centre - width / 2.0,
@@ -1004,15 +1141,22 @@ pub(crate) fn between(
                     continue;
                 }
 
+                let divider_h = (size.icon * DIVIDER_RATIO).round();
+                let divider_pad = ((size.icon - divider_h) / 2.0).round();
+
                 layers.push(Box::new(
                     Rectangle::new()
                         .width(DIVIDER)
-                        .height(size.icon)
-                        .fill(roles.outline)
+                        .height(divider_h)
+                        .radius(DIVIDER / 2.0)
+                        .fill(theme::faded(roles.outline, 0.65))
                         .opacity(alpha)
                         .translate(
                             x,
-                            shell.strip + lift + if far { size.inset() } else { DOT_ROOM },
+                            shell.strip
+                                + lift
+                                + if far { size.inset() } else { DOT_ROOM }
+                                + divider_pad,
                         ),
                 ));
             }
@@ -1041,6 +1185,8 @@ pub(crate) fn between(
                 } else {
                     grown
                 };
+                let item_lift = icon_lift(scale, config.magnify.most())
+                    + active_bounce(item, now, config.island.motion);
                 let at = Rect {
                     x: x + (grown - side) / 2.0,
                     y: slot_y(far, size, shell.strip + lift, side),
@@ -1057,6 +1203,7 @@ pub(crate) fn between(
                         Look {
                             roles: &roles,
                             live: alpha >= 0.5,
+                            lift: item_lift,
                         },
                         ContextTarget::at(&monitor.name, context_origin, place.anchor.edge, at),
                         pins,
@@ -1201,13 +1348,14 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let (window_width, window_height) = laid.canvas;
     let margin = laid.margin;
     let strip_at = laid.strip;
+    let tray_r = laid.radius;
     let (shown, aside, items, area) = (laid.shown, laid.aside, laid.items, laid.area);
     let body = |at: Rect| pane::Body {
         x: at.x + margin.left as f32,
         y: at.y + margin.top as f32,
         width: at.width,
         height: at.height,
-        radius: radius::CARD,
+        radius: tray_r,
         join: None,
     };
 
@@ -1226,23 +1374,34 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .align_child(Start, Start)
             .child(target)
     } else {
-        let roles = theme::island();
-        let mut strip = Rectangle::new()
+        let strip = Rectangle::new()
             .width(strip_at.width)
             .height(strip_at.height)
-            .radius(radius::CARD)
+            .radius(tray_r)
             .continuous()
             .clip()
             .align_child(Start, Start)
-            .translate(strip_at.x, strip_at.y)
+            .border(1.0, theme::pane_edge())
             .child(pane::layer(pane::Pane {
                 width: strip_at.width,
                 height: strip_at.height,
-                radius: radius::CARD,
+                radius: tray_r,
                 united: None,
             }));
 
-        strip = strip.border(1.0, roles.outline);
+        let strip_shell = Rectangle::new()
+            .width(strip_at.width)
+            .height(strip_at.height)
+            .radius(tray_r)
+            .continuous()
+            .shadow(
+                Shadow::drop(theme::SHADOW_AMBIENT)
+                    .blur(18.0)
+                    .offset(0.0, 6.0),
+            )
+            .translate(strip_at.x, strip_at.y)
+            .align_child(Start, Start)
+            .child(strip);
 
         let (target, icons) = laid.drawn(None);
         Rectangle::new()
@@ -1252,7 +1411,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .opacity(1.0 - aside)
             .child(Stack::new(vec![
                 Box::new(target),
-                Box::new(strip),
+                Box::new(strip_shell),
                 Box::new(icons),
             ]))
     };
@@ -2023,11 +2182,12 @@ struct Pins<'a> {
     drag: Option<&'a Drag>,
 }
 
-// how a slot draws where the Dock is: its theme, and whether it is out of the Island to take input
+// how a slot draws where the Dock is: its theme, whether it takes input, and icon lift/bounce
 #[derive(Clone, Copy)]
 struct Look<'a> {
     roles: &'a ThemeRoles,
     live: bool,
+    lift: f32,
 }
 
 // an item's icon, `side` across, its dot between it and the edge while it runs, and its click
@@ -2040,15 +2200,47 @@ fn slot(
     target: ContextTarget,
     pins: Option<Pins<'_>>,
 ) -> Rectangle {
-    let Look { roles, live } = look;
-    let mut column: Vec<Box<dyn Widget>> = vec![mark(&item.app, side, roles)];
+    let Look { roles, live, lift } = look;
+    let icon: Box<dyn Widget> = if lift > 0.0 {
+        let delta = if far { -lift } else { lift };
+        let (dx, dy) = if axes.sideways {
+            (delta, 0.0)
+        } else {
+            (0.0, delta)
+        };
+        Box::new(
+            Rectangle::new()
+                .width(side)
+                .height(side)
+                .align_child(Center, Center)
+                .translate(dx, dy)
+                .child(mark(&item.app, side, roles)),
+        )
+    } else {
+        mark(&item.app, side, roles)
+    };
+    let mut column: Vec<Box<dyn Widget>> = vec![icon];
 
     if let Some((width, height, color)) = dot(item, axes, roles) {
+        let focused_or_urgent = item
+            .windows
+            .iter()
+            .any(|window| window.focused || window.urgent);
+        let glow = if focused_or_urgent {
+            Shadow::drop(theme::faded(color, 0.55))
+                .blur(4.0)
+                .offset(0.0, 0.0)
+        } else {
+            Shadow::drop(theme::SHADOW_CONTACT)
+                .blur(2.0)
+                .offset(0.0, 1.0)
+        };
         let dot = Rectangle::new()
             .width(width)
             .height(height)
             .radius(DOT / 2.0)
-            .fill(color);
+            .fill(color)
+            .shadow(glow);
 
         if far {
             column.push(Box::new(dot));
@@ -2162,6 +2354,9 @@ fn slot(
             match button {
                 Button::Left => {
                     if let Some(press) = press.clone() {
+                        if matches!(press, Press::Launch(_)) {
+                            trigger_bounce(&context);
+                        }
                         carry_out(press);
                     }
                 }
@@ -2170,6 +2365,7 @@ fn slot(
                 }
                 Button::Middle => {
                     if let Some(press) = fresh.clone() {
+                        trigger_bounce(&context);
                         carry_out(press);
                     }
                 }
@@ -2177,6 +2373,12 @@ fn slot(
         })
         .on_hover(move |inside| {
             if inside {
+                context_menu::show_tooltip(
+                    &hover_target.monitor,
+                    &hover_item,
+                    hover_target.at,
+                    hover_target.edge,
+                );
                 context_menu::preview(
                     &hover_target.monitor,
                     &hover_item,
@@ -2184,6 +2386,7 @@ fn slot(
                     hover_target.edge,
                 );
             } else {
+                context_menu::hide_tooltip(&hover_target.monitor);
                 context_menu::leave_icon();
             }
         });
@@ -2218,12 +2421,16 @@ fn slot(
         .and_then(|entry| entry.launch.clone())
         .filter(Launch::takes_files)
     {
-        Some(launch) => slot.on_drop(move |files| {
-            carry_out(Press::Open {
-                launch: launch.clone(),
-                files,
+        Some(launch) => {
+            let drop_item = item.clone();
+            slot.on_drop(move |files| {
+                trigger_bounce(&drop_item);
+                carry_out(Press::Open {
+                    launch: launch.clone(),
+                    files,
+                })
             })
-        }),
+        }
         None => slot,
     }
 }
@@ -2328,15 +2535,19 @@ fn spans(pieces: &[Piece], size: Size, scales: &[f32]) -> Row {
 }
 
 /*
- * icons grow by a cosine over their rest-width and `reach`, giving the centered icon `extra` growth.
- * distance is measured in the grown row, so icons pushed aside grow less and the swell stays steep
- * around the pointer
+ * icons grow by a raised-cosine (Hann) bell integral over their rest-width and `reach`, giving the
+ * centered icon `extra` growth with C1-smooth zero slope at both peak and reach boundary. distance
+ * is measured in the grown row, so icons pushed aside grow less and the swell stays natural around
+ * the pointer, matching macOS Dock magnification physics
  */
 fn scales(pieces: &[Piece], size: Size, pointer: f32, extra: f32) -> Vec<f32> {
     let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
 
-    // the cosine's integral from the pointer, flat beyond its reach
-    let rise = |offset: f32| (PI / 2.0 * (offset / size.reach).clamp(-1.0, 1.0)).sin();
+    // antiderivative of 0.5 * (1 + cos(pi * u)) on [-1, 1], flat beyond reach
+    let rise = |offset: f32| {
+        let u = (offset / size.reach).clamp(-1.0, 1.0);
+        0.5 * (u + (PI * u).sin() / PI)
+    };
     let half = size.icon / 2.0;
     let centered = 2.0 * rise(half);
 
@@ -2786,6 +2997,9 @@ struct Pointer {
 
     // when it last left, so only the latest leave hides it
     left: Option<Instant>,
+
+    // when it entered the hidden edge trigger, for accidental-brush dwell hysteresis
+    entered: Option<Instant>,
 }
 
 impl Pointer {
@@ -2803,6 +3017,7 @@ impl Pointer {
             grow,
             shown,
             left: None,
+            entered: None,
         }
     }
 
@@ -2902,16 +3117,60 @@ fn hover(monitor: &str, inside: bool) {
 
         // back in before it hid, it is out or coming out already
         if autohide && pointer.shown.target() != [100.0] {
-            pointer.shown.damp(config::get().island.damping);
-            pointer.shown.to(
-                [100.0],
-                config::scale_animation(SHOW, config.animation_speed),
-                now,
-            );
+            if pointer.shown(now) <= 0.02 {
+                // hidden at rest: require brief edge-dwell hysteresis to suppress accidental brushes
+                pointer.entered = Some(now);
+                let monitor = monitor.to_owned();
+
+                thread::spawn(move || {
+                    thread::sleep(REVEAL_DWELL);
+
+                    let still_dwelling = |pointers: &Pointers| {
+                        pointers
+                            .by
+                            .get(&monitor)
+                            .is_some_and(|pointer| pointer.inside && pointer.entered == Some(now))
+                    };
+
+                    if still_dwelling(&Pointers::read()) {
+                        let mut pointers = Pointers::write();
+
+                        if still_dwelling(&pointers) {
+                            pointers.part(&monitor);
+
+                            let now = Instant::now();
+                            let config = config::get();
+                            let pointer = pointers.by.get_mut(&monitor).expect("dwelling found it");
+
+                            pointer.entered = None;
+                            pointer.retime(now);
+                            pointer.shown.damp(config.island.damping.max(0.78));
+                            pointer.shown.to(
+                                [100.0],
+                                config::scale_animation(SHOW, config.animation_speed),
+                                now,
+                            );
+                        } else {
+                            pointers.quiet();
+                        }
+                    }
+                });
+            } else {
+                // returning during hide delay or mid-hide: cancel hide immediately with zero dwell
+                pointer.entered = None;
+                pointer.shown.damp(config.island.damping.max(0.78));
+                pointer.shown.to(
+                    [100.0],
+                    config::scale_animation(SHOW, config.animation_speed),
+                    now,
+                );
+            }
         }
     } else {
         pointer.left = Some(now);
+        pointer.entered = None;
         pointer.growing = false;
+        context_menu::hide_tooltip(monitor);
 
         // a Dock that never grew, as with magnification off, has nothing to draw shrinking
         if pointer.grow.at(now) != [0.0] {
@@ -2981,13 +3240,19 @@ pub fn forget_gone() {
     context_menu::forget_gone(&monitors);
 }
 
+// critically-damped smoothed pointer position along this output's Dock
+struct SmoothedPointer {
+    target: f32,
+    spring: Spring<1>,
+}
+
 // where the pointer is on this output's Dock, kept without a write while the icons still grow to it
-static POINTED: LazyLock<Mutex<HashMap<String, f32>>> = LazyLock::new(Default::default);
+static POINTED: LazyLock<Mutex<HashMap<String, SmoothedPointer>>> = LazyLock::new(Default::default);
 
 /*
  * the pointer moved to `x` on this output's Dock. The place is kept here, out of `Pointers`, so a
- * move writes nothing a view reads: the icons grow to it as it is, and `Pointers` is written only
- * when they start growing, which draws the Dock
+ * move writes nothing a view reads: a critically-damped spring smooths the pointer position so
+ * icons glide without popping, and `Pointers` is written only when they start growing
  */
 fn pointed(monitor: &str, x: f32) {
     // without magnification nothing follows the pointer along the Dock
@@ -3004,12 +3269,44 @@ fn pointed(monitor: &str, x: f32) {
             .map_or((false, false), |pointer| (pointer.growing, pointer.inside))
     };
 
+    let now = Instant::now();
+    let config = config::get();
+    let animation_speed = config.animation_speed;
+    let motion = config.island.motion;
+
     {
         let mut pointed = POINTED.locked();
-        let same = pointed.get(monitor) == Some(&x);
+        let same = pointed
+            .get(monitor)
+            .is_some_and(|entry| (entry.target - x).abs() < 0.25);
 
-        // the last place stays after the pointer leaves, so the icons shrink back toward it
-        pointed.insert(monitor.to_owned(), x);
+        if !same {
+            // the last place stays after the pointer leaves, so the icons shrink back toward it
+            match pointed.get_mut(monitor) {
+                Some(entry) if growing && inside => {
+                    if entry.spring.mode() != motion {
+                        let current = entry.spring.at(now);
+                        entry.spring = Spring::new(current, motion);
+                        entry.spring.damp(CRITICAL);
+                    }
+                    entry.target = x;
+                    entry.spring.to(
+                        [x],
+                        config::scale_animation(POINTER_FOLLOW, animation_speed),
+                        now,
+                    );
+                }
+                _ => {
+                    let mut spring = Spring::new([x], motion);
+                    spring.damp(CRITICAL);
+                    pointed.insert(monitor.to_owned(), SmoothedPointer { target: x, spring });
+                }
+            }
+
+            if inside {
+                request_frame();
+            }
+        }
 
         // growing already, or nowhere to grow from, a move changes nothing a window draws
         if (same && growing) || !inside {
@@ -3017,8 +3314,6 @@ fn pointed(monitor: &str, x: f32) {
         }
     }
 
-    let animation_speed = config::get().animation_speed;
-    let now = Instant::now();
     let mut pointers = Pointers::write();
 
     pointers.part(&monitor);
@@ -3041,9 +3336,19 @@ fn pointed(monitor: &str, x: f32) {
         .to([100.0], config::scale_animation(GROW, animation_speed), now);
 }
 
-// where the pointer last was on this output's Dock, across its window, while it is there
-fn pointer_at(monitor: &str) -> Option<f32> {
-    POINTED.locked().get(monitor).copied()
+// smoothed pointer position along this output's Dock at `now`
+fn pointer_at(monitor: &str, now: Instant) -> Option<f32> {
+    POINTED
+        .locked()
+        .get(monitor)
+        .map(|entry| entry.spring.at(now)[0])
+}
+
+fn pointer_moving(monitor: &str, now: Instant) -> bool {
+    POINTED
+        .locked()
+        .get(monitor)
+        .is_some_and(|entry| moving(&entry.spring, now))
 }
 
 #[cfg(test)]
@@ -3270,5 +3575,84 @@ mod tests {
         assert!(!umbriel.contains(&format!(r#""id":{}"#, id.0)));
         assert!(umbriel.contains(hex));
         assert_ne!(niri, umbriel);
+    }
+
+    #[test]
+    fn magnification_curve_is_symmetric_and_bounded() {
+        let pieces = vec![Piece::Icon; 7];
+        let size = Size::of(DockSize::Medium);
+        let rest = spans(&pieces, size, &vec![1.0; pieces.len()]);
+        let center_x = rest.width / 2.0;
+        let extra = Magnify::Classic.most() - 1.0;
+
+        let s = scales(&pieces, size, center_x, extra);
+        assert_eq!(s.len(), pieces.len());
+
+        // strictly bounded in [1.0, 1.0 + extra]
+        for &val in &s {
+            assert!(val >= 1.0 - 1e-4, "scale below 1.0: {val}");
+            assert!(val <= 1.0 + extra + 1e-4, "scale exceeded max: {val}");
+        }
+
+        // symmetric around the center icon
+        for i in 0..3 {
+            assert!(
+                (s[i] - s[6 - i]).abs() < 1e-3,
+                "asymmetric scales at {i} vs {}: {} vs {}",
+                6 - i,
+                s[i],
+                s[6 - i]
+            );
+        }
+
+        // peak at center and monotonic falloff outward
+        assert!(s[3] > s[2] && s[2] >= s[1] && s[1] >= s[0]);
+
+        // zero extra magnification leaves all icons at 1.0
+        let flat = scales(&pieces, size, center_x, 0.0);
+        for &val in &flat {
+            assert!((val - 1.0).abs() < 1e-5, "expected flat 1.0, got {val}");
+        }
+    }
+
+    #[test]
+    fn icon_lift_is_bounded_and_monotonic() {
+        let most = Magnify::Large.most();
+        let rest = icon_lift(1.0, most);
+        let mid = icon_lift(1.0 + (most - 1.0) * 0.5, most);
+        let peak = icon_lift(most, most);
+
+        assert_eq!(rest, 0.0);
+        assert!(mid > rest && mid < peak);
+        assert!((peak - MAX_ICON_LIFT).abs() < 1e-5);
+        assert_eq!(icon_lift(1.5, 1.0), 0.0);
+    }
+
+    #[test]
+    fn launch_bounce_decays_parabolically_across_hops() {
+        // start of hop 0 is grounded
+        let start = launch_bounce_offset(Duration::ZERO).expect("active at start");
+        assert!(start.abs() < 1e-5);
+
+        // peaks at midpoints of each hop strictly decay
+        let mut peaks = Vec::new();
+        for hop in 0..LAUNCH_BOUNCE_HOPS {
+            let mid_secs = (hop as f32 + 0.5) * LAUNCH_BOUNCE_HOP;
+            let height = launch_bounce_offset(Duration::from_secs_f32(mid_secs))
+                .expect("active at hop midpoint");
+            let expected = LAUNCH_BOUNCE_HEIGHT * LAUNCH_BOUNCE_DECAY.powi(hop as i32);
+            assert!(
+                (height - expected).abs() < 1e-3,
+                "hop {hop} peak {height} != {expected}"
+            );
+            peaks.push(height);
+        }
+
+        assert!(peaks[0] > peaks[1] && peaks[1] > peaks[2] && peaks[2] > 0.0);
+
+        // settled after all hops complete
+        let finished =
+            Duration::from_secs_f32(LAUNCH_BOUNCE_HOPS as f32 * LAUNCH_BOUNCE_HOP + 0.01);
+        assert_eq!(launch_bounce_offset(finished), None);
     }
 }

@@ -364,4 +364,27 @@ mod tests {
         assert!(blurs(0.5));
         assert!(blurs(1.0));
     }
+
+    #[test]
+    fn blur_strips_stay_inside_body_bounds_and_cover_interior() {
+        let body = super::Body {
+            x: 10.0,
+            y: 12.0,
+            width: 120.0,
+            height: 44.0,
+            radius: 16.0,
+            join: None,
+        };
+        let areas = super::strips(body, (10.0, 12.0));
+        assert!(!areas.is_empty());
+
+        for area in &areas {
+            assert!(area.x >= 0);
+            assert!(area.y >= 0);
+            assert!(area.width > 0);
+            assert!(area.height > 0);
+            assert!(area.x + area.width <= 120);
+            assert!(area.y + area.height <= 44);
+        }
+    }
 }

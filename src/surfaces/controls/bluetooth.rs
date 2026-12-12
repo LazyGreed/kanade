@@ -7,7 +7,7 @@ use kanade_runtime::{Center, Column, End, Rectangle, Row, Text, Widget, children
 
 use super::WIDTH;
 use super::focus::{Act, At};
-use super::list::{self, GAP, ICON, LIST};
+use super::list::{self, GAP, LIST};
 use crate::icon::Icon;
 use crate::sources::bluetooth::{Adapter, Device, Prompt, Request, Task};
 use crate::sources::system::Radio;
@@ -167,7 +167,7 @@ fn row(device: &Device, request: &Request, ring: Option<&At>) -> Rectangle {
     let status = status(device, request);
 
     list::row(
-        Box::new(Icon::Bluetooth.on(ICON, theme::island().on_surface)),
+        Box::new(list::badge(Icon::Bluetooth, device.connected)),
         &device.name,
         status
             .as_ref()

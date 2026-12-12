@@ -19,11 +19,11 @@ use super::forms::{Pills, action_pill, main_pill, sized};
 use super::shape::{shape, upright};
 use super::standing;
 
-// what is left, muted while it stands still
+// active timer reads in Apple Dynamic Island warm amber; muted while paused
 pub(super) fn timer_tone(countdown: &Countdown) -> Color {
     match countdown.paused {
         Some(_) => theme::island().on_surface_variant,
-        None => theme::island().on_surface,
+        None => theme::signals().warning,
     }
 }
 
@@ -150,7 +150,7 @@ pub(super) fn timer(
     let mut row: Vec<Box<dyn Widget>> = Vec::new();
 
     if icon > 0.0 {
-        row.push(Box::new(Icon::Stopwatch.draw(icon)));
+        row.push(Box::new(Icon::Stopwatch.on(icon, timer_tone(countdown))));
     }
 
     row.push(Box::new(Column::new(words).width(width).gap(3.0)));
@@ -278,18 +278,22 @@ pub(super) fn battery_icon(width: f32, percent: u8, tone: Color) -> Row {
     let inner = shell - 2.0 * border - 2.0;
     let filled = (inner * f32::from(percent.min(100)) / 100.0).max(2.0);
 
+    let inner_height = height - 2.0 * border - 2.0;
+
     let body = Rectangle::new()
         .width(shell)
         .height(height)
         .radius(height / 3.5)
+        .continuous()
         .border(border, tone)
         .padding(border + 1.0)
         .align_child(Start, Center)
         .child(
             Rectangle::new()
                 .width(filled)
-                .height(height - 2.0 * border - 2.0)
-                .radius(theme::radius::HAIRLINE)
+                .height(inner_height)
+                .radius((inner_height / 3.0).max(theme::radius::HAIRLINE))
+                .continuous()
                 .fill(tone),
         );
 
@@ -372,12 +376,15 @@ fn pager(workspace: &Workspace, dot: f32) -> Box<dyn Widget> {
     if workspace.count > PAGER {
         return Box::new(
             Text::new(format!("{} / {}", workspace.index, workspace.count))
+                .tabular()
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface_variant)
                 .weight(theme::text::SEMIBOLD),
         );
     }
 
+    let island = theme::island();
+    let inactive = theme::faded(island.on_surface_variant, 0.45);
     let dots = (1..=workspace.count)
         .map(|index| {
             let focused = index == workspace.index;
@@ -388,11 +395,7 @@ fn pager(workspace: &Workspace, dot: f32) -> Box<dyn Widget> {
                     .width(long)
                     .height(dot)
                     .radius(dot / 2.0)
-                    .fill(if focused {
-                        theme::island().on_surface
-                    } else {
-                        theme::island().on_surface_variant
-                    }),
+                    .fill(if focused { island.on_surface } else { inactive }),
             ) as Box<dyn Widget>
         })
         .collect();
@@ -400,11 +403,19 @@ fn pager(workspace: &Workspace, dot: f32) -> Box<dyn Widget> {
     Box::new(Row::new(dots).gap(gap).align(Center))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LevelAccent {
+    Standard,
+    Warm,
+    Primary,
+}
+
 // a Volume or Brightness as one bar, the same layout for both
 pub(super) struct Level {
     icon: Icon,
     label: &'static str,
     percent: u8,
+    accent: LevelAccent,
 
     // muted: the bar and the number go quiet, the icon says why
     quiet: bool,
@@ -421,6 +432,7 @@ impl Level {
             icon: if volume.muted { icon.muted() } else { icon },
             label,
             percent: volume.percent,
+            accent: LevelAccent::Standard,
             quiet: volume.muted,
         }
     }
@@ -430,6 +442,7 @@ impl Level {
             icon: Icon::Sun,
             label: "Brightness",
             percent,
+            accent: LevelAccent::Warm,
             quiet: false,
         }
     }
@@ -439,41 +452,47 @@ impl Level {
             icon: Icon::Keyboard,
             label: "Keyboard",
             percent,
+            accent: LevelAccent::Primary,
             quiet: false,
         }
     }
 }
 
 /*
- * icon, bar, number; Peek names the level above its bar. The icon and both gaps are fixed and the
- * number takes its own width, so the bar takes the rest; while a progress animation runs the
- * number is constant and only the bar's fill moves. The track is as wide as the digits leave it,
- * so 99 and 100 draw bars of different lengths
+ * icon, bar, number; Peek names the level above its bar. The icon, gaps, and tabular numeric slot
+ * keep fixed widths so scrubbing across 99 and 100 never shifts the capsule bar length.
  */
 pub(super) fn level(
     presentation: Presentation,
     level: Level,
     progress: Option<(f32, bool)>,
 ) -> Option<Rectangle> {
-    let (icon, size, inset) = match presentation {
-        Presentation::Compact => (20.0, theme::text::BODY_LARGE, 15.0),
-        Presentation::Peek => (24.0, theme::text::TITLE_LARGE, 20.0),
+    let (icon, size, inset, number) = match presentation {
+        Presentation::Compact => (20.0, theme::text::BODY_LARGE, 15.0, 32.0),
+        Presentation::Peek => (24.0, theme::text::TITLE_LARGE, 20.0, 42.0),
         _ => return None,
     };
 
     let tone = if level.quiet {
         theme::island().on_surface_variant
     } else {
-        theme::island().on_surface
+        match level.accent {
+            LevelAccent::Standard => theme::island().on_surface,
+            LevelAccent::Warm => theme::signals().warning,
+            LevelAccent::Primary => theme::island().primary,
+        }
     };
-    let percent = Text::new(level.percent.to_string())
-        .tabular()
-        .size(size)
-        .color(tone)
-        .weight(theme::text::SEMIBOLD);
-    let Size::Fixed(number) = percent.width() else {
-        unreachable!("text measures a fixed width")
-    };
+    let percent = Rectangle::new()
+        .width(number)
+        .height(size)
+        .align_child(End, Center)
+        .child(
+            Text::new(level.percent.to_string())
+                .tabular()
+                .size(size)
+                .color(tone)
+                .weight(theme::text::SEMIBOLD),
+        );
 
     let gap = 11.0;
     let width = shape(presentation).width - 2.0 * inset - icon - number - 2.0 * gap;
@@ -514,7 +533,7 @@ pub(super) fn level(
             .align_child(Start, Center)
             .child(
                 Row::new(vec![
-                    Box::new(level.icon.draw(icon)) as Box<dyn Widget>,
+                    Box::new(level.icon.on(icon, tone)) as Box<dyn Widget>,
                     middle,
                     Box::new(percent),
                 ])
@@ -552,6 +571,7 @@ pub(super) fn mode(presentation: Presentation, mode: Mode) -> Option<Rectangle> 
         .width(lamp)
         .height(lamp)
         .radius(lamp / 2.0)
+        .continuous()
         .fill(if on {
             roles.primary
         } else {
@@ -571,8 +591,16 @@ pub(super) fn mode(presentation: Presentation, mode: Mode) -> Option<Rectangle> 
 
     let state = Text::new(word)
         .size(theme::text::LABEL_SMALL)
-        .color(roles.on_surface_variant)
-        .weight(theme::text::MEDIUM);
+        .color(if on {
+            roles.primary
+        } else {
+            roles.on_surface_variant
+        })
+        .weight(if on {
+            theme::text::SEMIBOLD
+        } else {
+            theme::text::MEDIUM
+        });
 
     if presentation == Presentation::Compact && upright() {
         return Some(standing::stacked(children![lit, state]));
@@ -652,6 +680,7 @@ pub(super) fn layout(presentation: Presentation, layout: &Layout) -> Option<Rect
         .width(lamp)
         .height(lamp)
         .radius(lamp / 2.0)
+        .continuous()
         .fill(roles.primary)
         .align_child(Center, Center)
         .child(
@@ -709,17 +738,28 @@ pub(crate) fn bar(width: f32, fraction: f32, tone: Color) -> Stack {
     bar_on(width, fraction, tone, &theme::island())
 }
 
+// filled capsule length in pixels, preserving a crisp minimum cap for small positive fractions
+fn bar_fill_width(width: f32, height: f32, fraction: f32) -> f32 {
+    let clamped = fraction.clamp(0.0, 1.0);
+    if clamped > 0.0 {
+        (width * clamped).max(height * 0.6).min(width)
+    } else {
+        0.0
+    }
+}
+
 // `bar`, its track in `roles`, for what draws beside the island
 pub(crate) fn bar_on(width: f32, fraction: f32, tone: Color, roles: &ThemeRoles) -> Stack {
-    let height = 6.0;
-    let filled = width * fraction.clamp(0.0, 1.0);
+    let height = 7.0;
+    let filled = bar_fill_width(width, height, fraction);
 
     let track = Rectangle::new()
         .width(width)
         .height(height)
         .radius(height / 2.0)
+        .continuous()
         .fill(roles.surface_container_high)
-        .border(1.0, theme::faded(roles.on_surface_variant, 0.6));
+        .border(1.0, theme::faded(roles.on_surface_variant, 0.22));
 
     let mut layers = children![track];
 
@@ -730,9 +770,46 @@ pub(crate) fn bar_on(width: f32, fraction: f32, tone: Color, roles: &ThemeRoles)
                 .width(filled)
                 .height(height)
                 .radius((filled / 2.0).min(height / 2.0))
+                .continuous()
                 .fill(tone),
         ));
     }
 
     Stack::new(layers).width(width).height(height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_fill_width_clamps_and_preserves_positive_cap() {
+        assert_eq!(bar_fill_width(100.0, 7.0, 0.0), 0.0);
+        assert_eq!(bar_fill_width(100.0, 7.0, -0.5), 0.0);
+        assert!((bar_fill_width(100.0, 7.0, 0.01) - 4.2).abs() < 1e-5);
+        assert_eq!(bar_fill_width(100.0, 7.0, 0.5), 50.0);
+        assert_eq!(bar_fill_width(100.0, 7.0, 1.5), 100.0);
+    }
+
+    #[test]
+    fn level_constructors_assign_semantic_accents_and_mute_state() {
+        let vol = Level::volume(&Volume {
+            device: Device::Speaker,
+            percent: 65,
+            muted: true,
+        });
+        assert_eq!(vol.label, "Volume");
+        assert_eq!(vol.accent, LevelAccent::Standard);
+        assert!(vol.quiet);
+
+        let bright = Level::brightness(80);
+        assert_eq!(bright.label, "Brightness");
+        assert_eq!(bright.accent, LevelAccent::Warm);
+        assert!(!bright.quiet);
+
+        let kb = Level::keyboard(50);
+        assert_eq!(kb.label, "Keyboard");
+        assert_eq!(kb.accent, LevelAccent::Primary);
+        assert!(!kb.quiet);
+    }
 }

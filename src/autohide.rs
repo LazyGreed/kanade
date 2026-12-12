@@ -17,13 +17,37 @@ use crate::config;
 use crate::island::geometry::{self, Canvas, Edge, Hang, Rect};
 use crate::island::motion::{CRITICAL, Mode, Spring};
 
-// it comes out, and goes once the pointer has been away DELAY
-pub const SHOW: Duration = Duration::from_millis(380);
-pub const HIDE: Duration = Duration::from_millis(300);
-pub const DELAY: Duration = Duration::from_millis(350);
+// it comes out after a brief edge dwell, and goes once the pointer has been away DELAY
+pub const SHOW: Duration = Duration::from_millis(320);
+pub const HIDE: Duration = Duration::from_millis(260);
+pub const DELAY: Duration = Duration::from_millis(380);
+
+// brief dwell on the screen edge while hidden so accidental cursor brushes do not pop it out
+pub const REVEAL_DWELL: Duration = Duration::from_millis(90);
 
 // how thick the strip on the edge is that brings it back
 pub const TRIGGER: f32 = 2.0;
+
+// on the 0..100 spring scale, at or below this counts as fully hidden and requires edge dwell
+const HIDDEN_EPSILON: f32 = 2.0;
+
+// reveal spring damping floor for crisp macOS-style glide without excessive bounce
+const REVEAL_MIN_DAMPING: f32 = 0.78;
+
+// smooth macOS-style cubic ease-out curve (0..=1 -> 0..=1)
+#[allow(dead_code)]
+pub fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    1.0 - inv * inv * inv
+}
+
+// symmetric sine ease-in-out curve (0..=1 -> 0..=1)
+#[allow(dead_code)]
+pub fn ease_in_out_sine(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    0.5 * (1.0 - (t * std::f32::consts::PI).cos())
+}
 
 /*
  * written as an idle Island's DELAY ends, so it starts to hide having drawn nothing while it
@@ -46,11 +70,14 @@ struct Out {
 
     // since when it has been idle, none while it is not
     idle: Option<Instant>,
+
+    // since when the pointer has dwelled on the edge while hidden, for accidental-brush suppression
+    reveal: Option<Instant>,
 }
 
 /*
- * where an Island is now, whether it still moves, when to wake it, should it have just gone idle,
- * and whether it just started to slide
+ * where an Island is now, whether it still moves, when to wake it, should it have just gone idle
+ * or started an edge dwell, and whether it just started to slide
  */
 #[derive(Debug, PartialEq)]
 struct Step {
@@ -66,6 +93,7 @@ impl Out {
         Self {
             spring: Spring::new([100.0], motion),
             idle: None,
+            reveal: None,
         }
     }
 
@@ -82,19 +110,43 @@ impl Out {
             self.spring = Spring::new(self.spring.at(now), motion);
         }
 
-        let went = idle && self.idle.is_none();
+        let current = self.spring.at(now)[0];
+        let currently_hidden = self.spring.target() == [0.0] && current <= HIDDEN_EPSILON;
 
-        self.idle = match (idle, self.idle) {
-            (true, since) => since.or(Some(now)),
-            (false, _) => None,
+        let (target, wake) = if idle {
+            // pointer left before reveal dwell completed -> suppress accidental edge brush
+            self.reveal = None;
+
+            let already_hiding = self.spring.target() == [0.0];
+            let went = self.idle.is_none() && !already_hiding;
+            self.idle = self.idle.or(Some(now));
+
+            let hides = already_hiding || self.idle.is_some_and(|since| now >= since + DELAY);
+            (if hides { 0.0 } else { 100.0 }, went.then(|| now + DELAY))
+        } else {
+            self.idle = None;
+
+            if currently_hidden {
+                let started_dwell = self.reveal.is_none();
+                let since = *self.reveal.get_or_insert(now);
+
+                if now >= since + REVEAL_DWELL {
+                    self.reveal = None;
+                    (100.0, None)
+                } else {
+                    (0.0, started_dwell.then(|| since + REVEAL_DWELL))
+                }
+            } else {
+                // already visible or mid-hide: catch immediately with zero dwell
+                self.reveal = None;
+                (100.0, None)
+            }
         };
 
-        let hides = self.idle.is_some_and(|since| now >= since + DELAY);
-        let target = if hides { 0.0 } else { 100.0 };
         let slides = self.spring.target() != [target];
 
         if slides {
-            if hides {
+            if target == 0.0 {
                 // going, it never passes the edge and swings back into view
                 self.spring.damp(CRITICAL);
                 self.spring.to(
@@ -103,7 +155,8 @@ impl Out {
                     now,
                 );
             } else {
-                self.spring.damp(damping);
+                self.spring
+                    .damp(damping.clamp(REVEAL_MIN_DAMPING, CRITICAL));
                 self.spring.to(
                     [target],
                     config::scale_animation(SHOW, animation_speed),
@@ -115,7 +168,7 @@ impl Out {
         Step {
             out: (self.spring.at(now)[0] / 100.0).max(0.0),
             moving: self.spring.mode() == Mode::Spring && !self.spring.settled(now),
-            wake: went.then(|| now + DELAY),
+            wake,
             slides,
         }
     }
@@ -286,5 +339,160 @@ pub fn area(body: Rect, hang: Hang, canvas: Canvas, out: f32, edge_offset: f32) 
         y,
         width: (area.x + area.width).max(strip.x + strip.width) - x,
         height: (area.y + area.height).max(strip.y + strip.height) - y,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hidden_out(t0: Instant) -> (Out, Instant) {
+        let mut out = Out::new(Mode::Spring);
+        let step = out.step(true, t0, Mode::Spring, 0.82, 100);
+        assert_eq!(step.wake, Some(t0 + DELAY));
+        assert!(!step.slides);
+
+        let hide_at = t0 + DELAY;
+        let step = out.step(true, hide_at, Mode::Spring, 0.82, 100);
+        assert!(step.slides);
+
+        let settled_at = hide_at + Duration::from_secs(2);
+        let step = out.step(true, settled_at, Mode::Spring, 0.82, 100);
+        assert_eq!(step.out, 0.0);
+        assert!(!step.moving);
+        (out, settled_at)
+    }
+
+    #[test]
+    fn accidental_edge_brush_does_not_reveal_hidden_bar() {
+        let t0 = Instant::now();
+        let (mut out, hidden_at) = hidden_out(t0);
+
+        // brief brush onto the edge for less than REVEAL_DWELL
+        let brush_in = hidden_at + Duration::from_millis(50);
+        let enter = out.step(false, brush_in, Mode::Spring, 0.82, 100);
+        assert!(!enter.slides);
+        assert_eq!(enter.out, 0.0);
+        assert_eq!(enter.wake, Some(brush_in + REVEAL_DWELL));
+
+        // pointer leaves before dwell completes
+        let brush_out = brush_in + REVEAL_DWELL / 2;
+        let leave = out.step(true, brush_out, Mode::Spring, 0.82, 100);
+        assert!(!leave.slides);
+        assert_eq!(leave.out, 0.0);
+        assert_eq!(leave.wake, None);
+
+        // even past the original dwell deadline, it stays hidden
+        let after = brush_in + REVEAL_DWELL + Duration::from_millis(50);
+        let stayed = out.step(true, after, Mode::Spring, 0.82, 100);
+        assert!(!stayed.slides);
+        assert_eq!(stayed.out, 0.0);
+    }
+
+    #[test]
+    fn sustained_edge_dwell_reveals_after_hysteresis() {
+        let t0 = Instant::now();
+        let (mut out, hidden_at) = hidden_out(t0);
+
+        let touch = hidden_at + Duration::from_millis(20);
+        let first = out.step(false, touch, Mode::Spring, 0.82, 100);
+        assert!(!first.slides);
+        assert_eq!(first.wake, Some(touch + REVEAL_DWELL));
+
+        // mid-dwell: still suppressed, no duplicate wake
+        let mid = touch + REVEAL_DWELL / 2;
+        let waiting = out.step(false, mid, Mode::Spring, 0.82, 100);
+        assert!(!waiting.slides);
+        assert_eq!(waiting.out, 0.0);
+        assert_eq!(waiting.wake, None);
+
+        // once REVEAL_DWELL elapses, slides open smoothly
+        let reveal_at = touch + REVEAL_DWELL;
+        let reveal = out.step(false, reveal_at, Mode::Spring, 0.82, 100);
+        assert!(reveal.slides);
+        assert!(reveal.moving);
+
+        let settled = out.step(
+            false,
+            reveal_at + Duration::from_secs(2),
+            Mode::Spring,
+            0.82,
+            100,
+        );
+        assert!((settled.out - 1.0).abs() < 0.01);
+        assert!(!settled.moving);
+    }
+
+    #[test]
+    fn reentering_during_hide_delay_or_mid_hide_cancels_hide_immediately() {
+        let t0 = Instant::now();
+        let mut out = Out::new(Mode::Spring);
+
+        // goes idle, then returns before DELAY -> stays visible, never slides
+        let _ = out.step(true, t0, Mode::Spring, 0.82, 100);
+        let back = out.step(false, t0 + DELAY / 2, Mode::Spring, 0.82, 100);
+        assert!(!back.slides);
+        assert!((back.out - 1.0).abs() < 0.01);
+
+        // goes idle past DELAY so hide begins, then pointer re-enters mid-hide -> catches immediately
+        let t1 = t0 + Duration::from_secs(1);
+        let _ = out.step(true, t1, Mode::Spring, 0.82, 100);
+        let start_hide = t1 + DELAY;
+        let hiding = out.step(true, start_hide, Mode::Spring, 0.82, 100);
+        assert!(hiding.slides);
+
+        let mid_hide = start_hide + Duration::from_millis(60);
+        let catch = out.step(false, mid_hide, Mode::Spring, 0.82, 100);
+        assert!(
+            catch.slides,
+            "re-entering mid-hide must immediately reverse without dwell"
+        );
+        assert!(catch.out > 0.0);
+        assert_eq!(catch.wake, None);
+    }
+
+    #[test]
+    fn hide_spring_is_critically_damped_and_never_overshoots() {
+        let t0 = Instant::now();
+        let mut out = Out::new(Mode::Spring);
+        let _ = out.step(true, t0, Mode::Spring, 0.72, 100);
+        let hide_at = t0 + DELAY;
+        let _ = out.step(true, hide_at, Mode::Spring, 0.72, 100);
+
+        let mut prev = 1.0_f32;
+        for ms in (10..=1000).step_by(10) {
+            let step = out.step(
+                true,
+                hide_at + Duration::from_millis(ms),
+                Mode::Spring,
+                0.72,
+                100,
+            );
+            assert!(step.out <= prev + 1e-4, "hide must decrease monotonically");
+            assert!(step.out >= 0.0);
+            prev = step.out;
+        }
+        assert!(prev <= 0.01);
+    }
+
+    #[test]
+    fn easing_curves_are_bounded_and_monotonic() {
+        assert_eq!(ease_out_cubic(0.0), 0.0);
+        assert_eq!(ease_out_cubic(1.0), 1.0);
+        assert_eq!(ease_in_out_sine(0.0), 0.0);
+        assert!((ease_in_out_sine(0.5) - 0.5).abs() < 1e-5);
+        assert!((ease_in_out_sine(1.0) - 1.0).abs() < 1e-5);
+
+        let mut prev_cubic = 0.0;
+        let mut prev_sine = 0.0;
+        for i in 1..=20 {
+            let t = i as f32 / 20.0;
+            let c = ease_out_cubic(t);
+            let s = ease_in_out_sine(t);
+            assert!(c >= prev_cubic && c <= 1.0);
+            assert!(s >= prev_sine && s <= 1.0);
+            prev_cubic = c;
+            prev_sine = s;
+        }
     }
 }

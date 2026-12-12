@@ -2815,28 +2815,30 @@ fn running(take: &Take, paused: bool) -> Activity {
 fn spawn_ticker(serial: u64) {
     let _ = thread::Builder::new()
         .name(String::from("recording-clock"))
-        .spawn(move || loop {
-            thread::sleep(Duration::from_secs(1));
-            let activity = {
-                let runtime = RUNTIME.locked();
-                match (runtime.machine.phase(), &runtime.take) {
-                    (
-                        Phase::Running {
-                            serial: current,
-                            pausing: false,
-                            stopping: false,
-                            ..
-                        },
-                        Some(take),
-                    ) if current == serial && take.segment_started.is_some() => {
-                        Some(running(take, false))
+        .spawn(move || {
+            loop {
+                thread::sleep(Duration::from_secs(1));
+                let activity = {
+                    let runtime = RUNTIME.locked();
+                    match (runtime.machine.phase(), &runtime.take) {
+                        (
+                            Phase::Running {
+                                serial: current,
+                                pausing: false,
+                                stopping: false,
+                                ..
+                            },
+                            Some(take),
+                        ) if current == serial && take.segment_started.is_some() => {
+                            Some(running(take, false))
+                        }
+                        _ => None,
                     }
-                    _ => None,
+                };
+                match activity {
+                    Some(act) => post(act),
+                    None => break,
                 }
-            };
-            match activity {
-                Some(act) => post(act),
-                None => break,
             }
         });
 }

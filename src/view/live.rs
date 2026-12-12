@@ -18,11 +18,11 @@ use super::shape::{shape, upright};
 use super::standing::stacked;
 use super::status::bar;
 
-// the mark: a pulse while it runs, a check once done, a cross in the critical tone once failed
+// the mark: primary pulse while it runs, green check once done, critical cross once failed
 pub(super) fn mark(job: &Job) -> (Icon, Color) {
     match job.ended {
-        None => (Icon::Pulse, theme::island().on_surface),
-        Some(Ended::Done) => (Icon::Check, theme::island().on_surface),
+        None => (Icon::Pulse, theme::island().primary),
+        Some(Ended::Done) => (Icon::Check, theme::signals().privacy),
         Some(Ended::Failed) => (Icon::Dismiss, theme::signals().critical),
     }
 }
@@ -52,9 +52,22 @@ fn line(job: &Job) -> String {
         (None, _) => job.detail.clone(),
         (Some(Ended::Done), true) => String::from("Done"),
         (Some(Ended::Failed), true) => String::from("Failed"),
-        (Some(Ended::Done), false) => format!("Done - {}", job.detail),
-        (Some(Ended::Failed), false) => format!("Failed - {}", job.detail),
+        (Some(Ended::Done), false) => format!("Done · {}", job.detail),
+        (Some(Ended::Failed), false) => format!("Failed · {}", job.detail),
     }
+}
+
+// tinted circular Dynamic Island badge framing a Live Activity icon
+fn live_badge(icon: Icon, ink: Color, side: f32) -> Rectangle {
+    Rectangle::new()
+        .width(side)
+        .height(side)
+        .radius(side / 2.0)
+        .continuous()
+        .fill(theme::faded(ink, 0.16))
+        .border(1.0, theme::faded(ink, 0.30))
+        .align_child(Center, Center)
+        .child(icon.on((side * 0.56).round(), ink))
 }
 
 // the least the title keeps when pills share its Peek
@@ -75,7 +88,7 @@ pub(super) fn live(
     let percent = percent(job);
 
     if presentation == Presentation::Compact && upright() {
-        let mut parts = children![icon.on(18.0, ink)];
+        let mut parts = children![live_badge(icon, ink, 24.0)];
         if let (None, Some(amount)) = (job.ended, job.progress) {
             parts.push(Box::new(
                 Column::new(children![
@@ -86,7 +99,7 @@ pub(super) fn live(
                         .weight(theme::text::SEMIBOLD),
                     Text::new("%")
                         .size(theme::text::LABEL_SMALL)
-                        .color(theme::island().on_surface),
+                        .color(theme::island().on_surface_variant),
                 ])
                 .gap(1.0)
                 .align(Center),
@@ -97,13 +110,19 @@ pub(super) fn live(
     }
 
     let (side, size, inset, number) = match presentation {
-        Presentation::Compact => (18.0, theme::text::BODY_LARGE, 15.0, 44.0),
-        Presentation::Peek => (24.0, theme::text::TITLE_LARGE, 20.0, 48.0),
+        Presentation::Compact => (24.0, theme::text::BODY_LARGE, 10.0, 44.0),
+        Presentation::Peek => (32.0, theme::text::TITLE_LARGE, 12.0, 48.0),
         _ => return None,
     };
 
-    let gap = 11.0;
-    let room = shape(presentation).width - 2.0 * inset - side - gap;
+    let right = match presentation {
+        Presentation::Compact => 15.0,
+        Presentation::Peek => 18.0,
+        _ => inset,
+    };
+
+    let gap = 10.0;
+    let room = shape(presentation).width - inset - right - side - gap;
 
     // the most a pill takes, so the title keeps `TITLE` beside even the first
     let cap = (room - gap - TITLE).max(0.0);
@@ -161,11 +180,14 @@ pub(super) fn live(
             if moving {
                 kanade_runtime::request_frame();
             }
-            words.push(Box::new(bar(width, fraction, theme::island().on_surface)));
+            words.push(Box::new(bar(width, fraction, ink)));
         }
     }
 
-    let mut row = children![icon.on(side, ink), Column::new(words).width(width).gap(4.0)];
+    let mut row = children![
+        live_badge(icon, ink, side),
+        Column::new(words).width(width).gap(4.0)
+    ];
 
     let subject = format!("{id}#{}", job.serial);
     let held = Pills {
@@ -189,6 +211,7 @@ pub(super) fn live(
                 .align_child(End, Center)
                 .child(
                     Text::new(percent)
+                        .tabular()
                         .size(size)
                         .color(theme::island().on_surface)
                         .weight(theme::text::SEMIBOLD),
@@ -200,7 +223,7 @@ pub(super) fn live(
         sized(presentation)
             .padding(Padding {
                 top: 0.0,
-                right: inset,
+                right,
                 bottom: 0.0,
                 left: inset,
             })
@@ -218,5 +241,39 @@ fn noted(node: Rectangle, job: &Job) -> Rectangle {
         node
     } else {
         node.semantics(|| Semantics::new(Role::Item, "detail").content(line))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(detail: &str, progress: Option<u16>, ended: Option<Ended>) -> Job {
+        Job {
+            title: "Build".into(),
+            detail: detail.into(),
+            progress,
+            ended,
+            serial: 1,
+        }
+    }
+
+    #[test]
+    fn percent_formats_running_thousandths_only() {
+        assert_eq!(percent(&job("", Some(425), None)).as_deref(), Some("42%"));
+        assert_eq!(percent(&job("", Some(1000), None)).as_deref(), Some("100%"));
+        assert_eq!(percent(&job("", None, None)), None);
+        assert_eq!(percent(&job("", Some(500), Some(Ended::Done))), None);
+    }
+
+    #[test]
+    fn line_joins_status_and_detail_with_middle_dot() {
+        assert_eq!(line(&job("Compiling", None, None)), "Compiling");
+        assert_eq!(line(&job("", None, Some(Ended::Done))), "Done");
+        assert_eq!(line(&job("4.2s", None, Some(Ended::Done))), "Done · 4.2s");
+        assert_eq!(
+            line(&job("exit 1", None, Some(Ended::Failed))),
+            "Failed · exit 1"
+        );
     }
 }

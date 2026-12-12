@@ -22,9 +22,20 @@ impl<T> Queue<T> {
         }
     }
 
+    #[inline]
     pub fn send(&self, message: T) {
         // the receiver lives as long as the queue, so it is never gone
         let _ = self.send.send(message);
+    }
+
+    // drains all currently queued messages into a reusable buffer without allocating a fresh Vec
+    pub fn drain_into(&self, out: &mut Vec<T>) -> usize {
+        let receiver = self.receive.locked();
+        let before = out.len();
+        while let Ok(message) = receiver.try_recv() {
+            out.push(message);
+        }
+        out.len() - before
     }
 
     // the reading end, held by the one thread that reads; a run again takes it after the last
@@ -56,9 +67,15 @@ impl Nudge {
         }
     }
 
+    #[inline]
     pub fn nudge(&self) {
         // full means one is already pending
         let _ = self.send.try_send(());
+    }
+
+    // consumes any pending nudge without blocking, returning whether one was waiting
+    pub fn clear(&self) -> bool {
+        self.receive.locked().try_recv().is_ok()
     }
 
     // the reading end, held by the one thread that sleeps on it
@@ -110,5 +127,32 @@ mod tests {
         let receiver = nudge.receiver();
         assert_eq!(receiver.try_recv(), Ok(()));
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn queue_drain_into_preserves_order_and_reuses_buffer() {
+        let queue = Queue::new();
+        queue.send(10);
+        queue.send(20);
+        queue.send(30);
+
+        let mut buf = Vec::with_capacity(8);
+        assert_eq!(queue.drain_into(&mut buf), 3);
+        assert_eq!(buf, [10, 20, 30]);
+        assert_eq!(queue.drain_into(&mut buf), 0);
+
+        buf.clear();
+        queue.send(40);
+        assert_eq!(queue.drain_into(&mut buf), 1);
+        assert_eq!(buf, [40]);
+    }
+
+    #[test]
+    fn nudge_clear_consumes_pending_wake() {
+        let nudge = Nudge::new();
+        assert!(!nudge.clear());
+        nudge.nudge();
+        assert!(nudge.clear());
+        assert!(!nudge.clear());
     }
 }

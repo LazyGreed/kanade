@@ -11,10 +11,17 @@ use std::time::{Duration, Instant};
 
 use super::motion::{Mode, Spring};
 
+// Dynamic Island crossfade choreography windows:
+// old content dissolves briskly before the morph apex (0.0..OUT_END), leaving a brief clean beat
+// while the pill transforms, then new content enters crisply at the apex (IN_START..IN_END).
+const OUT_END: f32 = 0.38;
+const IN_START: f32 = 0.50;
+const IN_END: f32 = 0.92;
+
 // Sections rise in order while content arrives; long Surfaces share the last section's start.
 pub fn section_pose(section: usize, arrival: f32, mode: Mode) -> (f32, f32) {
-    let start = section.min(5) as f32 * 0.09;
-    let share = ((arrival - start) / 0.55).clamp(0.0, 1.0);
+    let start = section.min(5) as f32 * 0.08;
+    let share = ((arrival - start) / 0.56).clamp(0.0, 1.0);
     let opacity = 1.0 - (1.0 - share).powi(4);
     let lift = if mode == Mode::Reduced {
         0.0
@@ -24,16 +31,16 @@ pub fn section_pose(section: usize, arrival: f32, mode: Mode) -> (f32, f32) {
     (opacity, lift)
 }
 
-// Brisk outgoing curve: clears old content cleanly before the body tightens.
+// Brisk outgoing curve: clears old content ahead of the morph apex so text never smears in transit.
 fn fade_out(progress: f32) -> f32 {
-    let raw = (1.0 - 2.0 * progress).clamp(0.0, 1.0);
+    let raw = (1.0 - progress / OUT_END).clamp(0.0, 1.0);
     raw * raw
 }
 
-// Snappy ease-out incoming curve: brightens immediately past the midpoint without linear mud.
+// Crisp ease-out incoming curve: enters cleanly at the apex of the morph and locks in before the tail.
 fn fade_in(progress: f32) -> f32 {
-    let raw = (2.0 * progress - 1.0).clamp(0.0, 1.0);
-    1.0 - (1.0 - raw).powi(2)
+    let raw = ((progress - IN_START) / (IN_END - IN_START)).clamp(0.0, 1.0);
+    1.0 - (1.0 - raw).powi(3)
 }
 
 #[derive(Debug, Clone)]
@@ -78,7 +85,7 @@ impl<T: InPlace> Crossfade<T> {
     pub fn outgoing(&self, progress: f32) -> Option<&T> {
         self.from
             .as_ref()
-            .filter(|(_, opacity)| *opacity > 0.0 && progress < 0.5)
+            .filter(|(_, opacity)| *opacity > 0.0 && progress < OUT_END)
             .map(|(content, _)| content)
     }
 
@@ -135,7 +142,7 @@ impl<T: InPlace> Crossfade<T> {
 
     // The view applies this same arrival to every section, including while it fades out.
     pub fn arrival(&self, progress: f32) -> f32 {
-        if self.from.is_some() && progress < 0.5 {
+        if self.from.is_some() && progress < OUT_END {
             self.from_arrival
         } else {
             let into = fade_in(progress);
@@ -218,13 +225,13 @@ impl<T: InPlace> Dissolve<T> {
 }
 
 /*
- * one thing that changes where it stands, like a title, swapped through nothing: the old fades out
- * over the first half of the rise, the new in over the second
+ * one thing that changes where it stands, like a title, swapped through nothing: the old dissolves
+ * ahead of the apex (`OUT_END`), and the new enters cleanly at `IN_START`
  */
 pub fn swap<T>(from: Option<T>, to: T, rise: f32) -> (T, f32) {
     match from {
-        Some(from) if rise < 0.5 => (from, 1.0 - 2.0 * rise),
-        Some(_) => (to, 2.0 * rise - 1.0),
+        Some(from) if rise < OUT_END => (from, fade_out(rise)),
+        Some(_) => (to, fade_in(rise)),
         None => (to, 1.0),
     }
 }
@@ -325,5 +332,30 @@ mod tests {
         let (ro, rl) = section_pose(2, 0.4, Mode::Reduced);
         assert!(ro > 0.0 && ro < 1.0);
         assert_eq!(rl, 0.0);
+    }
+
+    #[test]
+    fn choreography_dissolves_old_before_apex_and_enters_new_at_apex() {
+        let mut fade = Crossfade::new(1);
+        fade.to(2, 0.0);
+
+        // Old content is visible early, gone by OUT_END, and never overlaps new content.
+        assert!(fade.outgoing(0.15).is_some());
+        assert!(fade.outgoing(OUT_END).is_none());
+        assert_eq!(fade.shown(0.44), [None, None]);
+
+        // New content begins cleanly at IN_START and reaches full opacity by IN_END.
+        assert_eq!(fade.shown(IN_START), [None, None]);
+        let [from, to] = fade.shown(0.7);
+        assert!(from.is_none());
+        assert!(to.is_some_and(|(v, o)| v == 2 && o > 0.5 && o < 1.0));
+        assert_eq!(fade.shown(IN_END), [None, Some((2, 1.0))]);
+
+        // Across the entire morph, at most one side is ever visible.
+        for step in 0..=100 {
+            let p = step as f32 / 100.0;
+            let [a, b] = fade.shown(p);
+            assert!(!(a.is_some() && b.is_some()), "overlap at p={p}");
+        }
     }
 }

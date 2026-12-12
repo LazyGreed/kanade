@@ -32,12 +32,13 @@ pub struct Pane {
     pub united: Option<Body>,
 }
 
-// the shader's values, by row
+// the shader's values, by row (must fit within the runtime's 16-vec4 uniform array)
 const BODY_ROW: usize = 1;
 const FILL_ROW: usize = 4;
 const LIT_ROW: usize = 5;
 const EDGE_ROW: usize = 6;
 const RIM_ROW: usize = 7;
+const OUTER_ROW: usize = 8;
 
 /*
  * the pane as big as the body and drawn from its top left corner under the content; the shader
@@ -45,9 +46,35 @@ const RIM_ROW: usize = 7;
  * content over it keep their place mid-press or mid-drag
  */
 pub fn layer(pane: Pane) -> Rectangle {
-    let mut values = vec![[0.0; 4]; RIM_ROW + 1];
+    let surface = theme::island().surface;
+    let values = shader_values_for(
+        &pane,
+        surface,
+        blur::translucent(),
+        theme::pane_edge(),
+        theme::pane_rim(),
+        theme::pane_outer_border(),
+    );
 
-    values[0] = [pane.radius, 0.0, 0.0, 0.0];
+    Rectangle::new()
+        .width(pane.width)
+        .height(pane.height)
+        .shader(shader().clone())
+        .shader_values(values)
+}
+
+fn shader_values_for(
+    pane: &Pane,
+    surface: Color,
+    translucent: bool,
+    edge: Color,
+    rim: Color,
+    outer: Color,
+) -> Vec<[f32; 4]> {
+    let mut values = vec![[0.0; 4]; OUTER_ROW + 1];
+    let glass_flag = if translucent { 1.0 } else { 0.0 };
+
+    values[0] = [pane.radius, glass_flag, 0.0, 0.0];
 
     if let Some(body) = pane.united
         && let Some(join) = body.join
@@ -55,7 +82,12 @@ pub fn layer(pane: Pane) -> Rectangle {
         let clamp =
             |width: f32, height: f32, radius: f32| radius.min(width / 2.0).min(height / 2.0);
 
-        values[0] = [clamp(body.width, body.height, body.radius), 0.0, 0.0, 1.0];
+        values[0] = [
+            clamp(body.width, body.height, body.radius),
+            glass_flag,
+            0.0,
+            1.0,
+        ];
         values[BODY_ROW] = [body.x, body.y, body.width, body.height];
         values[BODY_ROW + 1] = [join.x, join.y, join.width, join.height];
         values[BODY_ROW + 2] = [
@@ -66,25 +98,20 @@ pub fn layer(pane: Pane) -> Rectangle {
         ];
     }
 
-    let surface = theme::island().surface;
-
     // Blur's panes are the tinted solid's, translucent over what the compositor blurs behind them
     let mut fill = rgba(surface);
 
-    if blur::translucent() {
+    if translucent {
         fill[3] *= blur::FILL;
     }
 
     values[FILL_ROW] = fill;
     values[LIT_ROW] = rgba(theme::tint::lit(surface));
-    values[EDGE_ROW] = rgba(theme::pane_edge());
-    values[RIM_ROW] = rgba(theme::pane_rim());
+    values[EDGE_ROW] = rgba(edge);
+    values[RIM_ROW] = rgba(rim);
+    values[OUTER_ROW] = rgba(outer);
 
-    Rectangle::new()
-        .width(pane.width)
-        .height(pane.height)
-        .shader(shader().clone())
-        .shader_values(values)
+    values
 }
 
 /*
@@ -108,4 +135,76 @@ fn rgba(color: Color) -> [f32; 4] {
         f32::from(color.blue()) / 255.0,
         f32::from(color.alpha()) / 255.0,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::mem::{align_of, size_of};
+
+    use super::*;
+
+    #[test]
+    fn pane_uniform_rows_respect_wgsl_alignment_and_budget() {
+        assert_eq!(size_of::<[f32; 4]>(), 16);
+        assert_eq!(align_of::<[f32; 4]>(), 4);
+        const { assert!(OUTER_ROW < 16) };
+
+        let pane = Pane {
+            width: 320.0,
+            height: 64.0,
+            radius: 20.0,
+            united: None,
+        };
+        let surface = Color::rgb(28, 30, 38);
+        let edge = Color::rgba(255, 255, 255, 118);
+        let rim = Color::rgba(255, 255, 255, 52);
+        let outer = Color::rgba(0, 0, 0, 108);
+
+        let solid = shader_values_for(&pane, surface, false, edge, rim, outer);
+        assert_eq!(solid.len(), OUTER_ROW + 1);
+        assert_eq!(solid[0], [20.0, 0.0, 0.0, 0.0]);
+        assert!((solid[FILL_ROW][3] - 1.0).abs() < 1e-6);
+        assert!((solid[OUTER_ROW][3] - 108.0 / 255.0).abs() < 1e-5);
+
+        let glass = shader_values_for(&pane, surface, true, edge, rim, outer);
+        assert_eq!(glass[0], [20.0, 1.0, 0.0, 0.0]);
+        assert!((glass[FILL_ROW][3] - blur::FILL).abs() < 1e-6);
+    }
+
+    #[test]
+    fn united_pane_clamps_radii_and_sets_join_rows() {
+        let pane = Pane {
+            width: 400.0,
+            height: 100.0,
+            radius: 99.0,
+            united: Some(Body {
+                x: 0.0,
+                y: 0.0,
+                width: 200.0,
+                height: 40.0,
+                radius: 50.0,
+                join: Some(Join {
+                    x: 180.0,
+                    y: 20.0,
+                    width: 60.0,
+                    height: 30.0,
+                    radius: 40.0,
+                    blend: 12.0,
+                }),
+            }),
+        };
+
+        let values = shader_values_for(
+            &pane,
+            Color::rgb(20, 20, 24),
+            true,
+            Color::WHITE,
+            Color::WHITE,
+            Color::BLACK,
+        );
+        assert_eq!(values[0], [20.0, 1.0, 0.0, 1.0]);
+        assert_eq!(values[BODY_ROW], [0.0, 0.0, 200.0, 40.0]);
+        assert_eq!(values[BODY_ROW + 1], [180.0, 20.0, 60.0, 30.0]);
+        assert_eq!(values[BODY_ROW + 2], [15.0, 12.0, 0.0, 0.0]);
+    }
 }

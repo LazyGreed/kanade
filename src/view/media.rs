@@ -5,7 +5,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
 use kanade_runtime::{
-    Center, Color, Column, End, Image, Padding, Parent, Rectangle, Row, Stack, Start, Text, Widget,
+    Center, Color, Column, Image, Padding, Parent, Rectangle, Row, Stack, Start, Text, Widget,
     children, request_frame,
 };
 
@@ -36,13 +36,13 @@ pub(super) fn media_compact(change: Change, now: Instant) -> Rectangle {
     }
 
     let shape = shape(Presentation::Compact);
-    let inset = 7.0;
-    let lead = 11.0;
+    let inset = 6.0;
+    let lead = 10.0;
 
     sized(Presentation::Compact)
         .padding(Padding {
             top: 0.0,
-            right: 15.0,
+            right: 14.0,
             bottom: 0.0,
             left: lead,
         })
@@ -67,12 +67,12 @@ pub(super) fn media_compact(change: Change, now: Instant) -> Rectangle {
 pub(super) fn media_peek(change: Change, now: Instant) -> Rectangle {
     let shape = shape(Presentation::Peek);
     let inset = 7.0;
-    let lead = 13.0;
+    let lead = 12.0;
 
     sized(Presentation::Peek)
         .padding(Padding {
             top: 0.0,
-            right: 20.0,
+            right: 18.0,
             bottom: 0.0,
             left: lead,
         })
@@ -84,7 +84,7 @@ pub(super) fn media_peek(change: Change, now: Instant) -> Rectangle {
                 state(change.to.playing, accent(change.to), now),
             ])
             .width(Parent)
-            .gap(11.0)
+            .gap(12.0)
             .align(Center),
         )
 }
@@ -107,7 +107,7 @@ fn peek_lines(change: Change) -> Column {
             .elide(),
     ])
     .width(Parent)
-    .gap(1.0)
+    .gap(2.0)
 }
 
 /*
@@ -215,6 +215,7 @@ fn tile_with(
         .width(side)
         .height(side)
         .radius(radius)
+        .continuous()
         .fill(roles.surface_container_high)
         .align_child(Center, Center)
         .child(mark);
@@ -230,9 +231,20 @@ fn tile_with(
                 .width(side)
                 .height(side)
                 .radius(radius)
+                .continuous()
                 .fill(Image::cover(path).thumbnail(pixels, pixels)),
         ));
     }
+
+    // crisp 1px inner hairline so dark album art never merges invisibly into the Island surface
+    layers.push(Box::new(
+        Rectangle::new()
+            .width(side)
+            .height(side)
+            .radius(radius)
+            .continuous()
+            .border(1.0, theme::faded(roles.on_surface, 0.14)),
+    ));
 
     Stack::new(layers).width(side).height(side)
 }
@@ -311,17 +323,36 @@ pub(super) fn compact_state_width(playing: bool) -> f32 {
     }
 }
 
+// gentle sqrt loudness curve so quiet audio still animates smoothly like iOS's waveform
+fn waveform_curve(norm: f32) -> f32 {
+    norm.clamp(0.0, 1.0).sqrt()
+}
+
+// outer bars carry a delicate depth taper while inner peak bars stand at full opacity
+fn bar_opacity(index: usize, total: usize) -> f32 {
+    if total <= 2 || (index > 0 && index + 1 < total) {
+        1.0
+    } else {
+        0.82
+    }
+}
+
 pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
     let style = config::get().visualizer;
     if !playing || style == Visualizer::Off {
-        let bar = |height: f32| mark(3.0, height, theme::island().on_surface, 1.0);
-        let bars = if playing {
-            children![bar(8.0), bar(13.0), bar(10.0)]
-        } else {
-            children![bar(11.0), bar(11.0)]
-        };
+        if playing {
+            let color = theme::island().on_surface;
+            let bars = children![
+                mark(3.0, 7.0, color, 0.82),
+                mark(3.0, 12.0, color, 1.0),
+                mark(3.0, 9.0, color, 0.82),
+            ];
+            return Row::new(bars).height(TALL).gap(2.0).align(Center);
+        }
 
-        return Row::new(bars).height(TALL).gap(2.0).align(End);
+        let paused = theme::island().on_surface_variant;
+        let bars = children![mark(3.0, 10.0, paused, 0.85), mark(3.0, 10.0, paused, 0.85)];
+        return Row::new(bars).height(TALL).gap(2.5).align(Center);
     }
 
     cava::want();
@@ -358,11 +389,12 @@ pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
                 (8.4, 4.4, 3.9),
             ]
             .into_iter()
-            .map(|(speed, phase, slow)| {
+            .enumerate()
+            .map(|(index, (speed, phase, slow))| {
                 let height =
-                    3.0 + (TALL - 3.0) * swing(speed, phase) * (0.55 + 0.45 * swing(slow, phase));
+                    3.5 + (TALL - 3.5) * swing(speed, phase) * (0.55 + 0.45 * swing(slow, phase));
 
-                Box::new(mark(3.0, height, ink, 1.0)) as Box<dyn Widget>
+                Box::new(mark(3.0, height, ink, bar_opacity(index, 4))) as Box<dyn Widget>
             })
             .collect(),
             2.0,
@@ -372,9 +404,9 @@ pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
         Visualizer::Wave => (
             (0..7)
                 .map(|at| {
-                    let height = 3.0 + (TALL - 5.0) * swing(6.0, -0.9 * at as f32);
+                    let height = 3.0 + (TALL - 4.0) * swing(6.0, -0.9 * at as f32);
 
-                    Box::new(mark(2.0, height, ink, 1.0)) as Box<dyn Widget>
+                    Box::new(mark(2.0, height, ink, bar_opacity(at, 7))) as Box<dyn Widget>
                 })
                 .collect(),
             1.5,
@@ -400,12 +432,15 @@ pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
 
 // the 4 frequency bars cava gave, each up to `TALL`
 fn audio_bars(bars: [u8; cava::BARS], ink: Color) -> Row {
+    let total = bars.len();
     let marks: Vec<Box<dyn Widget>> = bars
         .into_iter()
-        .map(|bar| {
-            let height = 3.0 + (TALL - 3.0) * f32::from(bar) / f32::from(cava::PEAK);
+        .enumerate()
+        .map(|(index, bar)| {
+            let level = waveform_curve(f32::from(bar) / f32::from(cava::PEAK));
+            let height = 3.5 + (TALL - 3.5) * level;
 
-            Box::new(mark(3.0, height, ink, 1.0)) as Box<dyn Widget>
+            Box::new(mark(3.0, height, ink, bar_opacity(index, total))) as Box<dyn Widget>
         })
         .collect();
 
@@ -414,7 +449,7 @@ fn audio_bars(bars: [u8; cava::BARS], ink: Color) -> Row {
 
 // 7 wave bars interpolated from cava's frequency bins
 fn audio_wave(bars: [u8; cava::BARS], ink: Color) -> Row {
-    let norm = |b: u8| f32::from(b) / f32::from(cava::PEAK);
+    let norm = |b: u8| waveform_curve(f32::from(b) / f32::from(cava::PEAK));
     let marks: Vec<Box<dyn Widget>> = (0..7)
         .map(|at| {
             let pos = at as f32 * 0.5;
@@ -425,9 +460,9 @@ fn audio_wave(bars: [u8; cava::BARS], ink: Color) -> Row {
             } else {
                 norm(bars[idx]) * (1.0 - frac) + norm(bars[idx + 1]) * frac
             };
-            let height = 3.0 + (TALL - 5.0) * val;
+            let height = 3.0 + (TALL - 4.0) * val;
 
-            Box::new(mark(2.0, height, ink, 1.0)) as Box<dyn Widget>
+            Box::new(mark(2.0, height, ink, bar_opacity(at, 7))) as Box<dyn Widget>
         })
         .collect();
 
@@ -542,5 +577,22 @@ mod tests {
 
         // a paused track keeps the angle it had
         assert_eq!(turn(false, "eDP-1", t0 + 3 * quarter), first);
+    }
+
+    #[test]
+    fn waveform_curve_lifts_quiet_levels_and_clamps_bounds() {
+        assert_eq!(waveform_curve(-0.2), 0.0);
+        assert_eq!(waveform_curve(0.0), 0.0);
+        assert!((waveform_curve(0.25) - 0.5).abs() < 1e-6);
+        assert_eq!(waveform_curve(1.5), 1.0);
+    }
+
+    #[test]
+    fn bar_opacity_tapers_outer_bars_only() {
+        assert!(bar_opacity(0, 4) < 1.0);
+        assert_eq!(bar_opacity(1, 4), 1.0);
+        assert_eq!(bar_opacity(2, 4), 1.0);
+        assert!(bar_opacity(3, 4) < 1.0);
+        assert_eq!(bar_opacity(0, 2), 1.0);
     }
 }

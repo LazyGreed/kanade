@@ -116,9 +116,9 @@ pub const ISLAND_DARK: ThemeRoles = ThemeRoles {
     surface: SEMANTIC.island_surface,
     on_surface: SEMANTIC.on_island_surface,
     on_surface_variant: Color::rgba(235, 235, 245, 184),
-    surface_container: Color::rgba(255, 255, 255, 20),
-    surface_container_high: Color::rgba(255, 255, 255, 36),
-    outline: Color::rgba(255, 255, 255, 64),
+    surface_container: Color::rgba(255, 255, 255, 22),
+    surface_container_high: Color::rgba(255, 255, 255, 38),
+    outline: Color::rgba(255, 255, 255, 68),
 };
 
 // the roles on a light surface: black text
@@ -130,7 +130,7 @@ pub const ISLAND_LIGHT: ThemeRoles = ThemeRoles {
     on_surface_variant: Color::rgba(60, 60, 67, 210),
     surface_container: Color::rgba(0, 0, 0, 14),
     surface_container_high: Color::rgba(0, 0, 0, 26),
-    outline: Color::rgba(0, 0, 0, 46),
+    outline: Color::rgba(0, 0, 0, 48),
 };
 
 // the Island's roles, the same whatever `appearance.tone` is: tinted by the wallpaper, dark or
@@ -166,34 +166,40 @@ pub const ON_SCENE: Color = Color::rgb(255, 255, 255);
 pub const SCENE_PLATE: Color = Color::rgba(0, 0, 0, 96);
 
 /*
- * the pane's shadows: an ambient one lifting it off what is under it, and a contact one along its
- * edge (alpha 72 and 44). Faint, so they reinforce its elevation over a bright desktop and all but vanish on a dark one
+ * the pane's shadows: a wide ambient/key shadow lifting it off what is under it, and a tight
+ * contact shadow anchoring its edge (alpha 78 and 56). Tuned to reinforce macOS-style elevation
+ * over bright desktops without muddying dark wallpapers
  */
-pub const SHADOW_AMBIENT: Color = Color::rgba(0, 0, 0, 72);
-pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 44);
+pub const SHADOW_AMBIENT: Color = Color::rgba(0, 0, 0, 78);
+pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 56);
 
 // the ring of a pinned Island on the tinted ramp: white, so it reads on every hue (ADR 0050)
-pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 71);
+pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 74);
 
 /*
- * a pane's top light edge and its rim, white over the fill: the edge a 1 px line along the top,
- * following the corners, the rim a 1 px line all round, inside the outline
+ * a pane's top specular lip, inner bevel rim, and outer contrast hairline: the edge is a 1 px
+ * luminous highlight along the top inner bevel, the rim is a 1 px inner bevel all round, and the
+ * outer border is a crisp 1 px hairline on the perimeter for legibility over any wallpaper
  */
-const PANE_EDGE: Color = Color::rgba(255, 255, 255, 51);
-const PANE_RIM: Color = Color::rgba(255, 255, 255, 36);
+const PANE_EDGE: Color = Color::rgba(255, 255, 255, 62);
+const PANE_RIM: Color = Color::rgba(255, 255, 255, 40);
+const PANE_OUTER: Color = Color::rgba(0, 0, 0, 84);
 
-// paper's: a white edge catching the light, a faint ink rim, the outline of a pinned Island in ink
-const PAPER_EDGE: Color = Color::rgba(255, 255, 255, 230);
-const PAPER_RIM: Color = Color::rgba(30, 30, 50, 18);
+// paper's: a white edge catching the light, a faint ink rim, a crisp outer hairline, and ink outline
+const PAPER_EDGE: Color = Color::rgba(255, 255, 255, 235);
+const PAPER_RIM: Color = Color::rgba(30, 30, 50, 22);
+const PAPER_OUTER: Color = Color::rgba(30, 30, 50, 36);
 pub const PAPER_OUTLINE: Color = Color::rgba(30, 30, 50, 89);
 
-// frosted glass: delicate specular edge and subtle hairline rim over blurred backdrops
-const GLASS_LIGHT_EDGE: Color = Color::rgba(255, 255, 255, 128);
-const GLASS_LIGHT_RIM: Color = Color::rgba(255, 255, 255, 52);
-const GLASS_DARK_EDGE: Color = Color::rgba(255, 255, 255, 92);
-const GLASS_DARK_RIM: Color = Color::rgba(255, 255, 255, 42);
+// frosted glass: macOS-grade inner specular bevel + crisp exterior hairline over blurred backdrops
+const GLASS_LIGHT_EDGE: Color = Color::rgba(255, 255, 255, 196);
+const GLASS_LIGHT_RIM: Color = Color::rgba(255, 255, 255, 112);
+const GLASS_LIGHT_OUTER: Color = Color::rgba(0, 0, 0, 42);
+const GLASS_DARK_EDGE: Color = Color::rgba(255, 255, 255, 118);
+const GLASS_DARK_RIM: Color = Color::rgba(255, 255, 255, 52);
+const GLASS_DARK_OUTER: Color = Color::rgba(0, 0, 0, 108);
 
-// the pane's top light edge and rim in the finish
+// the pane's top light edge, inner bevel rim, and outer hairline border in the finish
 pub fn pane_edge() -> Color {
     match finish() {
         Finish::TintedSolid => PANE_EDGE,
@@ -209,6 +215,15 @@ pub fn pane_rim() -> Color {
         Finish::Blur if blur_light() => GLASS_LIGHT_RIM,
         Finish::Blur => GLASS_DARK_RIM,
         Finish::Paper => PAPER_RIM,
+    }
+}
+
+pub fn pane_outer_border() -> Color {
+    match finish() {
+        Finish::TintedSolid => PANE_OUTER,
+        Finish::Blur if blur_light() => GLASS_LIGHT_OUTER,
+        Finish::Blur => GLASS_DARK_OUTER,
+        Finish::Paper => PAPER_OUTER,
     }
 }
 
@@ -334,6 +349,10 @@ pub mod radius {
     // an app icon without a picture
     pub const ICON: f32 = 7.0;
 
+    // a compact button, segmented control, or input field
+    #[allow(dead_code)]
+    pub const CONTROL: f32 = 8.0;
+
     // cover art or a notification tile in a Peek Presentation
     pub const ART_PEEK: f32 = 9.0;
 
@@ -345,9 +364,25 @@ pub mod radius {
 
     // a notification card
     pub const CARD: f32 = 16.0;
+
+    // a full-pill capsule
+    #[allow(dead_code)]
+    pub const PILL: f32 = 999.0;
 }
 
 pub mod space {
+    // tight gap between paired icon and label or stacked caption lines
+    #[allow(dead_code)]
+    pub const GAP_TIGHT: f32 = 6.0;
+
+    // standard macOS control spacing between sibling items
+    #[allow(dead_code)]
+    pub const GAP: f32 = 10.0;
+
+    // separation between distinct groups or sections inside a Surface
+    #[allow(dead_code)]
+    pub const SECTION: f32 = 16.0;
+
     // a Surface's content from the body's edge, concentric with its corner
     pub const INSET: f32 = 20.0;
 
@@ -409,6 +444,39 @@ impl ThemeRoles {
         } else {
             self.on_surface
         }
+    }
+
+    // a quiet macOS hairline separator between rows or sections
+    #[allow(dead_code)]
+    pub fn divider(&self) -> Color {
+        let opacity = if luminance(self.surface) > 0.5 {
+            0.36
+        } else {
+            0.44
+        };
+        faded(self.outline, opacity)
+    }
+
+    // subtle pointer hover wash over the surface
+    #[allow(dead_code)]
+    pub fn hover(&self) -> Color {
+        let amount = if luminance(self.surface) > 0.5 {
+            0.055
+        } else {
+            0.08
+        };
+        mix(self.surface, self.on_surface, amount)
+    }
+
+    // tactile pressed wash over the surface
+    #[allow(dead_code)]
+    pub fn pressed(&self) -> Color {
+        let amount = if luminance(self.surface) > 0.5 {
+            0.10
+        } else {
+            0.14
+        };
+        mix(self.surface, self.on_surface, amount)
     }
 }
 
@@ -506,7 +574,11 @@ pub fn settings_card(roles: &ThemeRoles) -> Color {
 }
 
 pub fn settings_card_border(roles: &ThemeRoles) -> Color {
-    faded(roles.outline, 0.42)
+    if luminance(roles.surface) > 0.5 {
+        faded(roles.outline, 0.36)
+    } else {
+        faded(roles.outline, 0.48)
+    }
 }
 
 // macOS System Settings squircle icon badge color per page
@@ -587,5 +659,30 @@ mod tests {
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");
             }
         }
+    }
+
+    #[test]
+    fn macos_surface_hierarchy_and_hairline_tokens_stay_ordered() {
+        for roles in [ISLAND_DARK, ISLAND_LIGHT] {
+            let divider = roles.divider();
+            assert!(divider.alpha() > 0 && divider.alpha() < roles.outline.alpha());
+
+            // Hover and pressed states step monotonically away from the base surface.
+            let hover_c = contrast(roles.hover(), roles.surface);
+            let pressed_c = contrast(roles.pressed(), roles.surface);
+            assert!(hover_c > 1.0, "hover must differ from surface");
+            assert!(pressed_c > hover_c, "pressed must be stronger than hover");
+
+            // Settings card border remains subtle in both light and dark modes.
+            let border = settings_card_border(&roles);
+            assert!(border.alpha() > 0 && border.alpha() < roles.outline.alpha());
+        }
+
+        // Glass outer hairlines and specular edges stay visible in both light and dark modes.
+        assert!(GLASS_DARK_EDGE.alpha() > GLASS_DARK_RIM.alpha());
+        assert!(GLASS_LIGHT_EDGE.alpha() > GLASS_LIGHT_RIM.alpha());
+        assert!(GLASS_DARK_OUTER.alpha() > 0);
+        assert!(GLASS_LIGHT_OUTER.alpha() > 0);
+        assert!(SHADOW_AMBIENT.alpha() > SHADOW_CONTACT.alpha());
     }
 }

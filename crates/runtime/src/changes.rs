@@ -18,11 +18,14 @@ static WAKE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static CHANGED: Mutex<Changes> = Mutex::new(Changes {
     changed: None,
     everything: false,
+    notified: false,
 });
 
 struct Changes {
     changed: Option<Changed>,
     everything: bool,
+    // coalesces redundant wakeups until the event loop consumes the pending change set in `take`
+    notified: bool,
 }
 
 /*
@@ -49,8 +52,17 @@ pub struct Reads {
 
 impl Reads {
     pub fn extend(&mut self, more: Reads) {
-        self.services.extend(more.services);
-        self.scopes.extend(more.scopes);
+        if self.services.is_empty() {
+            self.services = more.services;
+        } else if !more.services.is_empty() {
+            self.services.extend(more.services);
+        }
+
+        if self.scopes.is_empty() {
+            self.scopes = more.scopes;
+        } else if !more.scopes.is_empty() {
+            self.scopes.extend(more.scopes);
+        }
     }
 
     #[cfg(test)]
@@ -67,24 +79,42 @@ pub struct Changed {
 }
 
 impl Changed {
+    #[allow(dead_code)]
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.services.is_empty() && self.scopes.is_empty()
+    }
+
     // whether a window that read `reads` shows something that changed
     pub fn touches(&self, reads: &Reads) -> bool {
+        if self.is_empty() || (reads.services.is_empty() && reads.scopes.is_empty()) {
+            return false;
+        }
+
         // a whole service changed, or a part of one that a whole read includes
-        if !self.services.is_disjoint(&reads.services)
-            || self
-                .scopes
-                .iter()
-                .any(|(service, _)| reads.services.contains(service))
+        if (!self.services.is_empty()
+            && !reads.services.is_empty()
+            && !self.services.is_disjoint(&reads.services))
+            || (!self.scopes.is_empty()
+                && !reads.services.is_empty()
+                && self
+                    .scopes
+                    .iter()
+                    .any(|(service, _)| reads.services.contains(service)))
         {
             return true;
         }
 
         // a part read changed, or its whole service did
-        !self.scopes.is_disjoint(&reads.scopes)
-            || reads
-                .scopes
-                .iter()
-                .any(|(service, _)| self.services.contains(service))
+        (!self.scopes.is_empty()
+            && !reads.scopes.is_empty()
+            && !self.scopes.is_disjoint(&reads.scopes))
+            || (!self.services.is_empty()
+                && !reads.scopes.is_empty()
+                && reads
+                    .scopes
+                    .iter()
+                    .any(|(service, _)| self.services.contains(service)))
     }
 }
 
@@ -105,44 +135,71 @@ pub fn mark_all() {
         eprintln!("change everything");
     }
 
-    CHANGED.locked().everything = true;
+    let should_ping = {
+        let mut changes = CHANGED.locked();
+        changes.everything = true;
+        claim_wake(&mut changes)
+    };
 
-    ping();
+    if should_ping {
+        ping();
+    }
 }
 
 // only the windows that read this service are drawn again
 pub fn mark(service: TypeId) {
-    let mut changes = CHANGED.locked();
+    let should_ping = {
+        let mut changes = CHANGED.locked();
+        if !changes.everything {
+            changes
+                .changed
+                .get_or_insert_default()
+                .services
+                .insert(service);
+        }
+        claim_wake(&mut changes)
+    };
 
-    changes
-        .changed
-        .get_or_insert_default()
-        .services
-        .insert(service);
-
-    drop(changes);
-
-    ping();
+    if should_ping {
+        ping();
+    }
 }
 
 // only the windows that read these parts, or the whole service, are drawn again
 pub fn mark_scopes(scopes: impl IntoIterator<Item = Scope>) {
-    let mut changes = CHANGED.locked();
+    let mut iter = scopes.into_iter();
+    let Some(first) = iter.next() else {
+        return;
+    };
 
-    changes
-        .changed
-        .get_or_insert_default()
-        .scopes
-        .extend(scopes);
+    let should_ping = {
+        let mut changes = CHANGED.locked();
+        if !changes.everything {
+            let set = &mut changes.changed.get_or_insert_default().scopes;
+            set.insert(first);
+            set.extend(iter);
+        }
+        claim_wake(&mut changes)
+    };
 
-    drop(changes);
+    if should_ping {
+        ping();
+    }
+}
 
-    ping();
+// coalesces repeated wakeups while a previous change ping is still unread by the event loop
+fn claim_wake(changes: &mut Changes) -> bool {
+    if WAKE.get().is_none() || changes.notified {
+        return false;
+    }
+    changes.notified = true;
+    true
 }
 
 // none means every window should draw
 pub fn take() -> Option<Changed> {
     let mut changes = CHANGED.locked();
+    changes.notified = false;
 
     let changed = changes.changed.take().unwrap_or_default();
 
@@ -165,6 +222,14 @@ pub fn note_reads(reads: Reads) {
 // a read of one part of a service: only a change to it, or to the whole service, draws again
 pub fn note_read_scope(scope: Scope) {
     READ.with_borrow_mut(|read| read.scopes.insert(scope));
+}
+
+// discards any recorded reads in place, keeping the thread-local sets' capacity for the next view
+pub fn clear_read() {
+    READ.with_borrow_mut(|read| {
+        read.services.clear();
+        read.scopes.clear();
+    });
 }
 
 // what was read since the last call, which starts a fresh list
@@ -237,5 +302,43 @@ mod tests {
 
         assert!(change.touches(&reads(&[], &[scope::<Panes>(&"dock")])));
         assert!(!change.touches(&reads(&[], &[scope::<Other>(&"dock")])));
+    }
+
+    #[test]
+    fn empty_changes_or_reads_never_touch() {
+        let empty_change = Changed::default();
+        let empty_reads = Reads::default();
+        let some_reads = reads(&[TypeId::of::<Panes>()], &[scope::<Panes>(&"island")]);
+        let some_change = changed(&[TypeId::of::<Panes>()], &[]);
+
+        assert!(empty_change.is_empty());
+        assert!(!empty_change.touches(&some_reads));
+        assert!(!some_change.touches(&empty_reads));
+    }
+
+    #[test]
+    fn clear_read_resets_thread_local_reads_without_dropping_subsequent_notes() {
+        clear_read();
+        note_read(TypeId::of::<Panes>());
+        clear_read();
+
+        let empty = take_read();
+        assert!(!empty.contains_service::<Panes>());
+
+        note_read(TypeId::of::<Other>());
+        let after = take_read();
+        assert!(after.contains_service::<Other>());
+    }
+
+    #[test]
+    fn reads_extend_handles_empty_and_non_empty_sets() {
+        let mut target = Reads::default();
+        target.extend(reads(&[TypeId::of::<Panes>()], &[scope::<Panes>(&"dock")]));
+        assert!(target.contains_service::<Panes>());
+
+        target.extend(reads(&[TypeId::of::<Other>()], &[scope::<Other>(&"bar")]));
+        assert!(target.contains_service::<Panes>());
+        assert!(target.contains_service::<Other>());
+        assert_eq!(target.scopes.len(), 2);
     }
 }

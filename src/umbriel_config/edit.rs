@@ -598,7 +598,11 @@ overview_wallpaper = true
 
         let renamed = rename_binding(sample, "Mod+Q", "Mod+W").unwrap().unwrap();
         let after = list_bindings(&renamed).unwrap();
-        assert!(after.iter().any(|b| b.chord == "Mod+W" && b.action == "window-close (repeat=false)"));
+        assert!(
+            after
+                .iter()
+                .any(|b| b.chord == "Mod+W" && b.action == "window-close (repeat=false)")
+        );
         assert!(!after.iter().any(|b| b.chord == "Mod+Q"));
         assert!(rename_binding(&renamed, "Mod+T", "Mod+W").is_err());
         assert_eq!(rename_binding(&renamed, "Mod+T", "Mod+T").unwrap(), None);

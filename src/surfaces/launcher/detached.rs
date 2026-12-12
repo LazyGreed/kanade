@@ -19,7 +19,10 @@ use super::{Search, recorded, typed};
 use crate::surfaces::visit::Visited;
 
 // how far the body's shadow reaches past it, on every side
-const SHADOW: f32 = 24.0;
+const SHADOW: f32 = 32.0;
+
+// macOS Spotlight optical vertical placement (slightly above dead center)
+const OPTICAL_CENTER_RATIO: f32 = 0.34;
 
 /*
  * whether the detached Launcher holds the keyboard: only while it is open, and never for its Module
@@ -67,16 +70,17 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     drop(island);
 
     let shape = view::largest();
+    let roles = theme::island();
     let body = Rectangle::new()
         .width(shape.width)
         .height(shape.height)
         .radius(radius::CARD)
-        .fill(theme::island().surface)
-        .border(1.0, theme::island().outline)
+        .fill(roles.surface)
+        .border(1.0, theme::pane_rim())
         .shadow(
             kanade_runtime::Shadow::drop(theme::SHADOW_AMBIENT)
-                .blur(20.0)
-                .offset(0.0, 6.0),
+                .blur(28.0)
+                .offset(0.0, 10.0),
         )
         .child(super::surface(&monitor.name, visit, rec));
 
@@ -89,7 +93,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         .anchor_vertical(Vertical::Top)
         .anchor_horizontal(Horizontal::Middle)
         .margin(Margin {
-            top: ((monitor.height as f32 - shape.height) / 2.0 - SHADOW).max(0.0) as i32,
+            top: ((monitor.height as f32 - shape.height) * OPTICAL_CENTER_RATIO - SHADOW).max(0.0)
+                as i32,
             ..Margin::default()
         })
         .layer(Layer::Overlay)

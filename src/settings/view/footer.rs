@@ -10,8 +10,8 @@ use crate::settings::{Settings, hover, inspect, niri, umbriel, undo};
 use crate::theme::{self, ThemeRoles};
 
 use super::{
-    PAD, fixed, hover_container, hover_wash, humanized, left, niri_page, outlined,
-    outputs_page, pill, setting, sides, umbriel_page,
+    PAD, fixed, hover_container, hover_wash, humanized, left, niri_page, outlined, outputs_page,
+    pill, setting, sides, umbriel_page,
 };
 
 // the footer's status line and ink

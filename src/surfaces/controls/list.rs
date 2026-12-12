@@ -46,6 +46,9 @@ pub const COMPACT: Rows = Rows {
 pub const ICON: f32 = 20.0;
 pub const ICON_GAP: f32 = 12.0;
 
+// circular tinted icon badge for drawer rows (accent-filled when active, muted glass when off)
+pub const BADGE: f32 = 28.0;
+
 // the radio's switch in the header
 const TOGGLE: f32 = 40.0;
 const TOGGLE_KNOB: f32 = 18.0;
@@ -194,6 +197,7 @@ impl Rows {
             .width(self.width)
             .height(self.row)
             .radius(radius::ROW)
+            .continuous()
             .padding(Padding {
                 top: 0.0,
                 right: ROW_INSET,
@@ -265,20 +269,46 @@ pub fn header(title: &str, radio: Option<Radio>, ring: Option<&At>) -> Row {
         .align(Center)
 }
 
+// circular tinted icon badge: accent-filled when active, muted translucent glass when off
+pub fn badge(icon: Icon, active: bool) -> Rectangle {
+    let roles = theme::island();
+    let base = Rectangle::new()
+        .width(BADGE)
+        .height(BADGE)
+        .radius(BADGE / 2.0)
+        .align_child(Center, Center);
+
+    if active {
+        base.fill(roles.primary)
+            .child(icon.on(16.0, roles.on_primary))
+    } else {
+        base.fill(theme::faded(roles.surface_container_high, 0.85))
+            .border(1.0, theme::faded(roles.outline, 0.4))
+            .child(icon.on(16.0, roles.on_surface_variant))
+    }
+}
+
 // pressing it goes back a level, as Escape does
 pub fn back(ring: bool) -> Rectangle {
-    Rectangle::new()
+    let roles = theme::island();
+    let button = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
         .radius(TARGET / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.65))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
-        .border_if(ring)
         .semantics(|| Semantics::new(Role::Button, "back"))
         .on_click(super::super::on_left(|| {
             super::click(Act::Press(At::Back));
         }))
-        .child(Icon::Back.draw(18.0))
+        .child(Icon::Back.on(16.0, roles.on_surface));
+
+    if ring {
+        button.border_if(true)
+    } else {
+        button.border(1.0, theme::faded(roles.outline, 0.4))
+    }
 }
 
 // the radio on or off, faded while missing
@@ -409,10 +439,12 @@ pub fn pill(
     ring: bool,
     act: Option<Act>,
 ) -> Rectangle {
+    let roles = theme::island();
     let pill = Rectangle::new()
         .width(width)
         .height(PILL)
         .radius(PILL / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.65))
         .padding(Padding {
             top: 0.0,
             right: PILL_PADDING,
@@ -424,9 +456,9 @@ pub fn pill(
         .child(child);
 
     let pill = if ring {
-        pill.border(RING, theme::island().on_surface)
+        pill.border(RING, roles.on_surface)
     } else {
-        pill.border(1.0, theme::island().surface_container_high)
+        pill.border(1.0, theme::faded(roles.outline, 0.45))
     };
 
     match act {

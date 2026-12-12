@@ -22,8 +22,8 @@ use kanade_runtime::MutexExt;
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, End, Image, Key, Padding, Parent, Rectangle, Row, Scroll, Size, Stack,
-    Start, Text, Widget, children, paste, single_line,
+    Center, Column, Cursor, End, Image, Key, Padding, Parent, Rectangle, Row, Scroll, Size,
+    SpaceBetween, Stack, Start, Text, Widget, children, paste, single_line,
 };
 
 use crate::config;
@@ -39,11 +39,11 @@ use crate::sources::niri::{self, Acted};
 use crate::sources::system::Radio;
 use crate::sources::{self, clipboard, live, recording};
 use crate::theme::space::{INSET, TARGET};
-use crate::theme::{self, radius};
+use crate::theme::{self, ThemeRoles, radius};
 use crate::{modules, view};
 
 use super::visit::Visited;
-use super::{Outline, capture, controls, store};
+use super::{capture, controls, store};
 
 mod actions;
 mod apps;
@@ -73,28 +73,31 @@ fn width() -> f32 {
     view::largest().width - 2.0 * INSET
 }
 
-const FIELD: f32 = 44.0;
-const FIELD_INSET: f32 = 16.0;
-const GAP: f32 = 12.0;
+const FIELD: f32 = 50.0;
+const FIELD_INSET: f32 = 10.0;
+const DIVIDER: f32 = 1.0;
+const GAP: f32 = 6.0;
+const HEADER_CHROME: f32 = FIELD + DIVIDER + 2.0 * GAP;
+const HINT_SPACE: f32 = 44.0;
 
 // what the rows scroll in, as tall as the largest body (`island.height`) leaves
 fn room() -> f32 {
-    view::largest().height - 2.0 * INSET - FIELD - GAP
+    view::largest().height - 2.0 * INSET - HEADER_CHROME
 }
 
 // what a state, as no match, takes of the list
 const STATE: f32 = 120.0;
 
 // `ROWS` at a time in the least largest body, more in a taller one
-const LEAST_LIST: f32 = geometry::CALENDAR.height - 2.0 * INSET - FIELD - GAP;
+const LEAST_LIST: f32 = geometry::CALENDAR.height - 2.0 * INSET - HEADER_CHROME;
 
 const ROWS: usize = 5;
-const ROW_GAP: f32 = 6.0;
+const ROW_GAP: f32 = 4.0;
 const ROW: f32 = (LEAST_LIST - (ROWS - 1) as f32 * ROW_GAP) / ROWS as f32;
-const ROW_INSET: f32 = 8.0;
+const ROW_INSET: f32 = 10.0;
 
 // a section's heading, above the answers it names
-const HEADER: f32 = 26.0;
+const HEADER: f32 = 24.0;
 
 // a row of the actions `Ctrl+K` opens, and the line under them that says a pin was refused
 const OFFER: f32 = 40.0;
@@ -104,8 +107,8 @@ const ICON: f32 = 28.0;
 const ICON_GAP: f32 = 12.0;
 
 // the typed text's size, and the caret after it
-const QUERY: f32 = theme::text::TITLE;
-const CARET: f32 = 1.5;
+const QUERY: f32 = theme::text::TITLE_LARGE;
+const CARET: f32 = 2.0;
 
 // the air the selection keeps around the letters it covers
 const SELECTION_INSET: f32 = 4.0;
@@ -693,23 +696,25 @@ impl Layout {
     // the first and last answers that show whole at `offset`, the nearest when none does
     fn whole(&self, offset: f32) -> (usize, usize) {
         let end = offset + room();
+        let start = self.answers.partition_point(|&top| top < offset - 0.5);
         let mut first = None;
         let mut last = 0;
 
-        for (at, &top) in self.answers.iter().enumerate() {
-            if top + ROW <= end + 0.5 && top >= offset - 0.5 {
-                first.get_or_insert(at);
-                last = at;
+        for (at, &top) in self.answers[start..].iter().enumerate() {
+            if top + ROW > end + 0.5 {
+                break;
             }
+            let index = start + at;
+            first.get_or_insert(index);
+            last = index;
         }
 
         first.map_or_else(
             || {
                 let nearest = self
                     .answers
-                    .iter()
-                    .position(|&top| top + ROW > offset)
-                    .unwrap_or(self.answers.len().saturating_sub(1));
+                    .partition_point(|&top| top + ROW <= offset)
+                    .min(self.answers.len().saturating_sub(1));
 
                 (nearest, nearest)
             },
@@ -723,7 +728,7 @@ impl Layout {
 fn asks(list: f32) -> f32 {
     let list = if list <= 0.0 { STATE } else { list };
 
-    2.0 * INSET + FIELD + GAP + list
+    2.0 * INSET + HEADER_CHROME + list
 }
 
 /*
@@ -746,20 +751,24 @@ pub fn fit() {
         // a new visit starts with nothing typed, so it lists the sections
         let read = apps.found();
 
-        let fresh = asks(found(visit, apps.list(), "", rec, read).layout().listed());
+        let fresh = asks(
+            found_with_layout(visit, apps.list(), "", rec, read)
+                .1
+                .listed(),
+        );
 
         // the actions stand in the list's place, as tall as their rows and the note under them
         let open = match search.panel.is_some() {
             true => {
-                let layout = found(visit, apps.list(), &query, rec, read).layout();
+                let (_, layout) = found_with_layout(visit, apps.list(), &query, rec, read);
                 let search = search.bounded(&layout);
 
                 asks(search.panel_listed() + search.note_room())
             }
             false if query.trim().is_empty() => fresh,
             false => asks(
-                found(visit, apps.list(), &query, rec, read)
-                    .layout()
+                found_with_layout(visit, apps.list(), &query, rec, read)
+                    .1
                     .listed(),
             ),
         };
@@ -1102,6 +1111,7 @@ struct Memo {
     // reload that changes them ranks again, and a frame that changes nothing copies none of them
     quicklinks: Vec<Quicklink>,
     found: Arc<Found>,
+    layout: Arc<Layout>,
 }
 
 // everything a ranking depends on besides its query, so a change to any of it ranks again
@@ -1153,11 +1163,17 @@ fn forget() {
 
 /*
  * `visit` supplies provider results, or only dmenu lines; `read` gates web until apps are loaded.
- * The answer is kept from the prior frame; every input it depends on is read each frame, so a
- * change re-ranks and draws the window that shows it.
+ * The answer and its layout are kept from the prior frame; every input it depends on is read each
+ * frame, so a change re-ranks and draws the window that shows it.
  */
-fn found(visit: u64, apps: &[App], query: &str, recording: Rec, read: bool) -> Arc<Found> {
-    found_at(
+fn found_with_layout(
+    visit: u64,
+    apps: &[App],
+    query: &str,
+    recording: Rec,
+    read: bool,
+) -> (Arc<Found>, Arc<Layout>) {
+    found_with_layout_at(
         crate::clock::unix_seconds(),
         visit,
         apps,
@@ -1169,6 +1185,7 @@ fn found(visit: u64, apps: &[App], query: &str, recording: Rec, read: bool) -> A
 
 // `found` at a given second, which is one of the ranking's inputs: a test that holds it steady is
 // not re-ranked by the wall clock turning over between two of its calls
+#[cfg(test)]
 fn found_at(
     now: i64,
     visit: u64,
@@ -1177,11 +1194,21 @@ fn found_at(
     recording: Rec,
     read: bool,
 ) -> Arc<Found> {
+    found_with_layout_at(now, visit, apps, query, recording, read).0
+}
+
+fn found_with_layout_at(
+    now: i64,
+    visit: u64,
+    apps: &[App],
+    query: &str,
+    recording: Rec,
+    read: bool,
+) -> (Arc<Found>, Arc<Layout>) {
     if let Some((_, choices)) = choose::of(visit) {
-        return Arc::new(Found::ranked(provider::ranked(
-            &[&Choices(&choices)],
-            query,
-        )));
+        let found = Found::ranked(provider::ranked(&[&Choices(&choices)], query));
+        let layout = found.layout();
+        return (Arc::new(found), Arc::new(layout));
     }
 
     let destinations = destinations();
@@ -1193,53 +1220,68 @@ fn found_at(
     // the Launcher holds no frecency key for a quicklink, so they list in config order within a Fit
     // (ADR 0127); compared by borrow, so a frame that changes nothing copies none of them
     let quicklinks = &config.quicklinks;
-
-    let key = Inputs {
-        visit,
-        query: query.to_owned(),
-        recording,
-        read,
-        actions: config.launcher_actions,
-        launcher_commands: config.launcher_commands,
-        destinations: [
-            destinations.wifi,
-            destinations.bluetooth,
-            destinations.notifications,
-            destinations.controls,
-            destinations.weather,
-            destinations.tray,
-            destinations.session,
-            destinations.timer,
-            destinations.capture,
-            destinations.clipboard,
-            destinations.calendar,
-            destinations.wallpapers,
-            destinations.keys,
-            destinations.window,
-            destinations.strip,
-            destinations.emoji,
-            destinations.screen_time,
-            destinations.files,
-            destinations.settings,
-        ],
-        radios: *radios,
-        titles,
-        now,
-    };
+    let destination_flags = [
+        destinations.wifi,
+        destinations.bluetooth,
+        destinations.notifications,
+        destinations.controls,
+        destinations.weather,
+        destinations.tray,
+        destinations.session,
+        destinations.timer,
+        destinations.capture,
+        destinations.clipboard,
+        destinations.calendar,
+        destinations.wallpapers,
+        destinations.keys,
+        destinations.window,
+        destinations.strip,
+        destinations.emoji,
+        destinations.screen_time,
+        destinations.files,
+        destinations.settings,
+    ];
+    let radios = *radios;
 
     let mut memo = MEMO.locked();
-    let same =
-        memo.key.as_ref() == Some(&key) && memo.apps == apps && memo.quicklinks == *quicklinks;
+    let same = memo.key.as_ref().is_some_and(|cached| {
+        cached.visit == visit
+            && cached.query == query
+            && cached.recording == recording
+            && cached.read == read
+            && cached.actions == config.launcher_actions
+            && cached.launcher_commands == config.launcher_commands
+            && cached.destinations == destination_flags
+            && cached.radios == radios
+            && cached.now == now
+            && cached.titles == titles
+    }) && memo.apps == apps
+        && memo.quicklinks == *quicklinks;
 
     if !same {
-        memo.found = Arc::new(rank(apps, query, recording, read, &key, quicklinks));
+        let key = Inputs {
+            visit,
+            query: query.to_owned(),
+            recording,
+            read,
+            actions: config.launcher_actions,
+            launcher_commands: config.launcher_commands,
+            destinations: destination_flags,
+            radios,
+            titles,
+            now,
+        };
+        let ranked = rank(apps, query, recording, read, &key, quicklinks);
+        let layout = ranked.layout();
+        memo.found = Arc::new(ranked);
+        memo.layout = Arc::new(layout);
         memo.key = Some(key);
         memo.apps = apps.to_vec();
         memo.quicklinks = quicklinks.clone();
     }
 
-    // one reference, so a frame that changes nothing copies no answer
-    Arc::clone(&memo.found)
+    // one reference each, so a frame that changes nothing copies no answer or layout
+    (Arc::clone(&memo.found), Arc::clone(&memo.layout))
 }
 
 // what the providers find now, which `found` keeps until its inputs change
@@ -1365,10 +1407,11 @@ fn grouped(query: &str, sections: impl FnOnce() -> Found, ranked: impl FnOnce() 
 
 // the view's own read of the visit and the recording, so this never reads IslandService again
 pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
+    let roles = theme::island();
     let apps = Apps::read();
     let search = Search::read().of(visit);
-    let found = found(visit, apps.list(), &search.query, recording, apps.found());
-    let layout = found.layout();
+    let (found, layout) =
+        found_with_layout(visit, apps.list(), &search.query, recording, apps.found());
     let search = search.bounded(&layout);
     let choosing = choose::of(visit);
 
@@ -1376,21 +1419,22 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
     let commands_mode = query.starts_with('?') && config::get().launcher_commands;
 
     let list: Box<dyn Widget> = if let Some(panel) = &search.panel {
-        Box::new(panel_view(monitor, &search, panel))
+        Box::new(panel_view(monitor, &search, panel, &roles))
     } else if !found.is_empty() {
-        Box::new(list(monitor, &found, &layout, &search))
+        Box::new(list(monitor, &found, &layout, &search, &roles))
     } else if choosing.is_some() {
         Box::new(state(
             "No matching choices",
             &format!("Nothing found for \u{201c}{query}\u{201d}"),
+            &roles,
         ))
     } else if !apps.found() && !commands_mode {
         // read once the Module starts, so only a Launcher opened at once waits
-        Box::new(state("Finding apps", ""))
+        Box::new(state("Finding apps", "", &roles))
     } else if let Some((title, detail)) = web::refused(query, web::openable) {
         // nothing answers it and the browser cannot be opened, so the row says why rather than
         // offering a search that would do nothing (ADR 0130)
-        Box::new(state(title, &detail))
+        Box::new(state(title, &detail, &roles))
     } else {
         Box::new(state(
             if commands_mode {
@@ -1399,8 +1443,22 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
                 "No matching apps"
             },
             &format!("Nothing found for \u{201c}{query}\u{201d}"),
+            &roles,
         ))
     };
+
+    let hint = if search.panel.is_some() {
+        Some("Esc")
+    } else if !found.is_empty() {
+        Some("^K")
+    } else {
+        None
+    };
+
+    let divider = Rectangle::new()
+        .width(width())
+        .height(DIVIDER)
+        .fill(theme::faded(roles.outline, 0.45));
 
     let shape = view::largest();
 
@@ -1422,8 +1480,11 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
                             Some((None, _)) => "Search choices",
                             None => placeholder(),
                         },
+                        hint,
+                        &roles,
                     ),
                 )) as Box<dyn Widget>,
+                Box::new(divider),
                 Box::new(view::rise(1, list)),
             ])
             .width(width())
@@ -1432,16 +1493,25 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
 }
 
 /*
- * a search icon, what is typed with the caret, or what to type faded; a query wider than
- * the field shows the window around the caret
+ * macOS Spotlight search header: crisp magnifying icon, prominent query text with accent caret,
+ * and a quiet right-aligned shortcut keycap (`^K` / `Esc`)
  */
-fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rectangle {
-    let room = width() - 2.0 * FIELD_INSET - TARGET - ICON_GAP - CARET;
+fn field(
+    query: &str,
+    caret: usize,
+    select_all: bool,
+    placeholder: &str,
+    hint: Option<&'static str>,
+    roles: &ThemeRoles,
+) -> Rectangle {
+    let right_reserve = if hint.is_some() { HINT_SPACE } else { 0.0 };
+    let room = (width() - 2.0 * FIELD_INSET - TARGET - ICON_GAP - CARET - right_reserve).max(40.0);
 
     let caret_widget = Rectangle::new()
         .width(CARET)
         .height(QUERY + 4.0)
-        .fill(theme::island().on_surface);
+        .radius(radius::HAIRLINE)
+        .fill(roles.primary);
 
     let typed: Box<dyn Widget> = if query.is_empty() {
         Box::new(
@@ -1455,7 +1525,7 @@ fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rect
                     .child(
                         Text::new(placeholder)
                             .size(QUERY)
-                            .color(theme::island().on_surface_variant)
+                            .color(theme::faded(roles.on_surface_variant, 0.85))
                             .weight(theme::text::MEDIUM)
                             .elide(),
                     ),
@@ -1466,7 +1536,7 @@ fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rect
         // measured on the whole query: one wider than the field shows its end instead
         let whole = Text::new(query)
             .size(QUERY)
-            .color(theme::island().on_surface)
+            .color(roles.on_surface)
             .weight(theme::text::MEDIUM);
 
         /*
@@ -1488,8 +1558,8 @@ fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rect
                 Rectangle::new()
                     .width(selected_width)
                     .height(QUERY + 4.0)
-                    .fill(theme::island().surface_container_high)
-                    .radius(radius::HAIRLINE)
+                    .fill(theme::faded(roles.primary, 0.28))
+                    .radius(radius::ART_COMPACT)
                     .padding(Padding {
                         top: 0.0,
                         right: inset,
@@ -1503,14 +1573,31 @@ fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rect
             .align(Center),
         )
     } else {
-        cursor_text(query, caret, room, caret_widget)
+        cursor_text(query, caret, room, caret_widget, roles)
     };
+
+    let lead = Row::new(vec![
+        Box::new(
+            Rectangle::new()
+                .width(TARGET)
+                .height(TARGET)
+                .align_child(Center, Center)
+                .child(Icon::Search.on(20.0, theme::faded(roles.on_surface_variant, 0.9))),
+        ) as Box<dyn Widget>,
+        typed,
+    ])
+    .gap(ICON_GAP)
+    .align(Center);
+
+    let mut bar_items: Vec<Box<dyn Widget>> = Vec::with_capacity(2);
+    bar_items.push(Box::new(lead));
+    if let Some(label) = hint {
+        bar_items.push(Box::new(keycap(label, roles, false)));
+    }
 
     Rectangle::new()
         .width(width())
         .height(FIELD)
-        .radius(FIELD / 2.0)
-        .fill(theme::island().surface_container)
         .padding(Padding {
             top: 0.0,
             right: FIELD_INSET,
@@ -1524,18 +1611,10 @@ fn field(query: &str, caret: usize, select_all: bool, placeholder: &str) -> Rect
                 .focused(true)
         })
         .child(
-            Row::new(vec![
-                Box::new(
-                    Rectangle::new()
-                        .width(TARGET)
-                        .height(TARGET)
-                        .align_child(Center, Center)
-                        .child(Icon::Search.on(16.0, theme::island().on_surface_variant)),
-                ) as Box<dyn Widget>,
-                typed,
-            ])
-            .gap(ICON_GAP)
-            .align(Center),
+            Row::new(bar_items)
+                .width(Parent)
+                .justify(SpaceBetween)
+                .align(Center),
         )
 }
 
@@ -1543,11 +1622,17 @@ fn placeholder() -> &'static str {
     "Search apps, settings, or calculate\u{2026}"
 }
 
-fn cursor_text(query: &str, caret: usize, room: f32, caret_widget: Rectangle) -> Box<dyn Widget> {
+fn cursor_text(
+    query: &str,
+    caret: usize,
+    room: f32,
+    caret_widget: Rectangle,
+    roles: &ThemeRoles,
+) -> Box<dyn Widget> {
     let text = |shown: &str| {
         Text::new(shown)
             .size(QUERY)
-            .color(theme::island().on_surface)
+            .color(roles.on_surface)
             .weight(theme::text::MEDIUM)
     };
     let fits = |text: &Text| matches!(text.width(), Size::Fixed(natural) if natural <= room);
@@ -1555,6 +1640,10 @@ fn cursor_text(query: &str, caret: usize, room: f32, caret_widget: Rectangle) ->
     let whole = text(query);
     if fits(&whole) {
         let caret = caret.min(query.len());
+        if caret == query.len() {
+            return Box::new(Row::new(children![whole, caret_widget]).align(Center));
+        }
+
         let before = &query[..caret];
         let after = &query[caret..];
         let mut elements: Vec<Box<dyn Widget>> = Vec::with_capacity(3);
@@ -1582,6 +1671,7 @@ fn cursor_text(query: &str, caret: usize, room: f32, caret_widget: Rectangle) ->
 
     let mut left = caret_char_idx;
     let mut right = caret_char_idx;
+    let mut candidate = String::with_capacity(query.len() + 6);
     while left > 0 || right < letters.len() {
         let try_left = left.saturating_sub(1);
         let try_right = (right + 1).min(letters.len());
@@ -1592,13 +1682,14 @@ fn cursor_text(query: &str, caret: usize, room: f32, caret_widget: Rectangle) ->
         } else {
             query.len()
         };
-        let prefix = if try_left > 0 { "\u{2026}" } else { "" };
-        let suffix = if try_right < letters.len() {
-            "\u{2026}"
-        } else {
-            ""
-        };
-        let candidate = format!("{prefix}{}{suffix}", &query[start_byte..end_byte]);
+        candidate.clear();
+        if try_left > 0 {
+            candidate.push('\u{2026}');
+        }
+        candidate.push_str(&query[start_byte..end_byte]);
+        if try_right < letters.len() {
+            candidate.push('\u{2026}');
+        }
         if !fits(&text(&candidate)) {
             break;
         }
@@ -1636,20 +1727,57 @@ fn cursor_text(query: &str, caret: usize, room: f32, caret_widget: Rectangle) ->
     Box::new(Row::new(elements).align(Center))
 }
 
+// quiet macOS-style keyboard shortcut keycap pill (`↵`, `^K`, `Esc`, `^1`..`^9`)
+fn keycap(label: &str, roles: &ThemeRoles, on_accent: bool) -> Rectangle {
+    let (bg, fg) = if on_accent {
+        (
+            theme::faded(roles.on_primary, 0.18),
+            theme::faded(roles.on_primary, 0.92),
+        )
+    } else {
+        (
+            roles.surface_container,
+            theme::faded(roles.on_surface_variant, 0.85),
+        )
+    };
+
+    let width = (label.chars().count() as f32 * theme::text::LABEL_SMALL * 0.68 + 14.0)
+        .ceil()
+        .max(22.0);
+    Rectangle::new()
+        .width(width)
+        .height(22.0)
+        .radius(radius::ART_COMPACT)
+        .fill(bg)
+        .padding(Padding {
+            top: 0.0,
+            right: 7.0,
+            bottom: 0.0,
+            left: 7.0,
+        })
+        .align_child(Center, Center)
+        .child(
+            Text::new(label)
+                .size(theme::text::LABEL_SMALL)
+                .color(fg)
+                .weight(theme::text::SEMIBOLD),
+        )
+}
+
 // what it means, in the middle of where the rows go
-fn state(title: &str, detail: &str) -> Rectangle {
+fn state(title: &str, detail: &str, roles: &ThemeRoles) -> Rectangle {
     let mut lines = children![
-        Icon::Search.draw(28.0),
+        Icon::Search.on(28.0, theme::faded(roles.on_surface_variant, 0.7)),
         Text::new(title)
             .size(theme::text::BODY)
-            .color(theme::island().on_surface)
+            .color(roles.on_surface)
             .weight(theme::text::SEMIBOLD),
     ];
 
     if !detail.is_empty() {
         let text = Text::new(detail)
             .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface_variant)
+            .color(roles.on_surface_variant)
             .weight(theme::text::MEDIUM);
 
         // centred while it fits, elided only when a long query does not, since elided text fills
@@ -1668,30 +1796,30 @@ fn state(title: &str, detail: &str) -> Rectangle {
 }
 
 /*
- * the actions of the answer the Launcher selected, in the list's place: a row for each, the ring on
- * the one Enter presses, scrolled by the wheel and pressed by a click, and under them why a pin the
- * settings file refused was not kept
+ * the actions of the answer the Launcher selected, in the list's place: a row for each, the accent
+ * pill on the one Enter presses, scrolled by the wheel and pressed by a click, and under them why
+ * a pin the settings file refused was not kept
  */
-fn panel_view(monitor: &str, search: &Search, panel: &Panel) -> Stack {
+fn panel_view(monitor: &str, search: &Search, panel: &Panel, roles: &ThemeRoles) -> Stack {
     let end = search.panel_offset + search.panel_room();
+    let step = OFFER + ROW_GAP;
+    let first = (search.panel_offset / step).floor().max(0.0) as usize;
 
-    let shown: Vec<Box<dyn Widget>> = panel
-        .offers
-        .iter()
-        .enumerate()
-        .filter_map(|(at, offer)| {
-            let top = at as f32 * (OFFER + ROW_GAP);
-
-            (top + OFFER > search.panel_offset && top < end).then(|| {
-                let chosen = at == search.chosen;
-
-                Box::new(
-                    offer_row(monitor, search.visit, offer, chosen)
-                        .translate(0.0, top - search.panel_offset),
-                ) as Box<dyn Widget>
-            })
-        })
-        .collect();
+    let mut shown: Vec<Box<dyn Widget>> = Vec::with_capacity(8);
+    for (offset, offer) in panel.offers.get(first..).unwrap_or(&[]).iter().enumerate() {
+        let at = first + offset;
+        let top = at as f32 * step;
+        if top >= end {
+            break;
+        }
+        if top + OFFER > search.panel_offset {
+            let chosen = at == search.chosen;
+            shown.push(Box::new(
+                offer_row(monitor, search.visit, at, offer, chosen, roles)
+                    .translate(0.0, top - search.panel_offset),
+            ));
+        }
+    }
 
     let viewport = Rectangle::new()
         .width(width())
@@ -1719,7 +1847,7 @@ fn panel_view(monitor: &str, search: &Search, panel: &Panel) -> Stack {
                 .width(3.0)
                 .height(length)
                 .radius(radius::HAIRLINE)
-                .fill(theme::island().surface_container_high)
+                .fill(theme::faded(roles.on_surface_variant, 0.35))
                 .translate(width() + 7.0, at),
         ));
     }
@@ -1747,14 +1875,33 @@ fn panel_view(monitor: &str, search: &Search, panel: &Panel) -> Stack {
 }
 
 /*
- * one row of the actions: its name, what it acts on under it, and the ring on the one Enter presses.
- * A row that cannot act is dimmed and takes no press, its second line saying why
+ * one row of the actions: its name, what it acts on under it, and the Spotlight accent pill on the
+ * one Enter presses. A row that cannot act is dimmed and takes no press, its second line saying why
  */
-fn offer_row(monitor: &str, visit: u64, offer: &Offer, chosen: bool) -> Rectangle {
+fn offer_row(
+    monitor: &str,
+    visit: u64,
+    index: usize,
+    offer: &Offer,
+    chosen: bool,
+    roles: &ThemeRoles,
+) -> Rectangle {
+    let active_highlight = chosen && offer.act.is_some();
+    let title_color = if active_highlight {
+        roles.on_primary
+    } else {
+        roles.on_surface
+    };
+    let detail_color = if active_highlight {
+        theme::faded(roles.on_primary, 0.80)
+    } else {
+        roles.on_surface_variant
+    };
+
     let mut lines = children![
         Text::new(&offer.label)
             .size(theme::text::BODY)
-            .color(theme::island().on_surface)
+            .color(title_color)
             .weight(theme::text::SEMIBOLD)
             .elide()
     ];
@@ -1763,10 +1910,21 @@ fn offer_row(monitor: &str, visit: u64, offer: &Offer, chosen: bool) -> Rectangl
         lines.push(Box::new(
             Text::new(&offer.detail)
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
+                .color(detail_color)
                 .weight(theme::text::MEDIUM)
                 .elide(),
         ));
+    }
+
+    let mut content: Vec<Box<dyn Widget>> = Vec::with_capacity(2);
+    content.push(Box::new(Column::new(lines).width(Parent).gap(1.0)));
+
+    if active_highlight {
+        content.push(Box::new(keycap("\u{21b5}", roles, true)));
+    } else if offer.act.is_some()
+        && let Some(shortcut) = actions::shortcut(index)
+    {
+        content.push(Box::new(keycap(shortcut, roles, false)));
     }
 
     let row = Rectangle::new()
@@ -1775,15 +1933,17 @@ fn offer_row(monitor: &str, visit: u64, offer: &Offer, chosen: bool) -> Rectangl
         .radius(radius::ROW)
         .padding(Padding {
             top: 0.0,
-            right: ROW_INSET + 4.0,
+            right: ROW_INSET + 2.0,
             bottom: 0.0,
             left: ROW_INSET + ICON_GAP,
         })
         .align_child(Start, Center)
-        .child(Column::new(lines).width(Parent).gap(1.0));
+        .child(Row::new(content).width(Parent).gap(ICON_GAP).align(Center));
 
-    let row = if chosen {
-        row.fill(theme::island().surface_container)
+    let row = if active_highlight {
+        row.fill(roles.primary)
+    } else if chosen {
+        row.fill(roles.surface_container)
     } else {
         row
     };
@@ -1805,27 +1965,36 @@ fn offer_row(monitor: &str, visit: u64, offer: &Offer, chosen: bool) -> Rectangl
         .on_click(super::on_left(move || {
             act_on(&monitor, visit, act.clone());
         }))
-        .border_if(chosen)
 }
 
 /*
  * the rows scrolled `offset` down, clipped to the list; a thumb in the inset says where while they
- * do not all fit. A heading is drawn where it stands, so the answers under it keep their place
+ * do not all fit. Binary-searches the sorted layout so only visible rows are visited per frame.
  */
-fn list(monitor: &str, found: &Found, layout: &Layout, search: &Search) -> Stack {
-    let end = search.offset + room();
-
-    let shown: Vec<Box<dyn Widget>> = layout
+fn list(
+    monitor: &str,
+    found: &Found,
+    layout: &Layout,
+    search: &Search,
+    roles: &ThemeRoles,
+) -> Stack {
+    let view_room = room();
+    let end = search.offset + view_room;
+    let first = layout
         .rows
+        .partition_point(|(_, top, height)| top + height <= search.offset);
+
+    let shown: Vec<Box<dyn Widget>> = layout.rows[first..]
         .iter()
-        .filter(|(_, top, height)| top + height > search.offset && *top < end)
+        .take_while(|(_, top, _)| *top < end)
         .map(|(line, top, height)| {
             let at = top - search.offset;
-            let shown = super::edge_fade(*top, *height, search.offset, room());
+            let shown = super::edge_fade(*top, *height, search.offset, view_room);
 
             match line {
                 Line::Heading(title) => {
-                    Box::new(heading(title).opacity(shown).translate(0.0, at)) as Box<dyn Widget>
+                    Box::new(heading(title, roles).opacity(shown).translate(0.0, at))
+                        as Box<dyn Widget>
                 }
                 Line::Answer(index) => {
                     let answer = &found.answers[*index];
@@ -1833,9 +2002,17 @@ fn list(monitor: &str, found: &Found, layout: &Layout, search: &Search) -> Stack
                     let failed = search.failed(&answer.action);
 
                     Box::new(
-                        row(monitor, search.visit, answer, selected, failed.as_deref())
-                            .opacity(shown)
-                            .translate(0.0, at),
+                        row(
+                            monitor,
+                            search.visit,
+                            &search.query,
+                            answer,
+                            selected,
+                            failed.as_deref(),
+                            roles,
+                        )
+                        .opacity(shown)
+                        .translate(0.0, at),
                     ) as Box<dyn Widget>
                 }
             }
@@ -1856,15 +2033,15 @@ fn list(monitor: &str, found: &Found, layout: &Layout, search: &Search) -> Stack
     let most = layout.most();
 
     if most > 0.0 {
-        let length = (room() * room() / layout.content).max(TARGET);
-        let at = (room() - length) * search.offset / most;
+        let length = (view_room * view_room / layout.content).max(TARGET);
+        let at = (view_room - length) * search.offset / most;
 
         layers.push(Box::new(
             Rectangle::new()
                 .width(3.0)
                 .height(length)
                 .radius(radius::HAIRLINE)
-                .fill(theme::island().surface_container_high)
+                .fill(theme::faded(roles.on_surface_variant, 0.35))
                 .translate(width() + 7.0, at),
         ));
     }
@@ -1872,41 +2049,69 @@ fn list(monitor: &str, found: &Found, layout: &Layout, search: &Search) -> Stack
     Stack::new(layers).width(width()).height(layout.listed())
 }
 
-// a section's heading, as the Keys Surface's groups draw theirs
-fn heading(title: &str) -> Rectangle {
+// subtle uppercase macOS Spotlight section header, zero-allocation for known section names
+fn heading(title: &str, roles: &ThemeRoles) -> Rectangle {
+    let label = match title {
+        "Recents" => "RECENTS",
+        "Quicklinks" => "QUICKLINKS",
+        "Commands" => "COMMANDS",
+        "Windows" => "WINDOWS",
+        "Apps" => "APPS",
+        other => other,
+    };
+
     Rectangle::new()
         .width(width())
         .height(HEADER)
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET,
-            bottom: 0.0,
+            bottom: 2.0,
             left: ROW_INSET,
         })
         .align_child(Start, End)
         .child(
-            Text::new(title)
+            Text::new(label)
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
+                .color(theme::faded(roles.on_surface_variant, 0.78))
                 .weight(theme::text::SEMIBOLD),
         )
 }
 
 /*
- * the answer's mark, title and what it is, or that pressing it failed; the selected one stands
- * out, and pressing one does what it does
+ * the answer's mark, title and subtitle (or failure notice); the selected row wears macOS
+ * Spotlight's accent pill highlight with contrasting ink and a crisp return (`↵`) keycap hint
  */
 fn row(
     monitor: &str,
     visit: u64,
+    query: &str,
     answer: &Answer,
     selected: bool,
     failed: Option<&str>,
+    roles: &ThemeRoles,
 ) -> Rectangle {
+    let title_color = if selected {
+        roles.on_primary
+    } else {
+        roles.on_surface
+    };
+    let detail_color = if failed.is_some() {
+        if selected {
+            roles.on_primary
+        } else {
+            theme::signals().critical
+        }
+    } else if selected {
+        theme::faded(roles.on_primary, 0.80)
+    } else {
+        roles.on_surface_variant
+    };
+
     let mut lines = children![
         Text::new(&answer.title)
             .size(theme::text::BODY)
-            .color(theme::island().on_surface)
+            .color(title_color)
             .weight(theme::text::SEMIBOLD)
             .elide()
     ];
@@ -1917,10 +2122,17 @@ fn row(
         lines.push(Box::new(
             Text::new(detail)
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
+                .color(detail_color)
                 .weight(theme::text::MEDIUM)
                 .elide(),
         ));
+    }
+
+    let mut row_items: Vec<Box<dyn Widget>> = Vec::with_capacity(if selected { 3 } else { 2 });
+    row_items.push(mark(&answer.mark, selected, roles));
+    row_items.push(Box::new(Column::new(lines).width(Parent).gap(1.0)));
+    if selected {
+        row_items.push(Box::new(keycap("\u{21b5}", roles, true)));
     }
 
     let row = Rectangle::new()
@@ -1929,32 +2141,28 @@ fn row(
         .radius(radius::ROW)
         .padding(Padding {
             top: 0.0,
-            right: ROW_INSET + 4.0,
+            right: ROW_INSET + 2.0,
             bottom: 0.0,
             left: ROW_INSET,
         })
         .align_child(Start, Center)
         .cursor(Cursor::Pointer)
         .child(
-            Row::new(vec![
-                mark(&answer.mark),
-                Box::new(Column::new(lines).width(Parent).gap(1.0)),
-            ])
-            .width(Parent)
-            .gap(ICON_GAP)
-            .align(Center),
+            Row::new(row_items)
+                .width(Parent)
+                .gap(ICON_GAP)
+                .align(Center),
         );
 
     let row = if selected {
-        row.fill(theme::island().surface_container)
+        row.fill(roles.primary)
     } else {
         row
     };
-    let row = row.border_if(selected);
 
     let monitor = monitor.to_owned();
     let action = answer.action.clone();
-    let query = Search::read().of(visit).query;
+    let query = query.to_owned();
 
     row.identity(&answer.action)
         .semantics(|| {
@@ -1971,7 +2179,7 @@ fn row(
  * an app's icon, a wallpaper, a letter or sign on the quiet tile, or an emoji; nothing while an
  * image decodes, so no row shifts
  */
-fn mark(mark: &Mark) -> Box<dyn Widget> {
+fn mark(mark: &Mark, selected: bool, roles: &ThemeRoles) -> Box<dyn Widget> {
     // decoded at twice its size, crisp at scale 2
     let pixels = (ICON * 2.0) as u32;
 
@@ -1980,19 +2188,29 @@ fn mark(mark: &Mark) -> Box<dyn Widget> {
             Rectangle::new()
                 .width(ICON)
                 .height(ICON)
+                .radius(radius::ICON)
+                .clip()
                 .fill(Image::contain(path).thumbnail(pixels, pixels)),
         ),
-        Mark::Tile(sign) => Box::new(view::tile(None, sign, ICON, radius::ICON, &theme::island())),
+        Mark::Tile(sign) => Box::new(view::tile(None, sign, ICON, radius::ICON, roles)),
         // on the plate a letter gets, so every mark without a picture shares one shape
-        Mark::Icon(icon) => Box::new(
-            Rectangle::new()
-                .width(ICON)
-                .height(ICON)
-                .radius(radius::ICON)
-                .fill(theme::island().surface_container_high)
-                .align_child(Center, Center)
-                .child(icon.on(ICON * 0.6, theme::island().on_surface)),
-        ),
+        Mark::Icon(icon) => {
+            let (plate, ink) = if selected {
+                (theme::faded(roles.on_primary, 0.16), roles.on_primary)
+            } else {
+                (roles.surface_container_high, roles.on_surface)
+            };
+
+            Box::new(
+                Rectangle::new()
+                    .width(ICON)
+                    .height(ICON)
+                    .radius(radius::ICON)
+                    .fill(plate)
+                    .align_child(Center, Center)
+                    .child(icon.on(ICON * 0.6, ink)),
+            )
+        }
     }
 }
 
@@ -2022,8 +2240,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     let search = Search::read().of(visit);
     let apps = Apps::read();
-    let found = found(visit, apps.list(), &search.query, rec, apps.found());
-    let layout = found.layout();
+    let (found, layout) = found_with_layout(visit, apps.list(), &search.query, rec, apps.found());
 
     let Some((mut search, intent)) = search.bounded(&layout).step(key, &layout) else {
         return false;
@@ -2646,8 +2863,7 @@ fn wheel(lines: f32) {
     }
 
     let apps = Apps::read();
-    let found = found(visit, apps.list(), &search.query, rec, apps.found());
-    let layout = found.layout();
+    let (_, layout) = found_with_layout(visit, apps.list(), &search.query, rec, apps.found());
 
     store(search.bounded(&layout).wheel(lines, &layout));
 }

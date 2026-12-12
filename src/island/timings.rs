@@ -5,10 +5,21 @@ use std::time::Duration;
 
 use super::motion::Mode;
 
-// how long a morph takes, by what it changes, see `response`: 0.8 of 180, 220 and 180 ms
-pub(super) const EXPAND: Duration = Duration::from_millis(144);
-pub(super) const SURFACE_CHANGE: Duration = Duration::from_millis(176);
-pub(super) const COLLAPSE: Duration = Duration::from_millis(144);
+// Dynamic Island spring responses (time to cover 95% of a move from rest):
+// snappy expand, deliberate cross-surface morph, and slightly crisper collapse.
+pub(super) const EXPAND: Duration = Duration::from_millis(150);
+pub(super) const SURFACE_CHANGE: Duration = Duration::from_millis(180);
+pub(super) const COLLAPSE: Duration = Duration::from_millis(136);
+
+// Tactile press-scale compression and elastic spring release timings.
+#[allow(dead_code)]
+pub const PRESS_COMPRESS: f32 = 0.96;
+#[allow(dead_code)]
+pub const PRESS_DOWN: Duration = Duration::from_millis(70);
+#[allow(dead_code)]
+pub const PRESS_RELEASE: Duration = Duration::from_millis(125);
+#[allow(dead_code)]
+pub const PRESS_RELEASE_DAMPING: f32 = 0.66;
 
 // a pointer resting on a Compact island for 100-140 ms peeks
 pub(super) const HOVER_DELAY: Duration = Duration::from_millis(120);
@@ -16,8 +27,8 @@ pub(super) const HOVER_DELAY: Duration = Duration::from_millis(120);
 // pointer out collapses after 200-300 ms, back in before that keeps the island open
 pub(super) const GRACE: Duration = Duration::from_millis(250);
 
-// a little past the target and back, like macOS's island
-pub(super) const DAMPING: f32 = 0.72;
+// Apple Dynamic Island elastic overshoot (~5.0% step overshoot on expand: exp(-pi*z/sqrt(1-z^2)))
+pub(super) const DAMPING: f32 = 0.69;
 
 // the island's motion and pointer timings; the defaults are the constants above
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +76,43 @@ impl Timings {
         }
     }
 
+    // Tighter near-critically-damped settle on collapse (~0.972 at default damping, 1.0 at CRITICAL).
     pub(super) fn closing_damping(self) -> f32 {
-        1.0 - (1.0 - self.damping) * (0.06 / 0.28)
+        let bounce = (1.0 - self.damping).clamp(0.0, 1.0);
+        (1.0 - bounce * 0.09).clamp(0.0, super::motion::CRITICAL)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_damping_is_tighter_than_expand_and_preserves_critical() {
+        let defaults = Timings::default();
+        let closing = defaults.closing_damping();
+        assert!(closing > defaults.damping);
+        assert!((0.96..=super::super::motion::CRITICAL).contains(&closing));
+
+        let critical = Timings {
+            damping: super::super::motion::CRITICAL,
+            ..defaults
+        };
+        assert_eq!(critical.closing_damping(), super::super::motion::CRITICAL);
+    }
+
+    #[test]
+    fn collapse_is_crisper_than_expand_and_surface_change() {
+        let defaults = Timings::default();
+        assert!(defaults.collapse < defaults.expand);
+        assert!(defaults.expand < defaults.surface_change);
+        assert_eq!(defaults.track_change(), defaults.surface_change);
+        assert_eq!(defaults.for_motion(defaults.expand), defaults.expand);
+
+        let reduced = Timings {
+            motion: Mode::Reduced,
+            ..defaults
+        };
+        assert_eq!(reduced.for_motion(defaults.expand), reduced.reduced_fade);
     }
 }

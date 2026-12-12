@@ -21,8 +21,8 @@ use kanade_runtime::queue::Nudge;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Button, Center, Column, Cursor, Horizontal, InputArea, Keyboard, Layer, LayerWindow, Monitor,
-    Monitors, Padding, Rectangle, Row, Size, Stack as Layers, Start, Text, TextInput, Vertical,
-    Widget, Zone, children, request_frame,
+    Monitors, Padding, Rectangle, Row, Size, SpaceBetween, Stack as Layers, Start, Text, TextInput,
+    Vertical, Widget, Zone, children, request_frame,
 };
 use kanade_runtime::{MutexExt, service::Service};
 
@@ -73,16 +73,19 @@ static MOTIONS: LazyLock<Mutex<HashMap<String, Motion>>> = LazyLock::new(Mutex::
 // monitor-independent reply field slot per Banner id, kept until the Banner leaves Banners
 static PANES: LazyLock<Mutex<Panes>> = LazyLock::new(Mutex::default);
 
+// when each Banner arrived, for relative timestamps ("now", "1m") on the card header
+static ARRIVED: LazyLock<Mutex<HashMap<u32, Instant>>> = LazyLock::new(Mutex::default);
+
 // the tallest a Banner gets, as its text lays out the same for good
 static TALLEST: OnceLock<f32> = OnceLock::new();
 
-// the quiet line under the cards, as tall as it lays out for good
+// the quiet pill under the cards, as tall as it lays out for good
 static MORE_HEIGHT: LazyLock<f32> = LazyLock::new(|| {
     tall(
         &Text::new("N more")
             .size(theme::text::LABEL_SMALL)
             .weight(theme::text::MEDIUM),
-    )
+    ) + 8.0
 });
 
 /*
@@ -189,6 +192,7 @@ impl Service for Banners {
 
 impl Banners {
     pub fn arrive(&mut self, banner: Banner, dnd: bool, now: Instant) {
+        ARRIVED.locked().insert(banner.id, now);
         self.stack.arrive(banner, dnd, now);
         nudge();
     }
@@ -214,6 +218,7 @@ impl Banners {
      * niri every monitor does, and each one's counts. An output that has not drawn yet pushes
      * nothing out, as nothing knows its room
      */
+    #[allow(clippy::too_many_arguments)]
     fn drawn(&self) -> Vec<u32> {
         let fitted = FITTED.locked();
 
@@ -238,6 +243,7 @@ impl Banners {
     }
 
     pub fn close(&mut self, id: u32, now: Instant) {
+        ARRIVED.locked().remove(&id);
         self.stack.close(id, now);
         nudge();
     }
@@ -407,7 +413,7 @@ pub fn silence(now: Instant) {
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to the Banners
-    let (shown, queued, mut keep) = {
+    let (shown, queued, hovered, mut keep) = {
         let banners = Banners::read();
         let shown = banners.shown_on(&monitor.name);
         // the ones waiting behind them, which the column counts under the cards
@@ -416,7 +422,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         } else {
             banners.queued()
         };
-        (shown, queued, banners.ids())
+        (shown, queued, banners.stack.hovered(), banners.ids())
     };
 
     let now = Instant::now();
@@ -631,7 +637,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 height: card_height,
             };
 
-            entering(
+            let depth = stack::stack_depth_interpolated(placed.depth);
+            let look = entering(
                 config.entrance,
                 body,
                 pose.shape.radius,
@@ -639,7 +646,14 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 hang,
                 (width, height),
                 placed.out,
-            )
+            );
+            apply_depth(look, depth, hang)
+        };
+
+        let arrived: HashMap<u32, Instant> = {
+            let mut map = ARRIVED.locked();
+            map.retain(|id, _| keep.contains(id));
+            map.clone()
         };
 
         for placed in &placed {
@@ -647,6 +661,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 .get(&placed.banner.id)
                 .copied()
                 .unwrap_or_else(|| measured(&placed.banner));
+            let depth = stack::stack_depth_interpolated(placed.depth);
+            let card_width = (WIDTH * depth.scale).round();
             let now_look = look(placed, now);
             let at = now_look.at;
             let body = pane_body(at, now_look.radius);
@@ -656,6 +672,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             }
 
             let roles = theme::island();
+            let age = relative_age(arrived.get(&placed.banner.id).copied(), now);
 
             let mut shadow = Vec::new();
             shadow::draw(&mut shadow, at, now_look.radius);
@@ -671,8 +688,11 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                     drawn(
                         &placed.banner,
                         &now_look,
+                        card_width,
                         card_height,
                         reply_field(panes[&placed.banner.id]),
+                        &age,
+                        hovered,
                         &roles,
                     ),
                 ])
@@ -1071,6 +1091,7 @@ fn within(rect: Rect, monitor: &Monitor, anchor: Anchor, (width, height): (f32, 
 }
 
 // how a Banner draws `out` of the way in
+#[derive(Clone, Copy)]
 struct Look {
     at: Rect,
     radius: f32,
@@ -1196,14 +1217,69 @@ fn mix(from: f32, to: f32, amount: f32) -> f32 {
     from + (to - from) * amount
 }
 
+// applies macOS stacked-card depth: progressive scale-down, peek toward the Island, and opacity dimming
+fn apply_depth(look: Look, depth: stack::StackDepth, hang: Hang) -> Look {
+    let width = (look.at.width * depth.scale).max(0.0);
+    let height = (look.at.height * depth.scale).max(0.0);
+    let dx = (look.at.width - width) / 2.0;
+    let dy = (look.at.height - height) / 2.0;
+
+    let (x, y) = match hang.edge {
+        Edge::Top => (look.at.x + dx, look.at.y - depth.peek_offset),
+        Edge::Bottom => (
+            look.at.x + dx,
+            look.at.y + (look.at.height - height) + depth.peek_offset,
+        ),
+        Edge::Left => (look.at.x - depth.peek_offset, look.at.y + dy),
+        Edge::Right => (
+            look.at.x + (look.at.width - width) + depth.peek_offset,
+            look.at.y + dy,
+        ),
+    };
+
+    Look {
+        at: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        radius: look.radius,
+        says: look.says,
+        seen: (look.seen * depth.opacity).clamp(0.0, 1.0),
+        shadow: (look.shadow * depth.opacity).clamp(0.0, 1.0),
+    }
+}
+
+// macOS-style relative timestamp for banner headers ("now", "2m", "1h", "1d")
+fn relative_age(arrived: Option<Instant>, now: Instant) -> String {
+    let Some(arrived) = arrived else {
+        return String::from("now");
+    };
+    let secs = now.saturating_duration_since(arrived).as_secs();
+
+    if secs < 45 {
+        String::from("now")
+    } else if secs < 3600 {
+        format!("{}m", (secs / 60).max(1))
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+
 /*
  * the card as `look` says, clipped to where it is
  */
 fn drawn(
     banner: &Banner,
     look: &Look,
+    card_width: f32,
     height: f32,
     field: &'static str,
+    age: &str,
+    hovered: bool,
     roles: &ThemeRoles,
 ) -> Rectangle {
     let at = look.at;
@@ -1215,7 +1291,7 @@ fn drawn(
             radius: look.radius,
             united: None,
         })),
-        Box::new(card(banner, height, field, roles).opacity(look.says)),
+        Box::new(card(banner, card_width, height, field, age, hovered, roles).opacity(look.says)),
     ];
 
     Rectangle::new()
@@ -1223,6 +1299,7 @@ fn drawn(
         .height(at.height)
         .radius(look.radius)
         .continuous()
+        .border(1.0, theme::faded(roles.outline, 0.5))
         .clip()
         .align_child(Start, Start)
         .translate(at.x, at.y)
@@ -1249,18 +1326,45 @@ fn close(id: u32) {
     }
 }
 
-// the Banners waiting behind the ones shown, as one quiet line; it takes no pointer
-fn more_count(queued: usize, roles: &ThemeRoles) -> Text {
-    Text::new(format!("{queued} more"))
-        .size(theme::text::LABEL_SMALL)
-        .color(roles.on_surface_variant)
-        .weight(theme::text::MEDIUM)
+// the Banners waiting behind the ones shown, as a frosted pill; it takes no pointer
+fn more_count(queued: usize, roles: &ThemeRoles) -> Rectangle {
+    let label = format!("{queued} more");
+    let width = (label.chars().count() as f32 * theme::text::LABEL_SMALL * 0.62
+        + PILL_PADDING * 2.0)
+        .ceil();
+    Rectangle::new()
+        .width(width)
+        .height(*MORE_HEIGHT)
+        .radius(*MORE_HEIGHT / 2.0)
+        .fill(theme::faded(roles.surface_container, 0.85))
+        .border(1.0, theme::faded(roles.outline, 0.45))
+        .padding(Padding {
+            top: 0.0,
+            right: PILL_PADDING,
+            bottom: 0.0,
+            left: PILL_PADDING,
+        })
+        .align_child(Center, Center)
+        .child(
+            Text::new(label)
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface_variant)
+                .weight(theme::text::MEDIUM),
+        )
 }
 
-// what a Banner says: the sender's picture, who sent it, the summary, the body and a close, then
-// the actions
-fn card(banner: &Banner, height: f32, field: &'static str, roles: &ThemeRoles) -> Rectangle {
-    let words = words();
+// what a Banner says: the sender's picture, who sent it + timestamp, the summary, the body and a
+// hover dismiss pill, then the actions
+fn card(
+    banner: &Banner,
+    card_width: f32,
+    height: f32,
+    field: &'static str,
+    age: &str,
+    hovered: bool,
+    roles: &ThemeRoles,
+) -> Rectangle {
+    let words = words_in(card_width);
 
     let sender = Text::new(&banner.toast.app)
         .size(theme::text::LABEL_SMALL)
@@ -1284,7 +1388,21 @@ fn card(banner: &Banner, height: f32, field: &'static str, roles: &ThemeRoles) -
         Box::new(sender)
     };
 
-    let mut lines: Vec<Box<dyn Widget>> = vec![from, Box::new(summary(banner, roles))];
+    let header = Row::new(vec![
+        from,
+        Box::new(
+            Text::new(age)
+                .size(theme::text::LABEL_SMALL)
+                .color(theme::faded(roles.on_surface_variant, 0.8))
+                .weight(theme::text::MEDIUM),
+        ),
+    ])
+    .width(words)
+    .gap(6.0)
+    .justify(SpaceBetween)
+    .align(Center);
+
+    let mut lines: Vec<Box<dyn Widget>> = vec![Box::new(header), Box::new(summary(banner, roles))];
 
     if !banner.toast.body.is_empty() {
         lines.push(Box::new(body(banner, roles)));
@@ -1293,7 +1411,7 @@ fn card(banner: &Banner, height: f32, field: &'static str, roles: &ThemeRoles) -
     let top = Row::new(children![
         view::toast_tile(&banner.toast, TILE, radius::TILE, roles),
         Column::new(lines).width(words).gap(1.0),
-        dismiss(banner.id, roles),
+        dismiss(banner.id, hovered, roles),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -1318,7 +1436,7 @@ fn card(banner: &Banner, height: f32, field: &'static str, roles: &ThemeRoles) -
     let default = banner.default;
 
     Rectangle::new()
-        .width(WIDTH)
+        .width(card_width)
         .height(height)
         .padding(INSET)
         .align_child(Start, Start)
@@ -1363,9 +1481,14 @@ fn body(banner: &Banner, roles: &ThemeRoles) -> Text {
     }
 }
 
-// what the text column takes, between the picture and the close
+// what the text column takes, between the picture and the close, in a card `card_width` wide
+fn words_in(card_width: f32) -> f32 {
+    (card_width - 2.0 * INSET - TILE - TARGET - 2.0 * TILE_GAP).max(80.0)
+}
+
+// what the text column takes at full width
 fn words() -> f32 {
-    WIDTH - 2.0 * INSET - TILE - TARGET - 2.0 * TILE_GAP
+    words_in(WIDTH)
 }
 
 fn card_height(banner: &Banner) -> f32 {
@@ -1441,13 +1564,14 @@ fn actions(banner: &Banner, width: f32, roles: &ThemeRoles) -> Row {
                     .width(each)
                     .height(TARGET)
                     .radius(TARGET / 2.0)
+                    .fill(theme::faded(roles.surface_container_high, 0.65))
                     .padding(Padding {
                         top: 0.0,
                         right: PILL_PADDING,
                         bottom: 0.0,
                         left: PILL_PADDING,
                     })
-                    .border(1.0, roles.surface_container_high)
+                    .border(1.0, theme::faded(roles.outline, 0.45))
                     .align_child(Center, Center)
                     .cursor(Cursor::Pointer)
                     .semantics(|| Semantics::new(Role::Button, "action").content(label.as_str()))
@@ -1494,13 +1618,14 @@ fn reply(id: u32, placeholder: &str, field: &'static str, width: f32, roles: &Th
             .width(width)
             .height(TARGET)
             .radius(TARGET / 2.0)
+            .fill(theme::faded(roles.surface_container_high, 0.55))
             .padding(Padding {
                 top: 0.0,
                 right: PILL_PADDING,
                 bottom: 0.0,
                 left: PILL_PADDING,
             })
-            .border(1.0, roles.surface_container_high)
+            .border(1.0, theme::faded(roles.outline, 0.45))
             .align_child(Start, Center)
             .cursor(Cursor::Text)
             .on_click(on_left(move || TextInput::focus(field)))
@@ -1548,17 +1673,25 @@ fn label_in(label: &str, width: f32, roles: &ThemeRoles) -> Text {
     }
 }
 
-// a round target with a cross; it puts the Banner away, the notification stays in the history
-fn dismiss(id: u32, roles: &ThemeRoles) -> Rectangle {
-    Rectangle::new()
+// a frosted hover dismiss pill; subtle at rest, elevated on hover
+fn dismiss(id: u32, hovered: bool, roles: &ThemeRoles) -> Rectangle {
+    let pill = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
         .radius(TARGET / 2.0)
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "dismiss"))
-        .on_click(on_left(move || close(id)))
-        .child(Icon::Dismiss.on(20.0, roles.on_surface_variant))
+        .on_click(on_left(move || close(id)));
+
+    if hovered {
+        pill.fill(theme::faded(roles.surface_container_high, 0.92))
+            .border(1.0, theme::faded(roles.outline, 0.55))
+            .child(Icon::Dismiss.on(16.0, roles.on_surface))
+    } else {
+        pill.opacity(0.45)
+            .child(Icon::Dismiss.on(16.0, roles.on_surface_variant))
+    }
 }
 
 // only the left button acts, so a stray press of another never runs an action
@@ -1600,6 +1733,7 @@ mod tests {
             banner: banner.clone(),
             out: 1.0,
             slot: 0.0,
+            depth: 0.0,
             leaving: false,
         }];
         let field = reply_field(0);
@@ -1647,5 +1781,58 @@ mod tests {
         assert!(!banners.contains(7));
         assert_eq!(panes.follow(&[], &banners.ids()), [slot]);
         assert!(!panes.by.contains_key(&7));
+    }
+
+    #[test]
+    fn apply_depth_scales_dims_and_peeks_stacked_cards() {
+        use super::{Edge, Hang, Look, Rect, Side, apply_depth, stack};
+
+        let base = Look {
+            at: Rect {
+                x: 100.0,
+                y: 40.0,
+                width: 360.0,
+                height: 80.0,
+            },
+            radius: 16.0,
+            says: 1.0,
+            seen: 1.0,
+            shadow: 1.0,
+        };
+        let hang = Hang {
+            edge: Edge::Top,
+            side: Side::End,
+        };
+
+        let front = apply_depth(base, stack::stack_depth(0), hang);
+        assert!((front.at.width - 360.0).abs() < 1e-4);
+        assert!((front.at.x - 100.0).abs() < 1e-4);
+        assert!((front.at.y - 40.0).abs() < 1e-4);
+        assert!((front.seen - 1.0).abs() < 1e-4);
+
+        let second = apply_depth(base, stack::stack_depth(1), hang);
+        assert!(second.at.width < front.at.width);
+        assert!(second.at.x > front.at.x);
+        assert!(second.at.y < front.at.y);
+        assert!(second.seen < front.seen);
+        assert!(second.shadow < front.shadow);
+    }
+
+    #[test]
+    fn relative_age_formats_macos_timestamps() {
+        use super::relative_age;
+        use std::time::Duration;
+
+        let now = Instant::now();
+        assert_eq!(relative_age(None, now), "now");
+        assert_eq!(relative_age(Some(now), now), "now");
+        assert_eq!(
+            relative_age(now.checked_sub(Duration::from_secs(120)), now),
+            "2m"
+        );
+        assert_eq!(
+            relative_age(now.checked_sub(Duration::from_secs(7200)), now),
+            "2h"
+        );
     }
 }

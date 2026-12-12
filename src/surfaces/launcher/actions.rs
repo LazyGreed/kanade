@@ -47,7 +47,9 @@ pub struct Panel {
 pub fn of(answer: &Answer, apps: &[App], pinned: &[String]) -> Panel {
     let app = named(&answer.action).and_then(|id| apps.iter().find(|app| app.id == id));
 
-    let mut offers = vec![pressing(answer)];
+    let extra = app.map_or(0, |app| app.actions.len());
+    let mut offers = Vec::with_capacity(3 + extra);
+    offers.push(pressing(answer));
 
     if let Some(app) = app {
         for action in &app.actions {
@@ -72,6 +74,12 @@ pub fn of(answer: &Answer, apps: &[App], pinned: &[String]) -> Panel {
     offers.push(to_dock(&answer.action, pinned));
 
     Panel { offers }
+}
+
+// zero-allocation keyboard shortcut hint for the nth offer row (`Ctrl+1` .. `Ctrl+9`)
+pub fn shortcut(index: usize) -> Option<&'static str> {
+    const HINTS: [&str; 9] = ["^1", "^2", "^3", "^4", "^5", "^6", "^7", "^8", "^9"];
+    HINTS.get(index).copied()
 }
 
 // what pressing the answer itself does, named as it does it
@@ -285,5 +293,12 @@ mod tests {
         assert!(!copy.detail.is_empty());
         assert_eq!(pin.act, None);
         assert_eq!(pin.detail, "Only an app is pinned to the Dock");
+    }
+
+    #[test]
+    fn shortcut_hints_cover_one_through_nine() {
+        assert_eq!(shortcut(0), Some("^1"));
+        assert_eq!(shortcut(8), Some("^9"));
+        assert_eq!(shortcut(9), None);
     }
 }

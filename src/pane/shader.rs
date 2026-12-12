@@ -95,3 +95,22 @@ fn sweep(dir: &Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn embedded_pane_and_shadow_shaders_define_clock_free_fragment_entrypoints() {
+        for source in [include_str!("../pane.wgsl"), include_str!("../shadow.wgsl")] {
+            assert!(source.contains("@fragment"));
+            assert!(source.contains("fn main("));
+            assert!(source.contains("tpdf_dither"));
+            // ADR 0121: panes and shadows never read the clock, so idle bodies draw zero frames.
+            assert!(
+                source
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("//"))
+                    .all(|line| !line.contains("time"))
+            );
+        }
+    }
+}
