@@ -7,7 +7,9 @@ with no shell between. `["sh", "-c", "..."]` is there when you want one. The key
 and their defaults are in [Configuration](Configuration.md); hooks are set in
 config files only, never by `kanade config set` or the Settings window.
 
-A hook runs as you, on a thread of its own, so no part of the shell waits for it.
+A hook runs as you, on a thread of its own, so the shell never waits for
+it, except where the moment itself must: `suspend`, `logout`, `reboot` and
+`poweroff` are waited for, bounded, as the lifecycle limits below say.
 
 ## Events
 
