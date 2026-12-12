@@ -334,6 +334,87 @@ pub fn remove(text: &str, path: &str) -> Result<Option<String>, String> {
     }
 }
 
+/// A keybind entry in Umbriel's `[keybinds]` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    pub chord: String,
+    pub action: String,
+}
+
+/// Lists all entries in `[keybinds]` preserving file order.
+pub fn list_bindings(source: &str) -> Result<Vec<Binding>, String> {
+    let doc: DocumentMut = source
+        .parse()
+        .map_err(|e| format!("TOML syntax error: {e}"))?;
+    let Some(table) = doc.get("keybinds").and_then(Item::as_table) else {
+        return Ok(Vec::new());
+    };
+    let mut bindings = Vec::new();
+    for (chord, item) in table.iter() {
+        let action = match item.as_value() {
+            Some(Value::String(s)) => s.value().to_owned(),
+            Some(Value::InlineTable(t)) => {
+                let main = t
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let mut extras: Vec<String> = t
+                    .iter()
+                    .filter(|(k, _)| *k != "action")
+                    .map(|(k, v)| format!("{k}={}", v.to_string().trim()))
+                    .collect();
+                if main.is_empty() {
+                    item.to_string().trim().to_owned()
+                } else if extras.is_empty() {
+                    main
+                } else {
+                    extras.sort();
+                    format!("{main} ({})", extras.join(", "))
+                }
+            }
+            Some(v) => v.to_string().trim().to_owned(),
+            None => item.to_string().trim().to_owned(),
+        };
+        bindings.push(Binding {
+            chord: chord.to_owned(),
+            action,
+        });
+    }
+    Ok(bindings)
+}
+
+/// Renames a keybind chord in `[keybinds]` preserving its value, options, and formatting.
+/// Returns `Ok(None)` when `old == new`.
+pub fn rename_binding(source: &str, old: &str, new: &str) -> Result<Option<String>, String> {
+    let new = new.trim();
+    if new.is_empty() {
+        return Err(String::from("new keybind chord cannot be empty"));
+    }
+    let mut doc: DocumentMut = source
+        .parse()
+        .map_err(|e| format!("TOML syntax error: {e}"))?;
+    let Some(table) = doc.get_mut("keybinds").and_then(Item::as_table_mut) else {
+        return Err(String::from("[keybinds] table not found in config"));
+    };
+    if !table.contains_key(old) {
+        return Err(format!("keybind '{old}' not found"));
+    }
+    if old == new {
+        return Ok(None);
+    }
+    if table.contains_key(new) {
+        return Err(format!("keybind '{new}' already exists"));
+    }
+    let Some((old_key, val)) = table.remove_entry(old) else {
+        return Err(format!("keybind '{old}' not found"));
+    };
+    let mut new_key = toml_edit::Key::new(new);
+    *new_key.leaf_decor_mut() = old_key.leaf_decor().clone();
+    table.insert_formatted(&new_key, val);
+    Ok(Some(doc.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +580,27 @@ overview_wallpaper = true
             get(&updated_bind, r#"keybinds."Mod+Shift+Return""#).unwrap(),
             "\"alacritty\""
         );
+    }
+
+    #[test]
+    fn list_and_rename_bindings_preserve_options() {
+        let sample = r#"
+[keybinds]
+"Mod+T" = "spawn kitty"
+"Mod+Q" = { action = "window-close", repeat = false }
+"#;
+        let binds = list_bindings(sample).unwrap();
+        assert_eq!(binds.len(), 2);
+        assert_eq!(binds[0].chord, "Mod+T");
+        assert_eq!(binds[0].action, "spawn kitty");
+        assert_eq!(binds[1].chord, "Mod+Q");
+        assert_eq!(binds[1].action, "window-close (repeat=false)");
+
+        let renamed = rename_binding(sample, "Mod+Q", "Mod+W").unwrap().unwrap();
+        let after = list_bindings(&renamed).unwrap();
+        assert!(after.iter().any(|b| b.chord == "Mod+W" && b.action == "window-close (repeat=false)"));
+        assert!(!after.iter().any(|b| b.chord == "Mod+Q"));
+        assert!(rename_binding(&renamed, "Mod+T", "Mod+W").is_err());
+        assert_eq!(rename_binding(&renamed, "Mod+T", "Mod+T").unwrap(), None);
     }
 }
