@@ -27,6 +27,11 @@ jobs:
             git rust cargo pkgconf \
             wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pam \
             systemd dbus util-linux
+          # the same packages scripts/install asks for; a missing one fails here, not mid-build
+          for module in wayland-client xkbcommon fontconfig freetype2 expat libpulse; do
+            pkg-config --exists "$module" || { echo "missing $module headers" >&2; exit 1; }
+          done
+          ldconfig -p | grep -q 'libpam\.so ' || { echo "missing libpam" >&2; exit 1; }
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       # the tag is the version this workflow is allowed to release, checked before the build
@@ -65,7 +70,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release
-          path: out/*
+          path: |
+            out/*.tar.gz
+            out/SHA256SUMS
 
   release:
     needs: build
@@ -79,4 +86,8 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          # no checkout in this job, so `gh` is told which repository the release is on
+          GH_REPO: ${{ github.repository }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" out/*.tar.gz out/SHA256SUMS
+          --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
