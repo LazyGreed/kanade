@@ -1,9 +1,10 @@
-// macOS dual-tier signed-distance Gaussian elevation shadow (tight contact umbra + wide ambient/key
-// bloom) with clean anti-aliased continuous-corner cutout and zero-leak TPDF anti-banding dither.
-// No clock, images, radius banks or orientation switches.
+// Single-pass combined ambient + contact signed-distance Gaussian elevation shadow with clean
+// anti-aliased continuous-corner cutout and fast single-IGN anti-banding dither.
+// No clock, images, radius banks or orientation switches (ADR 0121).
 //   values[0]: [reach_x, reach_y, body_w, body_h]
-//   values[1]: [radius, sigma, drop_y, tier_flag (0 = ambient/key, 1 = contact)]
-//   values[2]: [r, g, b, alpha]
+//   values[1]: [radius, ambient_sigma, ambient_drop_y, contact_sigma]
+//   values[2]: [ambient_r, ambient_g, ambient_b, ambient_alpha]
+//   values[3]: [contact_r, contact_g, contact_b, contact_alpha]
 
 fn gaussian_tail(z: f32) -> f32 {
     let a = min(abs(z), 6.0);
@@ -21,11 +22,6 @@ fn ign(pos: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(pos, vec2<f32>(0.06711056, 0.00583715))));
 }
 
-// Triangular-PDF (TPDF) dithering in [-1/255, +1/255] eliminates 8-bit shadow alpha banding.
-fn tpdf_dither(pos: vec2<f32>) -> f32 {
-    return (ign(pos) - ign(pos + vec2<f32>(17.0, 59.0))) / 255.0;
-}
-
 @fragment
 fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let rect = values[0];
@@ -39,28 +35,20 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let sigma = max(values[1].y, 0.001);
+    let ambient_sigma = max(values[1].y, 0.001);
     let drop_y = values[1].z;
-    let is_contact = values[1].w > 0.5;
+    let contact_sigma = max(values[1].w, 0.001);
 
-    // Evaluate one shifted SDF per pass and reuse `edge` for the omnidirectional component.
     let d_key = continuous_distance(p - vec2<f32>(0.0, drop_y), half, radius);
-    var weight: f32;
-    if is_contact {
-        // Tight macOS contact shadow: crisp umbra hugging the rounded outline + short downward drop.
-        let tight = gaussian_tail(d_key / sigma);
-        let umbra = gaussian_tail(edge / max(sigma * 0.55, 0.001));
-        weight = 0.65 * tight + 0.35 * umbra;
-    } else {
-        // Wide macOS elevation shadow: directional key drop blended with soft omnidirectional halo.
-        let key_tail = gaussian_tail(d_key / sigma);
-        let halo_tail = gaussian_tail(edge / (sigma * 1.15));
-        weight = 0.72 * key_tail + 0.28 * halo_tail;
-    }
+    let a_amb = values[2].a * outside * gaussian_tail(d_key / ambient_sigma);
+    let a_con = values[3].a * outside * gaussian_tail(edge / contact_sigma);
 
-    let raw_alpha = values[2].a * outside * weight;
+    // Porter-Duff source-over composite of contact shadow over ambient shadow in one pass.
+    let raw_alpha = a_con + a_amb * (1.0 - a_con);
+    let rgb = mix(values[2].rgb, values[3].rgb, a_con / max(raw_alpha, 1e-5));
+
     // Mask dither outside the visible tail so transparent bounding-box corners remain exact 0.0.
-    let dither_offset = select(0.0, tpdf_dither(uv * size), raw_alpha > 0.001);
-    let alpha = clamp(raw_alpha + dither_offset, 0.0, 1.0);
-    return vec4<f32>(values[2].rgb, alpha);
+    let dither = select(0.0, (ign(uv * size) - 0.5) / 255.0, raw_alpha > 0.001);
+    let alpha = clamp(raw_alpha + dither, 0.0, 1.0);
+    return vec4<f32>(rgb, alpha);
 }

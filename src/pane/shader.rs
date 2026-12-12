@@ -103,7 +103,8 @@ mod tests {
         for source in [include_str!("../pane.wgsl"), include_str!("../shadow.wgsl")] {
             assert!(source.contains("@fragment"));
             assert!(source.contains("fn main("));
-            assert!(source.contains("tpdf_dither"));
+            assert!(source.contains("fn ign("));
+            assert!(!source.contains("tpdf_dither"));
             // ADR 0121: panes and shadows never read the clock, so idle bodies draw zero frames.
             assert!(
                 source

@@ -1,5 +1,5 @@
-// Kanade's pane, under a body's content (src/pane/, ADR 0050, ADR 0156): macOS-grade frosted
-// vibrancy, single 1 px directional luminous bevel, subtle outer separation, and TPDF anti-banding.
+// Kanade's pane, under a body's content (src/pane/, ADR 0050, ADR 0156): clean single-rim frosted
+// glass with overhead sheen, subtle outer separation, and fast single-IGN anti-banding dither.
 // The runtime gives uv (0 to 1 across the body), size in logical pixels and `values` (16 vec4s):
 //   values[0]: radius, translucent glass flag (1 when blurred), reserved, united flag (1 when joined)
 //   values[1] to [3], only when values[0].w is 1, a body united with a second one, as the Island
@@ -7,15 +7,12 @@
 //   rect, then the second's radius and the fillet radius
 //   values[4]: the fill, plain rgba, reached ~72% of the way down
 //   values[5]: the fill at the top, lifted in OKLCH lightness for overhead sheen
-//   values[6]: the top specular lip, rgba softly blended along the upper 1 px edge
+//   values[6]: the top specular lip, rgba softly blended along the upper 1 px rim
 //   values[7]: the single 1 px luminous inner bevel rim around the outline
 //   values[8]: subtle outer dark separation (attenuated in src/pane/mod.rs), outermost half-pixel
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it (ADR 0121), so a body at rest draws no frames of its own.
-
-// Pre-normalized overhead key light (slight top-left bias, matching macOS top-down specular bevels).
-const LIGHT_DIR: vec2<f32> = vec2<f32>(-0.24253563, -0.9701425);
 
 // Shared with shell clips, blur spans, Satellite joins and shadows.
 fn rounded(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
@@ -47,20 +44,9 @@ fn outline(p: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     return united(a, b, values[3].y);
 }
 
-// DPI-aware subpixel coverage from a signed distance
-fn cover(d: f32) -> f32 {
-    let aa = max(fwidth(d) * 0.5, 0.5);
-    return smoothstep(aa, -aa, d);
-}
-
 // deterministic interleaved gradient noise (no clock, zero idle frames)
 fn ign(pos: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(pos, vec2<f32>(0.06711056, 0.00583715))));
-}
-
-// Triangular-PDF (TPDF) dithering in [-1/255, +1/255] eliminates 8-bit gradient banding.
-fn tpdf_dither(pos: vec2<f32>) -> f32 {
-    return (ign(pos) - ign(pos + vec2<f32>(17.0, 59.0))) / 255.0;
 }
 
 @fragment
@@ -70,67 +56,36 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let half = size * 0.5;
     let p = uv * size - half;
     let d = outline(p, half, radius);
-    let inside = cover(d);
-
-    // Outward normal from the distance field (zero backdrop read, NaN-safe at rest).
-    let gradient = vec2<f32>(dpdx(d), dpdy(d));
-    let normal = gradient * inverseSqrt(max(dot(gradient, gradient), 1e-10));
-    let ndl = dot(normal, LIGHT_DIR);
-    let lit = max(ndl, 0.0);
-
-    // Machined-glass specular highlight + subtle opposite-side ambient bounce.
-    let spec = lit * lit * lit;
-    let bounce = max(-ndl, 0.0) * 0.18;
-
-    var base_fill = values[4];
-    var top_rgb = values[5].rgb;
-    let is_glass = values[0].y > 0.5 || base_fill.a < 0.95;
-
-    // Gentle vibrancy saturation balance on translucent glass so tinted surfaces stay luminous over blur.
-    if is_glass {
-        let luma_base = dot(base_fill.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        let luma_top = dot(top_rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-        base_fill = vec4<f32>(
-            clamp(mix(vec3<f32>(luma_base), base_fill.rgb, 1.12), vec3<f32>(0.0), vec3<f32>(1.0)),
-            base_fill.a,
-        );
-        top_rgb = clamp(mix(vec3<f32>(luma_top), top_rgb, 1.12), vec3<f32>(0.0), vec3<f32>(1.0));
+    let aa = max(fwidth(d) * 0.5, 0.5);
+    let inside = smoothstep(aa, -aa, d);
+    if inside <= 0.0 {
+        return vec4<f32>(0.0);
     }
 
-    // Smoothstep vertical gradient avoids any visible crease where the top lift settles into base fill.
-    var color = mix(top_rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
+    let base_fill = values[4];
+    var color = mix(values[5].rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
 
-    // Subtle refractive inner Fresnel glint + soft overhead sheen on translucent glass; opaque stays calm.
-    if is_glass {
-        let band_w = min(9.0, min_dim * 0.15);
-        let f = 1.0 - smoothstep(0.0, band_w, -d);
-        // Branch-free polynomial approximation to f^2.2 (zero pow() transcendentals).
-        let fresnel = f * f * (0.82 + 0.18 * f);
-        let sheen = (1.0 - smoothstep(0.0, 0.38, uv.y)) * 0.04;
-        let inner_glow = fresnel * (0.02 + 0.06 * lit + 0.025 * bounce);
-
-        color = mix(color, vec3<f32>(1.0), clamp(inner_glow + sheen, 0.0, 0.10));
+    // Subtle overhead sheen near the top edge on translucent glass; opaque finishes stay calm.
+    if values[0].y > 0.5 || base_fill.a < 0.95 {
+        let sheen = (1.0 - smoothstep(0.0, 0.35, uv.y)) * 0.04;
+        color = mix(color, vec3<f32>(1.0), sheen);
     }
 
-    // Single refined ~1 px luminous inner bevel, brightest along the lit upper edge with gentle bounce below.
-    let rim_band = inside * (1.0 - cover(d + 1.0));
+    // Single 1 px luminous inner rim + subtle top-edge highlight, reusing `aa` with no extra SDF.
+    let rim_band = inside * (1.0 - smoothstep(aa, -aa, d + 1.0));
+    let top_edge = 1.0 - smoothstep(0.0, min(radius + 2.0, size.y * 0.35), uv.y * size.y);
     let rim = values[7];
-    let rim_weight = clamp(0.24 + 0.42 * lit + 0.24 * spec + bounce * 0.7, 0.0, 1.0);
-    color = mix(color, rim.rgb, rim.a * rim_band * rim_weight);
-
-    // Subtle overhead directional top specular lip blended into the same 1 px rim (never a second stacked ring).
     let edge = values[6];
-    let lower = cover(outline(p - vec2<f32>(0.0, 1.0), half, radius));
-    let top_lip = inside * (1.0 - lower);
-    let edge_weight = clamp(0.16 + 0.44 * lit + 0.24 * spec, 0.0, 1.0);
-    color = mix(color, edge.rgb, edge.a * 0.55 * top_lip * edge_weight);
+    color = mix(color, rim.rgb, rim.a * rim_band * (0.45 + 0.55 * top_edge));
+    color = mix(color, edge.rgb, edge.a * 0.45 * rim_band * top_edge);
 
-    // Whisper-subtle outer dark separation along the outermost half-pixel without boosting pane opacity.
+    // Whisper-subtle outer dark separation along the outermost half-pixel without boosting opacity.
     let outer = values[8];
-    let outer_hair = inside * (1.0 - cover(d + 0.5));
+    let outer_hair = inside * (1.0 - smoothstep(aa, -aa, d + 0.5));
     color = mix(color, outer.rgb, outer.a * outer_hair);
 
-    color = clamp(color + vec3<f32>(tpdf_dither(uv * size)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let dither = (ign(uv * size) - 0.5) / 255.0;
+    color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
     return vec4<f32>(color, base_fill.a * inside);
 }
