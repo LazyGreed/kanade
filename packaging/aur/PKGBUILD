@@ -17,7 +17,7 @@ depends=(
     'libpulse'
     'pam'
 )
-makedepends=('cargo' 'rust' 'pkgconf')
+makedepends=('cargo' 'rust' 'pkgconf' 'git')
 optdepends=(
     'niri: the compositor Kanade is a shell for'
     'umbriel: the other compositor Kanade supports'

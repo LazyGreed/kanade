@@ -27,7 +27,7 @@ jobs:
             git rust cargo pkgconf \
             wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pam \
             systemd dbus util-linux
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       # the tag is the version this workflow is allowed to release, checked before the build
       - name: Check the tag is this version
