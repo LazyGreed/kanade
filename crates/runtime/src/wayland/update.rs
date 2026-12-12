@@ -26,7 +26,7 @@ impl OpenWindow {
             Content::Normal(_) => return false,
         };
 
-        self.update_input_region(window);
+        let region_changed = self.update_input_region(window);
 
         // a region in the compositor's logical pixels, so a changed UI scale resends it
         if !window.visible {
@@ -53,7 +53,7 @@ impl OpenWindow {
         let settings = Settings::new(window, ui_scale::ui_scale());
 
         if settings == *current {
-            return false;
+            return region_changed;
         }
 
         let was_visible = current.visible;
@@ -74,7 +74,7 @@ impl OpenWindow {
     }
 
     // only a changed region is sent, it takes effect with the next commit like the rest
-    pub fn update_input_region(&mut self, window: &LayerWindow) {
+    pub fn update_input_region(&mut self, window: &LayerWindow) -> bool {
         let region = if !window.visible {
             Some(Vec::new())
         } else {
@@ -82,7 +82,7 @@ impl OpenWindow {
         };
 
         if region == self.input_region {
-            return;
+            return false;
         }
 
         self.input_region = region;
@@ -93,7 +93,7 @@ impl OpenWindow {
         let Some(areas) = &self.input_region else {
             surface.set_input_region(None);
 
-            return;
+            return true;
         };
 
         let region = self.compositor.create_region(&self.qh, ());
@@ -106,6 +106,8 @@ impl OpenWindow {
 
         // the surface keeps its own copy, so the region can go right away
         region.destroy();
+
+        true
     }
 
     fn hide(&mut self) {

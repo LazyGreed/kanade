@@ -4,14 +4,14 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::{Service, Write};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Button, Center, Horizontal, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Scroll,
-    Stack, Start, Vertical, Widget, WindowSize, Zone, clock, request_frame,
+    Button, Center, Horizontal, InputArea, Keyboard, Layer, LayerWindow, Monitor, Parent,
+    Rectangle, Scroll, Stack, Start, Vertical, Widget, WindowSize, Zone, clock, request_frame,
 };
 
 use crate::autohide;
@@ -97,10 +97,9 @@ struct Placed {
 
 static PLACED: LazyLock<Mutex<HashMap<String, Placed>>> = LazyLock::new(Mutex::default);
 
-fn placed(monitor: &Monitor, anchor: Anchor, window: (f32, f32), body: Rect) {
-    let screen = (monitor.width, monitor.height);
+fn window_origin(screen: (u32, u32), anchor: Anchor, window: (f32, f32)) -> (f32, f32) {
     let (horizontal, vertical) = (anchor.horizontal(), anchor.vertical());
-    let origin = (
+    (
         match horizontal {
             Horizontal::Left => 0.0,
             Horizontal::Middle => ((screen.0 as f32 - window.0.round()) / 2.0).floor(),
@@ -111,12 +110,67 @@ fn placed(monitor: &Monitor, anchor: Anchor, window: (f32, f32), body: Rect) {
             Vertical::Middle => ((screen.1 as f32 - window.1.round()) / 2.0).floor(),
             Vertical::Bottom => screen.1 as f32 - window.1.round(),
         },
-    );
+    )
+}
+
+fn placed(monitor: &Monitor, anchor: Anchor, window: (f32, f32), body: Rect) {
+    let screen = (monitor.width, monitor.height);
+    let origin = window_origin(screen, anchor, window);
     let placed = Placed {
         body: (origin.0 + body.x, origin.1 + body.y),
         screen: (screen.0 as f32, screen.1 as f32),
     };
     PLACED.locked().insert(monitor.name.clone(), placed);
+}
+
+// complement of `hole` within `screen`: up to 4 non-overlapping strips so the Island is never occluded
+fn outside_areas(screen: (u32, u32), hole: Rect) -> Vec<InputArea> {
+    let sw = screen.0 as i32;
+    let sh = screen.1 as i32;
+    if sw <= 0 || sh <= 0 {
+        return Vec::new();
+    }
+    let x0 = (hole.x.floor() as i32).clamp(0, sw);
+    let y0 = (hole.y.floor() as i32).clamp(0, sh);
+    let x1 = ((hole.x + hole.width).ceil() as i32).clamp(x0, sw);
+    let y1 = ((hole.y + hole.height).ceil() as i32).clamp(y0, sh);
+
+    let mut areas = Vec::with_capacity(4);
+    if y0 > 0 {
+        areas.push(InputArea {
+            x: 0,
+            y: 0,
+            width: sw,
+            height: y0,
+        });
+    }
+    if y1 < sh {
+        areas.push(InputArea {
+            x: 0,
+            y: y1,
+            width: sw,
+            height: sh - y1,
+        });
+    }
+    if y1 > y0 {
+        if x0 > 0 {
+            areas.push(InputArea {
+                x: 0,
+                y: y0,
+                width: x0,
+                height: y1 - y0,
+            });
+        }
+        if x1 < sw {
+            areas.push(InputArea {
+                x: x1,
+                y: y0,
+                width: sw - x1,
+                height: y1 - y0,
+            });
+        }
+    }
+    areas
 }
 
 /*
@@ -234,6 +288,41 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
     let name = monitor.name.clone();
 
+    let areas = if active {
+        let place = config::get().island_placement();
+        let canvas = canvas(monitor);
+        let hang = place.anchor.hang();
+        let shell = merge::shell(monitor);
+        let edge_offset = shell
+            .as_ref()
+            .map_or(0.0, |shell| shell.edge_offset(canvas, hang.edge));
+        let stand = Stand {
+            canvas,
+            hang,
+            edge_offset,
+        };
+        // settled target shape so the hole is exact from frame 0 even before the spring finishes
+        let settled_at = clock::now() + Duration::from_secs(10);
+        let pose = stand.pose(island.shape(&monitor.name, settled_at), 1.0);
+        let body = stand.body(pose);
+        let scene = Scene::new(stand, shell);
+        let origin = window_origin(
+            (monitor.width, monitor.height),
+            place.anchor,
+            scene.window(),
+        );
+        let r = scene.in_window(body);
+        let hole = Rect {
+            x: origin.0 + r.x,
+            y: origin.1 + r.y,
+            width: r.width,
+            height: r.height,
+        };
+        outside_areas((monitor.width, monitor.height), hole)
+    } else {
+        Vec::new()
+    };
+
     LayerWindow::new()
         .width(WindowSize::Full)
         .height(WindowSize::Full)
@@ -244,6 +333,7 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         .keyboard(Keyboard::None)
         .space(Zone::Ignore)
         .namespace("kanade-dismiss")
+        .input_region(areas)
         .child(
             Rectangle::new()
                 .width(Parent)
@@ -864,6 +954,32 @@ fn hover_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outside_areas_punches_exact_island_hole_without_overlap() {
+        let hole = Rect {
+            x: 732.0,
+            y: 0.0,
+            width: 456.0,
+            height: 346.0,
+        };
+        let areas = outside_areas((1920, 1080), hole);
+        // top edge is 0 so only bottom, left, right strips exist
+        assert_eq!(areas.len(), 3);
+        let contains = |px: i32, py: i32| {
+            areas
+                .iter()
+                .any(|a| px >= a.x && px < a.x + a.width && py >= a.y && py < a.y + a.height)
+        };
+        // inside island (including wifi button & scroll list) must be excluded
+        assert!(!contains(854, 80));
+        assert!(!contains(960, 220));
+        // outside island must be covered
+        assert!(contains(300, 600));
+        assert!(contains(100, 100));
+        assert!(contains(1500, 100));
+        assert!(contains(960, 500));
+    }
 
     #[test]
     fn hidden_island_keeps_only_a_requested_merged_dock_reservation() {

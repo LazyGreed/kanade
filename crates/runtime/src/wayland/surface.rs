@@ -73,6 +73,7 @@ pub struct OpenWindow {
 
     // per-window 1x1 transparent buffer used while hidden or empty without a gpu; destroyed before role
     pub hidden_buffer: Option<WlBuffer>,
+    pub hidden_size: Option<(i32, i32)>,
 
     // none at whole scales; dropped before the role, since it belongs to its surface
     pub fractional: Option<WpFractionalScaleV1>,
