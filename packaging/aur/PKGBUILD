@@ -1,0 +1,68 @@
+# Maintainer: Kanade <kanade@0x1d1e.dev>
+# The source is the release tag in git, so the checksum is SKIP as for any VCS source.
+pkgname=kanade
+pkgver=0.1.1
+pkgrel=1
+pkgdesc="An Island-first desktop shell for niri and Umbriel"
+arch=('x86_64')
+url="https://github.com/0x1d1e/kanade"
+license=('Apache-2.0')
+depends=(
+    'wayland'
+    'libxkbcommon'
+    'fontconfig'
+    'freetype2'
+    'expat'
+    'vulkan-icd-loader'
+    'libpulse'
+    'pam'
+)
+makedepends=('cargo' 'rust' 'pkgconf')
+optdepends=(
+    'niri: the compositor Kanade is a shell for'
+    'umbriel: the other compositor Kanade supports'
+    'awww: the wallpaper daemon'
+    'matugen: wallpaper-derived shell colors'
+    'wl-clipboard: clipboard history restore'
+    'wf-recorder: screen recording'
+    'wlsunset: night light'
+    'pipewire-pulse: notification sounds'
+)
+conflicts=('kanade-git')
+provides=('kanade')
+source=("$pkgname::git+$url.git#tag=v$pkgver")
+sha256sums=('SKIP')
+
+prepare() {
+    cd "$pkgname"
+    cargo fetch --locked
+}
+
+build() {
+    cd "$pkgname"
+    cargo build --release --locked --frozen --workspace --bins
+}
+
+package() {
+    cd "$pkgname"
+
+    install -Dm755 target/release/kanade "$pkgdir/usr/bin/kanade"
+    install -Dm755 target/release/kanade-install "$pkgdir/usr/bin/kanade-install"
+
+    install -Dm644 dist/kanade.service "$pkgdir/usr/lib/systemd/user/kanade.service"
+    install -Dm644 dist/kanade.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/kanade.png"
+    # the installer TUI finds this from /usr/bin at ../share/kanade/install.sh
+    install -Dm644 scripts/install "$pkgdir/usr/share/kanade/install.sh"
+
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+    install -Dm644 THIRD_PARTY_NOTICES.md "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+
+    mkdir -p \
+        "$pkgdir/usr/share/bash-completion/completions" \
+        "$pkgdir/usr/share/fish/vendor_completions.d" \
+        "$pkgdir/usr/share/zsh/site-functions"
+    "$pkgdir/usr/bin/kanade" completions bash > "$pkgdir/usr/share/bash-completion/completions/kanade"
+    "$pkgdir/usr/bin/kanade" completions fish > "$pkgdir/usr/share/fish/vendor_completions.d/kanade.fish"
+    "$pkgdir/usr/bin/kanade" completions zsh > "$pkgdir/usr/share/zsh/site-functions/_kanade"
+}

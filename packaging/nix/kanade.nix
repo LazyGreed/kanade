@@ -1,0 +1,72 @@
+{
+  lib,
+  rustPlatform,
+  pkg-config,
+  wayland,
+  libxkbcommon,
+  fontconfig,
+  freetype,
+  expat,
+  vulkan-loader,
+  libpulseaudio,
+  pam,
+  dbus,
+}:
+
+rustPlatform.buildRustPackage {
+  pname = "kanade";
+  version = "0.1.1";
+
+  src = ../..;
+
+  cargoLock.lockFile = ../../Cargo.lock;
+
+  nativeBuildInputs = [ pkg-config ];
+
+  buildInputs = [
+    wayland
+    libxkbcommon
+    fontconfig
+    freetype
+    expat
+    vulkan-loader
+    libpulseaudio
+    pam
+    dbus
+  ];
+
+  # the shell and the installer TUI are separate binaries built from one tree
+  cargoBuildFlags = [
+    "--workspace"
+    "--bins"
+  ];
+
+  # E2E, the session checks and the baselines are manual; the project's CI runs the tests
+  doCheck = false;
+
+  installPhase = ''
+    runHook preInstall
+
+    install -Dm755 target/release/kanade $out/bin/kanade
+    install -Dm755 target/release/kanade-install $out/bin/kanade-install
+
+    install -Dm644 dist/kanade.service $out/lib/systemd/user/kanade.service
+    install -Dm644 dist/kanade.png $out/share/icons/hicolor/256x256/apps/kanade.png
+    # the installer TUI finds this from $out/bin at ../share/kanade/install.sh
+    install -Dm644 scripts/install $out/share/kanade/install.sh
+
+    install -Dm644 LICENSE $out/share/licenses/kanade/LICENSE
+    install -Dm644 NOTICE $out/share/licenses/kanade/NOTICE
+    install -Dm644 THIRD_PARTY_NOTICES.md $out/share/licenses/kanade/THIRD_PARTY_NOTICES.md
+
+    runHook postInstall
+  '';
+
+  meta = {
+    description = "An Island-first desktop shell for niri and Umbriel";
+    homepage = "https://github.com/0x1d1e/kanade";
+    license = lib.licenses.asl20;
+    mainProgram = "kanade";
+    platforms = lib.platforms.linux;
+  };
+}
