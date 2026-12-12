@@ -619,6 +619,49 @@ mod tests {
         assert_eq!(island.deadline(), None);
     }
 
+    /*
+     * ADR 0131: the detached Launcher is its own window, so opening it over an island Surface
+     * leaves no Raised::Expanded and no held keyboard behind. Otherwise the island keeps the
+     * Exclusive keyboard the detached window needs to confirm focus, and its HOLD expiry
+     * collapses the Launcher instead of itself.
+     */
+    #[test]
+    fn a_detached_launcher_opening_gives_up_the_islands_surface_and_keyboard() {
+        let now = Instant::now();
+        let mut island = IslandService::new();
+        island.set_launcher_style(LauncherStyle::Detached);
+
+        island.open(MONITOR, Surface::Notifications, now);
+        assert!(island.expanded(MONITOR));
+        assert_eq!(island.keyboard(MONITOR), Keyboard::Exclusive);
+
+        island.open(MONITOR, Surface::Launcher, now);
+        assert!(island.detached_on().is_some());
+        assert!(!island.expanded(MONITOR));
+        assert_eq!(island.keyboard(MONITOR), Keyboard::None);
+
+        // the island's hold expiry ends nothing: the Launcher stays open
+        island.expire(now + HOLD + GRACE);
+        assert!(island.detached_on().is_some());
+    }
+
+    /*
+     * closing the island's Surface to open the detached Launcher schedules a toplevel focus
+     * restore; it must not fire under the Launcher and take the keyboard it just confirmed
+     */
+    #[test]
+    fn a_detached_launcher_opening_drops_a_pending_focus_restore() {
+        let now = Instant::now();
+        let mut island = IslandService::new();
+        island.set_launcher_style(LauncherStyle::Detached);
+        island.island(MONITOR).hover_focus = Some(Some(42));
+
+        island.open(MONITOR, Surface::Notifications, now);
+        island.open(MONITOR, Surface::Launcher, now);
+
+        assert!(island.island(MONITOR).restore.is_none());
+    }
+
     #[test]
     fn collapse_releases_a_held_keyboard() {
         let mut island = IslandService::new();

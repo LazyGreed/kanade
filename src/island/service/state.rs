@@ -329,6 +329,21 @@ impl IslandService {
             return;
         }
 
+        /*
+         * the detached Launcher is a window of its own: opening it ends what the island showed,
+         * with the keyboard it held, so no island stays Expanded behind it and its HOLD expiry
+         * cannot collapse the Launcher instead of itself (ADR 0131)
+         */
+        if surface == Surface::Launcher
+            && self.presentations.launcher_style() == LauncherStyle::Detached
+        {
+            let open = self.presentations.expanded().map(|(_, surface)| surface);
+
+            if let Some(open) = open {
+                self.close_expanded(open, now);
+            }
+        }
+
         self.input(monitor, Input::Open(surface), now);
 
         // nothing opens while the overview is, and a hold without a Surface would starve the keyboard

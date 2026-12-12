@@ -39,6 +39,11 @@ pub(super) fn focus_to_restore(
 }
 
 impl IslandService {
+    // the keyboard any Surface holds: an island's Expanded one, or the detached Launcher's window
+    fn holds_keyboard(&self) -> bool {
+        self.expanded_on().is_some() || self.detached_on().is_some()
+    }
+
     // a Surface opened or closed: remember who had the keyboard, and give it back on collapse
     pub(super) fn settle_focus(&mut self, was: Option<&str>, now: Instant) {
         if self.isolated {
@@ -49,7 +54,7 @@ impl IslandService {
         }
 
         // opening on this monitor or another drops every waiting restore, not only the opener's
-        if self.expanded_on().is_some() {
+        if self.holds_keyboard() {
             self.clear_restores();
         }
 
@@ -111,7 +116,7 @@ impl IslandService {
 
     pub(super) fn restore_focus(&mut self, now: Instant) {
         // a Surface on any monitor holds the keyboard; a retry for one that collapsed must not fire
-        if self.expanded_on().is_some() {
+        if self.holds_keyboard() {
             self.clear_restores();
             return;
         }
