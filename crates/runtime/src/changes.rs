@@ -192,7 +192,6 @@ pub struct Changed {
 }
 
 impl Changed {
-    #[allow(dead_code)]
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.services.is_empty() && self.scopes.is_empty()

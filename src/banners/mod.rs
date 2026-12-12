@@ -218,7 +218,6 @@ impl Banners {
      * niri every monitor does, and each one's counts. An output that has not drawn yet pushes
      * nothing out, as nothing knows its room
      */
-    #[allow(clippy::too_many_arguments)]
     fn drawn(&self) -> Vec<u32> {
         let fitted = FITTED.locked();
 
