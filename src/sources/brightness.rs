@@ -11,17 +11,19 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 use kanade_runtime::worker::{self, Key};
 
 use crate::bus::{Argument, Bus};
 use crate::config::{self, Backend};
+use crate::sources::compositor;
 use crate::sources::ddc::{self, Monitor, Reading};
-use crate::sources::niri::Niri;
 use crate::sources::uevent;
 use crate::sources::wake::Message;
 
@@ -31,8 +33,22 @@ const LOGIND: &str = "org.freedesktop.login1";
 const SESSION_PATH: &str = "/org/freedesktop/login1/session/auto";
 const SESSION: &str = "org.freedesktop.login1.Session";
 
-// the external monitors are looked for again this many polls apart, for one plugged in later
-const RESCAN: u32 = 20;
+// the external monitors are looked for again this long after the last look, for one plugged in
+// later; a focus change looks at once instead
+const RESCAN: Duration = Duration::from_secs(10);
+
+// the focus-change notification, set while the ddc listener waits: bounded to one wake, since
+// only whether the focus moved matters, not how many events said so
+static FOCUS: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
+static WATCHED: OnceLock<()> = OnceLock::new();
+
+fn focus_changed() {
+    let focus = FOCUS.locked();
+
+    if let Some(sender) = focus.as_ref() {
+        let _ = sender.try_send(());
+    }
+}
 
 #[derive(Default)]
 pub struct Brightness {
@@ -42,7 +58,6 @@ pub struct Brightness {
     // the external monitors, when DDC/CI is the backend, and the one on the focused output
     screens: Vec<Screen>,
     current: usize,
-    polls: u32,
 
     // 0 to 100
     percent: u8,
@@ -162,21 +177,45 @@ impl Brightness {
     }
 
     fn listen_ddc() {
-        const IDLE: Duration = Duration::from_secs(10);
+        let (send, recv) = mpsc::sync_channel(1);
+
+        *FOCUS.locked() = Some(send);
+
+        // one subscription for the process, whatever restarts the listener; focus moves in
+        // either compositor, through the shared path
+        if WATCHED.set(()).is_ok() {
+            compositor::watch_focus(focus_changed);
+        }
+
+        // the subscription's own first read is what the look below does
+        while recv.try_recv().is_ok() {}
+
+        // the first look is now, not after the wait: it asks the focused monitor for its level
+        Self::refresh();
 
         loop {
-            let empty = Self::read().screens.is_empty();
-            thread::sleep(if empty { IDLE } else { Self::interval() });
+            match recv.recv_timeout(RESCAN) {
+                Ok(()) => {
+                    // every wake after this one is the same look again
+                    while recv.try_recv().is_ok() {}
 
-            let mut service = Self::write();
-            if empty && service.screens.is_empty() {
-                service.polls = RESCAN - 1;
+                    Self::refresh();
+                }
+                Err(RecvTimeoutError::Timeout) => Self::rescan(),
+                Err(RecvTimeoutError::Disconnected) => {
+                    thread::sleep(RESCAN);
+                    Self::rescan();
+                }
             }
+        }
+    }
 
-            // a poll that found nothing new redraws nothing
-            if !service.update() {
-                service.quiet();
-            }
+    // the monitors are looked for again, as the wait's time running out does
+    fn rescan() {
+        let mut service = Self::write();
+
+        if !service.rescan_screens() {
+            service.quiet();
         }
     }
 
@@ -195,17 +234,22 @@ impl Brightness {
 
     // the monitor on the focused output, else the one before; asks the ddc thread for its level once
     fn update_screens(&mut self) -> bool {
+        self.choose()
+    }
+
+    // looks for the monitors again, keeping what is known of those still there
+    fn rescan_screens(&mut self) -> bool {
+        let known = std::mem::take(&mut self.screens);
+
+        self.screens = screens(ddc::monitors(), &known);
+
+        self.choose()
+    }
+
+    fn choose(&mut self) -> bool {
         let before = (self.current, self.percent);
 
-        self.polls += 1;
-
-        if self.polls.is_multiple_of(RESCAN) {
-            let known = std::mem::take(&mut self.screens);
-
-            self.screens = screens(ddc::monitors(), &known);
-        }
-
-        if let Some(focused) = Niri::read().seen.focused_output.as_deref()
+        if let Some(focused) = compositor::focused_output().as_deref()
             && let Some(at) = self
                 .screens
                 .iter()
