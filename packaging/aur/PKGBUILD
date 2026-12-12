@@ -16,6 +16,9 @@ depends=(
     'vulkan-icd-loader'
     'libpulse'
     'pam'
+    'systemd'
+    'dbus'
+    'util-linux'
 )
 makedepends=('cargo' 'rust' 'pkgconf' 'git')
 optdepends=(
