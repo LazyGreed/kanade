@@ -207,6 +207,48 @@ pub static ITEMS: &[Item] = &[
         "Skip screencast confirmation",
         "Allow target-changing keybinds during an active screen share without prompting",
     ),
+    text(
+        "general.autostart",
+        "Autostart commands",
+        "TOML array of commands started with the session, e.g. [\"kanade\", \"kitty\"]",
+        "[\"kanade\", \"kitty\"]",
+    ),
+    text(
+        "events.lid_close",
+        "Lid close command",
+        "Shell command run when the laptop lid closes",
+        "umbriel msg output-disable eDP-1",
+    ),
+    text(
+        "events.lid_open",
+        "Lid open command",
+        "Shell command run when the laptop lid opens",
+        "umbriel msg output-enable eDP-1",
+    ),
+    // Effects
+    text(
+        "effects.border",
+        "Border effect",
+        "Preset or pool name from included effects, e.g. pulse or audio",
+        "pulse",
+    ),
+    flag(
+        "effects.border_unfocused",
+        "Border effect on unfocused",
+        "Draw the active border effect on every decorated window, not only the focused one",
+    ),
+    text(
+        "effects.cursor",
+        "Cursor effect",
+        "Preset name for cursor effects, e.g. trail",
+        "trail",
+    ),
+    text(
+        "effects.screen_cast",
+        "Screen cast effect",
+        "Screen effect active only while an output is shared, e.g. vignette",
+        "vignette",
+    ),
     // Layout & Scrolling
     choice(
         "layout.mode",
