@@ -1381,7 +1381,6 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .continuous()
             .clip()
             .align_child(Start, Start)
-            .border(1.0, theme::pane_edge())
             .child(pane::layer(pane::Pane {
                 width: strip_at.width,
                 height: strip_at.height,

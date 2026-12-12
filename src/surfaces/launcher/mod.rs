@@ -80,9 +80,22 @@ const GAP: f32 = 6.0;
 const HEADER_CHROME: f32 = FIELD + DIVIDER + 2.0 * GAP;
 const HINT_SPACE: f32 = 44.0;
 
-// what the rows scroll in, as tall as the largest body (`island.height`) leaves
+// raw vertical list room left by the largest body (`island.height`)
+fn available_room() -> f32 {
+    (view::largest().height - 2.0 * INSET - HEADER_CHROME).max(ROW)
+}
+
+// snaps an available list height down to an exact integer count of full rows + gaps so the
+// scroll viewport never clips a partial row at its bottom edge
+fn snapped_room(available: f32, row_height: f32) -> f32 {
+    let step = row_height + ROW_GAP;
+    let count = ((available + ROW_GAP + 1e-3) / step).floor().max(1.0);
+    (count * row_height + (count - 1.0) * ROW_GAP).min(available)
+}
+
+// what the rows scroll in: exact whole rows within what the largest body (`island.height`) leaves
 fn room() -> f32 {
-    view::largest().height - 2.0 * INSET - HEADER_CHROME
+    snapped_room(available_room(), ROW)
 }
 
 // what a state, as no match, takes of the list
@@ -93,7 +106,7 @@ const LEAST_LIST: f32 = geometry::CALENDAR.height - 2.0 * INSET - HEADER_CHROME;
 
 const ROWS: usize = 5;
 const ROW_GAP: f32 = 4.0;
-const ROW: f32 = (LEAST_LIST - (ROWS - 1) as f32 * ROW_GAP) / ROWS as f32;
+const ROW: f32 = ((LEAST_LIST - (ROWS - 1) as f32 * ROW_GAP) / ROWS as f32) as u32 as f32;
 const ROW_INSET: f32 = 10.0;
 
 // a section's heading, above the answers it names
@@ -524,9 +537,9 @@ impl Search {
         (rows as f32 * (OFFER + ROW_GAP) - ROW_GAP).max(0.0)
     }
 
-    // the room the rows scroll in: what the note, when there is one, leaves under them
+    // the room the rows scroll in: snapped to whole offer rows within what the note leaves
     fn panel_room(&self) -> f32 {
-        (room() - self.note_room()).max(OFFER)
+        snapped_room((available_room() - self.note_room()).max(OFFER), OFFER)
     }
 
     // what a note under the rows takes, none while there is nothing to say
@@ -1458,7 +1471,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
     let divider = Rectangle::new()
         .width(width())
         .height(DIVIDER)
-        .fill(theme::faded(roles.outline, 0.45));
+        .fill(theme::faded(roles.outline, 0.30));
 
     let shape = view::largest();
 
@@ -1558,7 +1571,7 @@ fn field(
                 Rectangle::new()
                     .width(selected_width)
                     .height(QUERY + 4.0)
-                    .fill(theme::faded(roles.primary, 0.28))
+                    .fill(theme::faded(roles.primary, 0.22))
                     .radius(radius::ART_COMPACT)
                     .padding(Padding {
                         top: 0.0,
@@ -1728,16 +1741,13 @@ fn cursor_text(
 }
 
 // quiet macOS-style keyboard shortcut keycap pill (`↵`, `^K`, `Esc`, `^1`..`^9`)
-fn keycap(label: &str, roles: &ThemeRoles, on_accent: bool) -> Rectangle {
-    let (bg, fg) = if on_accent {
-        (
-            theme::faded(roles.on_primary, 0.18),
-            theme::faded(roles.on_primary, 0.92),
-        )
+fn keycap(label: &str, roles: &ThemeRoles, highlighted: bool) -> Rectangle {
+    let (bg, fg) = if highlighted {
+        (theme::faded(roles.on_surface, 0.14), roles.on_surface)
     } else {
         (
-            roles.surface_container,
-            theme::faded(roles.on_surface_variant, 0.85),
+            theme::faded(roles.surface_container, 0.85),
+            theme::faded(roles.on_surface_variant, 0.78),
         )
     };
 
@@ -1875,8 +1885,8 @@ fn panel_view(monitor: &str, search: &Search, panel: &Panel, roles: &ThemeRoles)
 }
 
 /*
- * one row of the actions: its name, what it acts on under it, and the Spotlight accent pill on the
- * one Enter presses. A row that cannot act is dimmed and takes no press, its second line saying why
+ * one row of the actions: its name, what it acts on under it, and a subtle frosted selection pill
+ * on the one Enter presses. A row that cannot act is dimmed and takes no press, its second line saying why
  */
 fn offer_row(
     monitor: &str,
@@ -1887,21 +1897,11 @@ fn offer_row(
     roles: &ThemeRoles,
 ) -> Rectangle {
     let active_highlight = chosen && offer.act.is_some();
-    let title_color = if active_highlight {
-        roles.on_primary
-    } else {
-        roles.on_surface
-    };
-    let detail_color = if active_highlight {
-        theme::faded(roles.on_primary, 0.80)
-    } else {
-        roles.on_surface_variant
-    };
 
     let mut lines = children![
         Text::new(&offer.label)
             .size(theme::text::BODY)
-            .color(title_color)
+            .color(roles.on_surface)
             .weight(theme::text::SEMIBOLD)
             .elide()
     ];
@@ -1910,7 +1910,7 @@ fn offer_row(
         lines.push(Box::new(
             Text::new(&offer.detail)
                 .size(theme::text::LABEL_SMALL)
-                .color(detail_color)
+                .color(roles.on_surface_variant)
                 .weight(theme::text::MEDIUM)
                 .elide(),
         ));
@@ -1941,7 +1941,7 @@ fn offer_row(
         .child(Row::new(content).width(Parent).gap(ICON_GAP).align(Center));
 
     let row = if active_highlight {
-        row.fill(roles.primary)
+        row.fill(roles.surface_container_high)
     } else if chosen {
         row.fill(roles.surface_container)
     } else {
@@ -2079,8 +2079,8 @@ fn heading(title: &str, roles: &ThemeRoles) -> Rectangle {
 }
 
 /*
- * the answer's mark, title and subtitle (or failure notice); the selected row wears macOS
- * Spotlight's accent pill highlight with contrasting ink and a crisp return (`↵`) keycap hint
+ * the answer's mark, title and subtitle (or failure notice); the selected row wears a subtle
+ * frosted selection pill with crisp foreground contrast and a quiet return (`↵`) keycap hint
  */
 fn row(
     monitor: &str,
@@ -2091,19 +2091,10 @@ fn row(
     failed: Option<&str>,
     roles: &ThemeRoles,
 ) -> Rectangle {
-    let title_color = if selected {
-        roles.on_primary
-    } else {
-        roles.on_surface
-    };
     let detail_color = if failed.is_some() {
-        if selected {
-            roles.on_primary
-        } else {
-            theme::signals().critical
-        }
+        theme::signals().critical
     } else if selected {
-        theme::faded(roles.on_primary, 0.80)
+        theme::faded(roles.on_surface, 0.78)
     } else {
         roles.on_surface_variant
     };
@@ -2111,7 +2102,7 @@ fn row(
     let mut lines = children![
         Text::new(&answer.title)
             .size(theme::text::BODY)
-            .color(title_color)
+            .color(roles.on_surface)
             .weight(theme::text::SEMIBOLD)
             .elide()
     ];
@@ -2155,7 +2146,7 @@ fn row(
         );
 
     let row = if selected {
-        row.fill(roles.primary)
+        row.fill(roles.surface_container_high)
     } else {
         row
     };
@@ -2195,10 +2186,10 @@ fn mark(mark: &Mark, selected: bool, roles: &ThemeRoles) -> Box<dyn Widget> {
         Mark::Tile(sign) => Box::new(view::tile(None, sign, ICON, radius::ICON, roles)),
         // on the plate a letter gets, so every mark without a picture shares one shape
         Mark::Icon(icon) => {
-            let (plate, ink) = if selected {
-                (theme::faded(roles.on_primary, 0.16), roles.on_primary)
+            let plate = if selected {
+                theme::faded(roles.on_surface, 0.12)
             } else {
-                (roles.surface_container_high, roles.on_surface)
+                roles.surface_container_high
             };
 
             Box::new(
@@ -2208,7 +2199,7 @@ fn mark(mark: &Mark, selected: bool, roles: &ThemeRoles) -> Box<dyn Widget> {
                     .radius(radius::ICON)
                     .fill(plate)
                     .align_child(Center, Center)
-                    .child(icon.on(ICON * 0.6, ink)),
+                    .child(icon.on(ICON * 0.6, roles.on_surface)),
             )
         }
     }
@@ -3652,5 +3643,35 @@ mod tests {
 
         // a command whose Module is off is never listed
         assert!(commands.find_any("w").is_empty());
+    }
+
+    #[test]
+    fn snapped_room_fits_exact_integer_rows_and_keeps_reveal_aligned() {
+        let step = ROW + ROW_GAP;
+
+        // default largest body (400px) leaves 297px raw room, snapping cleanly to 6 full rows
+        let default_avail = geometry::DEFAULT_LARGEST.height - 2.0 * INSET - HEADER_CHROME;
+        let default_room = snapped_room(default_avail, ROW);
+        assert!(default_room <= default_avail);
+        assert_eq!(default_room, 6.0 * ROW + 5.0 * ROW_GAP);
+        // 7th row starts strictly past the snapped viewport so it is never clipped mid-row
+        assert!(6.0 * step >= default_room);
+
+        // minimum largest body (CALENDAR = 330px) fits exactly `ROWS` (5) full rows
+        let least_room = snapped_room(LEAST_LIST, ROW);
+        assert!(least_room <= LEAST_LIST);
+        assert_eq!(least_room, ROWS as f32 * ROW + (ROWS - 1) as f32 * ROW_GAP);
+
+        // keyboard reveal stays aligned to whole-row steps with `room()`
+        let view_room = room();
+        let visible = ((view_room + ROW_GAP + 1e-3) / step).floor() as usize;
+        assert_eq!(
+            view_room,
+            visible as f32 * ROW + (visible - 1) as f32 * ROW_GAP
+        );
+        let layout = Layout::plain(visible + 3);
+        let scrolled = layout.reveal(0.0, visible);
+        assert!((scrolled - step).abs() < 1e-4);
+        assert_eq!(layout.whole(scrolled), (1, visible));
     }
 }
