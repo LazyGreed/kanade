@@ -155,10 +155,12 @@ impl OpenWindow {
          */
         let shown = Instant::now();
 
-        crate::graphics::after_frame();
+        if presented {
+            crate::graphics::after_frame();
 
-        // the trim runs on the next wake, after this frame returns and its tree is dropped
-        crate::memory::note_drawn();
+            // the trim runs on the next wake, after this frame returns and its tree is dropped
+            crate::memory::note_drawn();
+        }
 
         let timing = Timing {
             started,

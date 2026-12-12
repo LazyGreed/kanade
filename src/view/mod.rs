@@ -518,7 +518,15 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     }
 
     let compact = island.compact_width(&monitor.name, None);
-    let (hover, track) = hover_target(&monitor.name, area, room, hang, canvas, peeks, compact);
+    let (hover, track) = hover_target(
+        &monitor.name,
+        area,
+        (room, compact),
+        hang,
+        canvas,
+        peeks,
+        island.expanded(&monitor.name),
+    );
 
     let shadow = shadows(body_rect, shape.radius, plate, origin, out);
 
@@ -902,11 +910,11 @@ fn press_shift(scale: f32, body: Rect, origin: (f32, f32), window: (f32, f32)) -
 fn hover_target(
     monitor: &str,
     area: Rect,
-    room: f32,
+    (room, compact): (f32, f32),
     hang: geometry::Hang,
     canvas: geometry::Canvas,
     peeks: bool,
-    compact: f32,
+    expanded: bool,
 ) -> (Rectangle, Rc<dyn Fn(f32, f32)>) {
     let (clicked, held, moved, hovered, scrolled) = (
         monitor.to_owned(),
@@ -933,7 +941,6 @@ fn hover_target(
         .semantics(|| Semantics::new(Role::Button, "island"))
         .on_hover(move |inside| hover(&hovered, inside, peeks))
         .on_hold(move |down| press(&held, down))
-        .on_move(move |point| tracked(area.x + point.x, area.y + point.y))
         .on_click(move |button| match button {
             Button::Left => expand(&clicked),
             Button::Right => {
@@ -947,6 +954,13 @@ fn hover_target(
             wheel(&scrolled, y);
             route(&scrolled, Input::Wheel(y));
         });
+
+    // expanded surfaces do not use segment/arm tracking; omitting on_move avoids 144Hz redraws on cursor motion
+    let target = if expanded {
+        target
+    } else {
+        target.on_move(move |point| tracked(area.x + point.x, area.y + point.y))
+    };
 
     (target, track)
 }
