@@ -85,6 +85,7 @@ impl WaylandState {
 
             gpu: None,
             hidden_buffer: None,
+            hidden_size: None,
 
             fractional,
             viewport,

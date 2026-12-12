@@ -251,6 +251,11 @@ impl OpenWindow {
 
         if commands.is_empty() && (self.viewport.is_some() || (self.width == 1 && self.height == 1))
         {
+            let size = (self.width as i32, self.height as i32);
+            if self.gpu.is_none() && self.hidden_size == Some(size) {
+                return false;
+            }
+
             if self.hidden_buffer.is_none() {
                 self.hidden_buffer = self.hidden_buffers.create_buffer(&self.qh);
             }
@@ -264,12 +269,13 @@ impl OpenWindow {
                     crate::allocator::trim_heap();
                 }
 
-                if self.attach_hidden_buffer(self.width as i32, self.height as i32) {
+                if self.attach_hidden_buffer(size.0, size.1) {
                     return true;
                 }
             }
         }
 
+        self.hidden_size = None;
         let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
 
         let display = self.connection.backend().display_ptr().cast();
@@ -361,6 +367,7 @@ impl OpenWindow {
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, 1, 1);
         surface.commit();
+        self.hidden_size = Some((dest_width, dest_height));
 
         true
     }
