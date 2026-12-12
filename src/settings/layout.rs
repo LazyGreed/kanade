@@ -783,6 +783,18 @@ pub const PAGES: &[Page] = &[
                     Row::Umbriel("general.nvidia_sync_workaround"),
                     Row::Umbriel("general.attach_modal_dialogs"),
                     Row::Umbriel("screencast.disable_dynamic_confirmation"),
+                    Row::Umbriel("general.autostart"),
+                    Row::Umbriel("events.lid_close"),
+                    Row::Umbriel("events.lid_open"),
+                ],
+            },
+            Section {
+                title: "Effects",
+                rows: &[
+                    Row::Umbriel("effects.border"),
+                    Row::Umbriel("effects.border_unfocused"),
+                    Row::Umbriel("effects.cursor"),
+                    Row::Umbriel("effects.screen_cast"),
                 ],
             },
             Section {
