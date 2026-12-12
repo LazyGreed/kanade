@@ -10,8 +10,8 @@ use kanade_runtime::MutexExt;
 use kanade_runtime::service::{Service, Write};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Button, Center, Horizontal, Layer, LayerWindow, Monitor, Parent, Rectangle, Scroll, Stack,
-    Start, Vertical, Widget, Zone, clock, request_frame,
+    Button, Center, Horizontal, Keyboard, Layer, LayerWindow, Monitor, Parent, Rectangle, Scroll,
+    Stack, Start, Vertical, Widget, WindowSize, Zone, clock, request_frame,
 };
 
 use crate::autohide;
@@ -222,6 +222,36 @@ pub fn reserve(_monitor: &Monitor) -> LayerWindow {
         .child(Rectangle::new().width(Parent).height(Parent))
 }
 
+/*
+ * full-output transparent backdrop mapped directly below the Island so clicking outside an
+ * expanded or pinned Island dismisses it, even under Exclusive keyboard grab or on empty desktop
+ */
+pub fn dismiss(monitor: &Monitor) -> LayerWindow {
+    let island = IslandService::read();
+    let covered = covered(monitor, || island.overview());
+    let active = !island.overview()
+        && island.presentation(&monitor.name) != Presentation::Expanded(Surface::Auth)
+        && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
+    let name = monitor.name.clone();
+
+    LayerWindow::new()
+        .width(WindowSize::Full)
+        .height(WindowSize::Full)
+        .anchor_vertical(Vertical::Top)
+        .anchor_horizontal(Horizontal::Left)
+        .layer(if covered { Layer::Overlay } else { Layer::Top })
+        .visible(active)
+        .keyboard(Keyboard::None)
+        .space(Zone::Ignore)
+        .namespace("kanade-dismiss")
+        .child(
+            Rectangle::new()
+                .width(Parent)
+                .height(Parent)
+                .on_click(move |_| input::dismiss(&name)),
+        )
+}
+
 // one island window per monitor; the window stays put and only the body morphs inside it
 pub fn island(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to island changes
@@ -323,6 +353,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         .is_some_and(|shell| shell.form == Merge::Fold);
     let pressed = monitor.name.clone();
     let ready_on = monitor.name.clone();
+    let lost_on = monitor.name.clone();
     let ready_visit = island.visit();
     let launcher_open =
         island.presentation(&monitor.name) == Presentation::Expanded(Surface::Launcher);
@@ -490,6 +521,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
                 surfaces::launcher::ready::confirm(&ready_on, ready_visit);
             }
         })
+        .on_lost(move || input::dismiss(&lost_on))
         // empty under niri's overview unless Auth is open, so the pointer reaches the overview beneath
         .input_region(
             if island.overview()
