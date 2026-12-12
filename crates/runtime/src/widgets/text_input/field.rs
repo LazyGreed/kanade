@@ -2,7 +2,7 @@ use crate::input::ime::{Batch, Context, MOST_BYTES};
 use crate::{Key, Modifiers};
 
 // what a key asked of the input beyond moving the cursor
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     // the text is as it was, and the cursor may have moved
     Unchanged,
@@ -11,6 +11,12 @@ pub enum Effect {
 
     // the clipboard's text goes in; the compositor holds it, so it comes later
     Paste,
+
+    // the selection goes on the clipboard and stays where it is
+    Copy(String),
+
+    // the selection goes on the clipboard and is taken out
+    Cut(String),
 }
 
 // what a text input holds: its text, and where the cursor sits in it
@@ -26,6 +32,9 @@ pub struct Field {
 
     // what an input method is composing, shown at the cursor and not yet in the text
     pub preedit: Option<Preedit>,
+
+    // how far the drawn text is scrolled left, so the caret stays in the input
+    pub scroll: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +47,8 @@ pub struct Preedit {
 }
 
 impl Field {
-    pub fn apply(&mut self, key: Key, modifiers: Modifiers) -> Effect {
+    // `sensitive` is a password or the like, whose text never leaves the input
+    pub fn apply(&mut self, key: Key, modifiers: Modifiers, sensitive: bool) -> Effect {
         // the input method owns the keys while it composes; one that gets here was not taken by it
         if self.preedit.is_some() {
             // an input method that is gone leaves its preedit behind; these two let the user out
@@ -54,8 +64,8 @@ impl Field {
         let Modifiers { shift, ctrl, .. } = modifiers;
 
         match key {
-            Key::SelectAll => self.shortcut('a'),
-            Key::Character(letter) if ctrl => self.shortcut(letter),
+            Key::SelectAll => self.shortcut('a', sensitive),
+            Key::Character(letter) if ctrl => self.shortcut(letter, sensitive),
             Key::Character(letter) => self.insert(letter.encode_utf8(&mut [0; 4])),
             Key::Space if ctrl => Effect::Unchanged,
             Key::Space => self.insert(" "),
@@ -230,7 +240,7 @@ impl Field {
     }
 
     // ctrl and a letter, which names the key by the letter it types without ctrl
-    fn shortcut(&mut self, letter: char) -> Effect {
+    fn shortcut(&mut self, letter: char, sensitive: bool) -> Effect {
         match letter {
             'a' => {
                 self.anchor = Some(0);
@@ -241,9 +251,35 @@ impl Field {
 
             'v' => Effect::Paste,
 
-            // copy and cut would need the clipboard written, which the runtime does not do yet
+            // a password's text is never put on the clipboard, not even a part of it
+            'c' | 'x' if sensitive => Effect::Unchanged,
+
+            'c' => self.taken(false),
+
+            'x' => self.taken(true),
+
             _ => Effect::Unchanged,
         }
+    }
+
+    // the selection, copied or cut out
+    fn taken(&mut self, cut: bool) -> Effect {
+        let Some((start, end)) = self.selection() else {
+            return Effect::Unchanged;
+        };
+
+        let from = self.byte_index(start);
+        let to = self.byte_index(end);
+
+        let text = String::from(&self.text[from..to]);
+
+        if !cut {
+            return Effect::Copy(text);
+        }
+
+        self.replace(start, end, "");
+
+        Effect::Cut(text)
     }
 
     fn insert(&mut self, text: &str) -> Effect {
@@ -449,7 +485,13 @@ mod tests {
             cursor,
             anchor: None,
             preedit: None,
+            scroll: 0.0,
         }
+    }
+
+    // a key in a field that keeps nothing secret
+    fn press(field: &mut Field, key: Key, modifiers: Modifiers) -> Effect {
+        field.apply(key, modifiers, false)
     }
 
     #[test]
@@ -473,21 +515,21 @@ mod tests {
     fn word_delete_takes_the_word_before_or_after() {
         let mut backward = field("one two three", 7);
 
-        assert_eq!(backward.apply(Key::Backspace, CTRL), Effect::Changed);
+        assert_eq!(press(&mut backward, Key::Backspace, CTRL), Effect::Changed);
         assert_eq!(backward.text, "one  three");
         assert_eq!(backward.cursor, 4);
 
         let mut forward = field("one two three", 3);
 
-        assert_eq!(forward.apply(Key::Delete, CTRL), Effect::Changed);
+        assert_eq!(press(&mut forward, Key::Delete, CTRL), Effect::Changed);
         assert_eq!(forward.text, "one three");
         assert_eq!(forward.cursor, 3);
 
         let mut start = field("one", 0);
 
-        assert_eq!(start.apply(Key::Backspace, CTRL), Effect::Unchanged);
+        assert_eq!(press(&mut start, Key::Backspace, CTRL), Effect::Unchanged);
         assert_eq!(
-            start.apply(Key::Backspace, Modifiers::default()),
+            press(&mut start, Key::Backspace, Modifiers::default()),
             Effect::Unchanged
         );
     }
@@ -497,7 +539,7 @@ mod tests {
         let mut field = field("aéb", 1);
 
         assert_eq!(
-            field.apply(Key::Delete, Modifiers::default()),
+            press(&mut field, Key::Delete, Modifiers::default()),
             Effect::Changed
         );
         assert_eq!(field.text, "ab");
@@ -506,7 +548,7 @@ mod tests {
         let mut end = self::field("ab", 2);
 
         assert_eq!(
-            end.apply(Key::Delete, Modifiers::default()),
+            press(&mut end, Key::Delete, Modifiers::default()),
             Effect::Unchanged
         );
     }
@@ -515,11 +557,14 @@ mod tests {
     fn select_all_then_typing_replaces_the_text() {
         let mut field = field("hello", 2);
 
-        assert_eq!(field.apply(Key::Character('a'), CTRL), Effect::Unchanged);
+        assert_eq!(
+            press(&mut field, Key::Character('a'), CTRL),
+            Effect::Unchanged
+        );
         assert_eq!(field.selection(), Some((0, 5)));
 
         assert_eq!(
-            field.apply(Key::Character('x'), Modifiers::default()),
+            press(&mut field, Key::Character('x'), Modifiers::default()),
             Effect::Changed
         );
         assert_eq!(field.text, "x");
@@ -531,25 +576,25 @@ mod tests {
     fn select_all_then_backspace_clears_and_an_arrow_ends_it_at_an_edge() {
         let mut cleared = field("hello", 5);
 
-        cleared.apply(Key::Character('a'), CTRL);
+        press(&mut cleared, Key::Character('a'), CTRL);
 
         assert_eq!(
-            cleared.apply(Key::Backspace, Modifiers::default()),
+            press(&mut cleared, Key::Backspace, Modifiers::default()),
             Effect::Changed
         );
         assert_eq!(cleared.text, "");
 
         let mut left = field("hello", 5);
 
-        left.apply(Key::Character('a'), CTRL);
-        left.apply(Key::Left, Modifiers::default());
+        press(&mut left, Key::Character('a'), CTRL);
+        press(&mut left, Key::Left, Modifiers::default());
 
         assert_eq!((left.cursor, left.selection()), (0, None));
 
         let mut right = field("hello", 2);
 
-        right.apply(Key::Character('a'), CTRL);
-        right.apply(Key::Right, Modifiers::default());
+        press(&mut right, Key::Character('a'), CTRL);
+        press(&mut right, Key::Right, Modifiers::default());
 
         assert_eq!((right.cursor, right.selection()), (5, None));
     }
@@ -558,18 +603,18 @@ mod tests {
     fn shift_extends_the_selection_from_where_it_began() {
         let mut field = field("one two", 3);
 
-        field.apply(Key::Right, SHIFT);
-        field.apply(Key::Right, SHIFT);
+        press(&mut field, Key::Right, SHIFT);
+        press(&mut field, Key::Right, SHIFT);
 
         assert_eq!(field.selection(), Some((3, 5)));
 
-        field.apply(Key::Left, SHIFT);
-        field.apply(Key::Left, SHIFT);
-        field.apply(Key::Left, SHIFT);
+        press(&mut field, Key::Left, SHIFT);
+        press(&mut field, Key::Left, SHIFT);
+        press(&mut field, Key::Left, SHIFT);
 
         assert_eq!(field.selection(), Some((2, 3)));
 
-        field.apply(Key::End, SHIFT);
+        press(&mut field, Key::End, SHIFT);
 
         assert_eq!(field.selection(), Some((3, 7)));
     }
@@ -578,15 +623,15 @@ mod tests {
     fn ctrl_arrows_jump_a_word() {
         let mut field = field("one two", 0);
 
-        field.apply(Key::Right, CTRL);
+        press(&mut field, Key::Right, CTRL);
 
         assert_eq!(field.cursor, 3);
 
-        field.apply(Key::Right, CTRL);
+        press(&mut field, Key::Right, CTRL);
 
         assert_eq!(field.cursor, 7);
 
-        field.apply(Key::Left, CTRL);
+        press(&mut field, Key::Left, CTRL);
 
         assert_eq!(field.cursor, 4);
     }
@@ -595,11 +640,72 @@ mod tests {
     fn only_ctrl_v_asks_for_the_clipboard_and_other_shortcuts_type_nothing() {
         let mut field = field("a", 1);
 
-        assert_eq!(field.apply(Key::Character('v'), CTRL), Effect::Paste);
-        assert_eq!(field.apply(Key::Character('c'), CTRL), Effect::Unchanged);
-        assert_eq!(field.apply(Key::Character('x'), CTRL), Effect::Unchanged);
-        assert_eq!(field.apply(Key::Space, CTRL), Effect::Unchanged);
+        assert_eq!(press(&mut field, Key::Character('v'), CTRL), Effect::Paste);
+        assert_eq!(
+            press(&mut field, Key::Character('c'), CTRL),
+            Effect::Unchanged
+        );
+        assert_eq!(
+            press(&mut field, Key::Character('x'), CTRL),
+            Effect::Unchanged
+        );
+        assert_eq!(press(&mut field, Key::Space, CTRL), Effect::Unchanged);
         assert_eq!(field.text, "a");
+    }
+
+    // what is selected is copied or cut out, and a selection is what it takes
+    #[test]
+    fn copy_and_cut_take_the_selection() {
+        let mut all = field("hello", 5);
+
+        press(&mut all, Key::Character('a'), CTRL);
+
+        assert_eq!(
+            press(&mut all, Key::Character('c'), CTRL),
+            Effect::Copy(String::from("hello"))
+        );
+        assert_eq!(all.text, "hello");
+
+        // the middle of the text, selected from its end
+        let mut field = field("hello", 1);
+
+        field.anchor = Some(4);
+
+        assert_eq!(
+            press(&mut field, Key::Character('x'), CTRL),
+            Effect::Cut(String::from("ell"))
+        );
+        assert_eq!(field.text, "ho");
+        assert_eq!(field.cursor, 1);
+
+        // nothing is selected now, so there is nothing to take
+        assert_eq!(
+            press(&mut field, Key::Character('c'), CTRL),
+            Effect::Unchanged
+        );
+    }
+
+    // a password's text never leaves it, not even the part a selection covers
+    #[test]
+    fn a_password_gives_nothing_to_the_clipboard() {
+        let mut field = field("hunter2", 7);
+
+        field.apply(Key::Character('a'), CTRL, true);
+
+        assert_eq!(field.selection(), Some((0, 7)));
+
+        assert_eq!(
+            field.apply(Key::Character('c'), CTRL, true),
+            Effect::Unchanged
+        );
+        assert_eq!(
+            field.apply(Key::Character('x'), CTRL, true),
+            Effect::Unchanged
+        );
+
+        // the selection is still there, and so is the text
+        assert_eq!(field.text, "hunter2");
+        assert_eq!(field.selection(), Some((0, 7)));
     }
 
     #[test]
@@ -608,7 +714,7 @@ mod tests {
 
         let mut field = field("hello", 5);
 
-        field.apply(Key::Character('a'), CTRL);
+        press(&mut field, Key::Character('a'), CTRL);
 
         assert_eq!(field.paste("x\ny"), Effect::Changed);
         assert_eq!(field.text, "x y");
@@ -670,7 +776,7 @@ mod tests {
 
         let mut selected = field("hello", 5);
 
-        selected.apply(Key::Character('a'), CTRL);
+        press(&mut selected, Key::Character('a'), CTRL);
 
         assert_eq!(
             selected.apply_done(&done(Some(("x", -1, -1)), None, 0, 0)),
@@ -729,7 +835,7 @@ mod tests {
         field.apply_done(&done(Some(("k", 1, 1)), None, 0, 0));
 
         assert_eq!(
-            field.apply(Key::Character('x'), Modifiers::default()),
+            press(&mut field, Key::Character('x'), Modifiers::default()),
             Effect::Unchanged
         );
         assert_eq!(field.paste("y"), Effect::Unchanged);
