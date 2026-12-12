@@ -30,9 +30,10 @@ const REPLY_PLACEHOLDER: &str = "x-kde-reply-placeholder-text";
 // longest reply sent, in characters
 pub const REPLY_LIMIT: usize = 2000;
 
-// the reply field lives on a Banner, so it is offered only while Banners are
+// the reply field lives on a Banner or in the Notifications Surface, so it is offered while
+// either is
 fn replies() -> bool {
-    modules::on("banners")
+    modules::on("banners") || modules::on("notification-surface")
 }
 
 struct WakeOnExit;
@@ -315,8 +316,8 @@ mod tests {
         assert_eq!(lasts(-2000.0), None);
     }
 
-    // the reply action is a field only while Banners can show one; otherwise a sender gets what it
-    // always got, a button
+    // the reply action is a field only while a Banner or the Notifications Surface can show one;
+    // otherwise a sender gets what it always got, a button
     #[test]
     fn the_reply_action_is_a_field_only_when_replies_are_offered() {
         let actions = list(&["inline-reply", "default", "open"]);
