@@ -429,7 +429,6 @@ impl Editor<'_> {
         Ok(last.after)
     }
 
-    #[allow(dead_code)]
     pub fn editable(&self) -> Result<(), String> {
         self.writable().map(|_| ())
     }

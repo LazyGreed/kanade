@@ -48,9 +48,9 @@ This page lists what Kanade does not do, what runs worse without an optional too
 
   The volume is the sound's own stream (`pw-play --volume`, `canberra-gtk-play -V` in dB), never the system's, and has not been checked against a live player. A rule's `sound` beats a sender's `suppress-sound`. There is no verb to play a test sound; `notify-send` does.
 
-- Inline reply (the KDE `inline-reply` action) works on Banners only, not in the Notifications Surface list. A click on the reply field gives the Banners window the keyboard until the Banner closes; Escape leaves the field, a click in another window returns the keyboard. Enter sends; the sender's submit button text is ignored.
+- Inline reply (the KDE `inline-reply` action) works on a Banner and on a card in the Notifications Surface. A click on the reply field gives that window the keyboard. Escape leaves the field (a Banner then gives the keyboard back), and a click in another window returns it. Enter sends, and the sender's submit button text is ignored.
 
-  A reply is cut to 2000 characters, held in memory only and never logged. A Banner with text typed stays until sent or closed, and moving focus to another output while typing drops the text. Without the `banners` Module the capability is not advertised.
+  A reply is trimmed and cut to 2000 characters, held in memory only, never logged, and goes only to the bus name that sent the notification. A Banner with text typed stays until sent or closed, and its field keeps the text when it moves to another output. The Notifications Surface has 16 reply fields at once across outputs, so a card past them takes no reply until one leaves. The capability is advertised while the `banners` or the `notification-surface` Module is on.
 
 - The `blur` finish needs compositor support: niri 26.04 or later (`ext-background-effect`), or Umbriel with the `blur-kanade` layer rule (included in its supplied config). Without compositor blur support the panes are the opaque tinted solid. On niri, `kanade doctor` reports missing protocol support; niri blurs only the wallpaper behind a layer unless your config has the layer rule in [Installation](Installation.md) (`xray false`), and calls the effect it then makes experimental.
 
@@ -84,7 +84,7 @@ This page lists what Kanade does not do, what runs worse without an optional too
 
 ## Launcher
 
-- The Launcher closes as soon as an app is pressed, so an app that fails to start says why only on stderr, as the Dock's does.
+- Pressing an app keeps the Launcher open until the start answers. It closes once the app started, and a failure shows on its row (`Not launched: <why>`) to try again. The detached Launcher (`launcher.style = "detached"`) is a window of its own, one Overlay per output shown on the output it opened on, centred there and standing over a fullscreen window, with no morph, hover strip or Dock merge. It holds the keyboard while open (the Island's 5 s hold never closes it) and closes on Escape with no actions open, a click outside it, or the keyboard leaving it.
 
 - A Launcher query nothing answers offers `Search Google for <query>` and `Open <query>` in the browser, and pressing one is the only thing the Launcher does that leaves the machine: the query goes to Google, or to the browser as an address, in whatever `xdg-open` starts as the default browser.
 
@@ -100,7 +100,7 @@ This page lists what Kanade does not do, what runs worse without an optional too
 
 ## Dock
 
-- Files dropped on a Dock icon start the app with them only when its `.desktop` `Exec` has a `%f`, `%F`, `%u` or `%U` argument of its own and no `Path`; an app that takes one file at a time starts once per file, up to 8, and otherwise nothing starts and stderr says why. Paths go as they are, not as `file://` links.
+- Files dropped on a Dock icon start the app with them when its `.desktop` `Exec` takes them. A `%f`, `%F`, `%u` or `%U` standing as an argument of its own starts it with the files in that place (`%f` and `%u` once per file, at most 8 starts, `%F` and `%U` once with all of them), and an entry with no file code gets them appended after its arguments, unless its program is an interpreter (a shell, python) that would run one as code, whose icon then turns a drag down and starts nothing. `Path` is the working directory, not a reason to turn a drop down. On niri it goes through `env --chdir`, so a missing `env` fails the start, and a `Path` that is no directory fails it too. Paths go as they are, not as `file://` links.
 
 ## Clipboard
 
