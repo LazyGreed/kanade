@@ -9,7 +9,10 @@
 //! Kanade was started with is not handed to a command the config lists. At most one run of an event
 //! is in flight; a fire meanwhile is dropped, so a slow command never piles up. What went wrong is
 //! kept for `kanade status` and said once on stderr, never as an Activity. Only event names are
-//! logged: a payload, like a wallpaper's path, travels in the child's environment alone.
+//! logged: a payload, like a wallpaper's path, travels in the child's environment alone, as
+//! `KANADE_HOOK` (the event), `KANADE_HOOK_VALUE` (its payload under one name for every event) and
+//! the event's own variable. A waiter that gives up stops the run it waited for, so a sleep or a
+//! session end never leaves its hook running past the bound it gave.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -33,6 +36,10 @@ pub const MODULE: &str = "hooks";
 
 // what each fire of an event gives its command as `KANADE_HOOK`, beside the value it may carry
 const EVENT: &str = "KANADE_HOOK";
+
+// the event's value under one name for every event, empty for one that carries nothing, so a script
+// that handles any event reads one variable; the event's own variable keeps its name beside it
+const VALUE: &str = "KANADE_HOOK_VALUE";
 
 // the longest argv a hook takes, and the longest argument, so a typo never builds a huge command
 const MOST_ARGUMENTS: usize = 32;
@@ -382,12 +389,15 @@ impl Failure {
 
 // one run of a command, to its end or its timeout
 pub trait Runner: Send + Sync + 'static {
+    // `cancel` is set when whoever waited for the run gave up, so a runner that can stop its
+    // command does, and one that cannot finishes on its own
     fn run(
         &self,
         event: Event,
         argv: &[String],
         value: Option<&OsStr>,
         timeout: Duration,
+        cancel: Arc<AtomicBool>,
     ) -> Result<(), Failure>;
 }
 
@@ -401,6 +411,7 @@ impl Runner for Process {
         argv: &[String],
         value: Option<&OsStr>,
         timeout: Duration,
+        cancel: Arc<AtomicBool>,
     ) -> Result<(), Failure> {
         // never without `--pdeathsig`: a hook that outlived Kanade is a stray process nothing stops
         if !wake::guards() {
@@ -415,7 +426,8 @@ impl Runner for Process {
             // only what the allow-list names, so a secret Kanade was started with stays here
             .env_clear()
             .envs(inherited(env::vars_os()))
-            .env(EVENT, event.name());
+            .env(EVENT, event.name())
+            .env(VALUE, value.unwrap_or_default());
 
         if let (Some(variable), Some(value)) = (event.variable(), value) {
             command.env(variable, value);
@@ -426,9 +438,16 @@ impl Runner for Process {
             stderr: STDERR,
             ..Default::default()
         };
+        let interrupt = || {
+            cancel
+                .load(Ordering::Relaxed)
+                .then(|| child::Interrupt::Abort(String::from("stopped by Kanade")))
+        };
 
-        match child::run_typed_capped::<()>(command, &name, timeout, limits, || None) {
+        match child::run_typed_capped::<()>(command, &name, timeout, limits, interrupt) {
             Ran::Done(Ok(_)) => Ok(()),
+            // a run Kanade itself stopped is not a failure of the command's
+            Ran::Done(Err(child::Error::Aborted(_))) if cancel.load(Ordering::Relaxed) => Ok(()),
             Ran::Done(Err(error)) => Err(classify(error)),
             Ran::Superseded(()) => Err(Failure::command("superseded")),
         }
@@ -472,6 +491,12 @@ fn allowed(key: &OsStr) -> bool {
         return false;
     }
 
+    // the hook protocol's names are set by the fire, never inherited: a stale payload from the
+    // environment Kanade was started with would otherwise name an event that did not happen
+    if reserved(key) {
+        return false;
+    }
+
     matches!(
         key,
         "PATH"
@@ -490,6 +515,14 @@ fn allowed(key: &OsStr) -> bool {
     ) || key.starts_with("XDG_")
         || key.starts_with("LC_")
         || key.starts_with("KANADE_")
+}
+
+// whether a variable belongs to the hook protocol: the event, its generic value, a future
+// `KANADE_HOOK_*`, or an event's own variable
+fn reserved(key: &str) -> bool {
+    key == EVENT
+        || key.starts_with("KANADE_HOOK_")
+        || Event::ALL.iter().any(|event| event.variable() == Some(key))
 }
 
 // whether a variable's name says it carries a credential, which no command the config lists is given
@@ -518,13 +551,32 @@ struct Slot {
     last: String,
 }
 
-// tells whoever waits that the run ended, by being dropped
-pub struct Done(Receiver<()>);
+// tells whoever waits that the run ended, by being dropped, and can stop it instead
+pub struct Done {
+    ended: Receiver<()>,
+    cancel: Arc<AtomicBool>,
+}
 
 impl Done {
-    // whether the run ended within `limit`
+    // whether the run ended within `limit`; one that has not is asked to stop, so a waiter never
+    // leaves a command running past the bound it gave
     pub fn wait(&self, limit: Duration) -> bool {
-        !matches!(self.0.recv_timeout(limit), Err(RecvTimeoutError::Timeout))
+        let ended = !matches!(
+            self.ended.recv_timeout(limit),
+            Err(RecvTimeoutError::Timeout)
+        );
+
+        if !ended {
+            self.stop();
+        }
+
+        ended
+    }
+
+    // asks the run to stop; a runner that can kill its command does, and one that cannot ends on
+    // its own
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -575,7 +627,7 @@ impl<R: Runner> Dispatcher<R> {
             let slot = &mut slots[event as usize];
 
             if slot.running {
-                slot.dropped += 1;
+                slot.dropped = slot.dropped.saturating_add(1);
 
                 if !std::mem::replace(&mut slot.said, true) {
                     eprintln!(
@@ -592,6 +644,7 @@ impl<R: Runner> Dispatcher<R> {
         }
 
         let (tell, done) = mpsc::channel::<()>();
+        let cancel = Arc::new(AtomicBool::new(false));
         let runner = self.runner.clone();
         let slots = self.slots.clone();
         let refused = self.refused.clone();
@@ -603,12 +656,13 @@ impl<R: Runner> Dispatcher<R> {
             .spawn({
                 let slots = slots.clone();
                 let refused = refused.clone();
+                let cancel = cancel.clone();
 
                 move || {
                     // dropped last, so a waiter hears the result is kept
                     let _tell = tell;
                     let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                        runner.run(event, &argv, value.as_deref(), timeout)
+                        runner.run(event, &argv, value.as_deref(), timeout, cancel)
                     }))
                     .unwrap_or_else(|_| Err(Failure::command("the run panicked")));
 
@@ -617,7 +671,10 @@ impl<R: Runner> Dispatcher<R> {
             });
 
         match ran {
-            Ok(_) => Some(Done(done)),
+            Ok(_) => Some(Done {
+                ended: done,
+                cancel,
+            }),
             Err(error) => {
                 finish(
                     &slots,
@@ -705,7 +762,7 @@ fn finish(
             *refused.locked() = None;
         }
         Err(failure) => {
-            slot.failures += 1;
+            slot.failures = slot.failures.saturating_add(1);
             slot.last = brief(&failure.why);
 
             if failure.refused {
@@ -804,7 +861,7 @@ mod tests {
 
     const SECOND: Duration = Duration::from_secs(1);
 
-    type Began = (Event, Option<OsString>, Duration);
+    type Began = (Event, Option<OsString>, Duration, Arc<AtomicBool>);
 
     // a run that ends when told, saying with what it began
     struct Fake {
@@ -834,11 +891,12 @@ mod tests {
             _: &[String],
             value: Option<&OsStr>,
             timeout: Duration,
+            cancel: Arc<AtomicBool>,
         ) -> Result<(), Failure> {
             let _ = self
                 .began
                 .locked()
-                .send((event, value.map(OsString::from), timeout));
+                .send((event, value.map(OsString::from), timeout, cancel));
 
             self.end.locked().recv().unwrap_or(Ok(()))
         }
@@ -855,7 +913,7 @@ mod tests {
 
         let first = hooks.fire(Event::Wallpaper, &argv, Some("/a.png".as_ref()), 5 * SECOND);
         let first = first.expect("the first fire runs");
-        let (event, value, timeout) = began.recv_timeout(10 * SECOND).unwrap();
+        let (event, value, timeout, _) = began.recv_timeout(10 * SECOND).unwrap();
 
         assert_eq!(event, Event::Wallpaper);
         assert_eq!(value.as_deref(), Some(OsStr::new("/a.png")));
@@ -882,6 +940,50 @@ mod tests {
         // free again
         assert!(hooks.fire(Event::Wallpaper, &argv, None, SECOND).is_some());
         end.send(Ok(())).unwrap();
+    }
+
+    // a wait that runs out stops the run it waited for
+    #[test]
+    fn a_wait_that_runs_out_stops_the_run() {
+        let (hooks, began, end) = fake();
+        let done = hooks.fire(Event::Lock, &command(), None, SECOND).unwrap();
+        let (_, _, _, cancel) = began.recv_timeout(10 * SECOND).unwrap();
+
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert!(!done.wait(Duration::from_millis(20)));
+        assert!(cancel.load(Ordering::Relaxed));
+
+        end.send(Ok(())).unwrap();
+        assert!(done.wait(10 * SECOND));
+    }
+
+    // a stopped child is killed before its timeout, and Kanade stopping it is no failure of the
+    // command's
+    #[test]
+    fn a_stopped_child_is_killed_before_its_timeout() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopper = cancel.clone();
+        let stop = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            stopper.store(true, Ordering::Relaxed);
+        });
+
+        let started = std::time::Instant::now();
+        let result = Process.run(
+            Event::Lock,
+            &[
+                String::from("sh"),
+                String::from("-c"),
+                String::from("sleep 30"),
+            ],
+            None,
+            30 * SECOND,
+            cancel,
+        );
+        stop.join().unwrap();
+
+        assert!(result.is_ok(), "{result:?}");
+        assert!(started.elapsed() < 5 * SECOND);
     }
 
     #[test]
@@ -964,6 +1066,14 @@ mod tests {
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
             ("XDG_SESSION_TYPE", "wayland"),
             ("KANADE_FRAMES", "1"),
+            ("KANADE_HOOK", "lock"),
+            ("KANADE_HOOK_VALUE", "stale"),
+            ("KANADE_HOOK_API", "1"),
+            ("KANADE_WALLPAPER", "/stale.png"),
+            ("KANADE_TONE", "dark"),
+            ("KANADE_CHARGER", "plugged"),
+            ("KANADE_DND", "on"),
+            ("KANADE_POWER_PROFILE", "balanced"),
             ("AWS_SECRET_ACCESS_KEY", "secret"),
             ("AWS_SESSION_TOKEN", "token"),
             ("OPENAI_API_KEY", "sk-secret"),
@@ -1038,6 +1148,7 @@ mod tests {
                 ],
                 None,
                 10 * SECOND,
+                Arc::new(AtomicBool::new(false)),
             )
             .unwrap_err();
 
@@ -1046,7 +1157,8 @@ mod tests {
         assert!(brief(&failure.why).len() <= BRIEF + 3);
     }
 
-    // the real runner: the event's value reaches the child alone, and a child past its timeout is killed
+    // the real runner: the event's value reaches the child alone under its own name and the generic
+    // one, and a child past its timeout is killed
     #[test]
     fn a_child_gets_its_value_in_its_own_environment_and_is_killed_at_the_timeout() {
         let shell = |script: &str| vec![String::from("sh"), String::from("-c"), script.to_owned()];
@@ -1055,9 +1167,23 @@ mod tests {
             Process
                 .run(
                     Event::Charger,
-                    &shell("test \"$KANADE_HOOK $KANADE_CHARGER\" = 'charger plugged'"),
+                    &shell(
+                        "test \"$KANADE_HOOK $KANADE_HOOK_VALUE $KANADE_CHARGER\" = 'charger plugged plugged'"
+                    ),
                     Some("plugged".as_ref()),
                     5 * SECOND,
+                    Arc::new(AtomicBool::new(false)),
+                )
+                .is_ok()
+        );
+        assert!(
+            Process
+                .run(
+                    Event::Lock,
+                    &shell("test \"$KANADE_HOOK ${KANADE_HOOK_VALUE-unset}\" = 'lock '"),
+                    None,
+                    5 * SECOND,
+                    Arc::new(AtomicBool::new(false)),
                 )
                 .is_ok()
         );
@@ -1070,6 +1196,7 @@ mod tests {
                 &shell("sleep 30"),
                 None,
                 Duration::from_millis(200),
+                Arc::new(AtomicBool::new(false)),
             )
             .unwrap_err()
             .why;
@@ -1093,6 +1220,7 @@ mod tests {
                 ],
                 None,
                 5 * SECOND,
+                Arc::new(AtomicBool::new(false)),
             )
             .unwrap();
 
