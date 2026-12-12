@@ -12,15 +12,26 @@ use crate::sources::icons;
 use crate::theme::{self, ThemeRoles, radius};
 
 use super::{
-    FIELD, backdrop, hairline, hover_container, hover_wash, left, outlined, scroll_id, sides,
+    FIELD, backdrop, hairline, hover_wash, left, outlined, scroll_id, sides,
 };
 
 pub(crate) const COMPACT_BREAKPOINT: f32 = 820.0;
 pub(crate) const RAIL: f32 = 64.0;
-pub(crate) const SIDEBAR: f32 = 256.0;
-pub(crate) const SIDE_INSET: f32 = 16.0;
+pub(crate) const SIDEBAR: f32 = 236.0;
+pub(crate) const SIDE_INSET: f32 = 12.0;
 pub(crate) const NAV: f32 = SIDEBAR - 2.0 * SIDE_INSET;
-pub(crate) const RAIL_NAV: f32 = 44.0;
+pub(crate) const RAIL_NAV: f32 = 42.0;
+
+// macOS System Settings colored squircle icon badge
+pub(crate) fn page_badge(page: &'static Page, side: f32, radius: f32, glyph: f32) -> Rectangle {
+    Rectangle::new()
+        .width(side)
+        .height(side)
+        .radius(radius)
+        .fill(theme::settings_badge(page.name))
+        .align_child(Center, Center)
+        .child(page.icon.on(glyph, theme::BADGE_INK))
+}
 
 pub(crate) fn is_compact() -> bool {
     let (width, _) = kanade_runtime::window_size();
@@ -79,20 +90,35 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
                     ));
                 }
             } else {
+                if !prev.is_empty() {
+                    items.push(Box::new(
+                        Rectangle::new()
+                            .width(NAV)
+                            .height(11.0)
+                            .padding(Padding {
+                                top: 6.0,
+                                right: 8.0,
+                                bottom: 4.0,
+                                left: 8.0,
+                            })
+                            .align_child(Center, Center)
+                            .child(hairline(NAV - 16.0, roles)),
+                    ));
+                }
                 items.push(Box::new(
                     Rectangle::new()
                         .width(NAV)
-                        .height(30.0)
+                        .height(22.0)
                         .padding(Padding {
-                            top: 10.0,
+                            top: 2.0,
                             right: 0.0,
-                            bottom: 0.0,
-                            left: 10.0,
+                            bottom: 2.0,
+                            left: 8.0,
                         })
                         .align_child(Start, Center)
                         .child(
                             Text::new(group)
-                                .size(theme::text::LABEL_SMALL)
+                                .size(11.0)
                                 .color(roles.on_surface_variant)
                                 .weight(theme::text::SEMIBOLD),
                         ),
@@ -130,60 +156,75 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
     Rectangle::new()
         .width(sidebar_w)
         .height(Parent)
-        .fill(super::glass_surface(
-            theme::over(roles.surface_container, roles.surface),
-            0.56,
-        ))
+        .fill(theme::settings_sidebar(roles))
         .padding(padding)
         .align_child(Center, Start)
         .child(
             Column::new(children![
-                brand(roles),
                 search,
-                ScrollArea::new(scroll_id("pages"), Column::new(items).width(nav_w).gap(4.0))
+                brand(roles),
+                ScrollArea::new(scroll_id("pages"), Column::new(items).width(nav_w).gap(2.0))
                     .width(Parent)
                     .height(Parent),
             ])
             .width(nav_w)
             .height(Parent)
-            .gap(4.0),
+            .gap(8.0),
         )
 }
 
 fn brand(roles: &ThemeRoles) -> Box<dyn Widget> {
-    const MARK: f32 = 30.0;
+    const MARK: f32 = 34.0;
 
     // Kanade's icon, else the gradient and Island mark while it is not installed
-    let mark = Rectangle::new().width(MARK).height(MARK).radius(9.0);
+    let mark = Rectangle::new().width(MARK).height(MARK).radius(MARK / 2.0);
     let mark = match icons::own_icon() {
         Some(path) => mark.fill(Image::contain(path).thumbnail(MARK as u32 * 2, MARK as u32 * 2)),
         None => mark
             .fill(backdrop())
             .align_child(Center, Center)
-            .child(Icon::Island.on(16.0, theme::ON_SCENE)),
+            .child(Icon::Island.on(18.0, theme::ON_SCENE)),
     };
 
     if is_compact() {
         Box::new(
             Rectangle::new()
                 .width(RAIL_NAV)
-                .height(44.0)
+                .height(42.0)
                 .align_child(Center, Center)
                 .child(mark),
         )
     } else {
+        let subtitle = match crate::sources::compositor::active() {
+            crate::sources::compositor::Compositor::Umbriel => "Umbriel Shell",
+            crate::sources::compositor::Compositor::Niri => "niri Shell",
+            crate::sources::compositor::Compositor::None => "Wayland Shell",
+        };
         Box::new(
-            Row::new(children![
-                mark,
-                Text::new("Settings")
-                    .size(theme::text::BODY)
-                    .color(roles.on_surface)
-                    .weight(theme::text::SEMIBOLD),
-            ])
-            .width(NAV)
-            .height(44.0)
-            .gap(10.0)
-            .align(Center),
+            Rectangle::new()
+                .width(NAV)
+                .height(48.0)
+                .radius(8.0)
+                .padding(sides(6.0))
+                .align_child(Start, Center)
+                .child(
+                    Row::new(children![
+                        mark,
+                        Column::new(children![
+                            Text::new("Kanade")
+                                .size(theme::text::BODY)
+                                .color(roles.on_surface)
+                                .weight(theme::text::SEMIBOLD),
+                            Text::new(subtitle)
+                                .size(11.0)
+                                .color(roles.on_surface_variant)
+                                .weight(theme::text::MEDIUM),
+                        ])
+                        .gap(1.0),
+                    ])
+                    .gap(10.0)
+                    .align(Center),
+                ),
         )
     }
 }
@@ -230,15 +271,15 @@ pub(crate) fn search_field(settings: &Settings, roles: &ThemeRoles) -> Box<dyn W
             Rectangle::new()
                 .width(NAV)
                 .height(FIELD)
-                .radius(radius::ROW)
-                .fill(roles.surface)
-                .padding(sides(10.0))
+                .radius(7.0)
+                .fill(theme::settings_card(roles))
+                .padding(sides(9.0))
                 .align_child(Start, Center)
                 .cursor(Cursor::Text)
                 .on_click(left(ring::focus_search))
                 .child(
                     Row::new(children![
-                        Icon::Search.on(14.0, roles.on_surface_variant),
+                        Icon::Search.on(13.0, roles.on_surface_variant),
                         TextInput::new(SEARCH)
                             .width(Parent)
                             .size(theme::text::LABEL)
@@ -247,17 +288,17 @@ pub(crate) fn search_field(settings: &Settings, roles: &ThemeRoles) -> Box<dyn W
                             .on_change(search),
                     ])
                     .width(Parent)
-                    .gap(8.0)
+                    .gap(7.0)
                     .align(Center),
                 ),
             token,
-            Some(roles.edge()),
+            Some(theme::settings_card_border(roles)),
             roles,
         )
     }
 }
 
-// a page down the side, filled while it shows; the ring is on the one that shows
+// a page down the side, macOS accent-filled pill while it shows; colored squircle badge on every row
 pub(crate) fn nav(
     page: &'static Page,
     settings: &Settings,
@@ -269,17 +310,17 @@ pub(crate) fn nav(
     let name = page.name;
     let hovered = settings.is_hovered(name);
 
-    let (ink, weight) = if here {
-        (roles.on_surface, theme::text::SEMIBOLD)
+    let (text_color, weight) = if here {
+        (roles.on_primary, theme::text::SEMIBOLD)
     } else {
-        (roles.on_surface_variant, theme::text::MEDIUM)
+        (roles.on_surface, theme::text::MEDIUM)
     };
 
     let (row, child): (Rectangle, Box<dyn Widget>) = if is_compact() {
         let row = Rectangle::new()
             .width(RAIL_NAV)
             .height(RAIL_NAV)
-            .radius(radius::ROW)
+            .radius(8.0)
             .align_child(Center, Center)
             .cursor(Cursor::Pointer)
             .on_hover(move |inside| hover(name, inside))
@@ -289,13 +330,13 @@ pub(crate) fn nav(
                     .selected(shown)
             })
             .on_click(left(move || turn_to(name)));
-        (row, Box::new(page.icon.on(18.0, ink)))
+        (row, Box::new(page_badge(page, 26.0, 6.0, 14.0)))
     } else {
         let row = Rectangle::new()
             .width(NAV)
-            .height(34.0)
-            .radius(radius::ROW)
-            .padding(sides(10.0))
+            .height(32.0)
+            .radius(7.0)
+            .padding(sides(8.0))
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
             .on_hover(move |inside| hover(name, inside))
@@ -309,13 +350,13 @@ pub(crate) fn nav(
             row,
             Box::new(
                 Row::new(children![
-                    page.icon.on(16.0, ink),
+                    page_badge(page, 22.0, 6.0, 13.0),
                     Text::new(page.title)
                         .size(theme::text::LABEL)
-                        .color(roles.on_surface)
+                        .color(text_color)
                         .weight(weight),
                 ])
-                .gap(10.0)
+                .gap(9.0)
                 .align(Center),
             ),
         )
@@ -325,9 +366,9 @@ pub(crate) fn nav(
 
     if here {
         if hovered {
-            row = row.fill(hover_container(roles));
+            row = row.fill(super::hover_primary(roles));
         } else {
-            row = row.fill(roles.surface_container_high);
+            row = row.fill(roles.primary);
         }
     } else if hovered {
         row = row.fill(hover_wash(roles));

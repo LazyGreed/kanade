@@ -43,10 +43,10 @@ pub(crate) const MIN_WIDTH: f32 = 680.0;
 pub(crate) const MIN_HEIGHT: f32 = 420.0;
 
 // the page's column, a gutter short of the window's edge so a scrolled row clears it, no wider than reads well
-pub(crate) const PAD: f32 = 28.0;
+pub(crate) const PAD: f32 = 24.0;
 pub(crate) const GUTTER: f32 = 8.0;
-pub(crate) const MOST_CONTENT: f32 = 780.0;
-pub(crate) const PAGE_TITLE: f32 = 22.0;
+pub(crate) const MOST_CONTENT: f32 = 680.0;
+pub(crate) const PAGE_TITLE: f32 = 17.0;
 
 // the area right of the sidebar, as wide as the window now is
 pub(crate) fn main_width() -> f32 {
@@ -71,20 +71,6 @@ pub(crate) fn most_beside() -> f32 {
     inner() * 0.55
 }
 
-// whether the Blur finish is active, so the Settings window draws translucent glass surfaces
-pub(crate) fn is_glass() -> bool {
-    crate::config::get().appearance.finish == crate::look::Finish::Blur
-}
-
-// translucent frosted fill for the Settings window when the Blur finish is active
-pub(crate) fn glass_surface(color: Color, alpha: f32) -> Color {
-    if is_glass() {
-        theme::faded(color, alpha)
-    } else {
-        color
-    }
-}
-
 pub fn window() -> Window {
     ring::begin();
 
@@ -106,15 +92,13 @@ pub fn window() -> Window {
             Row::new(children![
                 sidebar(&settings, &roles),
                 Rectangle::new()
+                    .width(1.0)
+                    .height(Parent)
+                    .fill(theme::settings_card_border(&roles)),
+                Rectangle::new()
                     .width(Parent)
                     .height(Parent)
-                    .fill(glass_surface(roles.surface, 0.72))
-                    .padding(Padding {
-                        top: crate::island::geometry::REST.height + 8.0,
-                        right: 0.0,
-                        bottom: 0.0,
-                        left: 0.0,
-                    })
+                    .fill(theme::settings_canvas(&roles))
                     .child(main(&settings, &roles)),
             ])
             .width(Parent)
@@ -142,7 +126,7 @@ fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
     let title = if searching { "Search" } else { page.title };
 
     // built in the order the keyboard goes through them
-    let header = header(title, roles);
+    let header = header(page, searching, title, roles);
     let body = if searching {
         results(settings, roles)
     } else {
@@ -179,15 +163,27 @@ fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
     .height(Parent)
 }
 
-// the page's title; "Show technical details" lives in the footer instead
-fn header(title: &str, roles: &ThemeRoles) -> Rectangle {
+// compact macOS-style toolbar header with the page's colored squircle badge and title
+fn header(page: &'static Page, searching: bool, title: &str, roles: &ThemeRoles) -> Rectangle {
+    let badge = if searching {
+        Rectangle::new()
+            .width(22.0)
+            .height(22.0)
+            .radius(6.0)
+            .fill(roles.primary)
+            .align_child(Center, Center)
+            .child(crate::icon::Icon::Search.on(13.0, roles.on_primary))
+    } else {
+        page_badge(page, 22.0, 6.0, 13.0)
+    };
+
     let title = Text::new(title)
         .size(PAGE_TITLE)
         .color(roles.on_surface)
         .weight(theme::text::SEMIBOLD);
     // measured before eliding: elided text takes the width it is given
     let natural = fixed(Widget::width(&title));
-    let room = title_room().map_or(natural, |room| room.min(natural));
+    let room = title_room().map_or(natural, |room| (room - 32.0).max(0.0).min(natural));
     let title = if room < natural { title.elide() } else { title };
     let title = Rectangle::new()
         .width(room)
@@ -199,16 +195,15 @@ fn header(title: &str, roles: &ThemeRoles) -> Rectangle {
         .width(Parent)
         .height(BAR)
         .padding(Padding {
-            top: PAD,
-            right: 0.0,
-            bottom: PAD,
+            top: 0.0,
+            right: PAD,
+            bottom: 0.0,
             left: column_left(),
         })
         .align_child(Start, Center)
         .child(
-            Row::new(children![title])
-                .width(content())
-                .justify(SpaceBetween)
+            Row::new(children![badge, title])
+                .gap(10.0)
                 .align(Center),
         )
 }
@@ -252,10 +247,10 @@ fn title_room() -> Option<f32> {
 // a page's summary, what is wrong with the files, then its sections
 fn page_body(page: &'static Page, settings: &Settings, roles: &ThemeRoles) -> Column {
     let mut items = children![
-        space(14.0),
+        space(10.0),
         wrapped(
             Text::new(page.summary)
-                .size(theme::text::BODY)
+                .size(theme::text::LABEL)
                 .color(roles.on_surface_variant)
                 .weight(theme::text::MEDIUM),
             content(),

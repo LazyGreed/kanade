@@ -7,10 +7,10 @@ use crate::icon::Icon;
 use crate::settings::layout::MODULES;
 use crate::settings::ring::{self, Stop};
 use crate::settings::{Settings, hover, inspect, niri, umbriel, undo};
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, ThemeRoles};
 
 use super::{
-    BAR, PAD, fixed, hover_container, hover_wash, humanized, left, niri_page, outlined,
+    PAD, fixed, hover_container, hover_wash, humanized, left, niri_page, outlined,
     outputs_page, pill, setting, sides, umbriel_page,
 };
 
@@ -144,9 +144,9 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
         if undoable {
             let hovered = settings.is_hovered("undo");
             let undo_button = Rectangle::new()
-                .width(84.0)
-                .height(30.0)
-                .radius(radius::ROW)
+                .width(80.0)
+                .height(28.0)
+                .radius(7.0)
                 .align_child(Center, Center)
                 .cursor(Cursor::Pointer)
                 .on_hover(move |inside| hover("undo", inside))
@@ -154,7 +154,7 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
                 .on_click(left(undo_fn))
                 .child(
                     Row::new(children![
-                        Icon::Undo.on(14.0, roles.on_surface),
+                        Icon::Undo.on(13.0, roles.on_surface),
                         Text::new("Undo")
                             .size(theme::text::LABEL)
                             .color(roles.on_surface)
@@ -167,13 +167,13 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
             let undo_button = if hovered {
                 undo_button.fill(hover_wash(roles))
             } else {
-                undo_button
+                undo_button.fill(theme::settings_card(roles))
             };
 
             actions.push(outlined(
                 undo_button,
                 ring::register(Stop::new("undo").press(undo_fn)),
-                Some(roles.edge()),
+                Some(theme::settings_card_border(roles)),
                 roles,
             ));
         }
@@ -198,11 +198,11 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
         .size(theme::text::LABEL)
         .color(roles.on_surface)
         .weight(theme::text::SEMIBOLD);
-    let technical_width = 14.0 + 6.0 + fixed(Widget::width(&technical_text)) + 12.0;
+    let technical_width = 13.0 + 6.0 + fixed(Widget::width(&technical_text)) + 16.0;
     let technical_button = Rectangle::new()
         .width(technical_width)
-        .height(30.0)
-        .radius(radius::ROW)
+        .height(28.0)
+        .radius(7.0)
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(technical_id, inside))
@@ -210,7 +210,7 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
         .on_click(left(inspect))
         .child(
             Row::new(children![
-                Icon::Sliders.on(14.0, roles.on_surface),
+                Icon::Sliders.on(13.0, roles.on_surface),
                 technical_text,
             ])
             .gap(6.0)
@@ -226,12 +226,12 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box
     } else if technical_hovered {
         technical_button.fill(hover_wash(roles))
     } else {
-        technical_button
+        technical_button.fill(theme::settings_card(roles))
     };
     actions.push(outlined(
         technical_button,
         ring::register(Stop::new(technical_id).press(inspect)),
-        Some(roles.edge()),
+        Some(theme::settings_card_border(roles)),
         roles,
     ));
 
@@ -245,7 +245,7 @@ pub(crate) fn footer(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
 
     Rectangle::new()
         .width(Parent)
-        .height(BAR)
+        .height(44.0)
         .padding(sides(PAD))
         .align_child(Start, Center)
         .child(
@@ -255,7 +255,7 @@ pub(crate) fn footer(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
                     .color(ink)
                     .weight(theme::text::MEDIUM)
                     .elide(),
-                Row::new(actions),
+                Row::new(actions).gap(8.0).align(Center),
             ])
             .width(Parent)
             .gap(16.0)
