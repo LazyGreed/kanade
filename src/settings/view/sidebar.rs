@@ -12,7 +12,7 @@ use crate::sources::icons;
 use crate::theme::{self, ThemeRoles, radius};
 
 use super::{
-    FIELD, backdrop, hairline, hover_wash, left, outlined, scroll_id, sides,
+    FIELD, backdrop, fixed, hairline, hover_wash, left, outlined, scroll_id, sides,
 };
 
 pub(crate) const COMPACT_BREAKPOINT: f32 = 820.0;
@@ -129,46 +129,47 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
         items.push(nav(page, settings, pages, roles));
     }
 
-    let (sidebar_w, nav_w, padding) = if compact {
-        (
-            RAIL,
-            RAIL_NAV,
-            Padding {
-                top: SIDE_INSET,
-                right: (RAIL - RAIL_NAV) / 2.0,
-                bottom: SIDE_INSET,
-                left: (RAIL - RAIL_NAV) / 2.0,
-            },
-        )
+    let (sidebar_w, nav_w, side_pad) = if compact {
+        (RAIL, RAIL_NAV, (RAIL - RAIL_NAV) / 2.0)
     } else {
-        (
-            SIDEBAR,
-            NAV,
-            Padding {
-                top: SIDE_INSET,
-                right: SIDE_INSET,
-                bottom: SIDE_INSET,
-                left: SIDE_INSET,
-            },
-        )
+        (SIDEBAR, NAV, SIDE_INSET)
     };
+
+    let list = Column::new(items).width(nav_w).gap(2.0);
+    let list_h = fixed(Widget::height(&list));
+    let padded_list = Rectangle::new()
+        .width(Parent)
+        .height(list_h + SIDE_INSET)
+        .padding(Padding {
+            top: 0.0,
+            right: side_pad,
+            bottom: SIDE_INSET,
+            left: side_pad,
+        })
+        .align_child(Center, Start)
+        .child(list);
 
     Rectangle::new()
         .width(sidebar_w)
         .height(Parent)
         .fill(theme::settings_sidebar(roles))
-        .padding(padding)
-        .align_child(Center, Start)
+        .padding(Padding {
+            top: SIDE_INSET,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        })
         .child(
             Column::new(children![
                 search,
                 brand(roles),
-                ScrollArea::new(scroll_id("pages"), Column::new(items).width(nav_w).gap(2.0))
+                ScrollArea::new(scroll_id("pages"), padded_list)
                     .width(Parent)
                     .height(Parent),
             ])
-            .width(nav_w)
+            .width(Parent)
             .height(Parent)
+            .align(Center)
             .gap(8.0),
         )
 }

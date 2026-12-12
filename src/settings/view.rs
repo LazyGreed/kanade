@@ -134,28 +134,28 @@ fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
     };
     let footer = footer(settings, roles);
 
+    let body_h = fixed(Widget::height(&body));
+
     Column::new(children![
         header,
         hairline(Parent, roles),
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .padding(Padding {
-                top: 0.0,
-                right: 0.0,
-                bottom: 0.0,
-
-                // a window wider than the column reads well at centers it
-                left: column_left(),
-            })
-            .child(
-                ScrollArea::new(
-                    scroll_id(if searching { "search" } else { page.name }),
-                    body,
-                )
+        ScrollArea::new(
+            scroll_id(if searching { "search" } else { page.name }),
+            Rectangle::new()
                 .width(Parent)
-                .height(Parent),
-            ),
+                .height(body_h)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+
+                    // a window wider than the column reads well at centers it
+                    left: column_left(),
+                })
+                .child(body),
+        )
+        .width(Parent)
+        .height(Parent),
         hairline(Parent, roles),
         footer,
     ])
