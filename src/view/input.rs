@@ -8,7 +8,7 @@ use kanade_runtime::{InputArea, Key};
 use crate::config;
 use crate::island::activity::Kind;
 use crate::island::geometry::{Canvas, Rect};
-use crate::island::presentation::{Input, Segment, Surface};
+use crate::island::presentation::{Input, Presentation, Segment, Surface};
 use crate::island::service::IslandService;
 use crate::modules;
 use crate::surfaces::{self, slider::Slider};
@@ -65,6 +65,21 @@ pub(crate) fn collapse(monitor: &str) {
     drop(island);
 
     if raised {
+        IslandService::write().input(monitor, Input::Collapse, Instant::now());
+    }
+}
+
+/*
+ * closes an open Surface or pinned Peek on outside click or focus loss; Auth stays until answered
+ * and a detached Launcher owns its own window and focus-loss handler
+ */
+pub(super) fn dismiss(monitor: &str) {
+    let island = IslandService::read();
+    let open = (island.expanded(monitor) || island.pinned(monitor))
+        && island.presentation(monitor) != Presentation::Expanded(Surface::Auth);
+    drop(island);
+
+    if open {
         IslandService::write().input(monitor, Input::Collapse, Instant::now());
     }
 }
@@ -240,5 +255,48 @@ pub(crate) fn input_area(area: Rect) -> InputArea {
         y: area.y as i32,
         width: area.width as i32,
         height: area.height as i32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dismiss_collapses_expanded_surface_and_ignores_auth() {
+        let monitor = "dismiss-test-mon";
+        let now = Instant::now();
+
+        IslandService::write().open(monitor, Surface::Controls, now);
+        assert_eq!(
+            IslandService::read().presentation(monitor),
+            Presentation::Expanded(Surface::Controls)
+        );
+
+        dismiss(monitor);
+        assert!(!IslandService::read().expanded(monitor));
+
+        IslandService::write().open(monitor, Surface::Launcher, now);
+        assert_eq!(
+            IslandService::read().presentation(monitor),
+            Presentation::Expanded(Surface::Launcher)
+        );
+
+        dismiss(monitor);
+        assert!(!IslandService::read().expanded(monitor));
+
+        IslandService::write().open(monitor, Surface::Auth, now);
+        assert_eq!(
+            IslandService::read().presentation(monitor),
+            Presentation::Expanded(Surface::Auth)
+        );
+
+        dismiss(monitor);
+        assert_eq!(
+            IslandService::read().presentation(monitor),
+            Presentation::Expanded(Surface::Auth)
+        );
+
+        IslandService::write().displace(Surface::Auth, now);
     }
 }

@@ -170,6 +170,7 @@ pub const ALL: &[Module] = &[
             }
 
             app.window_per_monitor(view::reserve)
+                .window_per_monitor(view::dismiss)
                 .window_per_monitor(view::island)
                 .ipc(cli::HANDLER, ipc::answer, ipc::draws)
         },
