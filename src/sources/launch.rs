@@ -7,15 +7,19 @@
 //! that got it but has not answered may be starting, and a second start would open it twice.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use zbus::blocking::{Connection, connection};
 use zbus::zvariant::{OwnedValue, Value};
 
+use kanade_runtime::service::Service;
+
 use super::json;
 use super::niri::{self, Acted};
 use super::wake;
+use crate::island::service::IslandService;
 
 // what runs a `Terminal=true` app, as the proposed terminal spec names it
 pub const TERMINAL: &str = "xdg-terminal-exec";
@@ -25,6 +29,9 @@ const APPLICATION: &str = "org.freedesktop.Application";
 // how long an app has to answer `Activate`, as long as libdbus waits by default
 const ANSWER: Duration = Duration::from_secs(25);
 
+// an app that got `Activate` may have started anyway, so its error is not a failure to show
+const UNCLEAR: &str = "may still start";
+
 // the bus's own errors for a call it could not deliver: no such app, or it failed to start one
 const UNDELIVERED: [&str; 2] = [
     "org.freedesktop.DBus.Error.ServiceUnknown",
@@ -32,13 +39,29 @@ const UNDELIVERED: [&str; 2] = [
 ];
 const SPAWN: &str = "org.freedesktop.DBus.Error.Spawn.";
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Launch {
     // the bus name to activate, the file id without `.desktop`, for `DBusActivatable=true`
     activate: Option<String>,
 
     // `Exec`; for an activatable entry, what runs when the bus could not deliver `Activate`
     command: Option<Box<Command>>,
+}
+
+/*
+ * what it starts, never its arguments: one may be a secret, and a Launch is printed in the error
+ * line of a start that failed, which is kept and shown
+ */
+impl fmt::Debug for Launch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Launch")
+            .field("activate", &self.activate)
+            .field(
+                "program",
+                &self.command.as_ref().map(|command| command.program()),
+            )
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -204,7 +227,7 @@ impl Launch {
 
     // starts it; blocks on the bus and niri, so off the view thread
     pub fn run(&self) -> Result<(), String> {
-        self.start(
+        let result = self.start(
             |name| match connection::Builder::session()
                 .and_then(|bus| bus.method_timeout(ANSWER).build())
             {
@@ -212,12 +235,14 @@ impl Launch {
                 Err(error) => Activation::Undelivered(format!("no session bus: {error}")),
             },
             Command::run,
-        )
+        );
+
+        self.surfaced(result)
     }
 
     // invokes the declared Desktop Action, using ActivateAction or its Exec fallback
     pub fn run_action(&self, action: &str) -> Result<(), String> {
-        self.start_action(
+        let result = self.start_action(
             action,
             |name, action| match connection::Builder::session()
                 .and_then(|bus| bus.method_timeout(ANSWER).build())
@@ -226,7 +251,9 @@ impl Launch {
                 Err(error) => Activation::Undelivered(format!("no session bus: {error}")),
             },
             Command::run,
-        )
+        );
+
+        self.surfaced(result)
     }
 
     /*
@@ -235,6 +262,12 @@ impl Launch {
      * are skipped. This blocks on niri, so run it off the view thread.
      */
     pub fn run_files(&self, files: &[PathBuf]) -> Result<(), String> {
+        let result = self.start_files(files);
+
+        self.surfaced(result)
+    }
+
+    fn start_files(&self, files: &[PathBuf]) -> Result<(), String> {
         let command = self
             .command
             .as_ref()
@@ -274,11 +307,48 @@ impl Launch {
             if super::compositor::active() == super::compositor::Compositor::Umbriel {
                 spawn_direct(&argv)?;
             } else {
-                act(&spawn(&argv))?;
+                let arguments: Vec<&str> = argv.iter().skip(1).map(String::as_str).collect();
+
+                act(&spawn(&argv)).map_err(|why| without_arguments(why, &arguments))?;
             }
         }
 
         Ok(())
+    }
+
+    /*
+     * a start's error, also shown on the Island when it is a failure: one where the app may have
+     * started anyway is only the caller's to say
+     */
+    fn surfaced(&self, result: Result<(), String>) -> Result<(), String> {
+        if let Err(why) = &result
+            && !why.contains(UNCLEAR)
+        {
+            self.say(why);
+        }
+
+        result
+    }
+
+    /*
+     * shows why it did not start as a failed Live Activity, unless a Surface is open to say it
+     * there: the Launcher keeps its own row, and the Dock has none
+     */
+    fn say(&self, why: &str) {
+        if IslandService::read().expanded_on().is_some() {
+            return;
+        }
+
+        super::live::launch_failed(self.name(), why);
+    }
+
+    // what it starts, for a message: the bus name, or the program, never its arguments
+    fn name(&self) -> &str {
+        match (&self.activate, &self.command) {
+            (Some(name), _) => name,
+            (None, Some(command)) => command.program(),
+            (None, None) => "",
+        }
     }
 
     // activates it when it is activatable, running `Exec` only when that was not delivered
@@ -318,7 +388,7 @@ impl Launch {
                     |action| format!("action {action} of {name}"),
                 );
                 Err(format!(
-                    "activating {target}: {why}; it may still start, so Exec does not run"
+                    "activating {target}: {why}; {UNCLEAR}, so Exec does not run"
                 ))
             }
             (Some((name, Activation::Undelivered(why))), None) => {
@@ -382,6 +452,10 @@ where
 }
 
 impl Command {
+    fn program(&self) -> &str {
+        self.argv.first().map_or("", String::as_str)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if self.terminal && !wake::found(TERMINAL) {
             return Err(format!(
@@ -404,7 +478,7 @@ impl Command {
         let shell = self.shell();
 
         if super::compositor::active() == super::compositor::Compositor::Umbriel {
-            return super::umbriel::spawn(&shell);
+            return super::umbriel::spawn(&shell).map_err(|why| self.without_arguments(why));
         }
 
         let action = format!(
@@ -412,7 +486,23 @@ impl Command {
             json::quote(&shell)
         );
 
-        act(&action)
+        act(&action).map_err(|why| self.without_arguments(why))
+    }
+
+    /*
+     * an error from the compositor may quote the command line it was given; the arguments are
+     * never shown, as one may be a secret
+     */
+    fn without_arguments(&self, why: String) -> String {
+        let arguments: Vec<&str> = self
+            .argv
+            .iter()
+            .skip(1)
+            .map(String::as_str)
+            .chain(self.dir.iter().map(String::as_str))
+            .collect();
+
+        without_arguments(why, &arguments)
     }
 
     // a shell line, since niri's `Spawn` takes no working directory
@@ -438,6 +528,15 @@ fn act(action: &str) -> Result<(), String> {
         Ok(Acted::Unknown(why)) => Err(format!("niri gave no clear answer: {why}")),
         Err(error) => Err(error.to_string()),
     }
+}
+
+// an error from the compositor may quote the command line it was given; `arguments` are never
+// shown in it, as one may be a secret
+fn without_arguments(why: String, arguments: &[&str]) -> String {
+    arguments
+        .iter()
+        .filter(|argument| argument.chars().count() > 2)
+        .fold(why, |why, argument| why.replace(*argument, "…"))
 }
 
 // niri's `Spawn`: the arguments as a JSON list, run as they are
@@ -646,6 +745,28 @@ mod tests {
 
     fn strings(args: &[&str]) -> Option<Vec<String>> {
         Some(args.iter().map(|arg| String::from(*arg)).collect())
+    }
+
+    #[test]
+    fn a_launch_prints_what_it_starts_and_never_its_arguments() {
+        let launch = Launch::of(&fields("app --token hunter2")).unwrap();
+
+        let shown = format!("{launch:?}");
+
+        assert!(shown.contains("app"));
+        assert!(!shown.contains("hunter2"));
+    }
+
+    #[test]
+    fn a_compositor_error_loses_the_command_lines_arguments() {
+        let launch = Launch::of(&fields("app --token hunter2")).unwrap();
+        let command = launch.command.unwrap();
+
+        let said =
+            command.without_arguments(String::from("spawn failed: exec 'app' '--token' 'hunter2'"));
+
+        assert!(said.contains("app"));
+        assert!(!said.contains("hunter2"));
     }
 
     #[test]

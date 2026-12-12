@@ -1207,6 +1207,38 @@ pub fn annotation_failed(why: &str) {
     IslandService::write().post(activity(SHOT, job, Vec::new()), Instant::now());
 }
 
+// the id of a failed launch; a space is outside a client's alphabet, so no client has it
+const LAUNCH: &str = "launch failed";
+
+/*
+ * a Dock or Launcher entry that did not start, when no Surface is open to say it there: the failed
+ * form of a Live Activity a while on the focused output. `name` is what it starts, `why` the
+ * reason, kept to a line and never its arguments
+ */
+pub fn launch_failed(name: &str, why: &str) {
+    let title = line(&[name], TITLE);
+
+    let job = Job {
+        title: if title.is_empty() {
+            String::from("Launch failed")
+        } else {
+            title
+        },
+        detail: why
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(60)
+            .collect(),
+        progress: None,
+        ended: Some(Ended::Failed),
+        serial: 0,
+    };
+
+    IslandService::write().post(activity(LAUNCH, job, Vec::new()), Instant::now());
+}
+
 // the id of a screenshot niri saved; a space is outside a client's alphabet, so no client has it
 const SAVED: &str = "screenshot saved";
 

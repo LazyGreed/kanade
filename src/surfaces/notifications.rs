@@ -6,16 +6,18 @@
 //! without a pointer. It says when another daemon has the notifications, and when there are none.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Instant, SystemTime};
 
 use crate::sources::notifications::{Notification, Notifications, Urgency};
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Key, Padding, Rectangle, Row, Scroll, Size, SpaceBetween, Stack, Start,
-    Text, Widget, children,
+    Center, Column, Cursor, Key, MutexExt, Padding, Rectangle, Row, Scroll, Size, SpaceBetween,
+    Stack, Start, Text, TextInput, Widget, children,
 };
 
 use crate::icon::Icon;
@@ -58,6 +60,9 @@ const CARD_INSET: f32 = 12.0;
 
 // the action row a card with actions adds under its text
 const ACTIONS: f32 = 32.0;
+
+// the reply field a card whose sender takes one adds under its actions, on the card's own gap
+const REPLY: f32 = TARGET + 8.0;
 
 // past this many a card shows only the first ones; the sender's own window has the rest
 const MOST_ACTIONS: usize = 3;
@@ -131,6 +136,10 @@ enum Item {
 enum Part {
     Body,
     Action(usize),
+
+    // the field to type a reply in
+    Reply,
+
     // no Banner and no sound for this app, history kept
     Silence,
     Dismiss,
@@ -167,20 +176,25 @@ struct Shape {
     item: Item,
     look: Look,
     actions: usize,
+
+    // the sender takes a typed reply, so the card has a field for it
+    reply: bool,
 }
 
 impl Shape {
-    // the body, every action shown, silence, then the dismiss
+    // the body, every action shown, the reply field, silence, then the dismiss
     fn columns(&self) -> usize {
-        self.actions + 3
+        self.actions + 3 + usize::from(self.reply)
     }
 
     fn height(&self) -> f32 {
         match (self.look, self.actions) {
             (Look::Stack, _) => CARD + STACK,
             (Look::Head, _) => HEAD,
-            (Look::Card, 0) => CARD,
-            (Look::Card, _) => CARD + ACTIONS,
+            (Look::Card, _) => {
+                CARD + if self.actions == 0 { 0.0 } else { ACTIONS }
+                    + if self.reply { REPLY } else { 0.0 }
+            }
         }
     }
 }
@@ -218,6 +232,7 @@ impl At {
 
                 let column = match (cards.get(row), part) {
                     (_, Part::Body) => 0,
+                    (Some(card), Part::Reply) if card.reply => last.saturating_sub(2),
                     (_, Part::Silence) => last.saturating_sub(1),
                     (_, Part::Dismiss) => last,
                     (Some(card), Part::Action(index))
@@ -253,6 +268,7 @@ impl At {
                         0 => Part::Body,
                         column if column + 1 == columns => Part::Dismiss,
                         column if column + 2 == columns => Part::Silence,
+                        column if card.reply && column + 3 == columns => Part::Reply,
                         column => Part::Action(column.saturating_sub(1)),
                     },
                 }
@@ -419,6 +435,9 @@ enum Press {
     Action { id: u32, key: String },
     Dismiss(u32),
 
+    // the reply field of the notification, given the keyboard
+    Reply(u32),
+
     // no Banner and no sound for this app, including Critical; history stays
     Silence { app: String, desktop: String },
 
@@ -444,6 +463,9 @@ struct Card {
     // key and label, at most `MOST_ACTIONS`
     actions: Vec<(String, String)>,
 
+    // the placeholder of the reply field, when the sender takes a typed reply
+    reply: Option<String>,
+
     received: SystemTime,
 }
 
@@ -462,6 +484,7 @@ impl Card {
                 .take(MOST_ACTIONS)
                 .map(|action| (action.key().to_owned(), action.label().to_owned()))
                 .collect(),
+            reply: notification.reply().map(str::to_owned),
             received: notification.received(),
         }
     }
@@ -471,6 +494,7 @@ impl Card {
             item: Item::Card(self.id),
             look: Look::Card,
             actions: self.actions.len(),
+            reply: self.reply.is_some(),
         }
     }
 
@@ -484,6 +508,7 @@ impl Card {
                 id: self.id,
                 key: self.actions[index].0.clone(),
             },
+            Part::Reply => Press::Reply(self.id),
             Part::Silence => Press::Silence {
                 app: self.toast.app.clone(),
                 desktop: self.desktop.clone(),
@@ -528,7 +553,7 @@ impl Entry {
                     app: group.front.toast.app.clone(),
                     desktop: group.front.desktop.clone(),
                 },
-                Part::Body | Part::Action(_) => Press::Toggle(group.key),
+                Part::Body | Part::Action(_) | Part::Reply => Press::Toggle(group.key),
             },
         }
     }
@@ -540,6 +565,7 @@ impl Group {
             item: Item::Group(self.key),
             look,
             actions: 0,
+            reply: false,
         }
     }
 }
@@ -628,6 +654,8 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
     let cards = rows(&focus.open);
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
     let daemon = Daemon::read().clone();
+
+    release(monitor, visit, &cards);
 
     let ring = (open && focus.ring.shown).then(|| At::place(focus.ring.at, &shapes));
     let offset = focus.offset.clamp(0.0, most(&shapes));
@@ -937,6 +965,9 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
     let roles = theme::island();
     let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
 
+    // the ring column after the actions: the reply field when there is one, then silence, dismiss
+    let tail = card.actions.len() + 1 + usize::from(card.reply.is_some());
+
     let top = Row::new(children![
         view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
         Column::new(lines(card, card.critical, None, words))
@@ -946,13 +977,9 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
             monitor,
             card.press(Part::Silence),
             notifications::silence::covers(&card.toast.app, &card.desktop),
-            ring == Some(card.actions.len() + 1),
+            ring == Some(tail),
         ),
-        dismiss(
-            monitor,
-            Press::Dismiss(card.id),
-            ring == Some(card.actions.len() + 2)
-        ),
+        dismiss(monitor, Press::Dismiss(card.id), ring == Some(tail + 1)),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -961,6 +988,16 @@ fn card(monitor: &str, card: &Card, ring: Option<usize>) -> Rectangle {
 
     if !card.actions.is_empty() {
         parts.push(Box::new(actions(monitor, card, ring, words + TARGET)));
+    }
+
+    if let Some(placeholder) = &card.reply {
+        parts.push(Box::new(reply(
+            monitor,
+            card,
+            placeholder,
+            ring == Some(card.actions.len() + 1),
+            words + TARGET,
+        )));
     }
 
     let press = card.press(Part::Body);
@@ -1183,6 +1220,54 @@ fn actions(monitor: &str, card: &Card, ring: Option<usize>, width: f32) -> Row {
     .gap(TILE_GAP)
 }
 
+/*
+ * the reply field under a card's actions: a click on it, or on the pill around it, gives it the
+ * keyboard, and Enter sends. `ring` is whether the keyboard ring is on it
+ */
+fn reply(monitor: &str, card: &Card, placeholder: &str, ring: bool, width: f32) -> Row {
+    let roles = theme::island();
+    let field = reply_field(monitor, card.id);
+    let placeholder = if placeholder.is_empty() {
+        "Reply"
+    } else {
+        placeholder
+    };
+    let output = monitor.to_owned();
+    let id = card.id;
+
+    let input = TextInput::new(field)
+        .width(width - 2.0 * PILL_PADDING - 2.0)
+        .size(theme::text::LABEL_SMALL)
+        .color(roles.on_surface)
+        .placeholder(placeholder)
+        .on_change(move |_| typing(&output))
+        .on_submit(move |text| send(id, field, &text));
+
+    let pill = Rectangle::new()
+        .width(width)
+        .height(TARGET)
+        .radius(TARGET / 2.0)
+        .fill(theme::faded(roles.surface_container_high, 0.55))
+        .padding(Padding {
+            top: 0.0,
+            right: PILL_PADDING,
+            bottom: 0.0,
+            left: PILL_PADDING,
+        })
+        .align_child(Start, Center)
+        .cursor(Cursor::Text)
+        .on_click(super::on_left(move || TextInput::focus(field)))
+        .child(input);
+
+    let pill = if ring {
+        pill.border(RING, roles.on_surface)
+    } else {
+        pill.border(1.0, theme::faded(roles.outline, 0.30))
+    };
+
+    Row::new(children![Rectangle::new().width(TILE).height(TARGET), pill,]).gap(TILE_GAP)
+}
+
 // centred while it fits, elided only when it does not, since elided text fills its width
 fn label_in(label: &str, width: f32) -> Text {
     let text = Text::new(label)
@@ -1383,6 +1468,14 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let cards = rows(&focus.open);
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
 
+    // a key the field does not take leaves it, so the ring moves instead of typing on
+    if matches!(
+        key,
+        Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Tab | Key::BackTab
+    ) {
+        TextInput::blur();
+    }
+
     let Some((focus, press)) = focus.step(key, &cards, &shapes) else {
         return false;
     };
@@ -1410,10 +1503,22 @@ impl Focus {
         shapes: &[Shape],
     ) -> Option<(Focus, Option<Press>)> {
         let place = At::place(self.ring.at, shapes);
+        let at = At::on(place, shapes);
 
         let press = match key {
             Key::Enter | Key::Space => Some(press(cards, shapes, place)),
-            Key::Backspace => cards.get(place.row).map(|card| card.press(Part::Dismiss)),
+            // a backspace on the reply field would close the notification before it is typed in
+            Key::Backspace
+                if !matches!(
+                    at,
+                    At::Card {
+                        part: Part::Reply,
+                        ..
+                    }
+                ) =>
+            {
+                cards.get(place.row).map(|card| card.press(Part::Dismiss))
+            }
             _ => None,
         };
 
@@ -1474,6 +1579,7 @@ fn run(monitor: &str, press: Press) {
         }
         Press::Dismiss(id) => Notifications::dismiss(id),
         Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
+        Press::Reply(id) => TextInput::focus(reply_field(monitor, id)),
         Press::Silence { app, desktop } => notifications::silence::toggle_named(&app, &desktop),
         Press::Toggle(key) => {
             let mut focus = focus(monitor);
@@ -1517,6 +1623,60 @@ fn focus(monitor: &str) -> Focus {
     };
 
     Focus::read().of(visit, held)
+}
+
+// the reply fields made so far, by monitor and notification id: the runtime keeps a field's text
+// under its name, and a name lives as long as the shell
+static FIELDS: LazyLock<Mutex<HashMap<(String, u32), &'static str>>> =
+    LazyLock::new(Mutex::default);
+
+// the reply field of a card, named for its monitor and notification so two outputs never share text
+fn reply_field(monitor: &str, id: u32) -> &'static str {
+    FIELDS
+        .locked()
+        .entry((monitor.to_owned(), id))
+        .or_insert_with(|| {
+            Box::leak(format!("notifications reply {monitor} {id}").into_boxed_str())
+        })
+}
+
+/*
+ * a reply field whose card left, or whose visit is over, is let go: what was typed there is not
+ * for the card that takes its place. Its name is kept, as a name outlives its text
+ */
+fn release(monitor: &str, visit: u64, cards: &[Entry]) {
+    let keep: Vec<u32> = cards
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Card(card) => Some(card.id),
+            Entry::Stack(_) | Entry::Head(_) => None,
+        })
+        .collect();
+
+    // an earlier visit's fields are all let go, the Surface starting fresh
+    static VISITS: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Mutex::default);
+    let fresh = VISITS.locked().insert(monitor.to_owned(), visit) != Some(visit);
+
+    for ((output, id), field) in FIELDS.locked().iter() {
+        if output == monitor && (fresh || !keep.contains(id)) {
+            TextInput::blur_if_focused(field);
+            TextInput::set_text(field, "");
+        }
+    }
+}
+
+// a key in a reply field: someone is using the island, so a held one waits the whole hold again
+fn typing(monitor: &str) {
+    IslandService::write().attend(monitor, Instant::now());
+}
+
+// the reply typed on a card goes to its sender, and the field is done; the card goes with the
+// notification when it closes
+fn send(id: u32, field: &'static str, text: &str) {
+    Notifications::reply(id, text);
+
+    TextInput::set_text(field, "");
+    TextInput::blur_if_focused(field);
 }
 
 #[cfg(test)]
