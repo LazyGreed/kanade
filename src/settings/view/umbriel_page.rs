@@ -114,7 +114,7 @@ pub fn row(path: &'static str, settings: &Settings, roles: &ThemeRoles) -> Box<d
     let enabled = shown.editable && !shown.busy && !settings.umbriel.is_saving();
 
     let control = match &item.control {
-        Control::Flag => flag(item, &shown, enabled, settings, roles),
+        Control::Flag(_) => flag(item, &shown, enabled, settings, roles),
         Control::Number(spec) => number(item, spec, &shown, enabled, settings, roles),
         Control::Choice { options, .. } => {
             let chosen = match &shown.current {

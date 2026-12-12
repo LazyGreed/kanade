@@ -395,7 +395,7 @@ pub(crate) fn row_stop_id(row: &Line) -> Option<String> {
         Line::Umbriel(path) => {
             let item = umbriel::item(path)?;
             match item.control {
-                umbriel::Control::Flag => Some(format!("switch umbriel {path}")),
+                umbriel::Control::Flag(_) => Some(format!("switch umbriel {path}")),
                 umbriel::Control::Choice { .. } => Some(format!("choice umbriel {path}")),
                 umbriel::Control::Number(_) | umbriel::Control::Text { .. } => {
                     Some(format!("field settings umbriel {path}"))

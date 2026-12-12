@@ -33,8 +33,8 @@ const POLL: Duration = Duration::from_secs(1);
 
 /// What sets an option, by the kind of value Umbriel takes.
 pub enum Control {
-    /// A boolean setting: true or false.
-    Flag,
+    /// A boolean setting: true or false, with Umbriel's unset default.
+    Flag(bool),
 
     Number(Number),
 
@@ -79,7 +79,16 @@ const fn flag(path: &'static str, label: &'static str, help: &'static str) -> It
         path,
         label,
         help,
-        control: Control::Flag,
+        control: Control::Flag(false),
+    }
+}
+
+const fn flag_on(path: &'static str, label: &'static str, help: &'static str) -> Item {
+    Item {
+        path,
+        label,
+        help,
+        control: Control::Flag(true),
     }
 }
 
@@ -136,15 +145,73 @@ const fn text(
     }
 }
 
-static MODE: Choices = Choices::named(&["scrolling", "floating", "tiling"]);
+static MODE: Choices = Choices::named(&["scrolling", "dwindle", "master", "stacking"]);
+static CLIENT_MAXIMIZE: Choices = Choices::named(&["column", "edges"]);
+static CENTER_FOCUSED: Choices = Choices::named(&["never", "always", "on_overflow"]);
+static TAB_DISPLAY: Choices = Choices::named(&["normal", "tabbed"]);
+static NEW_TAB_POS: Choices = Choices::named(&["end", "after_active"]);
+static TAB_STYLE: Choices = Choices::named(&["titles", "indicator"]);
+static TAB_OVERFLOW: Choices = Choices::named(&["scroll", "shrink"]);
+static TITLE_BAR_MODE: Choices = Choices::named(&["off", "on", "negotiated", "forced"]);
+static TITLE_ALIGN: Choices = Choices::named(&["left", "center", "right"]);
+static BUTTON_POS: Choices = Choices::named(&["left", "right"]);
+static BUTTON_GLYPH: Choices = Choices::named(&["always", "hover", "never"]);
+static WORKSPACE_STYLE: Choices = Choices::named(&["slide", "reveal"]);
+static FOLLOWS_MOUSE: Choices = Choices::named(&["off", "sloppy", "always"]);
+static SCROLL_METHOD: Choices = Choices::named(&["two_finger", "edge", "none"]);
+static CLICK_METHOD: Choices = Choices::named(&["button_areas", "clickfinger"]);
+static TAP_BUTTON_MAP: Choices = Choices::named(&["left_right_middle", "left_middle_right"]);
+static ACCEL_PROFILE: Choices = Choices::named(&["adaptive", "flat"]);
 
 /// Every option, by path; the layout names the rows and their sections.
 pub static ITEMS: &[Item] = &[
-    // Layout
+    // General & Session
+    flag(
+        "general.show_cheatsheet",
+        "Keybind cheatsheet",
+        "Show the keybind cheatsheet overlay on startup",
+    ),
+    flag_on(
+        "general.xwayland",
+        "XWayland",
+        "Enable XWayland support for X11 applications",
+    ),
+    flag(
+        "general.xwayland_native_resolution",
+        "XWayland native resolution",
+        "Expose physical monitor resolutions to X11 apps on scaled outputs",
+    ),
+    flag_on(
+        "general.xwayland_xsettings",
+        "XWayland XSETTINGS",
+        "Announce interface scale and cursor theme to X11 apps via XSETTINGS",
+    ),
+    text(
+        "general.xwayland_primary_output",
+        "XWayland primary output",
+        "Connector or monitor identity X11 apps treat as primary",
+        "DP-1",
+    ),
+    flag_on(
+        "general.nvidia_sync_workaround",
+        "NVIDIA sync workaround",
+        "Wait for GPU rendering on NVIDIA outputs without explicit sync",
+    ),
+    flag_on(
+        "general.attach_modal_dialogs",
+        "Attach modal dialogs",
+        "Keep modal dialogs attached to and moving with their parent window",
+    ),
+    flag(
+        "screencast.disable_dynamic_confirmation",
+        "Skip screencast confirmation",
+        "Allow target-changing keybinds during an active screen share without prompting",
+    ),
+    // Layout & Scrolling
     choice(
         "layout.mode",
         "Layout mode",
-        "How windows are arranged: scrolling columns, floating, or tiling",
+        "How windows are arranged: scrolling, dwindle, master, or stacking",
         &MODE,
         "scrolling",
     ),
@@ -163,6 +230,13 @@ pub static ITEMS: &[Item] = &[
         "Width presets for scrolling windows, e.g. [0.333, 0.5, 0.667]",
         "[0.333, 0.5, 0.667]",
     ),
+    choice(
+        "layout.client_maximize",
+        "Client maximize",
+        "What a window's own maximize button does: column or edges",
+        &CLIENT_MAXIMIZE,
+        "column",
+    ),
     number(
         "layout.scrolling.default_extent_fraction",
         "Default extent fraction",
@@ -172,7 +246,147 @@ pub static ITEMS: &[Item] = &[
         Some(0.5),
         "",
     ),
+    choice(
+        "layout.scrolling.center_focused",
+        "Center focused column",
+        "When the scrolling strip centers the focused column",
+        &CENTER_FOCUSED,
+        "never",
+    ),
+    flag(
+        "layout.scrolling.center_underfull_strip",
+        "Center underfull strip",
+        "Center columns when they do not fill the full screen width",
+    ),
+    flag(
+        "layout.scrolling.center_on_overview_select",
+        "Center on overview select",
+        "Center the window picked from the overview",
+    ),
+    number(
+        "layout.struts.left",
+        "Left strut",
+        "Outer reserved margin on the left screen edge",
+        (0.0, 256.0, 1.0),
+        0,
+        Some(0.0),
+        "px",
+    ),
+    number(
+        "layout.struts.right",
+        "Right strut",
+        "Outer reserved margin on the right screen edge",
+        (0.0, 256.0, 1.0),
+        0,
+        Some(0.0),
+        "px",
+    ),
+    number(
+        "layout.struts.top",
+        "Top strut",
+        "Outer reserved margin on the top screen edge",
+        (0.0, 256.0, 1.0),
+        0,
+        Some(0.0),
+        "px",
+    ),
+    number(
+        "layout.struts.bottom",
+        "Bottom strut",
+        "Outer reserved margin on the bottom screen edge",
+        (0.0, 256.0, 1.0),
+        0,
+        Some(0.0),
+        "px",
+    ),
+    flag_on(
+        "layout.stacking.drop_zones",
+        "Stacking drop zones",
+        "Enable edge and corner snap zones when dragging in stacking layout",
+    ),
+    // Tabs
+    choice(
+        "layout.tabs.default_display",
+        "Default tab display",
+        "Start new columns in normal or tabbed mode",
+        &TAB_DISPLAY,
+        "normal",
+    ),
+    choice(
+        "layout.tabs.new_tab_position",
+        "New tab position",
+        "Where new tabs are inserted in a tab group",
+        &NEW_TAB_POS,
+        "end",
+    ),
+    flag(
+        "layout.tabs.middle_click_closes",
+        "Middle-click closes tab",
+        "Close a tab when middle-clicking its title in the tab bar",
+    ),
+    flag_on(
+        "appearance.tab_bar.visible",
+        "Show tab bar",
+        "Draw tab bars above tabbed window groups",
+    ),
+    choice(
+        "appearance.tab_bar.style",
+        "Tab bar style",
+        "Show full tab titles or compact indicator slots",
+        &TAB_STYLE,
+        "titles",
+    ),
+    number(
+        "appearance.tab_bar.height",
+        "Tab bar height",
+        "Height of the tab bar in pixels",
+        (12.0, 64.0, 1.0),
+        0,
+        Some(24.0),
+        "px",
+    ),
+    number(
+        "appearance.tab_bar.gap",
+        "Tab bar gap",
+        "Space between tab bar and window (-1 follows layout.gap)",
+        (-1.0, 64.0, 1.0),
+        0,
+        Some(-1.0),
+        "px",
+    ),
+    text(
+        "appearance.tab_bar.font",
+        "Tab bar font",
+        "Font family and optional size for tab bar titles",
+        "sans 10",
+    ),
+    flag(
+        "appearance.tab_bar.hide_when_single",
+        "Hide single-tab bar",
+        "Hide the tab bar when a group contains only one window",
+    ),
+    number(
+        "appearance.tab_bar.max_tabs",
+        "Max visible tabs",
+        "Maximum tab slots shown before overflow (0 = unlimited)",
+        (0.0, 32.0, 1.0),
+        0,
+        Some(0.0),
+        "",
+    ),
+    choice(
+        "appearance.tab_bar.overflow",
+        "Tab overflow",
+        "Scroll or shrink tabs when more than max_tabs are open",
+        &TAB_OVERFLOW,
+        "scroll",
+    ),
     // Appearance & Blur
+    flag(
+        "appearance.prefer_no_csd",
+        "Prefer server decorations",
+        "Ask applications to omit client-side titlebars and borders",
+    ),
     number(
         "appearance.border_width",
         "Border width",
@@ -223,38 +437,378 @@ pub static ITEMS: &[Item] = &[
         Some(2.0),
         "",
     ),
-    flag(
+    flag_on(
+        "appearance.blur.client_requests",
+        "Allow client blur requests",
+        "Honor ext_background_effect_v1 blur requests from applications",
+    ),
+    number(
+        "appearance.blur.noise",
+        "Blur noise",
+        "Subtle grain added to blurred surfaces to prevent banding",
+        (0.0, 0.5, 0.01),
+        2,
+        Some(0.02),
+        "",
+    ),
+    number(
+        "appearance.blur.contrast",
+        "Blur contrast",
+        "Contrast multiplier applied to blurred backdrops",
+        (0.0, 2.0, 0.05),
+        2,
+        Some(0.9),
+        "",
+    ),
+    number(
+        "appearance.blur.brightness",
+        "Blur brightness",
+        "Brightness multiplier applied to blurred backdrops",
+        (0.0, 2.0, 0.05),
+        2,
+        Some(0.9),
+        "",
+    ),
+    number(
+        "appearance.blur.saturation",
+        "Blur saturation",
+        "Saturation multiplier applied to blurred backdrops",
+        (0.0, 2.0, 0.05),
+        2,
+        Some(1.1),
+        "",
+    ),
+    flag_on(
         "appearance.shadow.enabled",
         "Window shadows",
         "Render drop shadows under floating and active windows",
     ),
-    // Input & Focus
+    number(
+        "appearance.shadow.softness",
+        "Shadow softness",
+        "Blur spread radius of window drop shadows",
+        (0.0, 64.0, 1.0),
+        0,
+        Some(10.0),
+        "px",
+    ),
+    number(
+        "appearance.shadow.offset_x",
+        "Shadow X offset",
+        "Horizontal drop shadow offset",
+        (-32.0, 32.0, 1.0),
+        0,
+        Some(2.0),
+        "px",
+    ),
+    number(
+        "appearance.shadow.offset_y",
+        "Shadow Y offset",
+        "Vertical drop shadow offset",
+        (-32.0, 32.0, 1.0),
+        0,
+        Some(2.0),
+        "px",
+    ),
+    // Title Bar
+    choice(
+        "appearance.title_bar.mode",
+        "Title bar mode",
+        "When server-side title bars are shown",
+        &TITLE_BAR_MODE,
+        "off",
+    ),
+    number(
+        "appearance.title_bar.height",
+        "Title bar height",
+        "Height of window title bars in pixels",
+        (16.0, 64.0, 1.0),
+        0,
+        Some(28.0),
+        "px",
+    ),
+    text(
+        "appearance.title_bar.font",
+        "Title bar font",
+        "Font family and optional size for title bar text",
+        "sans 10",
+    ),
+    choice(
+        "appearance.title_bar.title_align",
+        "Title alignment",
+        "Horizontal alignment of the window title",
+        &TITLE_ALIGN,
+        "left",
+    ),
+    choice(
+        "appearance.title_bar.button_position",
+        "Button position",
+        "Side of the title bar holding window control buttons",
+        &BUTTON_POS,
+        "right",
+    ),
+    choice(
+        "appearance.title_bar.button_glyph",
+        "Button glyphs",
+        "When close, maximize, and minimize symbols are drawn",
+        &BUTTON_GLYPH,
+        "hover",
+    ),
+    flag_on(
+        "appearance.title_bar.button_background",
+        "Button backgrounds",
+        "Draw colored pill backgrounds behind title bar symbols",
+    ),
+    number(
+        "appearance.title_bar.button_size",
+        "Button size",
+        "Title bar button diameter (-1 derives from height)",
+        (-1.0, 64.0, 1.0),
+        0,
+        Some(-1.0),
+        "px",
+    ),
+    number(
+        "appearance.title_bar.button_gap",
+        "Button gap",
+        "Space between neighboring title bar buttons",
+        (0.0, 32.0, 1.0),
+        0,
+        Some(8.0),
+        "px",
+    ),
+    number(
+        "appearance.title_bar.button_padding",
+        "Button edge padding",
+        "Space between buttons and bar edge (-1 matches vertical padding)",
+        (-1.0, 32.0, 1.0),
+        0,
+        Some(-1.0),
+        "px",
+    ),
+    number(
+        "appearance.title_bar.button_corner_radius",
+        "Button corner radius",
+        "Rounding radius of title bar buttons (-1 follows corner_radius)",
+        (-1.0, 32.0, 1.0),
+        0,
+        Some(-1.0),
+        "px",
+    ),
+    // Colors
+    text(
+        "colors.background",
+        "Background color",
+        "Default compositor background hex color (#rrggbb or #rrggbbaa)",
+        "#rrggbbaa",
+    ),
+    text(
+        "colors.backdrop",
+        "Backdrop color",
+        "Fallback lock-screen backdrop hex color",
+        "#rrggbbaa",
+    ),
+    text(
+        "colors.insert_hint",
+        "Insert hint color",
+        "Highlight color when dragging a window into a new slot",
+        "#rrggbbaa",
+    ),
+    text(
+        "colors.border.focused",
+        "Focused border color",
+        "Border hex color for the focused window",
+        "#rrggbb",
+    ),
+    text(
+        "colors.border.unfocused",
+        "Unfocused border color",
+        "Border hex color for unfocused windows",
+        "#rrggbb",
+    ),
+    text(
+        "colors.tab_bar.active",
+        "Active tab color",
+        "Accent hex color for the active tab in a tab bar",
+        "#rrggbb",
+    ),
+    text(
+        "colors.tab_bar.urgent",
+        "Urgent tab color",
+        "Accent hex color for an urgent tab in a tab bar",
+        "#rrggbb",
+    ),
+    // Animations
+    flag_on(
+        "animation.enabled",
+        "Enable animations",
+        "Animate window movement, resizing, and workspace transitions",
+    ),
+    number(
+        "animation.duration_ms",
+        "Animation duration",
+        "Default duration of compositor animations",
+        (0.0, 1000.0, 25.0),
+        0,
+        Some(200.0),
+        "ms",
+    ),
+    text(
+        "animation.curve",
+        "Animation curve",
+        "Easing curve name or spring spec, e.g. easeout or spring:1,900",
+        "easeout",
+    ),
+    flag_on(
+        "animation.windows_opacity.enabled",
+        "Animate opacity changes",
+        "Fade window-rule opacity and blur on focus changes",
+    ),
+    flag_on(
+        "animation.windows_minimize.enabled",
+        "Animate minimize",
+        "Fade and shrink floating windows when minimizing or restoring",
+    ),
+    number(
+        "animation.windows_minimize.scale",
+        "Minimize target scale",
+        "End scale when minimizing (1.0 fades without shrinking)",
+        (0.1, 1.0, 0.05),
+        2,
+        Some(0.5),
+        "",
+    ),
+    choice(
+        "animation.workspaces.style",
+        "Workspace transition",
+        "Slide workspaces or use a shader reveal effect",
+        &WORKSPACE_STYLE,
+        "slide",
+    ),
+    number(
+        "animation.dialogs.dim",
+        "Modal dialog dim",
+        "Shade amount over a parent window while a modal dialog is open",
+        (0.0, 1.0, 0.05),
+        2,
+        Some(0.3),
+        "",
+    ),
+    number(
+        "animation.dim_unfocused.dim",
+        "Dim unfocused windows",
+        "Darken unfocused windows (0.0 disables dimming)",
+        (0.0, 1.0, 0.05),
+        2,
+        Some(0.0),
+        "",
+    ),
+    // Overview & Hot Corners
+    flag_on(
+        "overview.titles",
+        "Overview titles",
+        "Show window titles along the bottom of overview cards",
+    ),
+    flag_on(
+        "overview.close_buttons",
+        "Overview close buttons",
+        "Show close buttons on window cards in the overview",
+    ),
+    flag_on(
+        "overview.spread.all_workspaces",
+        "Spread all workspaces",
+        "Include windows from every workspace in spread overview",
+    ),
+    flag_on(
+        "overview.spread.all_outputs",
+        "Spread all outputs",
+        "Gather windows from all monitors onto the invoking output in spread overview",
+    ),
     flag(
+        "hot_corners.top_left.enabled",
+        "Top-left hot corner",
+        "Trigger an action when pushing the pointer into the top-left corner",
+    ),
+    number(
+        "hot_corners.top_left.delay_ms",
+        "Hot corner delay",
+        "Hover dwell time before the top-left hot corner fires",
+        (0.0, 2000.0, 50.0),
+        0,
+        Some(500.0),
+        "ms",
+    ),
+    text(
+        "hot_corners.top_left.action",
+        "Hot corner action",
+        "Compositor action triggered by the top-left hot corner",
+        "overview-open",
+    ),
+    // Input & Focus
+    flag_on(
         "input.middle_click_paste",
         "Middle click paste",
         "Paste primary selection when middle mouse button is pressed",
     ),
-    flag(
+    flag_on(
         "input.client_window_drag",
         "Client window drag",
         "Allow clients to initiate interactive window move or resize",
     ),
     flag(
-        "input.focus.follows_mouse",
-        "Focus follows mouse",
-        "Window focus follows pointer movement into a window",
+        "input.tiled_edge_resize",
+        "Tiled edge resize",
+        "Resize tiled windows by dragging their edges with the pointer",
     ),
     flag(
+        "input.x11_input_allow",
+        "Allow X11 input control",
+        "Let X11 apps synthesize desktop input without prompting",
+    ),
+    choice(
+        "input.focus.follows_mouse",
+        "Focus follows mouse",
+        "Pointer focus policy: off, sloppy, or always",
+        &FOLLOWS_MOUSE,
+        "off",
+    ),
+    flag_on(
         "input.focus.hover_raises",
         "Hover raises",
-        "Raise window to front when hovered",
+        "Raise window to front when focused by hovering",
+    ),
+    number(
+        "input.focus.hover_raise_delay_ms",
+        "Hover raise delay",
+        "Milliseconds to wait before raising a hovered window",
+        (0.0, 2000.0, 50.0),
+        0,
+        Some(0.0),
+        "ms",
+    ),
+    flag_on(
+        "input.focus.refocus_raises",
+        "Refocus raises",
+        "Raise windows when refocused after workspace or layer switches",
     ),
     // Keyboard
     text(
         "input.keyboard.layout",
         "Keyboard layout",
-        "XKB layout code, e.g. us, de, or us,ru",
+        "XKB layout code, e.g. us, de, or us,kh",
         "us",
+    ),
+    text(
+        "input.keyboard.variant",
+        "Keyboard variant",
+        "Optional XKB layout variant, e.g. colemak or intl",
+        "",
+    ),
+    text(
+        "input.keyboard.options",
+        "Keyboard options",
+        "Comma-separated XKB options, e.g. grp:ctrl_space_toggle",
+        "grp:ctrl_space_toggle",
     ),
     number(
         "input.keyboard.repeat_delay",
@@ -274,7 +828,7 @@ pub static ITEMS: &[Item] = &[
         Some(25.0),
         "/s",
     ),
-    flag(
+    flag_on(
         "input.keyboard.numlock_toggle",
         "NumLock on startup",
         "Turn on NumLock when the compositor starts",
@@ -295,11 +849,74 @@ pub static ITEMS: &[Item] = &[
         "Pause while typing",
         "Ignore touchpad input while typing on the keyboard",
     ),
+    flag(
+        "input.touchpad.drag_lock",
+        "Drag lock",
+        "Keep tap-and-drag active briefly after lifting your finger",
+    ),
+    choice(
+        "input.touchpad.scroll_method",
+        "Scroll method",
+        "Touchpad scroll gesture: two-finger, edge, or none",
+        &SCROLL_METHOD,
+        "two_finger",
+    ),
+    choice(
+        "input.touchpad.click_method",
+        "Click method",
+        "Touchpad click zones: button areas or clickfinger",
+        &CLICK_METHOD,
+        "button_areas",
+    ),
+    choice(
+        "input.touchpad.tap_button_map",
+        "Tap button map",
+        "Multi-finger tap mapping for right and middle click",
+        &TAP_BUTTON_MAP,
+        "left_right_middle",
+    ),
+    choice(
+        "input.touchpad.accel_profile",
+        "Acceleration profile",
+        "Pointer acceleration curve for the touchpad",
+        &ACCEL_PROFILE,
+        "adaptive",
+    ),
+    number(
+        "input.touchpad.sensitivity",
+        "Touchpad speed",
+        "Pointer speed adjustment from -1.0 (slow) to 1.0 (fast)",
+        (-1.0, 1.0, 0.1),
+        1,
+        Some(0.0),
+        "",
+    ),
     // Mouse & Cursor
     flag(
         "input.mouse.natural_scroll",
         "Natural scrolling",
         "Mouse wheel scrolling direction follows content movement",
+    ),
+    flag(
+        "input.mouse.left_handed",
+        "Left-handed mouse",
+        "Swap primary and secondary mouse buttons",
+    ),
+    choice(
+        "input.mouse.accel_profile",
+        "Acceleration profile",
+        "Pointer acceleration curve for mice",
+        &ACCEL_PROFILE,
+        "adaptive",
+    ),
+    number(
+        "input.mouse.sensitivity",
+        "Mouse speed",
+        "Pointer speed adjustment from -1.0 (slow) to 1.0 (fast)",
+        (-1.0, 1.0, 0.1),
+        1,
+        Some(0.0),
+        "",
     ),
     text(
         "input.cursor.theme",
@@ -315,6 +932,20 @@ pub static ITEMS: &[Item] = &[
         0,
         Some(24.0),
         "px",
+    ),
+    flag(
+        "input.cursor.hide_when_typing",
+        "Hide cursor while typing",
+        "Hide the pointer while typing on the keyboard",
+    ),
+    number(
+        "input.cursor.hide_timeout_ms",
+        "Hide cursor after idle",
+        "Idle milliseconds before hiding the cursor (0 disables)",
+        (0.0, 30000.0, 500.0),
+        0,
+        Some(0.0),
+        "ms",
     ),
 ];
 
@@ -441,11 +1072,11 @@ impl State {
         };
 
         match &item.control {
-            Control::Flag => match given {
+            Control::Flag(default) => match given {
                 Some("true") => Current::Flag(true),
                 Some("false") => Current::Flag(false),
                 Some(foreign) => Current::Foreign(foreign.to_owned()),
-                None => Current::Flag(false),
+                None => Current::Flag(*default),
             },
             Control::Number(spec) => match given {
                 None => spec.default.map_or(Current::Empty, Current::Number),
