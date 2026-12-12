@@ -148,7 +148,14 @@ impl Rows {
         scroll: fn(f32),
         row: impl Fn(usize) -> Box<dyn Widget>,
     ) -> Stack {
-        let (first, end) = self.shown(offset, count);
+        let most = self.most(count);
+        let visual = super::super::smooth_scroll::visual(
+            "controls::list",
+            offset,
+            most,
+            kanade_runtime::clock::now(),
+        );
+        let (first, end) = self.shown(visual, count);
 
         let column = Column::new((first..end).map(row).collect())
             .width(self.width)
@@ -166,17 +173,15 @@ impl Rows {
                     .width(self.width)
                     .height(self.content(end - first))
                     .align_child(Start, Start)
-                    .translate(0.0, self.top(first) - offset)
+                    .translate(0.0, self.top(first) - visual)
                     .child(column),
             );
 
         let mut layers = children![viewport];
 
-        let most = self.most(count);
-
         if most > 0.0 {
             let length = (LIST * LIST / self.content(count)).max(TARGET);
-            let at = (LIST - length) * offset / most;
+            let at = (LIST - length) * visual / most;
 
             layers.push(Box::new(
                 Rectangle::new()

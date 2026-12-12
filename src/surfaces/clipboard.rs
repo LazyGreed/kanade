@@ -666,7 +666,14 @@ fn state(title: &str, detail: &str) -> Rectangle {
  * do not all fit
  */
 fn list(monitor: &str, entries: &[Entry], found: &[usize], search: &Search) -> Stack {
-    let (first, end) = shown(search.offset, found.len());
+    let most = most(found.len());
+    let visual = super::smooth_scroll::visual(
+        "clipboard::list",
+        search.offset,
+        most,
+        kanade_runtime::clock::now(),
+    );
+    let (first, end) = shown(visual, found.len());
     let rows = &found[first..end];
 
     // only the rows any part of shows get a preview written
@@ -699,17 +706,15 @@ fn list(monitor: &str, entries: &[Entry], found: &[usize], search: &Search) -> S
                 .width(width())
                 .height(content(end - first))
                 .align_child(Start, Start)
-                .translate(0.0, top(first) - search.offset)
+                .translate(0.0, top(first) - visual)
                 .child(column),
         );
 
     let mut layers = children![viewport];
 
-    let most = most(found.len());
-
     if most > 0.0 {
         let length = (room() * room() / content(found.len())).max(TARGET);
-        let at = (room() - length) * search.offset / most;
+        let at = (room() - length) * visual / most;
 
         layers.push(Box::new(
             Rectangle::new()
