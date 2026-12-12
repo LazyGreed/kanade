@@ -598,7 +598,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let mut cards: Vec<Box<dyn Widget>> = Vec::new();
     let mut areas = Vec::new();
 
-    // the outlines of the cards the compositor blurs behind, each while any of it shows
+    // the outlines of the cards the compositor blurs behind, each while it shows whole: the blur
+    // cannot fade, so it goes at a fade's ends, under a card opaque enough to hide the switch
     let mut outlines = Vec::new();
 
     if !placed.is_empty() {
@@ -667,7 +668,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             let at = now_look.at;
             let body = pane_body(at, now_look.radius);
 
-            if pane::blurs(now_look.seen) && !covered {
+            if now_look.whole && !covered {
                 outlines.push(body);
             }
 
@@ -1100,6 +1101,10 @@ struct Look {
     says: f32,
     seen: f32,
     shadow: f32,
+
+    // whether it has faded all the way in, before depth dims it: the compositor's blur cannot
+    // fade, so it is asked for only under a card shown whole, where switching it is not seen
+    whole: bool,
 }
 
 /*
@@ -1128,6 +1133,7 @@ fn entering(
             says: ((out - TAKES) / (1.0 - TAKES)).clamp(0.0, 1.0),
             seen: (out / PARTS).clamp(0.0, 1.0),
             shadow: shown,
+            whole: out >= PARTS,
         },
 
         // from just past the edge, behind which it hides, the window `size` wide and tall
@@ -1160,6 +1166,7 @@ fn entering(
 
                 // none past the edge, where it would show as a sliver
                 shadow: shown,
+                whole: true,
             }
         }
 
@@ -1180,6 +1187,7 @@ fn entering(
                 says: 1.0,
                 seen: shown,
                 shadow: shown,
+                whole: shown >= 1.0,
             }
         }
     }
@@ -1248,6 +1256,7 @@ fn apply_depth(look: Look, depth: stack::StackDepth, hang: Hang) -> Look {
         says: look.says,
         seen: (look.seen * depth.opacity).clamp(0.0, 1.0),
         shadow: (look.shadow * depth.opacity).clamp(0.0, 1.0),
+        whole: look.whole,
     }
 }
 
@@ -1796,6 +1805,7 @@ mod tests {
             says: 1.0,
             seen: 1.0,
             shadow: 1.0,
+            whole: true,
         };
         let hang = Hang {
             edge: Edge::Top,
