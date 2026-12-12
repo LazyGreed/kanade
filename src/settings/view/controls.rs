@@ -32,17 +32,17 @@ use super::{
     row_stop_id, umbriel_page,
 };
 
-pub(crate) const BAR: f32 = 52.0;
-pub(crate) const CARD_INSET: f32 = 16.0;
-pub(crate) const ENTRY: f32 = 36.0;
-pub(crate) const FIELD: f32 = 34.0;
+pub(crate) const BAR: f32 = 48.0;
+pub(crate) const CARD_INSET: f32 = 14.0;
+pub(crate) const ENTRY: f32 = 34.0;
+pub(crate) const FIELD: f32 = 30.0;
 pub(crate) const FONT_FIELD: f32 = 320.0;
 pub(crate) const HALO: f32 = 4.0;
-pub(crate) const HEADING: f32 = 8.0;
-pub(crate) const MOST_MEASURE: f32 = 460.0;
+pub(crate) const HEADING: f32 = 6.0;
+pub(crate) const MOST_MEASURE: f32 = 440.0;
 pub(crate) const RING: f32 = 2.0;
-pub(crate) const ROW_INSET: f32 = 14.0;
-pub(crate) const SECTIONS: f32 = 24.0;
+pub(crate) const ROW_INSET: f32 = 10.0;
+pub(crate) const SECTIONS: f32 = 18.0;
 pub(crate) const VERDICT: f32 = 40.0;
 
 // a whole number stepped by `-` and `+` or typed, kept from `least` to `most`
@@ -164,10 +164,22 @@ pub(crate) fn section_view(
     if (rows.len() > 1 || rows.iter().any(|row| matches!(row, Line::Outputs))) && !title.is_empty()
     {
         items.push(Box::new(
-            Text::new(title)
-                .size(theme::text::TITLE)
-                .color(roles.on_surface)
-                .weight(theme::text::SEMIBOLD),
+            Rectangle::new()
+                .width(content())
+                .height(20.0)
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: 4.0,
+                })
+                .align_child(Start, Center)
+                .child(
+                    Text::new(title)
+                        .size(theme::text::LABEL)
+                        .color(roles.on_surface)
+                        .weight(theme::text::SEMIBOLD),
+                ),
         ));
     }
 
@@ -319,19 +331,14 @@ pub(crate) fn card_of(rows: Vec<Box<dyn Widget>>, roles: &ThemeRoles) -> Rectang
     let column = Column::new(rows).width(inner());
     let height = fixed(Widget::height(&column)) + 2.0 * CARD_INSET;
 
-    let mut card = Rectangle::new()
+    Rectangle::new()
         .width(content())
         .height(height)
-        .radius(radius::CARD)
-        .fill(super::glass_surface(roles.card(), 0.74))
+        .radius(10.0)
+        .fill(theme::settings_card(roles))
+        .border(1.0, theme::settings_card_border(roles))
         .padding(CARD_INSET)
-        .child(column);
-
-    if super::is_glass() {
-        card = card.border(1.0, theme::pane_rim());
-    }
-
-    card
+        .child(column)
 }
 
 pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
@@ -1697,13 +1704,14 @@ pub(crate) fn switch(
 }
 
 pub(crate) fn switch_track(on: bool, hovered: bool, roles: &ThemeRoles) -> Rectangle {
-    const KNOB: f32 = 16.0;
+    const KNOB: f32 = 18.0;
+    const TRACK_H: f32 = 22.0;
 
     let track = Rectangle::new()
-        .width(44.0)
-        .height(TARGET)
-        .radius(TARGET / 2.0)
-        .padding(4.0);
+        .width(38.0)
+        .height(TRACK_H)
+        .radius(TRACK_H / 2.0)
+        .padding(2.0);
 
     let (track, knob, end) = if on {
         let fill = if hovered {
@@ -1721,15 +1729,11 @@ pub(crate) fn switch_track(on: bool, hovered: bool, roles: &ThemeRoles) -> Recta
         let edge = if hovered {
             roles.on_surface_variant
         } else {
-            roles.edge()
+            theme::settings_card_border(roles)
         };
         (
             track.fill(fill).border(1.0, edge),
-            if hovered {
-                roles.on_surface_variant
-            } else {
-                roles.edge()
-            },
+            theme::settings_card(roles),
             Align::from(Start),
         )
     };
@@ -1756,8 +1760,8 @@ pub(crate) fn segmented(
     enabled: bool,
     choose: impl Fn(&'static str) + Clone + 'static,
 ) -> Box<dyn Widget> {
-    const INSET: f32 = 3.0;
-    const HEIGHT: f32 = 28.0;
+    const INSET: f32 = 2.0;
+    const HEIGHT: f32 = 24.0;
 
     let segments: Vec<Box<dyn Widget>> = options
         .names
@@ -1775,13 +1779,13 @@ pub(crate) fn segmented(
                     roles.on_surface
                 })
                 .weight(theme::text::SEMIBOLD);
-            let width = fixed(Widget::width(&text)) + 24.0;
+            let width = fixed(Widget::width(&text)) + 20.0;
             let choose = choose.clone();
 
             let segment = Rectangle::new()
                 .width(width)
                 .height(HEIGHT)
-                .radius(HEIGHT / 2.0)
+                .radius(5.5)
                 .semantics(|| {
                     Semantics::new(Role::Tab, option)
                         .selected(here)
@@ -1824,9 +1828,9 @@ pub(crate) fn segmented(
     let trough = Rectangle::new()
         .width(width)
         .height(HEIGHT + 2.0 * INSET)
-        .radius(HEIGHT / 2.0 + INSET)
+        .radius(7.5)
         .fill(roles.track())
-        .border(1.0, roles.edge())
+        .border(1.0, theme::settings_card_border(roles))
         .padding(INSET)
         .child(row);
 
@@ -1846,7 +1850,7 @@ pub(crate) fn segmented(
         choose(names[next as usize]);
     }));
 
-    halo(trough, token, HEIGHT / 2.0 + INSET, roles)
+    halo(trough, token, 7.5, roles)
 }
 
 // a Choice as cards that each show what choosing it does; one stop, the arrows choose
@@ -2489,8 +2493,8 @@ pub(crate) fn pill(
         .weight(theme::text::SEMIBOLD);
     let control = Rectangle::new()
         .width(84.0)
-        .height(30.0)
-        .radius(radius::ROW)
+        .height(28.0)
+        .radius(7.0)
         .semantics(move || Semantics::new(Role::Button, node).disabled(!enabled))
         .align_child(Center, Center)
         .child(text);
@@ -2499,7 +2503,7 @@ pub(crate) fn pill(
         let control = if primary {
             control.fill(roles.primary)
         } else {
-            control
+            control.fill(theme::settings_card(roles))
         };
 
         control.opacity(theme::DISABLED)
@@ -2512,7 +2516,7 @@ pub(crate) fn pill(
     } else if hovered {
         control.fill(hover_wash(roles))
     } else {
-        control
+        control.fill(theme::settings_card(roles))
     };
 
     if !enabled {
@@ -2523,7 +2527,7 @@ pub(crate) fn pill(
         control,
         id,
         press,
-        (!primary).then(|| roles.edge()),
+        (!primary).then(|| theme::settings_card_border(roles)),
         false,
         settings,
         roles,
@@ -2622,7 +2626,7 @@ pub(crate) fn hairline(width: impl Into<Size>, roles: &ThemeRoles) -> Rectangle 
     Rectangle::new()
         .width(width)
         .height(1.0)
-        .fill(faint(roles.outline))
+        .fill(theme::settings_card_border(roles))
 }
 
 pub(crate) fn space(height: f32) -> Rectangle {

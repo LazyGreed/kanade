@@ -477,6 +477,61 @@ pub fn channels(color: Color) -> [f32; 3] {
     [color.red(), color.green(), color.blue()].map(|channel| f32::from(channel) / 255.0)
 }
 
+// crisp white glyph inside a macOS-style colored sidebar icon badge
+pub const BADGE_INK: Color = Color::WHITE;
+
+// opaque macOS System Settings surface tokens: recessed canvas, tinted sidebar, elevated grouped cards
+pub fn settings_canvas(roles: &ThemeRoles) -> Color {
+    if luminance(roles.surface) > 0.5 {
+        mix(roles.surface, roles.on_surface, 0.035)
+    } else {
+        roles.surface
+    }
+}
+
+pub fn settings_sidebar(roles: &ThemeRoles) -> Color {
+    if luminance(roles.surface) > 0.5 {
+        mix(roles.surface, roles.on_surface, 0.07)
+    } else {
+        mix(roles.surface, roles.on_surface, 0.045)
+    }
+}
+
+pub fn settings_card(roles: &ThemeRoles) -> Color {
+    if luminance(roles.surface) > 0.5 {
+        mix(roles.surface, Color::WHITE, 0.85)
+    } else {
+        mix(roles.surface, roles.on_surface, 0.055)
+    }
+}
+
+pub fn settings_card_border(roles: &ThemeRoles) -> Color {
+    faded(roles.outline, 0.42)
+}
+
+// macOS System Settings squircle icon badge color per page
+pub fn settings_badge(page: &str) -> Color {
+    match page {
+        "appearance" => Color::rgb(88, 86, 214),
+        "shell" => Color::rgb(0, 122, 255),
+        "island" => Color::rgb(50, 173, 230),
+        "dock" => Color::rgb(48, 176, 199),
+        "motion" => Color::rgb(255, 149, 0),
+        "notifications" => Color::rgb(255, 59, 48),
+        "timer" => Color::rgb(255, 159, 10),
+        "screen-time" => Color::rgb(175, 82, 222),
+        "modules" => Color::rgb(52, 199, 89),
+        "data" => Color::rgb(10, 132, 255),
+        "power" => Color::rgb(48, 209, 88),
+        "lock" => Color::rgb(99, 99, 102),
+        "login" => Color::rgb(88, 86, 214),
+        "health" => Color::rgb(255, 45, 85),
+        "displays" => Color::rgb(0, 122, 255),
+        "niri" | "umbriel" => Color::rgb(94, 92, 230),
+        _ => Color::rgb(142, 142, 147),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
