@@ -1,8 +1,9 @@
 //! The screenshot annotation editor (`capture.annotate`, ADR 0142): after `capture screenshot`
-//! saves a shot, it opens over the focused output with that file, the pointer draws rectangles or
-//! arrows, and Save writes `<stem>-annotated.png` beside it. Escape closes without writing and
-//! Ctrl+Z takes back the last shape. Its preview is the runtime's image and its own vector shapes;
-//! only Save rasterizes, on a worker, never on a frame. No text, highlighter, crop or layer.
+//! saves a shot, it opens over the focused output with that file, and the pointer draws
+//! rectangles, arrows, highlighter strokes, opaque redactions and text, or crops the picture.
+//! Save writes `<stem>-annotated.png` beside it. Escape closes without writing and Ctrl+Z takes
+//! back the last mark. Its preview is the runtime's image and its own vector marks; only Save
+//! rasterizes, on a worker, never on a frame.
 //!
 //! It opens only for a path a `capture screenshot` asked for and niri then announced, so it never
 //! races the file and never opens on a screenshot niri's own bind took. It is its own Overlay
@@ -10,15 +11,15 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use kanade_runtime::Shape as _;
 use kanade_runtime::service::Service;
 use kanade_runtime::{
-    Canvas, Cap, Center, Color, Cursor, Image, Key, Keyboard, Layer, LayerWindow, Line,
-    MOST_PIXELS, Monitor, MutexExt, Padding, Parent, Point, Rectangle, Row, Stack, Text, Widget,
-    Zone, decode_image,
+    Bitmap, Canvas, Cap, Center, Color, Cursor, Image, Key, Keyboard, Layer, LayerWindow, Line,
+    MOST_PIXELS, Monitor, MutexExt, Padding, Parent, Path as Vector, Point, Rectangle, Row, Stack,
+    Text, TextInput, Widget, Zone, decode_image,
 };
 
 use super::free;
@@ -28,6 +29,7 @@ use crate::sources::live;
 use crate::theme::{self, radius};
 
 mod paint;
+mod text;
 
 // the toolbar's height, and the room between the image and the output's edges
 const BAR: f32 = 64.0;
@@ -39,10 +41,28 @@ const MOST_FILE: u64 = 64 << 20;
 // how many screenshot paths `capture screenshot` may ask for and not yet hear of
 const WAITING: usize = 8;
 
+// the toolbar's text field, kept by name across redraws
+const TEXT: &str = "annotate-text";
+
+// the colours a mark may take, from the theme: the signal hues, a scene violet, and the two ends
+// that read on any picture
+const PALETTE: [Color; 6] = [
+    theme::SEMANTIC.critical,
+    theme::SEMANTIC.capture,
+    theme::SEMANTIC.privacy,
+    theme::SCENE[2],
+    theme::ISLAND_DARK.primary,
+    theme::ISLAND_DARK.surface,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Rectangle,
     Arrow,
+    Highlighter,
+    Redaction,
+    Crop,
+    Text,
 }
 
 impl Tool {
@@ -50,16 +70,21 @@ impl Tool {
         match self {
             Tool::Rectangle => "Rectangle",
             Tool::Arrow => "Arrow",
+            Tool::Highlighter => "Highlighter",
+            Tool::Redaction => "Redaction",
+            Tool::Crop => "Crop",
+            Tool::Text => "Text",
         }
     }
 }
 
-// one mark, in the screenshot's own pixels
+// one mark drawn by dragging, in the screenshot's own pixels
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shape {
     pub tool: Tool,
     pub start: (f32, f32),
     pub end: (f32, f32),
+    pub colour: Color,
 }
 
 impl Shape {
@@ -82,31 +107,80 @@ impl Shape {
     // a click or a nudge too small to be a mark, which a release then drops
     fn tiny(&self) -> bool {
         match self.tool {
-            Tool::Rectangle => {
-                self.max_x() - self.min_x() < 3.0 && self.max_y() - self.min_y() < 3.0
-            }
             Tool::Arrow => {
                 let (dx, dy) = (self.end.0 - self.start.0, self.end.1 - self.start.1);
 
                 dx * dx + dy * dy < 6.0 * 6.0
             }
+            _ => self.max_x() - self.min_x() < 3.0 && self.max_y() - self.min_y() < 3.0,
+        }
+    }
+
+    fn shift(&mut self, dx: f32, dy: f32) {
+        self.start = (self.start.0 + dx, self.start.1 + dy);
+        self.end = (self.end.0 + dx, self.end.1 + dy);
+    }
+}
+
+// text placed on the picture, its top left corner at `at`
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextMark {
+    pub at: (f32, f32),
+    pub text: String,
+    pub colour: Color,
+    pub size: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Mark {
+    Shape(Shape),
+    Text(TextMark),
+}
+
+impl Mark {
+    fn shift(&mut self, dx: f32, dy: f32) {
+        match self {
+            Mark::Shape(shape) => shape.shift(dx, dy),
+            Mark::Text(text) => text.at = (text.at.0 + dx, text.at.1 + dy),
+        }
+    }
+
+    // whether any of it is still on a picture of this size after a crop
+    fn within(&self, width: f32, height: f32) -> bool {
+        match self {
+            Mark::Shape(shape) => {
+                shape.max_x() >= 0.0
+                    && shape.max_y() >= 0.0
+                    && shape.min_x() <= width
+                    && shape.min_y() <= height
+            }
+            Mark::Text(text) => {
+                text.at.0 >= 0.0 && text.at.1 >= 0.0 && text.at.0 <= width && text.at.1 <= height
+            }
         }
     }
 }
 
-// the shapes fixed so far and the one the pointer is still drawing
+// the marks fixed so far and the one the pointer is still drawing
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Drawing {
-    pub shapes: Vec<Shape>,
+    pub marks: Vec<Mark>,
     pub drag: Option<Shape>,
 }
 
 impl Drawing {
-    fn begin(&mut self, tool: Tool, at: (f32, f32)) {
+    fn begin(&mut self, tool: Tool, at: (f32, f32), colour: Color) {
+        // a highlighter tints what it covers, so its own opacity is part of the mark
+        let colour = match tool {
+            Tool::Highlighter => theme::faded(colour, 0.45),
+            _ => colour,
+        };
+
         self.drag = Some(Shape {
             tool,
             start: at,
             end: at,
+            colour,
         });
     }
 
@@ -116,16 +190,63 @@ impl Drawing {
         }
     }
 
-    fn finish(&mut self) {
-        if let Some(shape) = self.drag.take().filter(|shape| !shape.tiny()) {
-            self.shapes.push(shape);
+    // fixes the shape just released; a crop is handed back for the editor to apply
+    fn finish(&mut self) -> Option<Shape> {
+        let shape = self.drag.take().filter(|shape| !shape.tiny())?;
+
+        if shape.tool != Tool::Crop {
+            self.marks.push(Mark::Shape(shape));
         }
+
+        Some(shape)
     }
 
     fn undo(&mut self) {
         if self.drag.take().is_none() {
-            self.shapes.pop();
+            self.marks.pop();
         }
+    }
+}
+
+// the picture being annotated: its pixels and the bitmap the preview draws, shared not copied
+#[derive(Clone)]
+pub struct Base {
+    width: u32,
+    height: u32,
+    pixels: Arc<Vec<u8>>,
+    picture: Arc<Bitmap>,
+}
+
+impl Base {
+    fn new(width: u32, height: u32, pixels: Vec<u8>) -> Self {
+        let pixels = Arc::new(pixels);
+        let picture = Arc::new(Bitmap::shared(width, height, Arc::clone(&pixels)));
+
+        Self {
+            width,
+            height,
+            pixels,
+            picture,
+        }
+    }
+
+    fn size(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    // the part `left, top` to `right, bottom` keeps, in the picture's own pixels
+    fn cropped(&self, left: u32, top: u32, right: u32, bottom: u32) -> Base {
+        let width = right.saturating_sub(left);
+        let height = bottom.saturating_sub(top);
+        let mut pixels = Vec::with_capacity((width as usize * height as usize) * 4);
+
+        for y in top..bottom {
+            let start = ((y as usize * self.width as usize) + left as usize) * 4;
+            let end = start + width as usize * 4;
+            pixels.extend_from_slice(&self.pixels[start..end]);
+        }
+
+        Base::new(width, height, pixels)
     }
 }
 
@@ -181,12 +302,11 @@ impl Frame {
     }
 }
 
-// a screenshot being annotated: its file, its pixels' size, and the output it opened on
-#[derive(Debug, Clone, PartialEq, Eq)]
+// a screenshot being annotated: its file, its picture, and the output it opened on
+#[derive(Clone)]
 struct Shot {
     path: PathBuf,
-    width: u32,
-    height: u32,
+    base: Base,
     monitor: String,
 }
 
@@ -194,6 +314,14 @@ pub struct Editor {
     shot: Option<Shot>,
     tool: Tool,
     drawing: Drawing,
+    colour: Color,
+
+    // where a text mark will be placed, while the text tool is chosen
+    text_at: Option<(f32, f32)>,
+
+    // the picture and marks a crop replaced, so one undo takes it back
+    crop_undo: Option<(Base, Vec<Mark>)>,
+
     saving: bool,
 
     // why the last save was refused, in the editor's own words; never a path
@@ -209,6 +337,9 @@ impl Service for Editor {
             shot: None,
             tool: Tool::Rectangle,
             drawing: Drawing::default(),
+            colour: PALETTE[0],
+            text_at: None,
+            crop_undo: None,
             saving: false,
             why: None,
             serial: 0,
@@ -222,6 +353,9 @@ impl Editor {
     fn close(&mut self) {
         self.shot = None;
         self.drawing = Drawing::default();
+        self.colour = PALETTE[0];
+        self.text_at = None;
+        self.crop_undo = None;
         self.saving = false;
         self.why = None;
         self.serial = self.serial.wrapping_add(1);
@@ -313,14 +447,14 @@ fn open(path: String) {
     }
 }
 
-// the worker `open` starts: the file's size, then the editor on it
+// the worker `open` starts: the file's picture, then the editor on it
 fn opened(path: String) {
     if crate::lock::holds() {
         return;
     }
 
-    let size = match read(Path::new(&path)) {
-        Ok(size) => size,
+    let base = match read(Path::new(&path)) {
+        Ok(base) => base,
         Err(why) => {
             live::annotation_failed(&why);
             live::screenshot_captured(Some(path));
@@ -334,10 +468,10 @@ fn opened(path: String) {
         return;
     };
 
-    commit_open(PathBuf::from(path), size, monitor);
+    commit_open(PathBuf::from(path), base, monitor);
 }
 
-fn commit_open(path: PathBuf, size: (u32, u32), monitor: String) {
+fn commit_open(path: PathBuf, base: Base, monitor: String) {
     let replaced = {
         let mut editor = Editor::write();
 
@@ -356,13 +490,15 @@ fn commit_open(path: PathBuf, size: (u32, u32), monitor: String) {
         // a shot still standing here is replaced, not closed: its own notice posts below
         let previous = editor.shot.replace(Shot {
             path,
-            width: size.0,
-            height: size.1,
+            base,
             monitor,
         });
 
         editor.tool = Tool::Rectangle;
         editor.drawing = Drawing::default();
+        editor.colour = PALETTE[0];
+        editor.text_at = None;
+        editor.crop_undo = None;
         editor.saving = false;
         editor.why = None;
 
@@ -383,8 +519,8 @@ fn focused_monitor() -> Option<String> {
         .or_else(|| monitors.all().first().map(|monitor| monitor.name.clone()))
 }
 
-// the screenshot's size in pixels, refusing a file too large to read or an image too large to draw
-fn read(path: &Path) -> Result<(u32, u32), String> {
+// the screenshot's pixels, refusing a file too large to read or an image too large to draw
+fn read(path: &Path) -> Result<Base, String> {
     let meta = std::fs::metadata(path)
         .map_err(|_| String::from("the screenshot cannot be read, so nothing opens"))?;
 
@@ -401,7 +537,7 @@ fn read(path: &Path) -> Result<(u32, u32), String> {
     }
 
     decode_image(path, 64.0)
-        .map(|(width, height, _)| (width, height))
+        .map(|(width, height, pixels)| Base::new(width, height, pixels))
         .ok_or_else(|| {
             format!(
                 "the screenshot is not an image the editor draws, or is larger than the {} megapixels it draws",
@@ -418,20 +554,20 @@ fn save_path(original: &Path, taken: impl Fn(&Path) -> bool) -> Option<PathBuf> 
     Some(free(dir, &format!("{stem}-annotated"), "png", taken))
 }
 
-// the accent every mark is drawn in, the same in the preview and in the saved copy
-fn colour() -> Color {
-    theme::island().primary
+// the letters of a text mark at a size that reads on this picture
+fn text_size(width: u32, height: u32) -> f32 {
+    (width.max(height) as f32 / 40.0).clamp(16.0, 72.0)
 }
 
 /*
- * `path` with `shapes` drawn on it, as a png, written beside it; the new file's path. Runs on the
- * save worker, never on a frame, and keeps no path or pixel in an error
+ * the picture with `marks` drawn on it, as a png, written beside it; the new file's path. Runs on
+ * the save worker, never on a frame, and keeps no path or pixel in an error
  */
-fn compose(path: &Path, shapes: &[Shape], colour: Color) -> Result<PathBuf, String> {
-    let (width, height, mut pixels) = decode_image(path, 64.0)
-        .ok_or_else(|| String::from("the screenshot could not be read again to save it"))?;
+fn compose(path: &Path, base: &Base, marks: &[Mark]) -> Result<PathBuf, String> {
+    let (width, height) = base.size();
+    let mut pixels = base.pixels.as_ref().clone();
 
-    paint::paint(&mut pixels, width, height, shapes, colour);
+    paint::paint(&mut pixels, width, height, marks);
 
     let bytes = paint::encode(width, height, &pixels)?;
     let target = save_path(path, |taken| taken.exists())
@@ -444,8 +580,7 @@ fn compose(path: &Path, shapes: &[Shape], colour: Color) -> Result<PathBuf, Stri
 }
 
 fn saving() {
-    let colour = colour();
-    let (serial, shot, shapes) = {
+    let (serial, shot, marks) = {
         let mut editor = Editor::write();
         let Some(shot) = editor.shot.clone() else {
             editor.quiet();
@@ -462,12 +597,12 @@ fn saving() {
         editor.saving = true;
         editor.why = None;
 
-        (editor.serial, shot, editor.drawing.shapes.clone())
+        (editor.serial, shot, editor.drawing.marks.clone())
     };
 
     let spawned = thread::Builder::new()
         .name(String::from("annotate-save"))
-        .spawn(move || match compose(&shot.path, &shapes, colour) {
+        .spawn(move || match compose(&shot.path, &shot.base, &marks) {
             Ok(target) => {
                 // the saved notice names the copy, as niri's own does for a screenshot
                 if let Some(path) = target.to_str() {
@@ -518,6 +653,65 @@ fn choose(tool: Tool) {
     }
 
     editor.tool = tool;
+
+    if tool == Tool::Text {
+        TextInput::focus(TEXT);
+    } else {
+        TextInput::blur_if_focused(TEXT);
+        editor.text_at = None;
+    }
+}
+
+fn choose_colour(colour: Color) {
+    let mut editor = Editor::write();
+
+    if editor.shot.is_none() || editor.saving {
+        editor.quiet();
+
+        return;
+    }
+
+    editor.colour = colour;
+}
+
+// places the text typed in the toolbar at the point last pressed, then empties the field
+fn commit_text(text: String) {
+    let mut editor = Editor::write();
+
+    let Some((width, height)) = editor.shot.as_ref().map(|shot| shot.base.size()) else {
+        editor.quiet();
+
+        return;
+    };
+
+    if editor.saving {
+        editor.quiet();
+
+        return;
+    }
+
+    let text = text.trim();
+
+    if text.is_empty() {
+        editor.quiet();
+
+        return;
+    }
+
+    let at = editor.text_at.unwrap_or((MARGIN, MARGIN));
+
+    let colour = editor.colour;
+
+    editor.drawing.marks.push(Mark::Text(TextMark {
+        at,
+        text: text.to_owned(),
+        colour,
+        size: text_size(width, height),
+    }));
+
+    editor.text_at = None;
+    editor.crop_undo = None;
+    TextInput::set_text(TEXT, "");
 }
 
 fn undo() {
@@ -529,11 +723,24 @@ fn undo() {
         return;
     }
 
+    // a crop is undone whole, taking back the picture it cut and the marks it moved
+    if let Some((base, marks)) = editor.crop_undo.take() {
+        if let Some(shot) = &mut editor.shot {
+            shot.base = base;
+        }
+
+        editor.drawing = Drawing { marks, drag: None };
+
+        return;
+    }
+
     editor.drawing.undo();
 }
 
 // Escape: closes without writing, and the screenshot's saved notice shows then, not before
 fn dismiss() {
+    TextInput::blur_if_focused(TEXT);
+
     let path = {
         let mut editor = Editor::write();
 
@@ -564,10 +771,19 @@ fn dismiss() {
     }
 }
 
-// a key while the editor shows: Escape closes without writing, Ctrl+Z takes the last shape back
+// a key while the editor shows: Escape closes without writing, Ctrl+Z takes the last mark back
 fn press(key: Key) {
     match key {
-        Key::Escape => dismiss(),
+        Key::Escape => {
+            // Escape leaves the text tool first, so typing can end without closing the editor
+            let typing = Editor::read().tool == Tool::Text;
+
+            if typing {
+                choose(Tool::Rectangle);
+            } else {
+                dismiss();
+            }
+        }
         Key::Shortcut('z') => undo(),
         _ => {}
     }
@@ -579,7 +795,7 @@ fn drag(monitor: &str, size: (f32, f32), point: Point) {
 
     let Some(frame) = editor
         .showing_on(monitor)
-        .map(|shot| Frame::fit((shot.width, shot.height), size.0, size.1))
+        .map(|shot| Frame::fit(shot.base.size(), size.0, size.1))
     else {
         editor.quiet();
 
@@ -593,16 +809,27 @@ fn drag(monitor: &str, size: (f32, f32), point: Point) {
     }
 
     let at = frame.to_image(point);
-    let tool = editor.tool;
+
+    if editor.tool == Tool::Text {
+        if editor.drawing.drag.is_none() {
+            editor.text_at = Some(at);
+            TextInput::focus(TEXT);
+        }
+
+        return;
+    }
+
+    let (tool, colour) = (editor.tool, editor.colour);
+    editor.crop_undo = None;
 
     if editor.drawing.drag.is_some() {
         editor.drawing.extend(at);
     } else {
-        editor.drawing.begin(tool, at);
+        editor.drawing.begin(tool, at, colour);
     }
 }
 
-// the pointer released: the shape drawn is fixed, unless it is too small to be one
+// the pointer released: the shape drawn is fixed, or a crop is cut out
 fn finished(monitor: &str) {
     let mut editor = Editor::write();
 
@@ -612,72 +839,256 @@ fn finished(monitor: &str) {
         return;
     }
 
-    editor.drawing.finish();
+    if editor.tool == Tool::Text {
+        editor.quiet();
+
+        return;
+    }
+
+    let Some(shape) = editor.drawing.finish() else {
+        editor.quiet();
+
+        return;
+    };
+
+    if shape.tool == Tool::Crop {
+        crop(&mut editor, shape);
+    } else {
+        editor.crop_undo = None;
+    }
 }
 
-// the marks as vectors over the image, the fixed ones and the one still drawn
-fn marks(editor: &Editor, frame: &Frame, colour: Color) -> Vec<Box<dyn kanade_runtime::Shape>> {
+// cuts the picture to `shape`'s box and moves every mark with it
+fn crop(editor: &mut Editor, shape: Shape) {
+    let Some((width, height)) = editor.shot.as_ref().map(|shot| shot.base.size()) else {
+        return;
+    };
+
+    let left = shape.min_x().floor().clamp(0.0, width as f32) as u32;
+    let top = shape.min_y().floor().clamp(0.0, height as f32) as u32;
+    let right = shape.max_x().ceil().clamp(0.0, width as f32) as u32;
+    let bottom = shape.max_y().ceil().clamp(0.0, height as f32) as u32;
+
+    if right.saturating_sub(left) < 4 || bottom.saturating_sub(top) < 4 {
+        editor.why = Some(String::from("that crop keeps no picture"));
+
+        return;
+    }
+
+    let before = editor.drawing.marks.clone();
+    let old = editor.shot.as_ref().map(|shot| shot.base.clone());
+    let Some(old) = old else {
+        return;
+    };
+    let new = old.cropped(left, top, right, bottom);
+
+    if let Some(shot) = &mut editor.shot {
+        shot.base = new;
+    }
+
+    let (dx, dy) = (-(left as f32), -(top as f32));
+    let (width, height) = editor
+        .shot
+        .as_ref()
+        .map(|shot| shot.base.size())
+        .unwrap_or((0, 0));
+
+    for mark in &mut editor.drawing.marks {
+        mark.shift(dx, dy);
+    }
+
+    editor
+        .drawing
+        .marks
+        .retain(|mark| mark.within(width as f32, height as f32));
+
+    editor.text_at = editor
+        .text_at
+        .map(|(x, y)| (x + dx, y + dy))
+        .filter(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x <= width as f32 && *y <= height as f32);
+    editor.crop_undo = Some((old, before));
+    editor.why = None;
+}
+
+// a filled or outlined box in window coordinates
+fn boxed(
+    (left, top): (f32, f32),
+    (right, bottom): (f32, f32),
+    colour: Color,
+    stroke: Option<f32>,
+) -> Box<dyn kanade_runtime::Shape> {
+    let path = Vector::new()
+        .move_to(left, top)
+        .line_to(right, top)
+        .line_to(right, bottom)
+        .line_to(left, bottom)
+        .close();
+
+    match stroke {
+        Some(thickness) => Box::new(path.stroke(thickness, colour)),
+        None => Box::new(path.fill(colour)),
+    }
+}
+
+// the marks as vectors over the image, the fixed ones, the one still drawn, and the crop's frame
+fn drawn(
+    editor: &Editor,
+    frame: &Frame,
+    colour: Color,
+    window: (f32, f32),
+) -> Vec<Box<dyn kanade_runtime::Shape>> {
     let thickness =
         (paint::stroke(frame.image.0 as u32, frame.image.1 as u32) * frame.scale).max(1.0);
 
-    let mut marks: Vec<Box<dyn kanade_runtime::Shape>> = Vec::new();
+    let mut shapes: Vec<Box<dyn kanade_runtime::Shape>> = Vec::new();
 
-    for shape in editor
-        .drawing
-        .shapes
-        .iter()
-        .chain(editor.drawing.drag.as_ref())
-    {
-        let start = frame.to_window(shape.start);
-        let end = frame.to_window(shape.end);
+    let paint_mark = |mark: &Mark, shapes: &mut Vec<Box<dyn kanade_runtime::Shape>>| match mark {
+        Mark::Text(text) => {
+            if let Some(layout) = text::layout(&text.text, text.size) {
+                let (x, y) = frame.to_window(text.at);
+                let scale = frame.scale;
+                let mut path = Vector::new();
 
-        match shape.tool {
-            Tool::Rectangle => {
-                let left = frame.x + shape.min_x() * frame.scale;
-                let top = frame.y + shape.min_y() * frame.scale;
-                let right = frame.x + shape.max_x() * frame.scale;
-                let bottom = frame.y + shape.max_y() * frame.scale;
-
-                marks.push(Box::new(
-                    kanade_runtime::Path::new()
-                        .move_to(left, top)
-                        .line_to(right, top)
-                        .line_to(right, bottom)
-                        .line_to(left, bottom)
-                        .close()
-                        .stroke(thickness, colour),
-                ));
-            }
-            Tool::Arrow => {
-                marks.push(Box::new(
-                    Line::new()
-                        .from(start.0, start.1)
-                        .to(end.0, end.1)
-                        .stroke(thickness, colour)
-                        .cap(Cap::Round),
-                ));
-
-                if let Some([tip, left, right]) =
-                    paint::arrow_head(shape.start, shape.end, thickness / frame.scale)
-                {
-                    let tip = frame.to_window(tip);
-                    let left = frame.to_window(left);
-                    let right = frame.to_window(right);
-
-                    marks.push(Box::new(
-                        kanade_runtime::Path::new()
-                            .move_to(tip.0, tip.1)
-                            .line_to(left.0, left.1)
-                            .line_to(right.0, right.1)
-                            .close()
-                            .fill(colour),
-                    ));
+                for segment in &layout.segments {
+                    path = match *segment {
+                        text::Seg::Move(a, b) => path.move_to(x + a * scale, y + b * scale),
+                        text::Seg::Line(a, b) => path.line_to(x + a * scale, y + b * scale),
+                        text::Seg::Quad(a, b, c, d) => {
+                            path.quad_to(x + a * scale, y + b * scale, x + c * scale, y + d * scale)
+                        }
+                        text::Seg::Cubic(a, b, c, d, e, f) => path.cubic_to(
+                            x + a * scale,
+                            y + b * scale,
+                            x + c * scale,
+                            y + d * scale,
+                            x + e * scale,
+                            y + f * scale,
+                        ),
+                        text::Seg::Close => path.close(),
+                    };
                 }
+
+                shapes.push(Box::new(path.fill(text.colour)));
             }
         }
+        Mark::Shape(shape) => {
+            let start = frame.to_window(shape.start);
+            let end = frame.to_window(shape.end);
+
+            match shape.tool {
+                Tool::Rectangle => {
+                    let left = frame.x + shape.min_x() * frame.scale;
+                    let top = frame.y + shape.min_y() * frame.scale;
+                    let right = frame.x + shape.max_x() * frame.scale;
+                    let bottom = frame.y + shape.max_y() * frame.scale;
+
+                    shapes.push(Box::new(
+                        Vector::new()
+                            .move_to(left, top)
+                            .line_to(right, top)
+                            .line_to(right, bottom)
+                            .line_to(left, bottom)
+                            .close()
+                            .stroke(thickness, shape.colour),
+                    ));
+                }
+                Tool::Arrow => {
+                    shapes.push(Box::new(
+                        Line::new()
+                            .from(start.0, start.1)
+                            .to(end.0, end.1)
+                            .stroke(thickness, shape.colour)
+                            .cap(Cap::Round),
+                    ));
+
+                    if let Some([tip, left, right]) =
+                        paint::arrow_head(shape.start, shape.end, thickness / frame.scale)
+                    {
+                        let tip = frame.to_window(tip);
+                        let left = frame.to_window(left);
+                        let right = frame.to_window(right);
+
+                        shapes.push(Box::new(
+                            Vector::new()
+                                .move_to(tip.0, tip.1)
+                                .line_to(left.0, left.1)
+                                .line_to(right.0, right.1)
+                                .close()
+                                .fill(shape.colour),
+                        ));
+                    }
+                }
+                Tool::Highlighter => {
+                    shapes.push(Box::new(
+                        Line::new()
+                            .from(start.0, start.1)
+                            .to(end.0, end.1)
+                            .stroke(thickness * 3.5, shape.colour)
+                            .cap(Cap::Round),
+                    ));
+                }
+                Tool::Redaction => {
+                    let left = frame.x + shape.min_x() * frame.scale;
+                    let top = frame.y + shape.min_y() * frame.scale;
+                    let right = frame.x + shape.max_x() * frame.scale;
+                    let bottom = frame.y + shape.max_y() * frame.scale;
+
+                    shapes.push(boxed((left, top), (right, bottom), shape.colour, None));
+                }
+                Tool::Crop | Tool::Text => {}
+            }
+        }
+    };
+
+    // the drag is drawn as the mark it would become
+    let drag = editor.drawing.drag.map(Mark::Shape);
+
+    for mark in editor.drawing.marks.iter().chain(drag.as_ref()) {
+        paint_mark(mark, &mut shapes);
     }
 
-    marks
+    // the text tool's caret, where the next text lands
+    if editor.tool == Tool::Text
+        && let Some((x, y)) = editor.text_at
+    {
+        let (x, y) = frame.to_window((x, y));
+        let height = text_size(frame.image.0 as u32, frame.image.1 as u32) * frame.scale;
+
+        shapes.push(Box::new(
+            Line::new()
+                .from(x, y)
+                .to(x, y + height)
+                .stroke(2.0, colour)
+                .cap(Cap::Round),
+        ));
+    }
+
+    // while cropping, everything the cut would drop is dimmed and the kept part outlined
+    if let Some(drag) = editor.drawing.drag.filter(|drag| drag.tool == Tool::Crop) {
+        let (left, top) = frame.to_window((drag.min_x(), drag.min_y()));
+        let (right, bottom) = frame.to_window((drag.max_x(), drag.max_y()));
+        let (width, height) = window;
+
+        for (a, b) in [
+            ((0.0, 0.0), (width, top)),
+            ((0.0, bottom), (width, height)),
+            ((0.0, top), (left, bottom)),
+            ((right, top), (width, bottom)),
+        ] {
+            if b.0 > a.0 && b.1 > a.1 {
+                shapes.push(boxed(a, b, theme::REGION_SCRIM, None));
+            }
+        }
+
+        shapes.push(boxed(
+            (left, top),
+            (right, bottom),
+            theme::REGION_BORDER,
+            Some(1.5),
+        ));
+    }
+
+    shapes
 }
 
 fn button(label: &str, width: f32, active: bool, press: impl Fn() + 'static) -> Box<dyn Widget> {
@@ -708,6 +1119,51 @@ fn button(label: &str, width: f32, active: bool, press: impl Fn() + 'static) -> 
     )
 }
 
+fn swatch(colour: Color, chosen: bool) -> Box<dyn Widget> {
+    Box::new(
+        Rectangle::new()
+            .width(24.0)
+            .height(24.0)
+            .radius(radius::ROW)
+            .fill(colour)
+            .border(
+                if chosen { 2.0 } else { 1.0 },
+                if chosen {
+                    theme::REGION_BADGE_TEXT
+                } else {
+                    theme::REGION_BADGE_BORDER
+                },
+            )
+            .cursor(Cursor::Pointer)
+            .on_click(move |_| choose_colour(colour)),
+    )
+}
+
+// the field a text mark is typed in
+fn text_field() -> Box<dyn Widget> {
+    Box::new(
+        Rectangle::new()
+            .width(200.0)
+            .height(40.0)
+            .radius(radius::ROW)
+            .fill(theme::REGION_BADGE_BG)
+            .border(1.0, theme::REGION_BADGE_BORDER)
+            .padding(Padding {
+                top: 10.0,
+                bottom: 10.0,
+                left: 12.0,
+                right: 12.0,
+            })
+            .child(
+                TextInput::new(TEXT)
+                    .size(theme::text::LABEL)
+                    .color(theme::REGION_BADGE_TEXT)
+                    .placeholder("Text, then Enter")
+                    .on_submit(commit_text),
+            ),
+    )
+}
+
 // the hidden window of an output the editor does not stand on, taking nothing
 fn nothing() -> LayerWindow {
     LayerWindow::new()
@@ -723,21 +1179,67 @@ fn nothing() -> LayerWindow {
 
 /*
  * the editor on this output: the screenshot scaled to fit over a dim backdrop, the marks over it,
- * and a toolbar of the two tools, Undo and Save with a status line. Only the output it opened on
- * gets it, and only that one takes the keyboard
+ * and a toolbar of the tools, their colours, Undo and Save with a status line. Only the output it
+ * opened on gets it, and only that one takes the keyboard
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
     let editor = Editor::read();
+
+    // a text field left focused by a closed editor must not keep the keyboard
+    if editor.shot.is_none() {
+        TextInput::blur_if_focused(TEXT);
+    }
 
     let Some(shot) = editor.showing_on(&monitor.name) else {
         return nothing();
     };
 
     let (width, height) = (monitor.width.max(1) as f32, monitor.height.max(1) as f32);
-    let frame = Frame::fit((shot.width, shot.height), width, height);
-    let colour = colour();
+    let frame = Frame::fit(shot.base.size(), width, height);
+    let picture = Arc::clone(&shot.base.picture);
+    let colour = theme::island().primary;
     let status = editor.status();
-    let tool = editor.tool;
+    let (tool, chosen) = (editor.tool, editor.colour);
+    let marks = drawn(&editor, &frame, colour, (width, height));
+
+    let mut tools: Vec<Box<dyn Widget>> = vec![
+        button("Rect", 60.0, tool == Tool::Rectangle, || {
+            choose(Tool::Rectangle)
+        }),
+        button("Arrow", 60.0, tool == Tool::Arrow, || choose(Tool::Arrow)),
+        button("Mark", 60.0, tool == Tool::Highlighter, || {
+            choose(Tool::Highlighter)
+        }),
+        button("Redact", 64.0, tool == Tool::Redaction, || {
+            choose(Tool::Redaction)
+        }),
+        button("Crop", 60.0, tool == Tool::Crop, || choose(Tool::Crop)),
+        button("Text", 60.0, tool == Tool::Text, || choose(Tool::Text)),
+    ];
+
+    if tool == Tool::Text {
+        tools.push(text_field());
+    }
+
+    tools.push(Box::new(
+        Text::new(status)
+            .size(theme::text::LABEL_SMALL)
+            .color(theme::REGION_BADGE_TEXT),
+    ));
+
+    tools.push(Box::new(
+        Row::new(
+            PALETTE
+                .iter()
+                .map(|colour| swatch(*colour, *colour == chosen))
+                .collect(),
+        )
+        .height(40.0)
+        .align(Center),
+    ));
+
+    tools.push(button("Undo", 60.0, false, undo));
+    tools.push(button("Save", 60.0, false, saving));
 
     let layers: Vec<Box<dyn Widget>> = vec![
         Box::new(
@@ -751,14 +1253,9 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 .width(frame.width)
                 .height(frame.height)
                 .translate(frame.x, frame.y)
-                .fill(Image::contain(&shot.path)),
+                .fill(Image::contain_bitmap(picture)),
         ),
-        Box::new(
-            Canvas::new()
-                .width(Parent)
-                .height(Parent)
-                .shapes(marks(&editor, &frame, colour)),
-        ),
+        Box::new(Canvas::new().width(Parent).height(Parent).shapes(marks)),
         Box::new(
             Rectangle::new()
                 .width(Parent)
@@ -789,23 +1286,11 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                     right: 24.0,
                 })
                 .child(
-                    Row::new(vec![
-                        button("Rectangle", 116.0, tool == Tool::Rectangle, || {
-                            choose(Tool::Rectangle)
-                        }),
-                        button("Arrow", 92.0, tool == Tool::Arrow, || choose(Tool::Arrow)),
-                        Box::new(
-                            Text::new(status)
-                                .size(theme::text::LABEL_SMALL)
-                                .color(theme::REGION_BADGE_TEXT),
-                        ),
-                        button("Undo", 84.0, false, undo),
-                        button("Save", 84.0, false, saving),
-                    ])
-                    .width(Parent)
-                    .height(40.0)
-                    .justify(kanade_runtime::SpaceBetween)
-                    .align(Center),
+                    Row::new(tools)
+                        .width(Parent)
+                        .height(40.0)
+                        .justify(kanade_runtime::SpaceBetween)
+                        .align(Center),
                 ),
         ),
     ];
@@ -847,58 +1332,86 @@ pub fn spawn() {
 mod tests {
     use super::*;
 
+    fn shape(tool: Tool, start: (f32, f32), end: (f32, f32)) -> Shape {
+        Shape {
+            tool,
+            start,
+            end,
+            colour: Color::WHITE,
+        }
+    }
+
     #[test]
-    fn a_shape_is_added_on_release_and_undone() {
+    fn a_mark_is_added_on_release_and_undone() {
         let mut drawing = Drawing::default();
 
-        drawing.begin(Tool::Rectangle, (10.0, 10.0));
+        drawing.begin(Tool::Rectangle, (10.0, 10.0), Color::WHITE);
         drawing.extend((40.0, 30.0));
         drawing.finish();
-        drawing.begin(Tool::Arrow, (5.0, 5.0));
+        drawing.begin(Tool::Arrow, (5.0, 5.0), Color::WHITE);
         drawing.extend((60.0, 50.0));
         drawing.finish();
 
-        assert_eq!(drawing.shapes.len(), 2);
-        assert_eq!(drawing.shapes[0].tool, Tool::Rectangle);
-        assert_eq!(drawing.shapes[1].tool, Tool::Arrow);
+        assert_eq!(drawing.marks.len(), 2);
+        assert_eq!(
+            drawing.marks[0],
+            Mark::Shape(shape(Tool::Rectangle, (10.0, 10.0), (40.0, 30.0)))
+        );
+        assert_eq!(
+            drawing.marks[1],
+            Mark::Shape(shape(Tool::Arrow, (5.0, 5.0), (60.0, 50.0)))
+        );
 
         drawing.undo();
-        assert_eq!(drawing.shapes.len(), 1);
+        assert_eq!(drawing.marks.len(), 1);
         drawing.undo();
-        assert!(drawing.shapes.is_empty());
+        assert!(drawing.marks.is_empty());
         drawing.undo();
-        assert!(drawing.shapes.is_empty());
+        assert!(drawing.marks.is_empty());
     }
 
     #[test]
-    fn a_shape_too_small_to_see_is_dropped() {
+    fn a_mark_too_small_to_see_is_dropped() {
         let mut drawing = Drawing::default();
 
-        drawing.begin(Tool::Rectangle, (10.0, 10.0));
+        drawing.begin(Tool::Rectangle, (10.0, 10.0), Color::WHITE);
         drawing.extend((11.0, 11.0));
         drawing.finish();
 
-        drawing.begin(Tool::Arrow, (10.0, 10.0));
+        drawing.begin(Tool::Arrow, (10.0, 10.0), Color::WHITE);
         drawing.extend((12.0, 12.0));
         drawing.finish();
 
-        assert!(drawing.shapes.is_empty());
+        assert!(drawing.marks.is_empty());
     }
 
     #[test]
-    fn undo_takes_back_the_shape_still_being_drawn_before_a_fixed_one() {
+    fn a_crop_is_handed_back_not_kept_as_a_mark() {
         let mut drawing = Drawing::default();
 
-        drawing.begin(Tool::Rectangle, (0.0, 0.0));
+        drawing.begin(Tool::Crop, (2.0, 2.0), Color::WHITE);
+        drawing.extend((30.0, 20.0));
+
+        let cropped = drawing.finish().expect("a crop is a shape");
+
+        assert_eq!(cropped.tool, Tool::Crop);
+        assert!(drawing.marks.is_empty());
+    }
+
+    #[test]
+    fn undo_takes_back_the_mark_still_being_drawn_before_a_fixed_one() {
+        let mut drawing = Drawing::default();
+
+        drawing.begin(Tool::Rectangle, (0.0, 0.0), Color::WHITE);
         drawing.extend((30.0, 30.0));
         drawing.finish();
-        drawing.begin(Tool::Arrow, (0.0, 0.0));
+        drawing.begin(Tool::Arrow, (0.0, 0.0), Color::WHITE);
         drawing.extend((40.0, 40.0));
 
         drawing.undo();
 
         assert!(drawing.drag.is_none());
-        assert_eq!(drawing.shapes.len(), 1);
+        assert_eq!(drawing.marks.len(), 1);
     }
 
     #[test]
@@ -965,6 +1478,34 @@ mod tests {
             frame.to_window((50.0, 25.0)),
             (frame.x + 100.0, frame.y + 50.0)
         );
+    }
+
+    #[test]
+    fn a_crop_keeps_its_pixels_and_moves_the_marks_with_it() {
+        // a 4 x 3 picture, each pixel's red channel its index
+        let pixels: Vec<u8> = (0..4 * 3)
+            .flat_map(|index| [index as u8, 0, 0, 255])
+            .collect();
+        let base = Base::new(4, 3, pixels);
+        let cropped = base.cropped(1, 1, 4, 3);
+
+        assert_eq!(cropped.size(), (3, 2));
+        assert_eq!(&cropped.pixels[0..4], &[5, 0, 0, 255]);
+        // the bottom right of the kept part is the original's (3, 2), pixel 5 of the crop
+        assert_eq!(&cropped.pixels[20..24], &[11, 0, 0, 255]);
+
+        let mut mark = Mark::Shape(shape(Tool::Rectangle, (2.0, 1.0), (3.0, 2.0)));
+        mark.shift(-1.0, -1.0);
+        assert!(mark.within(3.0, 2.0));
+
+        let mut outside = Mark::Text(TextMark {
+            at: (0.0, 0.0),
+            text: String::from("gone"),
+            colour: Color::WHITE,
+            size: 16.0,
+        });
+        outside.shift(-5.0, -5.0);
+        assert!(!outside.within(3.0, 2.0));
     }
 
     // a png claiming `width` by `height`, with no pixels: its header is what a decode refuses
@@ -1037,7 +1578,11 @@ mod tests {
         opened(shot_path.to_string_lossy().into_owned());
         assert!(Editor::read().shot.is_none());
 
-        commit_open(shot_path, (1, 1), String::from("eDP-1"));
+        commit_open(
+            shot_path.clone(),
+            read(&shot_path).expect("a readable shot"),
+            String::from("eDP-1"),
+        );
         assert!(Editor::read().shot.is_none());
 
         let _ = std::fs::remove_dir_all(&dir);

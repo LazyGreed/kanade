@@ -9,11 +9,12 @@
 //! What `watch`es a Service is derived from it by the runtime, in order, before
 //! the next draw (`derive`), not by the writer.
 use std::any::{self, Any, TypeId};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::ops::{Deref, DerefMut};
 use std::panic;
-use std::sync::{LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use std::thread;
 use std::time::Duration;
 
@@ -122,30 +123,136 @@ impl<S: 'static> Drop for Write<S> {
         }
 
         // a write that panicked halfway leaves the rest to the restart
-        if !thread::panicking() {
-            let mut pending = PENDING.locked();
+        let derive = !thread::panicking();
 
-            if !pending.contains(&TypeId::of::<S>()) {
-                pending.push(TypeId::of::<S>());
+        for runtime in Runtime::targets() {
+            runtime.mark_write(TypeId::of::<S>(), &self.parts, derive);
+        }
+
+        self.parts.clear();
+    }
+}
+
+type Watcher = (TypeId, fn());
+
+/*
+ * One runtime's invalidation state: the watchers it runs, the services written since its last
+ * derive, and what its windows have read since they last looked (in `changes`). A process can run
+ * more than one runtime (tests, a second shell), so none of it is shared: a thread uses the
+ * runtime installed on it, a source thread reaches the one its shell activated, and a write
+ * reaches that runtime whichever thread made it.
+ */
+pub(crate) struct Runtime {
+    pub(crate) changes: changes::Invalidation,
+    watchers: Mutex<Vec<Watcher>>,
+    pending: Mutex<Vec<TypeId>>,
+}
+
+impl Runtime {
+    fn new() -> Self {
+        Self {
+            changes: changes::Invalidation::new(),
+            watchers: Mutex::new(Vec::new()),
+            pending: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn local() -> Option<Arc<Self>> {
+        CURRENT.with(|current| current.borrow().clone())
+    }
+
+    // the runtime this thread works for, if it has one or a shell activated one
+    fn existing() -> Option<Arc<Self>> {
+        Self::local().or_else(active)
+    }
+
+    // the runtime this thread works for: its own, else the one a shell activated, else a new one
+    pub(crate) fn current() -> Arc<Self> {
+        if let Some(runtime) = Self::existing() {
+            return runtime;
+        }
+
+        Self::install(Arc::new(Self::new()))
+    }
+
+    pub(crate) fn install(runtime: Arc<Self>) -> Arc<Self> {
+        {
+            let mut runtimes = RUNTIMES.locked();
+
+            if !runtimes
+                .iter()
+                .any(|each| each.ptr_eq(&Arc::downgrade(&runtime)))
+            {
+                runtimes.push(Arc::downgrade(&runtime));
             }
         }
 
-        // after the derive is pending, so the wake that runs it finds it
-        if self.parts.is_empty() {
-            changes::mark(TypeId::of::<S>());
+        CURRENT.with(|current| *current.borrow_mut() = Some(Arc::clone(&runtime)));
+
+        runtime
+    }
+
+    // makes this the runtime threads without one of their own work for
+    pub(crate) fn activate(runtime: Arc<Self>) {
+        let runtime = Self::install(runtime);
+        *ACTIVE.writing() = Arc::downgrade(&runtime);
+    }
+
+    pub(crate) fn live() -> Vec<Arc<Self>> {
+        let mut runtimes = RUNTIMES.locked();
+        runtimes.retain(|runtime| runtime.strong_count() > 0);
+        runtimes.iter().filter_map(Weak::upgrade).collect()
+    }
+
+    // the runtimes a write or wake reaches
+    pub(crate) fn targets() -> Vec<Arc<Self>> {
+        if let Some(runtime) = Self::local() {
+            return vec![runtime];
+        }
+
+        if let Some(runtime) = active() {
+            return vec![runtime];
+        }
+
+        let live = Self::live();
+
+        if !live.is_empty() {
+            return live;
+        }
+
+        vec![Self::current()]
+    }
+
+    fn mark_write(&self, service: TypeId, parts: &[changes::Scope], derive: bool) {
+        if derive {
+            let mut pending = self.pending.locked();
+
+            if !pending.contains(&service) {
+                pending.push(service);
+            }
+        }
+
+        if parts.is_empty() {
+            self.changes.mark(service);
         } else {
-            changes::mark_scopes(std::mem::take(&mut self.parts));
+            self.changes.mark_scopes(parts.iter().copied());
         }
     }
 }
 
-// what `watch` runs, in the order it was asked
-static WATCHERS: Mutex<Vec<Watcher>> = Mutex::new(Vec::new());
+thread_local! {
+    static CURRENT: RefCell<Option<Arc<Runtime>>> = const { RefCell::new(None) };
+}
 
-type Watcher = (TypeId, fn());
+// every runtime made in this process, so a thread without one of its own can reach it
+static RUNTIMES: Mutex<Vec<Weak<Runtime>>> = Mutex::new(Vec::new());
 
-// the Services written since `derive` last ran
-static PENDING: Mutex<Vec<TypeId>> = Mutex::new(Vec::new());
+// the runtime a shell activated, for its threads and sources that have no runtime of their own
+static ACTIVE: RwLock<Weak<Runtime>> = RwLock::new(Weak::new());
+
+fn active() -> Option<Arc<Runtime>> {
+    ACTIVE.reading().upgrade()
+}
 
 // how many rounds of derived writes `derive` follows before it leaves the rest to the next wake
 const PASSES: usize = 16;
@@ -157,7 +264,10 @@ const PASSES: usize = 16;
 /// so one that reads what another derives asks to come after it. `then` may
 /// write Services, which derives again, and must not block.
 pub fn watch<S: Service>(then: fn()) {
-    WATCHERS.locked().push((TypeId::of::<S>(), then));
+    Runtime::current()
+        .watchers
+        .locked()
+        .push((TypeId::of::<S>(), then));
 }
 
 /// Runs what `watch`es each Service written since it last ran, until the
@@ -165,14 +275,20 @@ pub fn watch<S: Service>(then: fn()) {
 /// changed and before a window's view reads, so a draw shows every derived
 /// value. A derived update that panics is reported and the shell goes on.
 pub fn derive() {
+    // nothing can watch a Service in a runtime this thread has not made or been given
+    let Some(runtime) = Runtime::existing() else {
+        return;
+    };
+
     for _ in 0..PASSES {
-        let written = std::mem::take(&mut *PENDING.locked());
+        let written = std::mem::take(&mut *runtime.pending.locked());
 
         if written.is_empty() {
             return;
         }
 
-        let then: Vec<fn()> = WATCHERS
+        let then: Vec<fn()> = runtime
+            .watchers
             .locked()
             .iter()
             .filter(|(service, _)| written.contains(service))
@@ -374,6 +490,47 @@ mod tests {
 
         assert_eq!(Middle::read().0, 10);
         assert_eq!(Last::read().0, 11);
+    }
+
+    #[derive(Default)]
+    struct Isolated(u32);
+
+    impl Service for Isolated {
+        fn new() -> Self {
+            Self::default()
+        }
+
+        fn listen() {}
+    }
+
+    static ISOLATED_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn isolated_ran() {
+        ISOLATED_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    // a write and a watcher belong to the runtime that made them, not to the process
+    #[test]
+    fn runtimes_keep_their_own_watchers_and_changes() {
+        let _turn = DERIVING.locked();
+        let original = Runtime::current();
+        let first = Runtime::install(Arc::new(Runtime::new()));
+
+        watch::<Isolated>(isolated_ran);
+        Isolated::write().0 = 1;
+
+        let second = Runtime::install(Arc::new(Runtime::new()));
+        derive();
+        assert_eq!(ISOLATED_RUNS.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let _ = changes::take();
+        Runtime::install(Arc::clone(&first));
+        derive();
+        assert_eq!(ISOLATED_RUNS.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let _ = changes::take();
+        drop(second);
+        Runtime::install(original);
     }
 
     #[derive(Default)]

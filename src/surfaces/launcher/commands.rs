@@ -49,6 +49,7 @@ pub struct Commands {
     pub clipboard: bool,
     pub weather: bool,
     pub audio: bool,
+    pub brightness: bool,
 
     // how a recording stands, which the four recording rows follow
     pub recording: Rec,
@@ -86,6 +87,7 @@ enum Gate {
     Clipboard,
     Weather,
     Audio,
+    Brightness,
 }
 
 struct Command {
@@ -363,6 +365,38 @@ const TABLE: &[Command] = &[
     },
     Command {
         gate: Gate::Audio,
+        icon: Icon::Speaker(66),
+        title: "Volume Up",
+        detail: "Louder by 5%",
+        aliases: &["volume up", "louder", "increase volume"],
+        verb: &["volume", "up"],
+    },
+    Command {
+        gate: Gate::Audio,
+        icon: Icon::Speaker(66),
+        title: "Volume Down",
+        detail: "Quieter by 5%",
+        aliases: &["volume down", "quieter", "decrease volume"],
+        verb: &["volume", "down"],
+    },
+    Command {
+        gate: Gate::Brightness,
+        icon: Icon::Sun,
+        title: "Brightness Up",
+        detail: "Brighter by 5%",
+        aliases: &["brightness up", "brighter", "increase brightness"],
+        verb: &["brightness", "up"],
+    },
+    Command {
+        gate: Gate::Brightness,
+        icon: Icon::Sun,
+        title: "Brightness Down",
+        detail: "Dimmer by 5%",
+        aliases: &["brightness down", "dimmer", "decrease brightness"],
+        verb: &["brightness", "down"],
+    },
+    Command {
+        gate: Gate::Audio,
         icon: Icon::MicrophoneMuted,
         title: "Toggle Microphone Mute",
         detail: "Mute or unmute microphone",
@@ -390,6 +424,7 @@ impl Commands {
             Gate::Clipboard => self.clipboard,
             Gate::Weather => self.weather,
             Gate::Audio => self.audio,
+            Gate::Brightness => self.brightness,
         }
     }
 
@@ -605,6 +640,7 @@ mod tests {
             clipboard: true,
             weather: true,
             audio: true,
+            brightness: true,
             recording: Rec::Idle,
         }
     }

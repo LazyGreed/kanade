@@ -85,6 +85,13 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+# the shipped binary: thin LTO across the crates, one codegen unit, and no symbols left in it.
+# The cost is build time only; frames are drawn by the same code.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
 # paints the lock screen on the CPU, too slow unoptimised for niri's second
 [profile.dev.package.kanade-lock]
 opt-level = 3

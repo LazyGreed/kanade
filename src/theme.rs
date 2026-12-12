@@ -165,6 +165,9 @@ pub const ON_SCENE: Color = Color::rgb(255, 255, 255);
 // the plate under a Desk button's glyph: it must be seen on any wallpaper
 pub const SCENE_PLATE: Color = Color::rgba(0, 0, 0, 96);
 
+// the plate under a Desk face, dark enough for white text on a bright wallpaper
+pub const DESK_BACKING: Color = Color::rgba(0, 0, 0, 132);
+
 /*
  * the pane's shadows: a wide ambient/key shadow lifting it off what is under it, and a tight
  * contact shadow anchoring its edge (alpha 72 and 44), keeping the outer tail below umbriel's

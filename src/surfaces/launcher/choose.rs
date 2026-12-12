@@ -146,6 +146,12 @@ struct Waiting {
 
 static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
 
+// whether the Launcher is open, in either host: expanded from an island, or detached in its own
+// window, which no island's Surface is (ADR 0131)
+fn launcher_shows(island: &IslandService) -> bool {
+    island.open_launcher_on().is_some()
+}
+
 /*
  * what the Launcher shows in `visit`: none for a visit with no dmenu, else its prompt and the
  * lines the query finds, best first
@@ -220,9 +226,9 @@ pub fn choose(asked: Asked, reply: IpcReply) {
         return refuse(reply, "no lines to choose from on stdin");
     }
 
-    // a Launcher the user is typing in is theirs; a dmenu waiting in it is replaced by a newer one
-    let theirs =
-        IslandService::read().surface() == Some(Surface::Launcher) && WAITING.locked().is_none();
+    // a Launcher the user is typing in is theirs; a dmenu waiting in it is replaced by a newer one.
+    // Detached, the Launcher is no island's Surface, so both hosts are asked by where it opened
+    let theirs = IslandService::read().open_launcher_on().is_some() && WAITING.locked().is_none();
     if theirs {
         return refuse(reply, "the Launcher is in use");
     }
@@ -240,7 +246,7 @@ pub fn choose(asked: Asked, reply: IpcReply) {
 
     let (shows, visit, overview) = {
         let mut island = IslandService::write();
-        let shows = island.surface() == Some(Surface::Launcher);
+        let shows = launcher_shows(&island);
 
         // it waits for the user, however long they take, rather than collapse after the hold
         if let Some(monitor) = island.expanded_on().filter(|_| shows).map(str::to_owned) {
@@ -312,7 +318,7 @@ pub(super) fn follow() {
     let (visit, shows) = {
         let island = IslandService::read();
 
-        (island.visit(), island.surface() == Some(Surface::Launcher))
+        (island.visit(), launcher_shows(&island))
     };
 
     let over = WAITING
@@ -391,5 +397,33 @@ mod tests {
     fn a_line_shows_as_plain_text() {
         assert_eq!(shown("a\tb\r\u{1b}[1m", LONGEST), "a b  [1m");
         assert_eq!(shown("\u{202e}evil", LONGEST), "evil");
+    }
+
+    /*
+     * ADR 0131: detached, the Launcher is a window of its own and no island expands to it, so
+     * asking the island's Surface said it never opened and refused the dmenu that opened it
+     */
+    #[test]
+    fn a_detached_launcher_counts_as_open() {
+        use std::time::Instant;
+
+        use crate::island::presentation::{LauncherStyle, Surface};
+
+        let monitor = "eDP-1";
+        let now = Instant::now();
+        let mut island = IslandService::new();
+
+        island.set_launcher_style(LauncherStyle::Detached);
+        island.set_compositor(Some(monitor.into()), Some(monitor.into()), false, now);
+
+        let effect = island
+            .resolve(Command::Open(Surface::Launcher))
+            .unwrap()
+            .unwrap();
+        island.apply(effect, now);
+
+        assert_eq!(island.surface(), None);
+        assert_eq!(island.open_launcher_on().as_deref(), Some(monitor));
+        assert!(launcher_shows(&island));
     }
 }
