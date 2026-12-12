@@ -12,14 +12,19 @@ const STUCK: Duration = Duration::from_secs(1);
 const SUBMISSION_BUDGET: u32 = 32;
 
 thread_local! {
-    // the last frame sent, which the drain waits on
+    // double-buffered submission tracking: `PREV` is awaited after presenting `LAST`, keeping at
+    // most 1 frame in flight without stalling the CPU on the frame just submitted
+    static PREV: RefCell<Option<SubmissionIndex>> = const { RefCell::new(None) };
     static LAST: RefCell<Option<SubmissionIndex>> = const { RefCell::new(None) };
     static PENDING: Cell<u32> = const { Cell::new(0) };
 }
 
-// a frame was sent, and presenting it committed it; the drain waits on this one
+// a frame was sent, and presenting it committed it; the previous frame becomes eligible to retire
 pub(crate) fn note_submitted(submission: SubmissionIndex) {
-    LAST.with_borrow_mut(|last| *last = Some(submission));
+    let prev = LAST.with_borrow_mut(|last| last.replace(submission));
+    if prev.is_some() {
+        PREV.with_borrow_mut(|slot| *slot = prev);
+    }
 }
 
 // wait between intermediate submissions, before another encoder is acquired
@@ -46,17 +51,35 @@ pub(super) fn intermediate_submission(device: &Device, submission: Option<Submis
  * stays after present, while the compositor displays the frame.
  */
 pub(crate) fn after_frame() {
-    drain();
+    let Some(shared) = shared::current() else {
+        return;
+    };
+
+    let Some(submission) = PREV.with_borrow_mut(Option::take) else {
+        let _ = shared.device.poll(PollType::Poll);
+        return;
+    };
+
+    let wait = PollType::Wait {
+        submission_index: Some(submission),
+        timeout: Some(STUCK),
+    };
+
+    match shared.device.poll(wait) {
+        Ok(_) => PENDING.set(0),
+        Err(PollError::Timeout) => eprintln!("kanade: the gpu is still on a frame {STUCK:?} later"),
+        Err(_) => {}
+    }
 }
 
-// the frame last sent is on screen; a normal window's close calls this too, before its pool is
-// built again, so its last frames are freed then rather than at the next one
+// full GPU drain used when hiding/closing a window or dropping its GPU resources
 pub(crate) fn drain() {
     let Some(shared) = shared::current() else {
         return;
     };
 
-    let Some(submission) = LAST.with_borrow(Clone::clone) else {
+    PREV.with_borrow_mut(|slot| *slot = None);
+    let Some(submission) = LAST.with_borrow_mut(Option::take) else {
         return;
     };
 
