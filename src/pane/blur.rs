@@ -19,9 +19,9 @@ use crate::config;
 use crate::look::Finish;
 use crate::sources::compositor::{self, Compositor};
 
-// how opaque a pane's fill is over the blur: translucent frosted glass (~66% live backdrop)
-// while keeping enough surface tint for ink legibility on light and dark backdrops alike
-pub const FILL: f32 = 0.34;
+// how opaque a pane's fill is over the blur: frosted glass (~25% live backdrop) opaque enough
+// to hold WCAG contrast (7:1 primary, 4.5:1 secondary) over opposing black and white backdrops
+pub const FILL: f32 = 0.75;
 
 // whether the finish is translucent with what each compositor path offers: niri's protocol, or
 // Umbriel's own layer rule. Either is enough, and neither leaves the opaque tinted solid behind

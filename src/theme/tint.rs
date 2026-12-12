@@ -82,8 +82,8 @@ pub fn paper(source: Source) -> ThemeRoles {
         primary: color(0.30, 0.06),
         on_primary: color(0.97, 0.01),
         surface: color(0.955, 0.018),
-        on_surface: color(0.22, 0.02),
-        on_surface_variant: color(0.42, 0.02),
+        on_surface: color(0.18, 0.02),
+        on_surface_variant: color(0.34, 0.02),
         surface_container: color(0.915, 0.022),
         surface_container_high: color(0.87, 0.028),
         outline: super::PAPER_OUTLINE,
@@ -190,6 +190,29 @@ mod tests {
                 contrast(over(roles.outline, roles.surface), roles.surface) >= 1.5,
                 "{source:?}"
             );
+        }
+    }
+
+    // the text and accent stay readable through Blur's translucent fill even over an opposing
+    // pure-black (light tone) or pure-white (dark tone) backdrop, whatever the wallpaper
+    #[test]
+    fn blur_text_reads_over_opposing_backdrops() {
+        for source in sources() {
+            for (ramp, backdrop) in [
+                (roles(source), Color::WHITE),
+                (paper(source), Color::BLACK),
+            ] {
+                let ground = over(
+                    crate::theme::faded(ramp.surface, crate::pane::BLUR_FILL),
+                    backdrop,
+                );
+                assert!(contrast(ramp.on_surface, ground) >= 7.0, "{source:?}");
+                assert!(
+                    contrast(ramp.on_surface_variant, ground) >= 4.5,
+                    "{source:?}"
+                );
+                assert!(contrast(ramp.primary, ground) >= 4.5, "{source:?}");
+            }
         }
     }
 
