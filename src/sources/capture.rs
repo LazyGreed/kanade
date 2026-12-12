@@ -352,11 +352,83 @@ fn encode(width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+pub(crate) fn parse_umbriel_window_geometry(line: &str) -> Option<(i32, i32, u32, u32)> {
+    let trimmed = line.trim();
+    let start = trimmed.rfind('[')?;
+    let end = trimmed.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let inside = &trimmed[start + 1..end];
+    let geom = inside.split_whitespace().last()?;
+    let (w_str, rest) = geom.split_once(['x', 'X'])?;
+    let i1 = rest.find(['+', '-'])?;
+    let h_str = &rest[..i1];
+    let xy = &rest[i1..];
+    let i2 = xy[1..].find(['+', '-'])?;
+    let x_str = &xy[..1 + i2];
+    let y_str = &xy[1 + i2..];
+
+    let width: u32 = w_str.parse().ok()?;
+    let height: u32 = h_str.parse().ok()?;
+    let x: i32 = x_str.parse().ok()?;
+    let y: i32 = y_str.parse().ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((x, y, width, height))
+}
+
+pub(crate) fn umbriel_focused_window_rect() -> Result<(i32, i32, u32, u32), String> {
+    let output = Command::new("umbriel")
+        .arg("focused-window")
+        .output()
+        .map_err(|error| format!("umbriel focused-window failed to run: {error}"))?;
+
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if !err.is_empty() {
+            return Err(format!("umbriel focused-window error: {err}"));
+        }
+        return Err(String::from("no focused window to capture"));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = stdout.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    if line.is_empty() {
+        return Err(String::from("no focused window to capture"));
+    }
+
+    parse_umbriel_window_geometry(line)
+        .ok_or_else(|| format!("cannot parse focused window geometry from: {}", line.trim()))
+}
+
 fn screenshot_external(mode: Mode, dir: &Path) -> Result<Asked, String> {
     match mode {
-        Mode::Window => Err(String::from(
-            "window screenshot is not supported under umbriel (no window capture API)",
-        )),
+        Mode::Window => {
+            let (x, y, width, height) = umbriel_focused_window_rect()?;
+            let geometry = format!("{x},{y} {width}x{height}");
+
+            let path = name(dir, clock::stamp());
+            let path_str = path
+                .to_str()
+                .ok_or_else(|| format!("path is not UTF-8: {}", path.display()))?;
+
+            annotate::asked(path_str);
+
+            let grim_status = Command::new("grim")
+                .args(["-g", &geometry, path_str])
+                .status()
+                .map_err(|error| format!("grim failed to run: {error}"))?;
+
+            if !grim_status.success() {
+                return Err(String::from("grim failed to capture window screenshot"));
+            }
+
+            copy_image_to_clipboard(path_str);
+            annotate::heard(Some(path_str.to_owned()));
+            Ok(Asked::Taken(path_str.to_owned()))
+        }
         Mode::Area => {
             let output = Command::new("slurp")
                 .output()
@@ -750,14 +822,11 @@ mod tests {
     }
 
     #[test]
-    fn mode_parse_and_window_external_rejection() {
+    fn mode_parse() {
         assert_eq!(Mode::parse("area"), Some(Mode::Area));
         assert_eq!(Mode::parse("window"), Some(Mode::Window));
         assert_eq!(Mode::parse("output"), Some(Mode::Output));
         assert_eq!(Mode::parse("screen"), None);
-
-        let temp = std::env::temp_dir();
-        assert!(screenshot_external(Mode::Window, &temp).is_err());
     }
 
     // Run the capture seam in a child so fake helpers never change the test runner's PATH.
@@ -867,5 +936,25 @@ mod tests {
             frozen(Path::new("/nonexistent")),
             Some(Err(String::from("the session is locked")))
         );
+    }
+
+    #[test]
+    fn parses_umbriel_focused_window_geometry() {
+        assert_eq!(
+            parse_umbriel_window_geometry(
+                "*librewolf\tYouTube — Kanade — LibreWolf\t[tile 1912x1018+4+58]"
+            ),
+            Some((4, 58, 1912, 1018))
+        );
+        assert_eq!(
+            parse_umbriel_window_geometry("kitty\tterm\t[float 800x600-120+40]"),
+            Some((-120, 40, 800, 600))
+        );
+        assert_eq!(
+            parse_umbriel_window_geometry("app\ttitle\t[fullscreen 1920x1080+0-24]"),
+            Some((0, -24, 1920, 1080))
+        );
+        assert_eq!(parse_umbriel_window_geometry("app\t[tile 0x600+0+0]"), None);
+        assert_eq!(parse_umbriel_window_geometry("no brackets here"), None);
     }
 }
