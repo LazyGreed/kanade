@@ -508,6 +508,7 @@ pub enum Clip {
         audio: Option<String>,
         paused: bool,
         pausable: bool,
+        elapsed_secs: u64,
     },
 
     // ended, and its segments being joined into the file: nothing more to pause or stop

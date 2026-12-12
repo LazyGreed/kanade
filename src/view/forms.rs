@@ -319,6 +319,17 @@ pub(super) fn small_form(
     }
 }
 
+fn format_elapsed(secs: u64) -> String {
+    let hours = secs / 3600;
+    let minutes = (secs % 3600) / 60;
+    let seconds = secs % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes:02}:{seconds:02}")
+    }
+}
+
 // the capture mark, then what it is: recording the output named, saved to the file named, or why not
 pub(super) fn recording(
     presentation: Presentation,
@@ -330,17 +341,21 @@ pub(super) fn recording(
             output,
             audio,
             paused,
+            elapsed_secs,
             ..
-        } => (
-            match paused {
-                true => "Paused",
-                false => "Recording",
-            },
-            match audio {
-                Some(audio) => format!("{output}, {audio}"),
-                None => output.clone(),
-            },
-        ),
+        } => {
+            let clock = format_elapsed(*elapsed_secs);
+            (
+                match paused {
+                    true => "Paused",
+                    false => "Recording",
+                },
+                match audio {
+                    Some(audio) => format!("{clock} · {output}, {audio}"),
+                    None => format!("{clock} · {output}"),
+                },
+            )
+        }
         Clip::Saving { path } => ("Saving", file_name(path).to_owned()),
         Clip::Saved { path, copied, cut } => (
             match (copied, cut) {
