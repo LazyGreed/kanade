@@ -207,6 +207,7 @@ mod tests {
             description: None,
             icon: None,
             icon_file: None,
+            wm_class: None,
             actions: Vec::new(),
         }
     }

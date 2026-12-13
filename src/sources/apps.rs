@@ -25,6 +25,9 @@ pub struct App {
     // the entry's `Icon`, a name or a path, which a notification may give for its sender
     pub icon: Option<String>,
 
+    // `StartupWMClass`: the app id its windows have, when that is not its file id
+    pub wm_class: Option<String>,
+
     // the icon's file, found when the list is read, so a view reads no theme
     pub icon_file: Option<PathBuf>,
 
@@ -101,6 +104,7 @@ fn listed(entries: Vec<Entry>) -> Vec<App> {
                     .as_deref()
                     .and_then(|icon| icons::find(icon, None)),
                 icon: entry.icon,
+                wm_class: entry.wm_class,
                 launch: entry.launch?,
                 actions: entry.actions,
                 name: entry.name,

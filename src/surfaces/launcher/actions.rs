@@ -193,6 +193,7 @@ mod tests {
             description: None,
             icon: None,
             icon_file: None,
+            wm_class: None,
             launch: launch(id),
             actions: vec![desktop::Action {
                 id: String::from("private-window"),
