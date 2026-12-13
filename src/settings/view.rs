@@ -48,12 +48,14 @@ pub(crate) const GUTTER: f32 = 8.0;
 pub(crate) const MOST_CONTENT: f32 = 680.0;
 pub(crate) const PAGE_TITLE: f32 = 17.0;
 
+const DIVIDER: f32 = 1.0;
+
 // the area right of the sidebar, as wide as the window now is
 pub(crate) fn main_width() -> f32 {
     let (width, _) = kanade_runtime::window_size();
     let width = if width > 0.0 { width } else { WIDTH };
 
-    width.max(MIN_WIDTH) - sidebar_width()
+    width.max(MIN_WIDTH) - sidebar_width() - DIVIDER
 }
 
 // the page's column
@@ -83,6 +85,7 @@ pub fn window() -> Window {
     outputs::sync_inputs(&settings.outputs);
     place::sync_inputs(&settings);
 
+    let canvas = theme::settings_canvas(&roles);
     Window::new()
         .title("Kanade Settings")
         .size(WIDTH, HEIGHT)
@@ -92,13 +95,13 @@ pub fn window() -> Window {
             Row::new(children![
                 sidebar(&settings, &roles),
                 Rectangle::new()
-                    .width(1.0)
+                    .width(DIVIDER)
                     .height(Parent)
-                    .fill(theme::settings_card_border(&roles)),
+                    .fill(theme::over(theme::settings_card_border(&roles), canvas)),
                 Rectangle::new()
                     .width(Parent)
                     .height(Parent)
-                    .fill(theme::settings_canvas(&roles))
+                    .fill(canvas)
                     .child(main(&settings, &roles)),
             ])
             .width(Parent)
@@ -235,7 +238,7 @@ fn title_room() -> Option<f32> {
         return None;
     }
 
-    let island_left = width / 2.0 - UNDER_ISLAND / 2.0 - sidebar_width();
+    let island_left = width / 2.0 - UNDER_ISLAND / 2.0 - sidebar_width() - DIVIDER;
 
     Some((island_left - column_left()).max(0.0))
 }
