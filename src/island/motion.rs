@@ -101,7 +101,7 @@ impl<const N: usize> Spring<N> {
 
     // Retarget while changing motion mode; sample the old leg before applying the new mode.
     pub fn aim(&mut self, target: [f32; N], response: Duration, mode: Mode, now: Instant) {
-        let (position, velocity) = self.sample(now);
+        let (position, velocity) = self.sample_in(self.mode, now);
         self.mode = mode;
 
         self.response = response;
@@ -186,15 +186,31 @@ impl<const N: usize> Spring<N> {
     }
 
     pub fn at(&self, now: Instant) -> [f32; N] {
-        self.sample(now).0
+        self.at_in(self.mode, now)
+    }
+
+    // the pose this leg shows at `now` if the motion mode were `mode`, without changing the leg;
+    // a mode switched mid-leg takes effect on the very next sample, and a leg begun under reduced
+    // motion has no trajectory to resume, so it shows its target
+    pub fn at_in(&self, mode: Mode, now: Instant) -> [f32; N] {
+        self.sample_in(mode, now).0
     }
 
     pub fn velocity(&self, now: Instant) -> [f32; N] {
-        self.sample(now).1
+        self.velocity_in(self.mode, now)
     }
 
-    fn sample(&self, now: Instant) -> ([f32; N], [f32; N]) {
-        if self.mode == Mode::Reduced || self.response.is_zero() {
+    pub fn velocity_in(&self, mode: Mode, now: Instant) -> [f32; N] {
+        self.sample_in(mode, now).1
+    }
+
+    fn sample_in(&self, mode: Mode, now: Instant) -> ([f32; N], [f32; N]) {
+        if mode == Mode::Reduced || self.response.is_zero() {
+            return (self.target, [0.0; N]);
+        }
+
+        // a leg begun under reduced motion has no trajectory to resume: it shows its target
+        if self.w == 0.0 {
             return (self.target, [0.0; N]);
         }
 
@@ -202,7 +218,7 @@ impl<const N: usize> Spring<N> {
         if t == 0.0 {
             return (self.initial_position, self.initial_velocity);
         }
-        if self.settled(now) {
+        if self.settled_in(mode, now) {
             return (self.target, [0.0; N]);
         }
 
@@ -218,18 +234,55 @@ impl<const N: usize> Spring<N> {
 
     // false while the view should keep asking for frames
     pub fn settled(&self, now: Instant) -> bool {
+        self.settled_in(self.mode, now)
+    }
+
+    // whether this leg needs no more frames if the motion mode were `mode`
+    pub fn settled_in(&self, mode: Mode, now: Instant) -> bool {
         if self.start.is_none() || self.response.is_zero() {
             return true;
         }
 
         let t = self.elapsed(now);
 
-        if self.mode == Mode::Reduced {
+        if mode == Mode::Reduced {
             return t >= self.response.as_secs_f32();
+        }
+
+        // a leg begun under reduced motion is at its target already, nothing moves until the next aim
+        if self.w == 0.0 {
+            return true;
         }
 
         if self.envelope(t) > SETTLE_SHARE {
             return false;
+        }
+
+        (0..N).all(|i| {
+            let (left, speed) = self.left(i, t);
+
+            left.abs() <= SETTLE_DISTANCE && speed.abs() <= SETTLE_SPEED
+        })
+    }
+
+    /*
+     * Visually at rest: inside half a logical pixel of the target and moving slowly, with no
+     * whole-leg envelope. A shape property can stop asking for frames as soon as it is still,
+     * while a content phase, whose range is 0 to 1, keeps `settled_in`'s relative gate
+     */
+    pub fn resting_in(&self, mode: Mode, now: Instant) -> bool {
+        if self.start.is_none() || self.response.is_zero() {
+            return true;
+        }
+
+        let t = self.elapsed(now);
+
+        if mode == Mode::Reduced {
+            return t >= self.response.as_secs_f32();
+        }
+
+        if self.w == 0.0 {
+            return true;
         }
 
         (0..N).all(|i| {
@@ -246,14 +299,23 @@ impl<const N: usize> Spring<N> {
      * Reduced motion: geometry is already there, this fades linearly over the response
      */
     pub fn progress(&self, now: Instant) -> f32 {
-        if self.settled(now) {
+        self.progress_in(self.mode, now)
+    }
+
+    pub fn progress_in(&self, mode: Mode, now: Instant) -> f32 {
+        if self.settled_in(mode, now) {
             return 1.0;
         }
 
         let t = self.elapsed(now);
 
-        if self.mode == Mode::Reduced {
-            return t / self.response.as_secs_f32();
+        if mode == Mode::Reduced {
+            return (t / self.response.as_secs_f32()).clamp(0.0, 1.0);
+        }
+
+        // a leg begun under reduced motion has no shape progress to show
+        if self.w == 0.0 {
+            return 1.0;
         }
 
         let furthest = (0..N)
@@ -283,6 +345,15 @@ impl Spring<1> {
         self.a[0] = -self.a[0];
         self.b[0] = -self.b[0];
     }
+
+    /*
+     * Ends the leg at its target, at rest, as a spring that never started. A mode change makes
+     * the leg describe a trajectory no longer on screen; arriving keeps the pose that shows and
+     * lets the next aim start from it, instead of resuming from where the old leg would be
+     */
+    pub fn arrive(&mut self) {
+        *self = Self::new(self.target, self.mode);
+    }
 }
 
 // Body geometry has separate responses without changing shared Spring consumers such as the Dock.
@@ -311,6 +382,24 @@ impl Body {
     }
 
     pub fn configure(&mut self, damping: f32, mode: Mode) {
+        if self.mode != mode {
+            /*
+             * the trajectory on screen is no longer the one the legs describe: end them at
+             * their targets, so reduced motion snaps now and leaving it starts from what shows
+             * rather than resuming from behind it. The next `to` aims from there
+             */
+            for axis in &mut self.axes {
+                axis.arrive();
+            }
+            if let Some(settle) = &mut self.settle {
+                for axis in &mut settle.axes {
+                    axis.arrive();
+                }
+            }
+            self.phase.arrive();
+            self.settle = None;
+        }
+
         self.mode = mode;
         for axis in &mut self.axes {
             axis.damp(damping);
@@ -375,7 +464,7 @@ impl Body {
             .map_or(&self.axes, |settle| &settle.axes)
     }
     pub fn at(&self, now: Instant) -> [f32; 3] {
-        std::array::from_fn(|i| self.axes(now)[i].at(now)[0])
+        std::array::from_fn(|i| self.axes(now)[i].at_in(self.mode, now)[0])
     }
 
     pub fn target(&self) -> [f32; 3] {
@@ -387,17 +476,20 @@ impl Body {
     }
 
     pub fn velocity(&self, now: Instant) -> [f32; 3] {
-        std::array::from_fn(|i| self.axes(now)[i].velocity(now)[0])
+        std::array::from_fn(|i| self.axes(now)[i].velocity_in(self.mode, now)[0])
     }
 
     pub fn progress(&self, now: Instant) -> f32 {
-        self.phase.progress(now)
+        self.phase.progress_in(self.mode, now)
     }
 
     pub fn settled(&self, now: Instant) -> bool {
         self.next_due().is_none_or(|due| due <= now)
-            && self.phase.settled(now)
-            && self.axes(now).iter().all(|axis| axis.settled(now))
+            && self.phase.settled_in(self.mode, now)
+            && self
+                .axes(now)
+                .iter()
+                .all(|axis| axis.resting_in(self.mode, now))
     }
 }
 
@@ -523,6 +615,61 @@ mod tests {
         assert!(body.settled(settled));
         assert_eq!(body.at(settled), body.target());
         assert_eq!(body.velocity(settled), [0.0; 3]);
+    }
+
+    #[test]
+    fn a_motion_mode_switch_takes_effect_on_the_leg_in_flight() {
+        let start = Instant::now();
+        let target = [400.0, 200.0, 28.0];
+        let mut body = Body::new([100.0, 30.0, 15.0], Mode::Spring);
+        body.configure(0.72, Mode::Spring);
+        body.to(target, ms(200), start);
+
+        let mid = start + ms(60);
+        assert_ne!(body.at(mid), target);
+        assert!(!body.settled(mid));
+
+        // reduced motion applies now, not at the next morph
+        body.configure(0.72, Mode::Reduced);
+        assert_eq!(body.at(mid), target);
+        assert_eq!(body.velocity(mid), [0.0; 3]);
+        assert_eq!(body.progress(mid), 1.0);
+
+        // and leaving it starts from what shows, not from where the old leg would be
+        body.configure(0.72, Mode::Spring);
+        assert_eq!(body.at(mid), target);
+        assert!(body.settled(mid));
+
+        // a later change springs again from there
+        let next = [120.0, 40.0, 19.0];
+        body.to(next, ms(200), mid);
+        assert_ne!(body.at(mid + ms(20)), next);
+        assert_eq!(body.at(mid + ms(2000)), next);
+        assert!(body.settled(mid + ms(2000)));
+    }
+
+    #[test]
+    fn a_shape_property_rests_before_its_whole_leg_envelope_does() {
+        let start = Instant::now();
+        let mut spring = Spring::new([0.0], Mode::Spring);
+        spring.to([10.0], ms(200), start);
+
+        let first = |rest: &dyn Fn(Instant) -> bool| {
+            (0..2000)
+                .map(|elapsed| start + ms(elapsed))
+                .find(|&now| rest(now))
+                .expect("settles within 2 s")
+        };
+
+        let resting = first(&|now| spring.resting_in(Mode::Spring, now));
+        let settled = first(&|now| spring.settled_in(Mode::Spring, now));
+
+        assert!(resting < settled, "{resting:?} vs {settled:?}");
+
+        // where it rests it is subpixel and slow, so stopping cannot show a jump
+        let elapsed = resting.saturating_duration_since(start).as_secs_f32();
+        let (left, speed) = spring.left(0, elapsed);
+        assert!(left.abs() <= SETTLE_DISTANCE && speed.abs() <= SETTLE_SPEED);
     }
 
     #[test]
