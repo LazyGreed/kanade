@@ -393,9 +393,9 @@ mod tests {
 
         fs::write(&empty, b"").unwrap();
         fs::write(&full, b"frames").unwrap();
-        discard_empty(&empty);
-        discard_empty(&full);
-        discard_empty(&dir.join("missing.mp4"));
+        discard_unframed(&empty);
+        discard_unframed(&full);
+        discard_unframed(&dir.join("missing.mp4"));
 
         assert!(!empty.exists());
         assert!(full.exists());

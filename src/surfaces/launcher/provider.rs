@@ -54,6 +54,9 @@ pub enum Mark {
 
     // a letter or sign on the quiet tile
     Tile(String),
+
+    // a value read out in the shell's dot matrix, its sign on the quiet tile
+    Dots,
 }
 
 // what pressing an answer does; each closes the island once done

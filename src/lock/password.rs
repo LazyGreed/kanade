@@ -1,9 +1,14 @@
 //! The password typed, checked with PAM off the lock screen's thread.
 
+use std::ffi::CString;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
+use std::time::Duration;
 
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 use zeroize::Zeroizing;
 
@@ -18,6 +23,18 @@ pub const PAM: &str = "login";
 
 // where Linux-PAM looks for a service's file, the admin's first
 pub(super) const PAM_DIRS: [&str; 3] = ["/etc/pam.d", "/usr/lib/pam.d", "/usr/etc/pam.d"];
+
+// how long a secret PAM asks for after the password is waited for before the check gives up, so a
+// lock is never held by a stack waiting forever
+const PATIENCE: Duration = Duration::from_secs(120);
+
+// the check waiting for a secret, which the field sends it
+struct Waiting {
+    check: u64,
+    send: Sender<Zeroizing<String>>,
+}
+
+static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
 
 // the PAM service `config` names with `lock.pam_service`, which may not be a valid name (`valid`)
 pub fn service_of(config: &Config) -> &str {
@@ -74,6 +91,28 @@ pub(super) fn submit(password: String) -> bool {
     }
 
     let mut requests = requests();
+
+    // a secret PAM asked for after the password goes to the check waiting for it, never to a new
+    // check as its password
+    if requests.prompt.is_some() {
+        requests.prompt = None;
+        say(&requests);
+
+        // put there before the prompt, under the requests, so it is found
+        let waiting = WAITING.locked().take();
+        drop(requests);
+
+        let Some(waiting) = waiting else {
+            // the check is gone; the field empties, so the secret is never sent as a password
+            return true;
+        };
+
+        // a check that ended meanwhile takes nothing: the field empties either way, so what was
+        // typed is never kept to be tried as a password
+        drop(waiting.send.send(password));
+        return true;
+    }
+
     let Some(check) = requests.check() else {
         if requests.sleeping {
             awake(&mut requests);
@@ -99,6 +138,63 @@ pub(super) fn submit(password: String) -> bool {
     true
 }
 
+/*
+ * A secret PAM asks for after the password, by its prompt: the lock screen shows the prompt and waits
+ * for it in the field, up to `PATIENCE`. None when the check was dropped, or nothing came: the
+ * conversation fails, so PAM ends and no lock is held by a stack waiting forever
+ */
+fn waiting(check: u64, prompt: &str) -> Option<Zeroizing<CString>> {
+    let (send, recv) = mpsc::channel();
+
+    {
+        let mut requests = requests();
+        if !requests.asking(check) {
+            return None;
+        }
+
+        // the sender before the prompt, under the requests: a secret typed at once finds it
+        *WAITING.locked() = Some(Waiting { check, send });
+        requests.prompted(check, prompt);
+        say(&requests);
+    }
+
+    let secret = match recv.recv_timeout(PATIENCE) {
+        Ok(secret) => secret,
+        Err(_) => {
+            let mut requests = requests();
+            let mut waiting = WAITING.locked();
+            // only a wait still ours timed out: one a request, a sleep or Enter took meanwhile has
+            // its prompt cleared already, and says nothing
+            let expired = waiting
+                .as_ref()
+                .is_some_and(|waiting| waiting.check == check);
+            if expired {
+                *waiting = None;
+            }
+            if expired && requests.answered(check) {
+                // not a wrong password: nothing was sent
+                requests.note = Some(Note::Error(String::from("Timed out")));
+                say(&requests);
+            }
+
+            return None;
+        }
+    };
+
+    // a NUL cannot be in it as the lock screen types no control character; if one is, it is dropped
+    // zeroed rather than handed to C
+    if secret.as_bytes().contains(&0) {
+        return None;
+    }
+
+    Some(Zeroizing::new(CString::new(secret.as_str()).ok()?))
+}
+
+// the secret the check waiting for one no longer gets: a new lock request or a sleep drops it
+pub(super) fn cancel() {
+    drop(WAITING.locked().take());
+}
+
 // runs the check `check`, and asks a lock it accepted to end, unless sleep dropped it
 pub(super) fn checked(check: u64, password: Zeroizing<String>) {
     // the account shown, by the uid, not whatever the environment names
@@ -109,7 +205,13 @@ pub(super) fn checked(check: u64, password: Zeroizing<String>) {
         // the config reloads while locked: a name that is no file name in PAM's directories, or
         // whose file is gone, unlocks nothing, as when the lock was asked
         pam_file(&service).is_some()
-            && clock::authenticate(&service, &login, &password, &mut |note| told(check, note))
+            && clock::authenticate(
+                &service,
+                &login,
+                &password,
+                &mut |note| told(check, note),
+                &mut |prompt| waiting(check, prompt),
+            )
     }))
     // a check that panicked accepts nothing, and ends, so the next can begin
     .unwrap_or(false);

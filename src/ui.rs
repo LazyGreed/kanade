@@ -6,6 +6,8 @@
 //! states, and `<redacted>` for any label or value a user or the world wrote. Nothing is asked of
 //! the runtime while the session is locked or the mode is off, and the Module off asks nothing.
 
+mod atspi;
+
 use std::time::Duration;
 
 use kanade_runtime::IpcReply;
@@ -142,7 +144,15 @@ pub fn reread() {
 }
 
 pub fn status() -> Vec<String> {
-    vec![format!("ui: {}", config::get().ui_describe.name())]
+    vec![
+        format!("ui: {}", config::get().ui_describe.name()),
+        format!("at-spi: {}", atspi::status()),
+    ]
+}
+
+// the AT-SPI bridge, if `KANADE_ATSPI=1` asked for it (ADR next-access)
+pub fn start() {
+    atspi::start();
 }
 
 fn refusal(request: &Request) -> Option<&'static str> {

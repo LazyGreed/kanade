@@ -6,6 +6,12 @@
 
 Keys and values are in [Configuration](Configuration.md). The compositor pages edit niri's own `config.kdl` or Umbriel's `config.toml`. Only the active compositor's page and search results appear. `kanade settings open compositor`, `niri` or `umbriel` routes to that active page. A request for the inactive compositor does not expose its settings.
 
+## Notifications and sounds
+
+The Notifications & privacy page groups the notification settings under Sound, Rules and Quiet. Sound holds whether a notification plays one at all, the default sound, its volume, and the sound of each urgency: Low, Normal and Critical. Each urgency field takes a file, a freedesktop sound name or `off`; empty follows the default sound. A Critical sound is still silent under Do Not Disturb.
+
+Rules lists every `[[notifications.rules]]` entry as what it matches and the sound it gives (`urgency` when it leaves that layer alone, `off` for none, or the file or name it plays). A rule's **sound** button selects it; the field under the list then edits that rule's sound. `off` silences it, `default` is the sound it would have, empty hands it back to the urgency, and a file or theme name plays that instead. The field at the end adds a rule or changes an existing one by app: `Slack = off` or `Mail = ding`. Every change writes the whole rule list back to the settings file, keeping each rule's other fields, and Undo takes it back as one change. A bad sound spelling is refused with the reason, and nothing is written.
+
 ## The niri page
 
 The page sits under Compositor and edits single options of niri's config (`$NIRI_CONFIG`, else `$XDG_CONFIG_HOME/niri/config.kdl`). It uses the same engine as `kanade niri-config` ([CLI](CLI.md), [ADR 0119](../adr/0119-kanade-edits-nieris-config-on-request.md)).

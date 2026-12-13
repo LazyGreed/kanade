@@ -106,8 +106,8 @@ impl WaylandState {
 
                 Window {
                     name,
-                    width: window.width as f32 / crate::ui_scale::ui_scale(),
-                    height: window.height as f32 / crate::ui_scale::ui_scale(),
+                    width: window.width as f32 / window.ui_scale,
+                    height: window.height as f32 / window.ui_scale,
                     scale: window.scale,
                     nodes: nodes_of(window),
                 }

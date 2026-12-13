@@ -14,12 +14,13 @@ depends=(
     'expat'
     'vulkan-icd-loader'
     'libpulse'
+    'pipewire'
     'pam'
     'systemd'
     'dbus'
     'util-linux'
 )
-makedepends=('cargo' 'rust' 'pkgconf' 'git')
+makedepends=('cargo' 'rust' 'pkgconf' 'git' 'clang')
 optdepends=(
     'niri: the compositor Kanade is a shell for'
     'umbriel: the other compositor Kanade supports'
@@ -29,6 +30,7 @@ optdepends=(
     'wf-recorder: screen recording'
     'wlsunset: night light'
     'pipewire-pulse: notification sounds'
+    'wireplumber: links the audio visualizer to the default sink'
 )
 conflicts=('kanade-git')
 provides=('kanade')

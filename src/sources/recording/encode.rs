@@ -318,7 +318,11 @@ impl Encoding {
                 "I420",
                 vec![
                     self.encoder.element(),
-                    String::from("pass=quant"),
+                    // constant quality, as `wf-recorder` is given `crf`: `pass=quant` is a constant
+                    // quantizer, which on a still or flat screen spends far more bits for the same
+                    // number (measured: 23.9 MB against 1.3 MB for 150 frames of `videotestsrc` at
+                    // 1080p, quantizer 19), and does not match the other encoders' quality steps
+                    String::from("pass=qual"),
                     format!("quantizer={qp}"),
                     String::from("speed-preset=veryfast"),
                     format!("threads={}", self.threads),

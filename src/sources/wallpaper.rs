@@ -1,5 +1,7 @@
 //! Wallpaper (docs/archived/design.md Wallpaper): Kanade selects, awww renders. `kanade wallpaper set
-//! <path>` and the Wallpapers Surface both ask `set`, which hands the image to `awww img`.
+//! <path>` and the Wallpapers Surface both ask `set`, which hands the image to `awww img`. A video
+//! cannot be drawn by awww: `serve` hands it a poster frame instead, cached under
+//! `$XDG_CACHE_HOME/kanade/wallpaper`, while the moving wallpaper draws the video itself (ADR 0144).
 //!
 //! awww draws through its daemon, which Kanade runs as a holder (ADR 0011) while the Module is on,
 //! only through setpriv, so it dies with Kanade even killed; on its next start awww shows the last
@@ -119,6 +121,9 @@ pub enum Unset {
     // awww lists no output of this name
     NoOutput(String),
 
+    // the video could not be turned into a still for awww to show
+    NoStill(String),
+
     // awww took longer than this to show it, so it was stopped
     Stuck(Duration),
 
@@ -134,6 +139,7 @@ impl Unset {
             Unset::NoAwww => "awww not found",
             Unset::NoDaemon => "awww-daemon is not running",
             Unset::NoOutput(_) => "no such output",
+            Unset::NoStill(_) => "the video could not be shown",
             Unset::Stuck(_) => "awww did not answer",
             Unset::Refused(_) => "awww could not show it",
         }
@@ -147,6 +153,7 @@ impl fmt::Display for Unset {
             Unset::NoAwww => write!(f, "{AWWW} not found; install awww to set the wallpaper"),
             Unset::NoDaemon => write!(f, "{DAEMON} is not running"),
             Unset::NoOutput(name) => write!(f, "{AWWW} shows nothing on an output named {name}"),
+            Unset::NoStill(why) => f.write_str(why),
             Unset::Stuck(limit) => write!(
                 f,
                 "{AWWW} did not show it within {}s, so it was stopped",
@@ -179,7 +186,7 @@ pub struct From {
 
 #[derive(Default)]
 struct Wallpaper {
-    // the image Kanade last set, none until one is
+    // the file Kanade last set, none until one is: a video keeps its own path
     current: Option<PathBuf>,
 }
 
@@ -470,6 +477,11 @@ pub fn current() -> Option<PathBuf> {
  */
 pub fn showing_on(output: &Output) -> Vec<PathBuf> {
     known(output, &Shown::read().by, current())
+        // awww shows a video's poster, which stands for the video Kanade set: the picker marks and
+        // leaves out the file the user chose, not a cache file they never saw
+        .into_iter()
+        .map(|path| wallpaper_moving::original(&path).unwrap_or(path))
+        .collect()
 }
 
 // what `showing_on` answers, from awww's reading of each output and the image Kanade last set
@@ -557,9 +569,28 @@ pub fn serve() {
             drives(&output, remembered.as_deref())
         };
 
+        // a video cannot be drawn by awww: it is handed a poster frame instead, made once and
+        // cached, while the moving wallpaper keeps the video's own path (ADR 0144)
+        let still = match wallpaper_moving::still(&path) {
+            Ok(still) => still,
+            Err(why) => {
+                eprintln!(
+                    "kanade: cannot set the wallpaper to {} ({why})",
+                    path.display()
+                );
+
+                // the wallpaper that was there stays, in awww and in the moving window
+                if let Some(done) = done {
+                    done(Err(Unset::NoStill(why)));
+                }
+
+                continue;
+            }
+        };
+
         let shown = show(
             &[AWWW],
-            &path,
+            &still,
             &output,
             config::get().transition,
             from,
@@ -594,8 +625,8 @@ pub fn serve() {
 
         // on another output than the palette's, it is the look of awww's cache that says it unchanged
         if shown.is_ok() && drives {
-            hook(&path, true);
-            appearance::wallpaper(path);
+            hook(&still, true);
+            appearance::wallpaper(still);
         }
 
         if let Some(done) = done {
@@ -812,17 +843,24 @@ fn list(directory: &Path) -> Vec<PathBuf> {
     images
 }
 
-// whether the file's name says it is an image awww decodes: not hidden, UTF-8 and a known extension
+// whether the file's name says it is a wallpaper: not hidden, UTF-8 and either an image awww
+// decodes or a video, which awww shows as its poster frame
 fn image(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(OsStr::to_str) else {
         return false;
     };
 
-    !name.starts_with('.')
-        && path
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|extension| IMAGES.contains(&extension.to_lowercase().as_str()))
+    if name.starts_with('.') {
+        return false;
+    }
+
+    let Some(extension) = path.extension().and_then(OsStr::to_str) else {
+        return false;
+    };
+
+    let extension = extension.to_lowercase();
+
+    IMAGES.contains(&extension.as_str()) || wallpaper_moving::is_video_name(path)
 }
 
 /*
@@ -1750,5 +1788,105 @@ mod tests {
 
         assert_eq!(pick(&images[1..2], &showing, 7), None);
         assert_eq!(pick(&[], &[], 7), None);
+    }
+
+    // a listing offers a video as it offers an image, and still leaves hidden names out
+    #[test]
+    fn a_listing_offers_a_video() {
+        assert!(image(Path::new("/w/clip.mp4")));
+        assert!(image(Path::new("/w/CLIP.MKV")));
+        assert!(image(Path::new("/w/a.png")));
+
+        assert!(!image(Path::new("/w/.clip.mp4")));
+        assert!(!image(Path::new("/w/a.txt")));
+        assert!(!image(Path::new("/w/no-extension")));
+    }
+
+    // a video is selected as its poster frame: awww is handed the still, never the video, and the
+    // poster is made once. A video that cannot be decoded makes none, so nothing replaces the
+    // wallpaper that was there
+    #[test]
+    fn a_video_is_selected_as_its_poster() {
+        use std::process::{Command, Stdio};
+
+        let installed = Command::new("ffmpeg")
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+
+        if !installed {
+            return;
+        }
+
+        let directory = std::env::temp_dir().join(format!(
+            "kanade-poster-e2e-{}-{}",
+            std::process::id(),
+            RandomState::new().hash_one(())
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+
+        let video = directory.join("clip.mp4");
+        let made = Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=64x48:rate=10",
+                "-t",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-y",
+            ])
+            .arg(&video)
+            .status();
+
+        if !made.is_ok_and(|status| status.success()) {
+            let _ = fs::remove_dir_all(&directory);
+            return;
+        }
+
+        let cache = directory.join("cache");
+        let still = wallpaper_moving::still_in(&video, &cache).expect("a poster");
+
+        assert_ne!(still, video);
+        assert_eq!(still.parent(), Some(cache.as_path()));
+        assert!(
+            fs::read(&still)
+                .unwrap()
+                .starts_with(&[0x89, b'P', b'N', b'G'])
+        );
+
+        // made once: the same file is the same poster
+        assert_eq!(
+            wallpaper_moving::still_in(&video, &cache),
+            Ok(still.clone())
+        );
+
+        // awww is handed the poster, not the video it cannot load
+        let log = TestFile::new("log", b"");
+        let awww = awww(&log.0);
+        let awww: Vec<&str> = awww.iter().map(String::as_str).collect();
+        let transition = config::get().transition;
+
+        show(&awww, &still, &Output::All, transition, None, LIMIT).unwrap();
+
+        let sent = fs::read_to_string(&log.0).unwrap();
+
+        assert!(sent.contains(still.to_str().unwrap()));
+        assert!(!sent.contains("clip.mp4"));
+
+        // one that cannot be decoded makes no poster, so no wallpaper is handed on
+        let broken = directory.join("broken.mp4");
+        fs::write(&broken, b"\0\0\0\x18ftypmp42 not a video").unwrap();
+
+        assert!(wallpaper_moving::still_in(&broken, &cache).is_err());
+
+        let _ = fs::remove_dir_all(&directory);
     }
 }

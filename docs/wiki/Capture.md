@@ -48,12 +48,12 @@ kanade capture record status
 ```
 
 - `start` records the focused output (`screen`, the default), an area (drawn, or given as `x,y WxH`), or a window (the focused one or a niri id) with `wf-recorder`, encoded on the GPU, to `~/Videos/Screencasts` (from `HOME`). It prints the file's path once the first frame is written.
-- An area's sides are rounded down to even numbers. A recorded window keeps its size from the start, and a resize is letterboxed. Closing the window ends the recording and saves what exists.
+- An area's sides are rounded down to even numbers. A recorded window keeps its size from the start, and a resize is letterboxed. That size is niri's logical window size, so on a scaled output the window is recorded at its logical resolution, not the output's pixels. Closing the window ends the recording and saves what exists.
 - The sound is `none` (default), `system` (the speakers), `mic`, or `both`/`mix` (a managed virtual sink, `kanade-record-mix`). The microphone is recorded only when you ask for it here.
-- Sound and picture are not guaranteed to be in sync.
+- Sound and picture are not guaranteed to be in sync: audio is stamped when it is read, so its capture latency (the mix's loopbacks, the audio server's buffer) can make it lag the picture, and each resumed segment starts a new audio stream.
 - `pause` ends the current segment and `resume` starts the next; it needs `ffmpeg`, and a pause is refused until the first frame was recorded.
 - `stop` joins the segments of a resumed recording (the Island says Saving meanwhile) and prints the path. A recording you never paused is already that file.
-- Locking the session while recording stops and saves it; a start or resume is refused while locked.
+- Locking the session while recording stops and saves it; a start or resume is refused while locked. The notice of a recording saved by the lock is shown for 10 s and can pass behind the lock screen.
 
 `[recording]` sets `quality`, `encoder` (`auto`, `vaapi`, `nvenc`, `software`) and `device`; `kanade doctor` says what it chose and why ([Configuration](Configuration.md)).
 

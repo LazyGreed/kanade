@@ -1,6 +1,6 @@
-//! The shell's design tokens: colors, type, radii and spacing; motion is the Island's own
-//! `island::service::Timings` and `island::motion::REDUCED_FADE`, as `island/` cannot see this
-//! file. No component writes a color literal (`src/boundary.rs`).
+//! The shell's design tokens: colors, type, radii, spacing and the dot matrix; motion is the
+//! Island's own `island::service::Timings` and `island::motion::REDUCED_FADE`, as `island/` cannot
+//! see this file. No component writes a color literal (`src/boundary.rs`).
 //!
 //! Settings and the app adapters take light or dark roles Matugen derives from the wallpaper awww
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
@@ -316,6 +316,229 @@ pub fn font(app: App) -> App {
 
 // how faded a control is while it has nothing to do
 pub const DISABLED: f32 = 0.35;
+
+/*
+ * the shell's dot matrix, seven rows of round dots as the Desk's clock draws a time: the numerals
+ * a Surface reads out, and the signs around them (a decimal point, a percent, an exponent). A
+ * glyph it has not got is none, so a caller keeps its text rather than cutting it; the Desk's clock
+ * still keeps a matrix of its own, to move onto this one.
+ */
+pub mod dots {
+    use kanade_runtime::{Canvas, Circle, Shape};
+
+    use super::Color;
+
+    // the rows every glyph draws in
+    pub const ROWS: usize = 7;
+
+    // one glyph: its rows, a bit a dot from the left, and how many columns it takes
+    pub fn glyph(letter: char) -> Option<([u8; ROWS], usize)> {
+        let (rows, columns) = match letter {
+            '0' => (
+                [
+                    0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+                ],
+                5,
+            ),
+            '1' => (
+                [
+                    0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+                ],
+                5,
+            ),
+            '2' => (
+                [
+                    0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
+                ],
+                5,
+            ),
+            '3' => (
+                [
+                    0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
+                ],
+                5,
+            ),
+            '4' => (
+                [
+                    0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+                ],
+                5,
+            ),
+            '5' => (
+                [
+                    0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+                ],
+                5,
+            ),
+            '6' => (
+                [
+                    0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
+                ],
+                5,
+            ),
+            '7' => (
+                [
+                    0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+                ],
+                5,
+            ),
+            '8' => (
+                [
+                    0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+                ],
+                5,
+            ),
+            '9' => (
+                [
+                    0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+                ],
+                5,
+            ),
+            // a float's exponent, as `1e20` shows very large and small values
+            'e' => (
+                [
+                    0b00000, 0b00000, 0b01110, 0b10001, 0b11111, 0b10000, 0b01110,
+                ],
+                5,
+            ),
+            '.' => ([0, 0, 0, 0, 0, 0b11, 0b11], 2),
+            ',' => ([0, 0, 0, 0, 0, 0b11, 0b01], 2),
+            '-' => ([0, 0, 0, 0b11111, 0, 0, 0], 5),
+            '+' => ([0, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0], 5),
+            ':' => ([0, 0, 0b1, 0, 0b1, 0, 0], 1),
+            '/' => (
+                [
+                    0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000,
+                ],
+                5,
+            ),
+            'x' | '\u{d7}' => (
+                [
+                    0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b00000,
+                ],
+                5,
+            ),
+            '=' => ([0, 0, 0b11111, 0, 0b11111, 0, 0], 5),
+            '%' => (
+                [
+                    0b11001, 0b11011, 0b00100, 0b01000, 0b11011, 0b10011, 0b00000,
+                ],
+                5,
+            ),
+            '\u{b0}' => ([0b111, 0b101, 0b111, 0, 0, 0, 0], 3),
+            ' ' => ([0; ROWS], 2),
+            _ => return None,
+        };
+
+        Some((rows, columns))
+    }
+
+    /*
+     * the dots of `text`, a column and row each from its top left, and how many columns it takes: a
+     * column of air between glyphs. None when a character is not in the matrix
+     */
+    pub fn draw(text: &str) -> Option<(Vec<(usize, usize)>, usize)> {
+        let mut dots = Vec::new();
+        let mut columns = 0;
+
+        for letter in text.chars() {
+            let (rows, wide) = glyph(letter)?;
+
+            for (row, bits) in rows.iter().enumerate() {
+                for column in 0..wide {
+                    if bits & (1 << (wide - 1 - column)) != 0 {
+                        dots.push((columns + column, row));
+                    }
+                }
+            }
+
+            columns += wide + 1;
+        }
+
+        Some((dots, columns.saturating_sub(1)))
+    }
+
+    /*
+     * `text` drawn in dots `pitch` apart and `radius` round in `ink`, none when a character is not
+     * in the matrix or nothing draws (a space alone)
+     */
+    pub fn text(text: &str, pitch: f32, radius: f32, ink: Color) -> Option<Canvas> {
+        let (dots, columns) = draw(text)?;
+
+        if dots.is_empty() {
+            return None;
+        }
+
+        let shapes: Vec<Box<dyn Shape>> = dots
+            .into_iter()
+            .map(|(column, row)| {
+                Box::new(
+                    Circle::new()
+                        .center(
+                            column as f32 * pitch + pitch / 2.0,
+                            row as f32 * pitch + pitch / 2.0,
+                        )
+                        .radius(radius)
+                        .fill(ink),
+                ) as Box<dyn Shape>
+            })
+            .collect();
+
+        Some(
+            Canvas::new()
+                .width(columns as f32 * pitch)
+                .height(ROWS as f32 * pitch)
+                .shapes(shapes),
+        )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // every glyph stays inside the matrix: seven rows, and no dot past its columns
+        #[test]
+        fn every_glyph_fits_the_matrix() {
+            for letter in "0123456789e.,-+:/x\u{d7}=%\u{b0} ".chars() {
+                let (rows, columns) = glyph(letter).unwrap_or_else(|| panic!("{letter:?}"));
+
+                assert!(columns > 0 && columns <= 5, "{letter:?}: {columns}");
+                for bits in rows {
+                    assert_eq!(bits >> columns, 0, "{letter:?} draws past {columns}");
+                }
+            }
+        }
+
+        #[test]
+        fn a_string_takes_its_glyphs_and_a_column_between() {
+            // 100: three five-column digits, a column of air after each but the last
+            assert_eq!(draw("100").map(|(_, columns)| columns), Some(17));
+            assert_eq!(draw("1").map(|(_, columns)| columns), Some(5));
+            assert_eq!(draw("").map(|(_, columns)| columns), Some(0));
+            // a space has a width and no dots
+            assert_eq!(
+                draw(" ").map(|(dots, columns)| (dots.len(), columns)),
+                Some((0, 2))
+            );
+        }
+
+        #[test]
+        fn a_glyph_it_has_not_got_is_none() {
+            assert!(glyph('Z').is_none());
+            assert!(draw("8 Z").is_none());
+            assert!(text("Z", 2.0, 1.0, Color::WHITE).is_none());
+            // nothing to draw is no canvas, rather than a canvas with nothing on it
+            assert!(text(" ", 2.0, 1.0, Color::WHITE).is_none());
+        }
+
+        // a digit is its lit dots, no more: 0 is a ring of 19
+        #[test]
+        fn a_digit_draws_its_lit_dots() {
+            assert_eq!(draw("0").map(|(dots, _)| dots.len()), Some(19));
+            assert_eq!(draw(":").map(|(dots, _)| dots.len()), Some(2));
+        }
+    }
+}
 
 pub mod text {
     // secondary lines, captions, a status under a name

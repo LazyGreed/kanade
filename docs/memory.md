@@ -108,6 +108,12 @@ The 32-submission limit trades Calendar maximum frame work and frame headroom fo
 
 Acceptance confirmed that the permanent sampler matched `/proc` and GPU allocations exactly (PID 223889: RSS 198.4 vs 198.41, GPU 74.1 vs 74.14, swap 0), screen locking and unlocking succeeded (locked 390.3 MiB, unlocked 375.5 MiB), actual polkit authentication completed, 42 date cells and 28 emoji cells visibly rendered, and repeated cycles raised no panic or protocol errors. The installed recovery parent (225727) and renderer (225731) were restored with matching focus, configuration and environment.
 
+## Vulkan memory block sizing
+
+gpu-allocator grows a memory block toward the configured maximum as allocations pile up, and it keeps a block alive while any allocation sits in it, however small. The maximum was 16 MiB for device memory and 8 MiB for host memory, from wgpu's defaults of 256 MiB. It is now the allocator's 4 MiB minimum.
+
+Measured in one isolated nested shell (kwin_wayland test compositor, Intel Vulkan, 1920x1080, Settings opened and closed three times, wgpu's allocator report printed at each close): after the close settled, 1.41 MiB was live either way, but 16 MiB was reserved in blocks of 4, 8 and 4 MiB at the 16 MiB maximum against 12 MiB in three 4 MiB blocks at the 4 MiB maximum. While Settings was open both reserved 32 MiB for about 21.8 MiB live. The fdinfo GPU total after close did not separate the two builds (73.5 against 73.6 MiB, Rest 57.5): between cycles of one build it ranged 57.5 to 77.7 MiB because buffer destruction is deferred past the sample, so compare the allocator report rather than that total. The cap changes allocation-time work only (more, smaller `vkAllocateMemory` calls as blocks fill), not the work of a frame.
+
 ## Baseline, two monitors
 
 2026-10-20, `main` at 65480a0, release build, files cached. Two monitors: eDP-1 1920x1080 at 144 Hz and HDMI-A-5 1280x1024 at 60.02 Hz, both scale 1. No Kanade config file, calendars or Google Calendar events, weather location, or media player; one tray host (blueman). One run in a fresh transient unit. The shell drew with Intel UHD Graphics (ADL-S GT0.5, Vulkan, integrated GPU). `kanade.service` was restored after the run.

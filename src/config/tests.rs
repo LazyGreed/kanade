@@ -225,6 +225,8 @@ fn every_key_is_in_the_registry() {
             "island.reserve",
             "island.wheel",
             "island.device_events",
+            "bar.on",
+            "bar.width",
             "rest.clock",
             "rest.battery",
             "rest.peek.battery",
@@ -351,6 +353,8 @@ fn every_key_is_in_the_registry() {
             .collect::<Vec<_>>(),
         [
             "clock",
+            "appearance.scale",
+            "bar.width",
             "rest.clock",
             "rest.battery",
             "rest.peek.battery",
@@ -666,6 +670,22 @@ fn an_output_overrides_the_global_value_from_any_layer() {
             clock: Hours::TwentyFour,
             ..edp.clone()
         }
+    );
+}
+
+// the interface scale is resolved per output, the global one where an output sets none
+#[test]
+fn the_interface_scale_routes_each_output_over_the_global_one() {
+    let (config, problems) = one("appearance.scale = 125\noutput.eDP-1.appearance.scale = 80");
+
+    assert_eq!(problems, vec![]);
+    assert_eq!(config.appearance.scale, 125);
+    assert_eq!(config.on("eDP-1").appearance.scale, 80);
+    assert_eq!(config.on("eDP-1").appearance.ui_scale(), 0.8);
+    assert_eq!(config.on("HDMI-A-1").appearance.ui_scale(), 1.25);
+    assert_eq!(
+        ui_scales(&config),
+        (1.25, vec![(String::from("eDP-1"), 0.8)])
     );
 }
 

@@ -116,6 +116,40 @@ pub struct Palette {
     pub rim: Color,
 }
 
+// the machine's battery, as the lock screen shows it: the percent, and whether the charger is in
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+// a player's controls on the lock screen: what it can do, never what it plays
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Media {
+    pub playing: bool,
+    pub previous: bool,
+    pub play_pause: bool,
+    pub next: bool,
+}
+
+// a media control drawn, and pressed
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaControl {
+    Previous,
+    PlayPause,
+    Next,
+}
+
+// what a hand did on a lock surface
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    // a key, a button, a wheel, or the pointer moved
+    Touch,
+
+    // a media control was pressed
+    Media(MediaControl),
+}
+
 // what one output's lock screen shows
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
@@ -137,6 +171,14 @@ pub struct Scene {
     // the keyboard layout in use as a short label, like "US", in the field beside Caps Lock; empty
     // when the shell does not know it or there is only one, and then nothing is drawn
     pub layout: String,
+
+    // the battery, if there is one, and how many notifications wait: numbers only, never a
+    // notification's content
+    pub battery: Option<Battery>,
+    pub waiting: usize,
+
+    // the player's controls, without a word of the track
+    pub media: Option<Media>,
 
     pub palette: Palette,
     pub fonts: Fonts,
@@ -173,11 +215,12 @@ pub type Report = Box<dyn FnMut(News) + Send>;
 
 /*
  * a key pressed, a button pressed, a wheel turned or the pointer moved a few pixels on a lock
- * surface, on the lock's thread, which the shell may answer by asking to unlock (`Locker::unlock`).
- * Called with the lock held or on its way, and never for the pointer arriving on a surface; the
- * shell decides what it means, this only reports
+ * surface, or a media control pressed there, on the lock's thread, which the shell may answer by
+ * asking to unlock (`Locker::unlock`) or by asking the player. Called with the lock held or on its
+ * way, and never for the pointer arriving on a surface; the shell decides what it means, this only
+ * reports
  */
-pub type Touch = Box<dyn FnMut() + Send>;
+pub type Touch = Box<dyn FnMut(Input) + Send>;
 
 // what the shell asks of the lock's thread
 enum Ask {

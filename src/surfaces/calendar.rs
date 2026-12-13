@@ -1086,9 +1086,12 @@ fn entry(
     };
     let quiet = theme::island().on_surface_variant;
 
-    let mut lines = vec![
-        Box::new(search::field(Icon::Calendar, text, "14:30 Dentist", AGENDA)) as Box<dyn Widget>,
-    ];
+    let mut lines = vec![Box::new(search::field(
+        Icon::Calendar,
+        text,
+        "14:30 Dentist @Clinic",
+        AGENDA,
+    )) as Box<dyn Widget>];
     if saving {
         lines.push(hint("Saving", quiet));
     } else if let Some(problem) = problem {
@@ -1768,6 +1771,8 @@ mod tests {
                     span: (0, 3600),
                     all_day: false,
                     added: Some(String::from("elsewhere-1")),
+                    repeat: None,
+                    alarms: Vec::new(),
                 },
             }),
             problem: None,

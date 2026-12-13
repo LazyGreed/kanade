@@ -18,6 +18,8 @@ kanade-lock = { path = "crates/lock" }
 kanade-runtime = { path = "crates/runtime" }
 # the default speaker's and microphone's levels (ADR 0027)
 libpulse-binding = "2.30"
+# the audio visualizer's capture of the default sink's monitor, in process (ADR next-spectrum)
+pipewire = "0.10"
 # for the config watch (#102)
 inotify = { version = "0.11", default-features = false }
 serde = "1"
