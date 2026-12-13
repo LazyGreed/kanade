@@ -61,6 +61,7 @@ const DOT: f32 = 4.0;
 
 // the agenda, right of the month
 const SIDE_GAP: f32 = 20.0;
+const EVENT_EXAMPLE: &str = "14:30 Dentist";
 const AGENDA: f32 = geometry::CALENDAR.width - 2.0 * INSET - MONTH - SIDE_GAP;
 const FOOTER: f32 = 16.0;
 const LIST: f32 = HEIGHT - HEADER - FOOTER - 2.0 * GAP;
@@ -854,12 +855,6 @@ fn agenda(
     let events = month.on(day);
     let partial = month.events.partial;
 
-    let title = Text::new(named(day, today))
-        .size(theme::text::TITLE)
-        .color(theme::island().on_surface)
-        .weight(theme::text::SEMIBOLD)
-        .elide();
-
     let mut head: Vec<Box<dyn Widget>> = Vec::new();
     let room = AGENDA - ADD_WIDTH - GAP;
     let room = if reauth {
@@ -873,7 +868,7 @@ fn agenda(
             .width(room)
             .height(HEADER)
             .align_child(Start, Center)
-            .child(title),
+            .child(day_title(day, today, room)),
     ));
     if reauth {
         head.push(Box::new(sign_in_pill(monitor)));
@@ -1063,11 +1058,7 @@ fn entry(
     problem: Option<&str>,
     saving: bool,
 ) -> Column {
-    let title = Text::new(named(day, today))
-        .size(theme::text::TITLE)
-        .color(theme::island().on_surface)
-        .weight(theme::text::SEMIBOLD)
-        .elide();
+    let title = day_title(day, today, AGENDA);
 
     let header = Rectangle::new()
         .width(AGENDA)
@@ -1086,12 +1077,9 @@ fn entry(
     };
     let quiet = theme::island().on_surface_variant;
 
-    let mut lines = vec![Box::new(search::field(
-        Icon::Calendar,
-        text,
-        "14:30 Dentist @Clinic",
-        AGENDA,
-    )) as Box<dyn Widget>];
+    let mut lines = vec![
+        Box::new(search::field(Icon::Calendar, text, EVENT_EXAMPLE, AGENDA)) as Box<dyn Widget>,
+    ];
     if saving {
         lines.push(hint("Saving", quiet));
     } else if let Some(problem) = problem {
@@ -1237,6 +1225,21 @@ fn row(monitor: &str, event: &Occurrence, day: NaiveDate, ring: bool) -> Rectang
 }
 
 // "Today", "Tomorrow", "Yesterday", else the weekday and the date
+fn day_title(day: NaiveDate, today: NaiveDate, room: f32) -> Text {
+    let title = |label| {
+        Text::new(label)
+            .size(theme::text::TITLE)
+            .color(theme::island().on_surface)
+            .weight(theme::text::SEMIBOLD)
+    };
+    let full = title(named(day, today));
+    if matches!(full.width(), kanade_runtime::Size::Fixed(width) if width <= room) {
+        full
+    } else {
+        title(day.format("%a, %-d %b").to_string())
+    }
+}
+
 fn named(day: NaiveDate, today: NaiveDate) -> String {
     match (day - today).num_days() {
         0 => String::from("Today"),
@@ -1702,6 +1705,25 @@ mod tests {
 
     use super::*;
     use crate::sources::calendar::Added;
+
+    #[test]
+    fn agenda_labels_fit_beside_controls() {
+        let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let room = AGENDA - ADD_WIDTH - SIGN_IN_WIDTH - 2.0 * GAP;
+        for offset in 0..365 {
+            let day = today + Days::new(offset);
+            assert!(
+                matches!(day_title(day, today, room).width(), kanade_runtime::Size::Fixed(w) if w <= room),
+                "{day}"
+            );
+        }
+        let example = Text::new(EVENT_EXAMPLE)
+            .size(theme::text::TITLE)
+            .weight(theme::text::MEDIUM);
+        assert!(
+            matches!(example.width(), kanade_runtime::Size::Fixed(w) if w <= search::text_room(AGENDA))
+        );
+    }
 
     const TEST: &str = "test";
 

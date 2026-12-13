@@ -1820,14 +1820,9 @@ pub(crate) fn switch_track(on: bool, hovered: bool, roles: &ThemeRoles) -> Recta
         } else {
             roles.track()
         };
-        let edge = if hovered {
-            roles.on_surface_variant
-        } else {
-            theme::settings_card_border(roles)
-        };
         (
-            track.fill(fill).border(1.0, edge),
-            theme::settings_card(roles),
+            track.fill(fill).border(1.0, roles.edge()),
+            roles.on_surface,
             Align::from(Start),
         )
     };

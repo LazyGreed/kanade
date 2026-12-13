@@ -42,6 +42,10 @@ pub struct Handlers {
 // where a widget was drawn, and what it does when the pointer uses that spot
 pub struct Target {
     pub area: Area,
+    // Clipping changes the visible area, never the origin of a drag.
+    origin: (f32, f32),
+    // A rotated clip cannot be expressed by narrowing an upright local area.
+    rotated_clips: Vec<(Area, Transform)>,
     pub handlers: Handlers,
     pub(crate) inert: bool,
 
@@ -74,6 +78,8 @@ impl Target {
     pub fn new(area: Area, handlers: Handlers) -> Self {
         Self {
             area,
+            origin: (area.x, area.y),
+            rotated_clips: Vec::new(),
             handlers,
             inert: false,
             inverse: Transform::IDENTITY,
@@ -97,6 +103,10 @@ impl Target {
         let (local_x, local_y) = self.inverse.map(x, y);
 
         self.area.contains(local_x, local_y)
+            && self.rotated_clips.iter().all(|(area, into_clip)| {
+                let (x, y) = into_clip.map(local_x, local_y);
+                area.contains(x, y)
+            })
     }
 
     // the caret's box in the window, where parents have moved, scaled or turned it
@@ -106,13 +116,24 @@ impl Target {
 
     // the target's own area in the window
     pub fn bounds_in_window(&self) -> Option<(f32, f32, f32, f32)> {
-        self.in_window(self.area)
+        let into_window = self.inverse.invert()?;
+        let mut visible = Self::bounds(self.area, into_window);
+        for &(area, into_clip) in &self.rotated_clips {
+            visible = visible.intersect(Self::bounds(
+                area,
+                into_clip.invert()?.post_concat(into_window),
+            ));
+        }
+        Some((visible.x, visible.y, visible.width, visible.height))
     }
 
     // a box of the target's space as the smallest upright box around it in the window
     fn in_window(&self, area: Area) -> Option<(f32, f32, f32, f32)> {
-        let into_window = self.inverse.invert()?;
+        let bounds = Self::bounds(area, self.inverse.invert()?);
+        Some((bounds.x, bounds.y, bounds.width, bounds.height))
+    }
 
+    fn bounds(area: Area, into_window: Transform) -> Area {
         let Area {
             x,
             y,
@@ -144,7 +165,7 @@ impl Target {
             .map(|corner| corner.1)
             .fold(f32::MIN, f32::max);
 
-        Some((left, top, right - left, bottom - top))
+        Area::new(left, top, right - left, bottom - top)
     }
 
     // the position measured from the area's top-left corner
@@ -152,8 +173,8 @@ impl Target {
         let (local_x, local_y) = self.inverse.map(x, y);
 
         Point {
-            x: local_x - self.area.x,
-            y: local_y - self.area.y,
+            x: local_x - self.origin.0,
+            y: local_y - self.origin.1,
         }
     }
 }
@@ -183,6 +204,71 @@ pub fn anchor(targets: &mut [Target], identity: u64) {
  */
 pub fn clip(targets: &mut [Target], area: Area) {
     for target in targets {
-        target.area = target.area.intersect(area);
+        let inverse = target.inverse;
+        if inverse.kx == 0.0 && inverse.ky == 0.0 && inverse.sx > 0.0 && inverse.sy > 0.0 {
+            let (x, y) = inverse.map(area.x, area.y);
+            target.area = target.area.intersect(Area::new(
+                x,
+                y,
+                area.width * inverse.sx,
+                area.height * inverse.sy,
+            ));
+        } else if let Some(into_clip) = inverse.invert() {
+            target.rotated_clips.push((area, into_clip));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Rectangle, ScrollArea, Start, Widget};
+
+    #[test]
+    fn nested_clips_follow_outer_transforms() {
+        let mut targets = vec![Target::new(
+            Area::new(-80.0, -80.0, 160.0, 160.0),
+            Handlers::default(),
+        )];
+        targets[0].inverse = Transform::from_rotate(-45.0);
+        clip(&mut targets, Area::new(0.0, 0.0, 40.0, 40.0));
+        targets[0].inverse = Transform::from_scale(0.5, 0.5).post_concat(targets[0].inverse);
+        clip(&mut targets, Area::new(-20.0, 10.0, 90.0, 80.0));
+        let target = &targets[0];
+        assert!(target.contains(50.0, 75.0));
+        assert!(!target.contains(-1.0, 25.0));
+        assert!(!target.contains(30.0, 9.0));
+        assert!(!target.contains(30.0, 81.0));
+    }
+
+    #[test]
+    fn translated_clips_keep_visible_bottom_and_drag_origin() {
+        let child = || {
+            Rectangle::new()
+                .width(80.0)
+                .height(144.0)
+                .translate(0.0, -44.0)
+        };
+        let views: [Box<dyn Widget>; 2] = [
+            Box::new(
+                Rectangle::new()
+                    .width(80.0)
+                    .height(100.0)
+                    .clip()
+                    .align_child(Start, Start)
+                    .child(child()),
+            ),
+            Box::new(ScrollArea::new("translated-clip", child())),
+        ];
+        for view in views {
+            let mut targets = vec![];
+            view.collect_targets(Area::new(10.0, 60.0, 80.0, 100.0), &mut targets);
+            let target = targets.last().unwrap();
+            assert!(!target.contains(12.0, 59.0));
+            assert!(target.contains(12.0, 159.0));
+            assert!(!target.contains(12.0, 160.0));
+            assert_eq!(target.point(12.0, 60.0).y, 44.0);
+            assert_eq!(target.bounds_in_window(), Some((10.0, 60.0, 80.0, 100.0)));
+        }
     }
 }

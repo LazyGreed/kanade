@@ -27,7 +27,11 @@ pub struct Line {
 
 impl Line {
     pub fn new(text: &str, size: f32) -> Self {
-        let face = font::load_weighted(None, Weight::Regular);
+        Self::weighted(text, size, Weight::Regular)
+    }
+
+    pub fn weighted(text: &str, size: f32, weight: impl Into<Weight>) -> Self {
+        let face = font::load_weighted(None, weight.into());
         let advances = shape::grapheme_advances(text, face, size);
 
         let mut letters: Vec<Letter> = text
@@ -58,6 +62,21 @@ impl Line {
         Self {
             letters,
             width: pen,
+        }
+    }
+
+    // The nearest grapheme edge in visual order, in bytes of the original text.
+    pub fn hit(&self, x: f32) -> usize {
+        let Some(letter) = self.letters.iter().min_by(|a, b| {
+            let distance = |l: &Letter| (l.x - x).max(x - l.x - l.width).max(0.0);
+            distance(a).total_cmp(&distance(b))
+        }) else {
+            return 0;
+        };
+        if (x < letter.x + letter.width / 2.0) != letter.right_to_left {
+            letter.from
+        } else {
+            letter.to
         }
     }
 

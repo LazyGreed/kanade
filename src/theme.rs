@@ -880,6 +880,10 @@ mod tests {
             roles(dark, near_black, Color::rgb(60, 50, 90), 20, 36),
             roles(light, near_white, Color::rgb(230, 220, 255), 14, 26),
         ] {
+            assert!(contrast(roles.edge(), settings_card(&roles)) >= 3.0);
+            for fill in [roles.track(), mix(roles.track(), roles.on_surface, 0.12)] {
+                assert!(contrast(roles.on_surface, fill) >= 3.0);
+            }
             for ground in roles.grounds() {
                 assert!(contrast(roles.edge(), ground) >= 3.0, "edge on {ground:?}");
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");

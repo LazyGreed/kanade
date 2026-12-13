@@ -13,7 +13,7 @@ use crate::{Color, Size, Text};
 
 use super::Widget;
 
-use caret::Line;
+pub use caret::Line;
 use field::Field;
 
 // shared, so the key handler kept after a redraw still reaches it
