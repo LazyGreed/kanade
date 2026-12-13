@@ -31,7 +31,16 @@ ExecStart=
 ExecStart=/usr/bin/kanade
 ```
 
-Check the effective command with `systemctl --user cat kanade.service`.
+Neither package enables the unit. Check the override, then enable the service for your next `niri-session` login.
+
+```sh
+systemctl --user cat kanade.service
+systemctl --user enable kanade.service
+```
+
+Enabling the unit leaves the current session alone. **Never stop or restart Kanade while locked.** If `niri.service` is active and your session is unlocked, run `systemctl --user restart kanade.service` to switch to the packaged binary now. This also starts an inactive unit.
+
+If you started Kanade directly, avoid launching a second copy. Remove any `spawn-at-startup "kanade"` entry and wait until your next `niri-session` login. Check `systemctl --user status kanade.service` inside niri.
 
 ## Release archives
 

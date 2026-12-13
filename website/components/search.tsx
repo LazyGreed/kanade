@@ -104,6 +104,7 @@ export default function Search() {
           }
           const links = Array.from(e.currentTarget.querySelectorAll("a"));
           if (e.key === "Enter" && e.target === field.current) {
+            e.preventDefault();
             links[0]?.click();
             return;
           }
