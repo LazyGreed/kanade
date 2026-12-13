@@ -1,0 +1,368 @@
+.hero {
+  display: grid;
+  grid-template-columns: 0.97fr 1.03fr;
+  align-items: center;
+  gap: clamp(24px, 3.6vw, 54px);
+  padding-block: clamp(72px, 7vw, 112px);
+}
+.eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--cobalt-deep);
+  font-weight: 500;
+  letter-spacing: 0.1em;
+}
+.eyebrow:before {
+  content: "";
+  width: 36px;
+  height: 2px;
+  background: var(--cobalt);
+}
+.hero h1 {
+  font-size: clamp(2.5rem, 6.47vw, 5.875rem);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+  font-weight: 700;
+  margin: 30px 0 26px;
+}
+.hero em {
+  font-family: var(--font-serif);
+  font-weight: 400;
+  color: var(--cobalt);
+  letter-spacing: -0.025em;
+  font-size: 1.11em;
+}
+.summary {
+  max-width: 46ch;
+  font-size: clamp(1.0625rem, 1.38vw, 1.25rem);
+  line-height: 1.55;
+  color: var(--graphite);
+}
+.actions,
+.actions a,
+.index-row,
+.index-row a,
+.preview figcaption,
+.preview figcaption div,
+.island,
+.island button {
+  display: flex;
+  align-items: center;
+}
+.actions {
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 34px;
+}
+.actions a {
+  border: 1px solid var(--ink);
+  padding: 0 22px;
+  height: 52px;
+  gap: 12px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.actions a:hover {
+  background: var(--paper-alt);
+}
+.actions a.primary {
+  color: var(--paper);
+  background: var(--ink);
+  gap: 22px;
+}
+.actions a.primary:hover {
+  background: var(--cobalt-deep);
+  border-color: var(--cobalt-deep);
+}
+.landscape {
+  position: relative;
+  isolation: isolate;
+  aspect-ratio: 20/13;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 4%;
+  background-image:
+    linear-gradient(
+      to right,
+      color-mix(in srgb, var(--rules) 48%, transparent) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--rules) 48%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 24px 24px;
+  box-shadow: inset 0 0 0 1px var(--rules);
+}
+.landscape:before,
+.landscape:after {
+  content: "+";
+  position: absolute;
+  top: 3px;
+  left: 10px;
+  font: 400 1.25rem var(--font-mono);
+  color: var(--graphite);
+}
+.landscape:after {
+  left: auto;
+  right: 10px;
+}
+.print {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--cobalt-deep);
+  mask: url("/ridges.png") center / 100% 100% no-repeat;
+}
+.dark .print {
+  background: var(--cobalt);
+}
+.island {
+  justify-content: center;
+  overflow: hidden;
+  color: #f7f7f2;
+  background: #17191b;
+  border: 1px solid #46494b;
+  height: 46px;
+  width: 182px;
+  border-radius: 44px;
+  transition: width 0.3s var(--ease);
+  font-variant-numeric: tabular-nums;
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+.dark .island {
+  border-color: var(--graphite);
+}
+.island button {
+  justify-content: center;
+  height: 44px;
+  min-width: 44px;
+  gap: 10px;
+  border-radius: 44px;
+}
+.island button:hover {
+  background: #303438;
+}
+.island button:focus-visible {
+  outline-color: #b2bcff;
+  outline-offset: -3px;
+}
+.island:not(.timer) button {
+  width: 100%;
+}
+.island.clock span {
+  margin-right: 6px;
+}
+.island.timer {
+  width: 208px;
+}
+.island.timer span {
+  margin: 0 12px;
+  color: #bac4ff;
+}
+.island.date {
+  width: 194px;
+}
+.preview figcaption,
+.index-row {
+  justify-content: space-between;
+  gap: 12px;
+}
+.preview figcaption {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.preview .label {
+  letter-spacing: 0.055em;
+}
+.preview .label span,
+.index-row .label span {
+  color: var(--cobalt-deep);
+}
+.preview figcaption div {
+  gap: 20px;
+}
+.preview figcaption button {
+  height: 44px;
+  min-width: 44px;
+  color: var(--graphite);
+  font-size: 1rem;
+  font-weight: 500;
+}
+.preview figcaption button:is(:hover, [aria-pressed="true"]) {
+  color: var(--cobalt-deep);
+}
+.preview figcaption button[aria-pressed="true"] {
+  text-decoration: underline 2px var(--cobalt);
+  text-underline-offset: 7px;
+}
+.index-row {
+  border-bottom: 1px solid var(--rules);
+  padding-bottom: 8px;
+}
+.index-row a {
+  gap: 10px;
+  font-size: 1rem;
+  font-weight: 500;
+  min-height: 44px;
+}
+.index-row a:hover,
+.text-link {
+  color: var(--cobalt-deep);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.archive,
+.start {
+  padding-bottom: var(--space);
+}
+.archive h2,
+.start h2 {
+  font-size: clamp(2rem, 3vw, 2.625rem);
+  letter-spacing: -0.04em;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.archive h2 {
+  margin: 40px 0 24px;
+}
+.feature {
+  display: grid;
+  grid-template-columns: 5% 34% 1fr auto;
+  gap: 20px;
+  border-bottom: 1px solid var(--rules);
+  padding: 28px 0;
+  align-items: center;
+}
+.feature h3 {
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  font-size: clamp(1.375rem, 2.2vw, 2rem);
+}
+.feature p,
+.try p {
+  color: var(--graphite);
+  max-width: 55ch;
+}
+.feature:hover {
+  color: var(--cobalt-deep);
+}
+.feature > svg:first-child {
+  color: var(--cobalt-deep);
+}
+.feature > svg:last-child {
+  transition: transform 0.2s var(--ease);
+}
+.feature:hover > svg:last-child {
+  transform: translate(2px, -2px);
+}
+.try {
+  display: grid;
+  grid-template-columns: 5fr 7fr;
+  gap: 24px;
+  margin-top: 40px;
+}
+@media (max-width: 1100px) {
+  .actions a {
+    padding: 0 16px;
+  }
+  .hero h1 {
+    margin-block: 22px;
+  }
+  .preview figcaption div {
+    gap: 12px;
+  }
+}
+@media (max-width: 920px) {
+  .hero {
+    grid-template-columns: 1fr;
+    padding-block: 56px;
+    gap: 44px;
+  }
+  .hero h1 {
+    font-size: clamp(2.5rem, 13.5vw, 6rem);
+  }
+  .summary {
+    max-width: 51ch;
+  }
+  .preview {
+    width: 100%;
+  }
+  .actions {
+    margin-top: 26px;
+  }
+  .feature {
+    grid-template-columns: auto 1fr auto;
+    gap: 12px;
+  }
+  .feature p {
+    grid-area: 2/2/3/-1;
+  }
+  .try {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 540px) {
+  .hero {
+    padding-block: 44px;
+    gap: 36px;
+  }
+  .actions {
+    gap: 10px;
+  }
+  .actions a,
+  .actions a.primary {
+    height: 48px;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+  .actions a:not(.primary) svg {
+    display: none;
+  }
+  .preview figcaption {
+    gap: 0;
+  }
+  .preview figcaption div {
+    gap: 9px;
+  }
+  .preview .label {
+    letter-spacing: 0;
+  }
+  .preview .label span {
+    margin: 0 -3px;
+  }
+  .preview figcaption button {
+    font-size: 0.9375rem;
+  }
+  .landscape {
+    padding-top: 10px;
+    aspect-ratio: 20/15;
+  }
+  .print {
+    top: auto;
+    aspect-ratio: 20/13;
+  }
+  .island {
+    height: 44px;
+  }
+  .index-row {
+    flex-wrap: wrap;
+    gap: 0 12px;
+  }
+  .index-row a {
+    gap: 6px;
+  }
+  .archive h2,
+  .try {
+    margin-top: 28px;
+  }
+}
+@media (max-width: 370px) {
+  .preview figcaption div {
+    gap: 6px;
+  }
+}
