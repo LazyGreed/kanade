@@ -8,25 +8,25 @@ const features = [
   [
     Layers,
     "Island",
-    "See a timer beside the current track. Open the Island to pause the countdown or change the music.",
+    "Hover over the countdown to reveal Pause. Click the Island to open the timer or switch to playback controls.",
     "/docs/cli/#surfaces",
   ],
   [
     Command,
     "Launcher",
-    "Find an app, search the web or type a session command. Type reboot to start a countdown you can cancel.",
+    "Open an app or search the web. Type reboot and press Enter to start a 60-second countdown you can cancel.",
     "/docs/keyboard/#keys-in-kanades-surfaces",
   ],
   [
     Scan,
     "Capture",
-    "Select a region, annotate a screenshot or record a window on niri.",
+    "Record a window or draw a box around part of the screen. Redact private text before sharing a screenshot.",
     "/docs/capture/",
   ],
   [
     Terminal,
     "Live Activities",
-    "Send build progress to the Island from a script. Add buttons to act on it without leaving your workspace.",
+    "Follow a build on the Island. Add an Abort button to stop the build from there.",
     "/docs/live-activities/",
   ],
 ] as const;
@@ -37,17 +37,18 @@ export default function Overview() {
         <div className="intro">
           <p className="label eyebrow">Wayland desktop shell</p>
           <h1>
-            Your desktop,
+            An Island on
             <br />
-            <em>in one place.</em>
+            <em>every screen.</em>
           </h1>
           <p className="summary">
-            Kanade is a desktop shell for niri and Umbriel, written in Rust. The Island brings your
-            apps, notifications and media controls to the edge of your screen.
+            Kanade is a desktop shell for <Link className="text-link" href="/docs/niri/">niri</Link>{" "}
+            and <Link className="text-link" href="/docs/umbriel/">Umbriel</Link>. Start a timer and
+            the clock turns into a countdown. Play a song and the title appears beside it.
           </p>
           <div className="actions">
             <Link className="primary" href="/docs/installation/">
-              Get started <ArrowRight size={19} />
+              Install Kanade <ArrowRight size={19} />
             </Link>
             <Link href="/docs/">
               <BookOpen size={18} />

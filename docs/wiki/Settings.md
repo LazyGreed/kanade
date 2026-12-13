@@ -1,6 +1,6 @@
 # Settings
 
-Run `kanade settings open` to return to the last page. Search for an option or use Inspect to see its [configuration key](Configuration.md). To open a page directly, add its name.
+Run `kanade settings open` to return to the last page. Search for an option and use Inspect to find its [configuration key](Configuration.md). For example, if you want to silence one app, open Notifications directly.
 
 ```sh
 kanade settings open notifications
@@ -19,22 +19,30 @@ Open Health and press Check again for the same diagnostics as `kanade doctor`. T
 
 ## Notifications and sounds
 
-Under Notifications & privacy, enable Sound and choose a default file or freedesktop sound name. Volume affects only the notification stream. For Low, Normal or Critical, enter a sound, leave the field empty to inherit the default, or use `off`. Do Not Disturb mutes even Critical notifications.
+Under Notifications & privacy, enable Sound and pick a file or a freedesktop sound name. Volume changes only the notification stream. For each urgency (Low, Normal or Critical), enter a sound, leave the field empty to inherit the default or use `off`. Do Not Disturb mutes even Critical notifications.
 
-Under Rules, press **sound** beside a rule to edit it. Enter `off` to silence it, `default` for normal sound handling, or a file or theme name to override the sender. Clear the field to remove the sound override. To add or update a rule by app, enter `Slack = off` in the last field.
+To mute Slack, enter `Slack = off` in the last field under Rules. To change an existing rule, press **sound** beside it.
+
+| Value | Result |
+| --- | --- |
+| `off` | Silence matching notifications. |
+| `default` | Use normal sound handling. |
+| A file or theme sound name | Override the sender’s choice. |
+| Empty field | Remove the sound override. |
 
 Each edit saves the full rule list as an override, preserving the other fields. Undo reverses the edit. See [rule matching](Configuration.md#notification-rules) for ordering and Banner behavior.
 
 ## Compositor settings
 
-Settings shows only the active compositor. `kanade settings open compositor`, `niri` and `umbriel` all route to that page. Use [Displays](#displays) for monitors.
+Settings shows the active compositor. `kanade settings open compositor`, `niri` and `umbriel` all open that same page. For startup and bindings, see [niri](Niri.md) or [Umbriel](Umbriel.md). For monitors, use [Displays](#displays).
 
 ### niri
 
 Kanade edits `$NIRI_CONFIG` or `$XDG_CONFIG_HOME/niri/config.kdl` (normally `~/.config/niri/config.kdl`). The page covers layout, focus ring, border, shadow, input devices, keyboard layouts, cursor and selected overview and animation options. Edit window rules, startup commands and environment variables by hand.
 
 - Rows marked `default` use niri's fallback. Reset removes an option. For a border block, Reset writes `off` because a block without a switch enables the border.
-- A row marked `Not saved` shows the proposed value. Save validates both the original and the result with `niri validate`. Kanade backs up the options as a batch, then saves each shortcut rename separately. If a later rename fails, earlier changes remain on disk and the remaining edits stay staged.
+- `Not saved` marks a proposed value. Save checks the original file and the changes with `niri validate`.
+- Kanade backs up the options as a batch, then saves each shortcut rename separately. If a later rename fails, earlier changes remain on disk. The rest stay staged.
 - Discard reloads the file. With no edits pending, Undo restores the last write from this window if the file still matches it. For older backups use `kanade niri-config backups` and [restore](CLI.md#compositor-config).
 - A successful write can precede niri's reload. Check the footer for the result. If niri rejects the file, it keeps its previous configuration.
 
@@ -60,4 +68,6 @@ Open `kanade settings open displays`. Drag a monitor on the canvas to position i
 
 You cannot disable the last active monitor. Enable a disabled monitor before adjusting it. Under niri, change custom modelines by hand. A monitor with multiple matching blocks or a block in an include is read-only. Reset removes the managed output keys. Under Umbriel, trials require `output-set`.
 
-If a revert fails, Kanade retries every five seconds. After a crash, Kanade checks `outputs-pending.json` or `umbriel-outputs-pending.json` in `$XDG_STATE_HOME/kanade` on startup. It skips saved changes. For trials older than five minutes, it restores the previous state only if the monitor still matches the trial.
+If a revert fails, Kanade retries every five seconds. After a crash, it checks `$XDG_STATE_HOME/kanade/` for `outputs-pending.json` or `umbriel-outputs-pending.json` at startup.
+
+Kanade skips saved changes. For a trial older than five minutes, it restores the previous state only if the monitor still matches the trial.

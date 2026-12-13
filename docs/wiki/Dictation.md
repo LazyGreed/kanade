@@ -12,7 +12,9 @@ You'll need PipeWire's `pw-record`, a Secret Service keyring, `wl-copy` from wl-
 
 ## Record and cancel
 
-Run `kanade dictate toggle` once to start and again to stop and send. For a niri shortcut, add this inside `binds`.
+Run `kanade dictate toggle` once to start. **The second toggle sends the recording.** To discard it instead, run `kanade dictate cancel` while recording.
+
+For a [niri shortcut](Niri.md#key-bindings), add this inside `binds`.
 
 ```kdl
 Mod+Alt+Y { spawn "kanade" "dictate" "toggle"; }
@@ -20,7 +22,7 @@ Mod+Alt+Y { spawn "kanade" "dictate" "toggle"; }
 
 For push-to-talk, send `kanade dictate down` on press and `kanade dictate up` on release. A release only stops a recording started with `down`. The Island shows elapsed time. The microphone dot also requires the `privacy` module and `privacy.indicators = true`.
 
-At 120 seconds, Kanade stops and sends automatically. Run `kanade dictate cancel` before stopping to discard the audio. Locking also cancels an active recording. Once transcription starts, Cancel or Discard drops the result. It can't recall audio already sent. Wait for the result or discard it before starting again.
+At 120 seconds, Kanade stops and sends automatically. Locking cancels an active recording. Once transcription starts, Cancel or Discard drops the result. Neither can recall audio already sent. Wait for the result or discard it before starting again.
 
 ## Choose where the text goes
 
@@ -34,6 +36,8 @@ never_in = ["org.keepassxc.KeePassXC"]
 
 `type` sends one line with control characters replaced by spaces. `paste` copies that line and sends Ctrl+V. For terminals that require Ctrl+Shift+V, choose `type` or paste manually.
 
-Use app IDs from `niri msg windows` for `never_in`. For both automatic modes, a listed app, a changed or unknown window, a locked session or a missing `wtype` causes Kanade to copy the text with a sensitive flag instead. Clipboard managers can ignore that flag. Focus can still move after the final check, so use `copy` if you need to choose the destination yourself.
+On niri, find app IDs with `niri msg windows`. The example keeps Kanade from typing into KeePassXC.
+
+**`never_in` still puts text on the clipboard.** Both automatic modes fall back to copying with a sensitive flag if the app is listed, focus changed, Kanade can’t identify the window, the session locked or `wtype` is missing. Clipboard managers can ignore that flag. Focus can still move after the final check, so choose `copy` if you need to verify the destination yourself.
 
 Run `kanade dictate forget` to delete the key and withdraw consent.

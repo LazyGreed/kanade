@@ -1,10 +1,12 @@
 # SDDM login screen
 
-Use this theme if SDDM already handles login. You'll need a Qt greeter and root access for installation. You can run the setup commands without a running Kanade shell.
+If SDDM already handles login, use this guide to install the Kanade theme. You need a Qt greeter and root access. The setup commands work even when the shell is stopped.
+
+If you’re switching display managers, read the [installer options](Installation.md#installer-options) first. The `--sddm` option can replace your current display manager.
 
 ## Install the theme
 
-The default backdrop uses your wallpaper. The login screen user and anyone with read access to the backdrop file can see it. To avoid publishing your wallpaper, set `background = "none"` under `[sddm]` before setup.
+**Check your wallpaper before setup.** The login screen uses it by default. The greeter account and anyone with read access to the backdrop can see the image. To keep it private, set `background = "none"` under `[sddm]` before you begin.
 
 1. Run `kanade sddm enable` as your normal user. Follow the printed steps in order. Kanade prints the commands that need root and leaves them for you to run.
 2. Run the directory preparation and `kanade sddm setup` steps as root when prompted. Setup installs the executable theme under `/usr/local/share/kanade-sddm/themes/`. Keep that tree root-owned. Only `/usr/local/share/kanade-sddm-data/` needs to be writable by your desktop user.
@@ -23,7 +25,7 @@ background = "path"
 background_path = "~/Pictures/login.png"
 ```
 
-For automatic updates, use `background = "wallpaper"` and `sync = true`. Automatic sync is off by default. If there's no wallpaper, the theme uses its solid background. An unreadable explicit path causes an error.
+For automatic updates, use `background = "wallpaper"` and `sync = true`. Sync starts off. If no wallpaper is available, you’ll see a solid background. If you chose `"path"` and the file is unreadable, `kanade sddm sync` reports an error.
 
 Kanade applies `sddm.blur` and `sddm.dim`, removes metadata and limits the picture to 16 MiB. Pointing the theme directly at a large file bypasses that check and can stall the greeter.
 

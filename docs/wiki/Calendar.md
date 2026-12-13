@@ -1,6 +1,8 @@
 # Calendar
 
-Run `kanade calendar open`. Use the arrow keys to pick a day, `n` and `p` to change months, and Home or `t` to return to today. Tab switches between the month and the day's agenda. In the agenda, Up and Down select an event.
+Open the month with `kanade calendar open`. Left and Right move one day, Up and Down one week. Press `n` or `p` to change months and Home or `t` to return to today.
+
+Press Tab to see the selected day’s agenda. Up and Down now select events. Tab again returns to the month.
 
 ## Add a local event
 
@@ -14,7 +16,7 @@ Day off
 2026-10-15..2026-10-16 22:00-06:00 Night shift
 ```
 
-Without a time, the event lasts all day, including the last date in a range. A start time alone gives you an hour. For an overnight event, include both dates and both times.
+The dentist appointment runs from 14:30 to 15:30, with a reminder at 14:15. A start time alone gives you an hour. Without a time, the event lasts all day, including the last date in a range. For an overnight shift, include both dates and both times.
 
 Put optional details after the title in this order, with a space before each marker.
 
@@ -45,6 +47,15 @@ reminder = 10
 
 This adds a ten-minute reminder to timed events without their own alarm. Set `reminder = 0` to use only the events' own alarms.
 
-For a public feed, add its HTTPS address to `subscriptions` under `[calendar]`. Kanade also accepts `webcal://` over HTTPS. Run `kanade calendar-subscriptions sync` to refresh now or `kanade calendar-subscriptions status` to check for errors. Kanade refreshes hourly by default and keeps the last good copy if a fetch fails.
+### Subscribe to a public feed
+
+Add the HTTPS address to `subscriptions` under `[calendar]`. Kanade treats `webcal://` as HTTPS. [Keep links with tokens private](Configuration.md#data-and-privacy).
+
+Kanade refreshes hourly by default and keeps the last good copy if a fetch fails. To check a new feed right away, run both commands.
+
+```sh
+kanade calendar-subscriptions sync
+kanade calendar-subscriptions status
+```
 
 Files from `paths`, subscriptions and [Google Calendar](Google-Calendar.md) are read-only here. Edit them at the source.

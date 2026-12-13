@@ -4,7 +4,7 @@ The login screen follows Kanade’s lock screen. See the [SDDM guide](../../docs
 
 ## Preview changes
 
-Run the [preview script](../../scripts/sddm-preview) from the repository root. It uses Xvfb or Qt’s offscreen renderer and leaves the running display manager alone.
+From the repository root, run the 1920×1080 Qt 6 preview first. The [preview script](../../scripts/sddm-preview) uses Xvfb or Qt’s offscreen renderer, so you can check layout changes without restarting SDDM.
 
 ```sh
 scripts/sddm-preview --only qt6-1080
@@ -16,12 +16,17 @@ The preview needs Python 3, Xvfb and `qml6`. The greeter checks also use SDDM’
 
 ## Edit the theme
 
-[Main.qml](kanade/Main.qml) adapts SDDM’s user list, session selection and authentication signals for [Greeter.qml](kanade/Greeter.qml). If the greeter fails to load, Main shows a plain login form. Keep SDDM-specific code in Main so the [preview harness](preview/harness.qml) can supply the same inputs.
+Edit the layout in [Greeter.qml](kanade/Greeter.qml). Keep SDDM’s user list, session selection and authentication signals in [Main.qml](kanade/Main.qml). The [preview harness](preview/harness.qml) supplies the same inputs.
+
+If SDDM shows a plain login form instead of your changes, check the greeter logs. Main displays that fallback when the theme fails to load.
 
 [theme.conf](kanade/theme.conf) lists the defaults. [Sanitize.js](kanade/Sanitize.js) validates overrides from `theme.conf.user`. Image paths stay relative to the theme directory, except for the shared backdrop below.
 
 ## Installed files
 
-Run `kanade sddm status` to see the active theme and required setup commands. As root, `kanade sddm setup` installs the QML under `/usr/local/share/kanade-sddm/themes/kanade/`. Run `kanade sddm sync` as your desktop user to refresh only `/usr/local/share/kanade-sddm-data/backdrop.png`.
+Check `kanade sddm status` for the active theme and setup commands. The two write steps use different accounts.
+
+- As root, `kanade sddm setup` installs the QML under `/usr/local/share/kanade-sddm/themes/kanade/`.
+- As your desktop user, `kanade sddm sync` refreshes the backdrop at `/usr/local/share/kanade-sddm-data/backdrop.png`.
 
 The theme code stays root-owned. Other local users can read the backdrop, so choose an image you’re comfortable showing before login.

@@ -4,7 +4,7 @@ Install Umbriel separately, then follow [Installation](Installation.md) for Kana
 
 ## Startup
 
-The installer copies `dist/umbriel/config.toml` only if you have no user config. If you already have one, add `"kanade"` to the `autostart` list under `[general]` and make sure Umbriel can find `~/.cargo/bin` on `PATH`. Start Kanade once. The systemd user unit belongs to niri.
+The installer copies the [sample config](../../dist/umbriel/config.toml) if yours is missing. Otherwise add `"kanade"` once to `autostart` under `[general]`. Make sure Umbriel can find `~/.cargo/bin` on `PATH`, then log in again. Leave the [niri user service](Niri.md#startup) to niri.
 
 The supplied config enables blur behind Kanade and optionally includes `kanade.toml`. If you use `appearance.sync`, change colors in Kanade's Appearance settings. Kanade rewrites that include.
 
@@ -31,7 +31,9 @@ kanade umbriel-config get layout.gap
 kanade umbriel-config rules
 ```
 
-Save validates the old and new files with `umbriel config validate -c <file>`, replaces the file and requests `umbriel msg config-reload`. Without the executable, validation covers TOML syntax only. If reload fails, the running compositor may still use the old settings. Use Undo or [restore a backup](CLI.md#compositor-config) from `$XDG_STATE_HOME/kanade/umbriel-config/`.
+When you press Save, Kanade checks both files with `umbriel config validate -c <file>` before replacing the original. Without the executable it can check only TOML syntax.
+
+Kanade then requests `umbriel msg config-reload`. If that fails, the file contains your changes but the running session may still use the old settings. Use Undo or [restore a backup](CLI.md#compositor-config) from `$XDG_STATE_HOME/kanade/umbriel-config/`.
 
 Kanade follows a symlink if you own both the link and its regular-file target, both paths are outside `/etc`, and the target and its directory are writable. It preserves the link. Hard links and concurrent edits block the write.
 
@@ -39,9 +41,11 @@ Recommended rule switches write immediately. `blur-kanade` enables blur behind K
 
 ## Capture and windows
 
-Use `kanade capture screenshot area` or `output`. Install `grim` for output shots and `slurp` with `grim` for the fallback area picker. Kanade offers the PNG to `wl-copy`. A clipboard failure leaves the saved file intact.
+Install `grim` for output and window screenshots, `slurp` for the fallback area picker and `wl-copy` for the clipboard. Run `kanade capture screenshot area`, `window` or `output` and keep the printed path if copying fails.
 
-Window screenshots, color picking, dynamic cast targets, stopping a share through niri and screen or window recording require niri. The Dock can list and focus Umbriel windows. Use Umbriel's close shortcut to close one.
+**Check what covers your window.** On Umbriel a window screenshot captures its visible rectangle. A window recording with `wf-recorder` keeps that rectangle even if you move the window. Anything underneath can appear in the video. Focus the window before starting.
+
+For capture by window ID, color picking, switching dynamic cast targets or stopping a share through niri, see [niri](Niri.md#capture-and-windows). The Dock can list and focus Umbriel windows. Use Umbriel’s close shortcut to close one.
 
 ## Recovery
 

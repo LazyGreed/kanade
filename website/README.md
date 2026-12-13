@@ -1,13 +1,21 @@
 # Kanade website
 
-Run these commands from `website/` in a Kanade checkout with Node.js 22.13+ and npm.
+Use Node.js 22.13+ and npm. Run the following from `website/` in a Kanade checkout.
 
 ```sh
 npm ci
 npm run dev
 ```
 
-Edit the guides in [docs/wiki](../docs/wiki/). Register new files in [lib/navigation.ts](lib/navigation.ts). Next.js exports each guide and a local search index. Open search with Ctrl+K or Cmd+K.
+## Add a guide
+
+1. Edit [docs/wiki](../docs/wiki/) in the repository. Link guides by filename, for example `[niri](Niri.md)`.
+2. Register a new guide in [lib/navigation.ts](lib/navigation.ts) using the filename without `.md`. For example, `Niri` maps to `/docs/niri/`.
+3. Check the page and search for a heading with Ctrl+K or Cmd+K.
+
+## Check the export
+
+Build before testing. The tests read the generated files in `out/`.
 
 ```sh
 npm run lint

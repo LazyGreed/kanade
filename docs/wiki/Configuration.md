@@ -1,6 +1,13 @@
 # Configuration
 
-Edit `~/.config/kanade/config.toml`, or use `$XDG_CONFIG_HOME/kanade/config.toml` if you set `XDG_CONFIG_HOME`. Keep only the keys you want to change. Kanade reloads the directory when you save.
+Create `~/.config/kanade/config.toml` (or `$XDG_CONFIG_HOME/kanade/config.toml`). Start with just the keys you want to change. For example, to make the shell 10% larger on every monitor, put these lines in the file.
+
+```text
+[appearance]
+scale = 110
+```
+
+Kanade reloads the directory when you save. Check which value it actually used.
 
 ```sh
 kanade config validate "${XDG_CONFIG_HOME:-$HOME/.config}/kanade/config.toml"
@@ -18,7 +25,9 @@ Later layers win. Kanade merges tables by key and replaces lists in full.
 2. It reads nonhidden `*.toml` files in the config directory in alphabetical order. For example, `config.toml` overrides `10-theme.toml`.
 3. It applies `$XDG_STATE_HOME/kanade/settings.toml` (normally `~/.local/state/kanade/settings.toml`). Settings, shell controls and commands such as `kanade config set` and `kanade module enable` write overrides here. They leave your Kanade config files alone.
 
-At startup Kanade skips unreadable or malformed files and ignores invalid keys, keeping the values from earlier layers. During a reload, any error leaves the entire running configuration in place. Check `kanade status` for the last successful load, errors and pending restarts. `kanade config validate` checks all layers without applying them. `kanade config schema` prints JSON Schema for editors.
+If Kanade starts with a broken file, it skips unreadable or malformed files and ignores invalid keys. Earlier values still apply. Once Kanade is running, a reload error leaves **all** current settings in place.
+
+Use `kanade status` for the last successful load, errors and pending restarts. `kanade config validate` checks all layers without applying them. For editor completion, `kanade config schema` prints JSON Schema.
 
 ## Examples
 
@@ -52,7 +61,9 @@ category = "calendar"
 bypass_dnd = true
 ```
 
-The first matching rule wins. Supply at least one of `app`, `desktop_entry`, `category` or `summary`. All supplied conditions must match, ignoring case. `summary` matches part of the title. Use the sender's actual app name or category.
+The first matching rule wins. For example, if Chat sends a calendar notification, the first rule above hides it even though the category matches the second.
+
+Use at least one of `app`, `desktop_entry`, `category` or `summary`. All supplied conditions must match, ignoring case. `summary` matches part of the title. Check the name and category the sender actually uses.
 
 - `history = false` drops the notification after its Banner closes, or immediately if `banner = false`. Hiding the Banner also hides progress. `timeout` sets the Banner duration in milliseconds. `urgency` accepts `low`, `normal` or `critical`.
 - Enable `notifications.sound` for audio. A rule can choose a sound or set `volume` from 0 to 100. Otherwise Kanade checks sender hints, the urgency sound, `sound_file` and finally `message-new-instant`. New notifications can play a sound. Replacements stay silent.
@@ -82,13 +93,17 @@ Matugen derives light and dark colors from the wallpaper. Without it, Kanade use
 
 Before enabling `appearance.sync`, finish any screen share or remote desktop session. Changes to GTK colors can restart the running GTK and GNOME portal backends, closing open dialogs and interrupting your connection.
 
-Sync updates the desktop color preference and GTK themes. With Matugen it also writes colors for GTK, Qt, KDE, the compositor and kitty. Edit generated colors through Kanade. Restart GTK and Qt apps to pick up changes. Qt needs `QT_QPA_PLATFORMTHEME=qt6ct` or `qt5ct`. For Firefox or Zen, install [Pywalfox](https://addons.mozilla.org/firefox/addon/pywalfox/) and press Fetch Pywal colors once. Turning sync off restores the settings Kanade changed. Matugen's own output templates are separate.
+Sync updates the desktop color preference and GTK themes. Matugen also writes colors for GTK, Qt, KDE, [niri](Niri.md#validate-changes) or [Umbriel](Umbriel.md#startup), kitty and Pywalfox. Change those colors in Kanade. Turning sync off restores the settings Kanade changed. Matugen’s own output templates are separate.
+
+- Restart GTK and Qt apps to pick up changes. Qt needs `QT_QPA_PLATFORMTHEME=qt6ct` or `qt5ct`.
+- For Firefox or Zen, install [Pywalfox](https://addons.mozilla.org/firefox/addon/pywalfox/) and press Fetch Pywal colors once.
 
 ## Data and privacy
 
 - `calendar.paths` reads local `.ics` files and directories recursively. You can edit only events you create in Kanade, stored in `$XDG_DATA_HOME/kanade/events`. `calendar.reminder` adds a fallback for timed events. Zero leaves the event's own alarms active.
 - `calendar.subscriptions` accepts up to 16 public HTTPS feeds. Kanade treats `webcal://` as HTTPS and rejects redirects to HTTP. It keeps the last good copy on failure. Keep config files private if URLs contain tokens. Settings shows the full addresses. `kanade calendar-subscriptions status` identifies feeds by position. For account sync, see [Google Calendar](Google-Calendar.md).
-- Under Data, Find a place sends the search to Open-Meteo. Use my location contacts ipwho.is to estimate your city from your IP. Both run only on request. You can also enter `weather.location` manually. Once configured, Kanade sends coordinates to [Open-Meteo](https://open-meteo.com/) for forecasts every 30 minutes and on refresh. Weather data © Open-Meteo, CC BY 4.0.
+- In Data, **Find a place** sends your search to Open-Meteo. **Use my location** asks ipwho.is to estimate your city from your IP. Both run only on request. To skip the lookup, enter `weather.location` yourself.
+- Once you set a location, Kanade sends coordinates to [Open-Meteo](https://open-meteo.com/) every 30 minutes and on refresh. Weather data © Open-Meteo, CC BY 4.0.
 - `media.lyrics = "local"` reads `song.lrc` beside `song.flac`. With `"lrclib"`, a local miss sends the playing track's title, artist, album and length to [LRCLIB](https://lrclib.net/) while Media is open. Kanade caches results under `$XDG_CACHE_HOME/kanade/lyrics`.
 - `ui.describe = "content"` exposes text such as clipboard entries and window titles to local inspection. Keep `"structure"` for redacted text or set `"off"` to disable [UI inspection](CLI.md#inspection).
 - Define [Hooks](Hooks.md) and [Gestures](Gestures.md) in config files. Settings and `kanade config set` refuse both.
@@ -103,6 +118,8 @@ Sync updates the desktop color preference and GTK themes. With Matugen it also w
 ## Defaults
 
 `kanade config defaults` prints this block. Commented examples show optional values.
+
+One generated comment under `[lock]` is outdated. The [lock screen](Keyboard.md#idle-and-locking) accepts up to four hidden PAM prompts, including your password. A prompt that echoes input still fails.
 
 ```toml
 # the island snaps to its new shape and fades its content; the fade is 80 ms at 100% animation speed; KANADE_REDUCED_MOTION=1 or 0 overrides it

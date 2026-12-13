@@ -1,6 +1,6 @@
 # CLI
 
-Run `kanade` without arguments to start the shell. Most commands talk to the running shell. For exact arguments, run `kanade help` or `kanade help <command>`.
+Run `kanade` without arguments to start the shell. If it already starts at login, open a terminal in that session and use `kanade status` to check it. Most commands need a running shell. `kanade help` lists commands and `kanade help <command>` shows the arguments.
 
 ```sh
 kanade status
@@ -47,8 +47,17 @@ printf '%s\n' Work Personal Archive | kanade dmenu --prompt 'Folder'
 
 ## Notifications and clipboard
 
-- `notifications clear` dismisses all notifications. `notifications dnd on|off|toggle|status` controls Do Not Disturb. Add a duration to `on`, such as `25m` or `1h30m`, up to 24 hours. `on until 17:30` uses the next occurrence of that local time. Changing the setting or restarting Kanade clears the deadline. Critical notifications and [rules](Configuration.md#notification-rules) can still show Banners. All notification sounds stay muted.
-- `clipboard clear` clears unpinned history and leaves the current clipboard alone. **Pins survive clearing and restarts.** Kanade saves them unencrypted in `$XDG_STATE_HOME/kanade/clipboard-pins`. Unpin or remove sensitive entries. A damaged file can leave a plaintext `clipboard-pins.bak` behind. Only copies marked sensitive by the sender bypass history.
+`kanade notifications clear` dismisses all notifications. To silence interruptions for a meeting, pick a duration or a local end time.
+
+```sh
+kanade notifications dnd on 1h30m
+kanade notifications dnd status
+kanade notifications dnd off
+```
+
+`on` accepts up to 24 hours. `on until 17:30` uses the next occurrence of 17:30, which might be tomorrow. Use `toggle` to switch states. Changing the setting or restarting Kanade clears the deadline. Critical notifications and [rules](Configuration.md#notification-rules) can still show banners. All notification sounds stay muted.
+
+`kanade clipboard clear` clears unpinned history and leaves the current clipboard alone. **Pins survive clearing and restarts.** Kanade saves them unencrypted in `$XDG_STATE_HOME/kanade/clipboard-pins`. Unpin or remove sensitive entries. A damaged file can leave a plaintext `clipboard-pins.bak` behind. Only copies marked sensitive by the sender bypass history.
 
 ## Capture
 
@@ -60,7 +69,11 @@ kanade capture record stop
 
 `capture screenshot area|window|output` saves a PNG under `~/Pictures/Screenshots` and prints the path. For an area, drag over the frozen screen. If Kanade cannot freeze it, the compositor's picker or Umbriel's `slurp` and `grim` take over. See [Umbriel](Umbriel.md#capture-and-windows) for supported targets.
 
-`capture record start` defaults to the focused screen without audio. Choose `screen`, `area` or `window`, then optionally `none`, `system`, `mic` or `mix` (`both` also mixes microphone and system audio). Supply a quoted rectangle after `area`, such as `'0,0 1280x720'`, or draw one. After `window` you can give a niri window ID.
+`capture record start` defaults to the focused screen without audio. Choose a target, then add `none`, `system`, `mic` or `mix` (`both` also mixes the microphone and system audio).
+
+- `screen` records the focused monitor.
+- `area` lets you draw a rectangle. To reuse a region, supply coordinates such as `area '0,0 1280x720'`.
+- `window` uses the focused window. On [niri](Niri.md#capture-and-windows), append a window ID to choose another one. [Umbriel](Umbriel.md#capture-and-windows) captures a fixed rectangle.
 
 `capture record status` reports progress. `pause` and `resume` need `ffmpeg`. After resuming, wait for `stop` to finish joining the segments before using the file in `~/Videos/Screencasts`. Locking stops and saves the recording. See [Capture](Capture.md) for dependencies and audio sync.
 
@@ -87,7 +100,9 @@ Follow [Dictation](Dictation.md) to set up `dictate key` and `dictate consent` l
 | `session reboot\|poweroff\|logout` | Start a 60-second countdown. Adding `--now` skips it. |
 | `session cancel` | Cancel the current countdown. |
 
-Check [PAM and idle locking](Keyboard.md#idle-and-locking) before relying on a suspend shortcut. The countdown warns about work at risk but cannot prevent data loss. A new countdown replaces the previous one. Success means Kanade accepted the request. Check the Island for authentication prompts and refusals from logind. If logind never answers, the action may still happen and Kanade blocks further power requests until restart.
+Check [PAM and idle locking](Keyboard.md#idle-and-locking) before relying on a suspend shortcut. A new countdown replaces the previous one. **Save your work first.** The countdown can warn you about unsaved work but can’t prevent data loss.
+
+Success means Kanade accepted the request. Check the Island for authentication prompts and refusals from logind. If logind never answers, the action may still happen. Kanade blocks further power requests until restart.
 
 ## Hardware and media
 
@@ -110,7 +125,9 @@ Check [PAM and idle locking](Keyboard.md#idle-and-locking) before relying on a s
 - `google-calendar sign-in <client.json>` starts [Google Calendar](Google-Calendar.md) authorization. Use `sync` or `status` to check it. `sign-out` revokes access and deletes local credentials and synced events.
 - `calendar-subscriptions sync|status` refreshes or checks [public feeds](Configuration.md#data-and-privacy). `reminders status` lists reminder counts and the next due time. `reminders dismiss` clears visible reminders.
 - `weather refresh` fetches a forecast for the configured location. `weather status` shows when it last updated.
-- `timer start 25m` starts a countdown. `timer pomodoro 25m 5m 15m 4` alternates work and breaks, with a long break after every fourth work period. Omit the arguments to use `timer.pomodoro` settings. Use `timer pause|resume|cancel` or `timer skip` to advance a Pomodoro phase.
+- `timer start 25m` starts a countdown. Control it with `timer pause`, `timer resume` or `timer cancel`.
+
+For a 25-minute work period and five-minute breaks, run `kanade timer pomodoro 25m 5m 15m 4`. After every fourth work period, the break lasts 15 minutes. Omit the arguments to use `timer.pomodoro` settings. `kanade timer skip` advances to the next phase.
 
 ## Activities
 
@@ -145,7 +162,9 @@ kanade niri-config get 'output["eDP-1"].scale'
 kanade umbriel-config get layout.gap
 ```
 
-Both editors support `get <path>`, `set <path> <value>`, `remove <path>`, `validate` and `rules`. Use `rules apply <id>` or `rules remove <id>` for a listed rule. `undo` restores the last write only while the file matches it. Run `backups` before `restore <n>`. `restore orig` restores the original backup.
+Both editors accept `get <path>`, `set <path> <value>`, `remove <path>`, `validate` and `rules`. Check `rules` before using `rules apply <id>` or `rules remove <id>`.
+
+To undo an edit, run `kanade niri-config undo` or `kanade umbriel-config undo` while the file still matches the last write. For older changes, list `backups` before choosing `restore <n>`. `restore orig` restores the original backup.
 
 - `niri-config bindings` lists editable chords and actions. `niri-config rebind 'Mod+Return' 'Mod+B'` changes just the chord. See [niri file restrictions](Settings.md#niri).
 - For niri outputs, quote the name exactly as in the file. A connector and a make/model/serial string can refer to the same display. The CLI cannot resolve that alias. Prefer Displays if unsure. `remove 'output["eDP-1"]'` removes all managed keys in that block.

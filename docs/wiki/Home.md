@@ -1,24 +1,24 @@
 # Kanade wiki
 
-[Install Kanade](Installation.md) on niri or [set up Umbriel](Umbriel.md). Once the shell is running, use `kanade settings` to change it or `kanade doctor` to check the session.
+[Install Kanade](Installation.md), then set up [niri](Niri.md) or [Umbriel](Umbriel.md). Each guide shows how to start the shell at login and bind **Mod+Space** to the Launcher. If the Island never appears, run `kanade doctor` in a terminal inside your session.
 
 ## Set up your desktop
 
-- [Settings](Settings.md) and [configuration files](Configuration.md) cover the same shell. Use Settings for previews and the configuration reference to look up defaults.
-- [Keybindings](Keyboard.md), [gestures](Gestures.md) and [accessibility](Accessibility.md) cover how to operate the shell.
-- [Wallpapers](Wallpapers.md) and [Desk](Desk.md) cover the background and the clock, notes and other widgets on it.
-- [SDDM](SDDM.md) shows how to match the login screen to the lock screen.
+- Open [Settings](Settings.md) with `kanade settings`. Look up defaults and find out which file wins in [Configuration](Configuration.md).
+- [Find a shortcut](Keyboard.md), [record a mouse gesture](Gestures.md) or [reduce motion and adjust contrast](Accessibility.md).
+- [Set a wallpaper per monitor](Wallpapers.md), then [put a clock or a note on the desktop](Desk.md).
+- [Match the SDDM login screen to the lock screen](SDDM.md).
 
 ## Use the Island
 
-- [Calendar](Calendar.md) covers adding events, subscriptions and reminders. You can also connect [Google Calendar](Google-Calendar.md).
-- [Capture](Capture.md) explains how to take a screenshot, record a window or share your screen.
-- [Dictation](Dictation.md) explains how to enter text by voice and what goes to Google.
+- [Add an event or subscribe to a calendar](Calendar.md). For a Google account, follow [Google Calendar](Google-Calendar.md).
+- [Record a window or redact a screenshot](Capture.md).
+- [Dictate text](Dictation.md) and check what audio goes to Google.
 
 ## Write a script
 
-Use the [CLI](CLI.md) to control Kanade, [Live Activities](Live-Activities.md) to show progress on the Island, and [Hooks](Hooks.md) to run commands when something changes.
+Use the [CLI](CLI.md) to control the shell. To put a build on the Island, wrap the build command in a [Live Activity](Live-Activities.md). To run a command when a setting changes, use a [hook](Hooks.md).
 
 ## Measure memory use
 
-[Sample the running shell](../memory.md) to compare memory use at rest, with a Surface open or after unlocking.
+[Sample the running shell](../memory.md) at rest, with a panel open or after unlocking.

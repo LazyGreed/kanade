@@ -9,9 +9,9 @@ import Header from "@/components/header";
 import { repo } from "@/lib/navigation";
 
 export const metadata: Metadata = {
-  title: { default: "Kanade — A Wayland desktop shell", template: "%s · Kanade" },
+  title: { default: "Kanade · Wayland desktop shell", template: "%s · Kanade" },
   description:
-    "A Rust desktop shell for niri and Umbriel. Explore the Island, install Kanade and configure your Wayland desktop.",
+    "Kanade is a Wayland desktop shell written in Rust. Set up the Island, Dock, notifications and lock screen on niri or Umbriel.",
 };
 export default function Layout({ children }: { children: React.ReactNode }) {
   return (

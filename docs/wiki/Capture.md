@@ -1,6 +1,6 @@
 # Capture
 
-Run `kanade capture open`. Use the arrows or Tab to choose a control and Enter or Space to activate it. The Island closes before capture begins.
+Run `kanade capture open` to choose a screenshot or recording. Move with the arrow keys or Tab, then press Enter or Space. The Island closes before capture begins. To bind a key directly to a capture mode, see [Keyboard](Keyboard.md#screenshots-recording-and-caffeine).
 
 ## Take a screenshot or pick a color
 
@@ -12,7 +12,7 @@ kanade capture screenshot output
 
 Drag to select an area, or capture the focused window or output. The command prints the saved path under `~/Pictures/Screenshots`. The area picker freezes the screen when possible. Otherwise it uses niri's picker or `slurp` and `grim` on Umbriel.
 
-On Umbriel, `grim` captures the visible rectangle of the focused window, including anything covering it. Kanade also tries to copy the PNG with `wl-copy`. On niri, use the saved file.
+On [Umbriel](Umbriel.md#capture-and-windows), `grim` captures the visible rectangle of the focused window, including anything covering it. Kanade also tries to copy the PNG with `wl-copy`. On [niri](Niri.md#capture-and-windows), use the saved file.
 
 On niri, run `kanade capture color` and click a pixel to print and copy its `#rrggbb` value. Cancelling exits with status 1.
 
@@ -37,8 +37,9 @@ kanade capture record start window mic
 
 - `system` records the default output, `mic` the default input, and `mix` or `both` combines them through a temporary `kanade-record-mix` sink. Audio can lag the picture, especially after resuming. The Capture menu forgets microphone choices on restart.
 - Screen and area recording need `wf-recorder`. Omit the area coordinates to draw a rectangle. Kanade rounds each dimension down to an even number.
-- On niri, `kanade capture record start window 12 mic` selects window ID 12. Install `ffmpeg` and `gst-launch-1.0` with PipeWire and encoder plugins. Run `kanade doctor` to check the encoder. The recording keeps the initial logical size and letterboxes resizes. Keep the window visible. Moving it off screen can interrupt the stream. Closing it ends the recording.
-- On Umbriel, focus the window first and omit the ID. Kanade records a fixed rectangle. Moving the window exposes whatever is underneath.
+- On niri, run `niri msg windows` to find a window ID. For example, `kanade capture record start window 12 mic` records window 12 and the microphone. Install `ffmpeg` and `gst-launch-1.0` with PipeWire and encoder plugins. Check the encoder with `kanade doctor`.
+- Keep the niri window visible. The recording keeps its initial logical size and adds bars when you resize. Moving the window off screen can interrupt the stream. Closing it ends the recording.
+- On Umbriel, focus the window first and omit the ID. `wf-recorder` records a fixed rectangle. **Moving the window exposes whatever is underneath.**
 
 ## Pause, stop or recover a recording
 
@@ -51,7 +52,9 @@ kanade capture record stop
 
 Wait for the first frame before pausing. If start or stop times out, check status before trying again. Locking stops and saves a recording. You can't start or resume while locked.
 
-Pausing requires `ffmpeg`. Each resume begins a new segment. Stop joins them without re-encoding. If saving fails, keep the original file and the hidden `.Screencast from <timestamp>.parts` directory beside it. The first segment may already have moved into that directory. Check the failure message for the exact path.
+Pausing requires `ffmpeg`. Each resume begins a new segment. Stop joins them without re-encoding.
+
+**If saving fails, keep the original file and the hidden `.Screencast from <timestamp>.parts` directory beside it.** The first segment may already have moved into that directory. Check the failure message for the exact path.
 
 ## Change a screen share on niri
 

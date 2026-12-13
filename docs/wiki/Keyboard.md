@@ -1,10 +1,10 @@
 # Keyboard
 
-Run `kanade keys open` to search compositor bindings and the keys below. Set global shortcuts in your compositor. For Umbriel, see [Key bindings](Umbriel.md#key-bindings).
+Run `kanade keys open` and type part of an action, such as `launcher`. Keys searches both compositor bindings and the shortcuts in this guide. Set global bindings in [niri](Niri.md#key-bindings) or [Umbriel](Umbriel.md#key-bindings).
 
 ## niri keybinds
 
-Add the shortcuts you want inside the existing `binds` block in `~/.config/niri/config.kdl`. Replace conflicting bindings, then run `niri validate`. To change just a chord, use [Settings](Settings.md#key-bindings) or `kanade niri-config rebind`.
+Kanade’s sample niri config uses **Mod+Space** for the Launcher. The examples below use **Mod+Alt** so you can add more shortcuts as a group. Copy the ones you want into the `binds` block in `~/.config/niri/config.kdl`. Replace conflicting bindings, then run `niri validate`. To change just a chord, use [Settings](Settings.md#key-bindings) or `kanade niri-config rebind`.
 
 ```kdl
 Mod+Alt+Space hotkey-overlay-title="Island: Launcher" { spawn "kanade" "launcher" "toggle"; }
@@ -21,9 +21,11 @@ Mod+Alt+P hotkey-overlay-title="Island: Session" { spawn "kanade" "session" "men
 Mod+Alt+Escape hotkey-overlay-title="Island: Collapse" { spawn "kanade" "island" "collapse"; }
 ```
 
-For a shortcut you hold, pair `kanade peek down` on press with `kanade peek up` on release. [Dictation](Dictation.md) uses `dictate down` and `dictate up` the same way.
+If your shortcut tool supports separate press and release actions, pair `kanade peek down` with `kanade peek up`. [Dictation](Dictation.md) uses `dictate down` and `dictate up` the same way.
 
 ## Screenshots, recording and caffeine
+
+Kanade’s niri config already binds Ctrl+Print and Alt+Print to niri’s own screenshot commands. Replace those entries if you want Kanade to open its editor.
 
 ```kdl
 Print hotkey-overlay-title="Screenshot: Area" { spawn "kanade" "capture" "screenshot" "area"; }
@@ -55,7 +57,7 @@ In Settings → Lock screen → Media player, choose what anyone at the screen c
 
 Choose one idle manager.
 
-- To use Kanade, run `kanade module enable idle`, restart Kanade and stop your other idle daemon. Set `idle.dim`, `idle.lock`, `idle.screen_off` and `idle.suspend` in seconds since the last input. Zero disables a stage. Check `kanade idle status` for inhibitors. With `lock.grace` above zero, anyone can dismiss an idle lock without a password during that interval.
+- To use Kanade, run `kanade module enable idle`, restart Kanade and stop your other idle daemon. Set `idle.dim`, `idle.lock`, `idle.screen_off` and `idle.suspend` in seconds since the last input. Zero disables a stage. Check `kanade idle status` for inhibitors. **With `lock.grace` above zero, anyone can dismiss an idle lock without a password during that interval.**
 - To keep hypridle, leave Kanade's `idle` Module off and add the following to `~/.config/hypr/hypridle.conf`.
 
 ```ini
@@ -79,7 +81,9 @@ A shortcut gives the Island keyboard focus. If you leave the pointer outside and
 
 With `launcher.style = "detached"`, the Launcher holds focus in its own window without the timeout. Escape closes the actions list first, then the window. Clicking outside or losing keyboard focus also closes it.
 
-In the Launcher, type `reboot` and press Enter to start a 60-second countdown. Cancel it on the island or with `kanade session cancel`. Use `session` or `power` to open the Session menu.
+### Launcher commands
+
+Type `reboot` and press Enter to start a 60-second countdown. Cancel it on the Island or with `kanade session cancel`. Use `session` or `power` to open the Session menu.
 
 With `launcher.commands` and the corresponding Module enabled, these exact names take priority over apps. They also work after `?`. Partial names and empty searches leave these actions out.
 
@@ -91,31 +95,58 @@ With `launcher.commands` and the corresponding Module enabled, these exact names
 | `sleep`, `suspend` | Suspend immediately |
 | `lock` | Lock the screen immediately |
 
+### Shortcut reference
+
 | Where | Keys |
 |---|---|
-| Any Surface | Escape collapses. A pinned island gives the keyboard back, so the `collapse` bind closes it |
-| Text fields | Left/Right/Home/End move, with Shift they select, Ctrl+Left/Right jump a word, Ctrl+A selects all, typing replaces the selection, Backspace and Delete remove a letter (with Ctrl a word), Ctrl+V pastes the clipboard's text as one line (up to 64 KiB), Ctrl+C copies the selection and Ctrl+X cuts it (a password field does neither), and an input method composes inline through the compositor's `text-input-v3`. The Launcher's own query field pastes the same way, supports mouse drag to select text, copies the selection with Ctrl+C, and cuts nothing |
-| Dock menu | Up/Down move, Enter or Space press, Delete or Backspace closes the selected window, Escape closes the menu |
-| Media | arrows and Tab move the ring over the player chips, the timeline, the transport, the speaker and Controls, Enter or Space presses what it is on; Left/Right seek 5 s on the timeline (a player that cannot seek has none) and set the volume on the speaker |
-| Notifications | arrows and Tab move the ring, Enter or Space presses what it is on (a stack of an app's notifications opens or closes), Backspace dismisses the card or the whole stack. A click on a card's reply field types in it, Enter sends the reply and Escape leaves the field |
-| Launcher | typing searches apps (nothing typed lists sections instead: the Recents, which are the ones you use most, then your quicklinks in config order, ordinary commands, open windows and apps, each under a heading; among alike matches the ones you start most come first), an app's own actions (`private` finds a browser's New Private Window; `launcher.actions`), open windows by title or app (Enter focuses it; needs the `windows` Module), a sum like `2+2*3`, a percentage (`20% of 50`, `50 + 10%`), a number in a base (`0xff`, `0b101`, `255 to hex`), a unit conversion (`10 cm to in`, `60 mph to km/h`, `100 f to c`), or where Kanade goes (`wifi`, `bluetooth`, `notifications`, `controls`, `weather`, `tray`, `session`, `timer`, `capture`, `clipboard`, `calendar`, `wallpapers`, `keys`, `screen time`, `files`, a setting like `magnification` or a page like `dock settings`), or one of Kanade's own commands (`caffeine`, `night light`, `focus`, `dnd`, `wifi`, `bluetooth`, `power profile`, `screenshot area`, `record`, `lock`, `shuffle`, `dictate`; a row shows while its Module is on, and `launcher.commands` switches them all off); a lone `@` opens Wallpapers, `:` opens Emoji, `>` opens Clipboard, each at once and only while its Surface's Module is on (otherwise the key is a plain search), and `?` lists ordinary commands and accepts exact session commands (`?lock` finds Lock Screen) filtered by what follows it, never other answers and never the web; Up/Down/Home/End move the selection, Enter starts the app, copies the value, opens Controls, another Surface or Settings, or runs the command and closes the island, or says `Not run: <why>` (or `Not confirmed, may have run: <why>` when the answer was unclear or late). Ctrl+K opens the selected answer's actions in the list's place: press it, its app's own Desktop Actions, copy the path or id that names it, pin it to the Dock or unpin it; Up/Down move the ring, Enter or Space presses the ringed row, Ctrl+1 through Ctrl+9 press the nth, Escape or Ctrl+K closes it for the list. A row that cannot act says why and takes no press, and a pin the settings file refused is said under the rows. Ctrl+1 through Ctrl+9 press the nth answer of the list without moving the selection, and Enter keeps its meaning. A query nothing answers offers `Search Google for <query>` and `Open <query>` in the browser instead of a list: the first sends the query to Google, the second opens it as an address, both in the default browser through `xdg-open`, and each says so on its row. Without `xdg-open` neither is offered, and the row says `Needs xdg-open` |
-| Clipboard | typing searches, arrows, Tab, Home and End move the ring over each entry, its pin and its delete (Right or Tab goes on, Left back), then Clear all; Enter copies the entry, pins it or unpins it (a pinned entry stays first and the history's 50-entry and 64 MiB bounds skip it when they drop the oldest; pins count in those bounds, and are held to 20 and 16 MiB; they survive a restart), deletes it or clears the history, whichever the ring is on; clearing keeps the pinned and is held: keep Enter down, or the pointer pressed on the button, for 0.7 s while it fills, and an early release does nothing. A picture shows as a thumbnail |
-| Wallpapers | typing searches file names, arrows, Tab, Home and End move the ring over the pictures and Shuffle, Page Up/Down move it a screenful of whole rows without wrapping, Enter sets the one the ring is on, or one at random, on the monitor the Surface is on only; it stays open to try another, with the focused picture shown full-resolution behind the grid (hidden under the lock, over a fullscreen window and in the overview) |
-| Keys | typing searches niri's keybinds and the keys on this page, Up/Down, Tab, Home and End move the ring through them |
-| Calendar | Left/Right move a day, Up/Down a week, `n`/`p` a month, Home or `t` go to today; Tab or Enter enters the day's agenda, where Up/Down move through its events; Tab, Enter or Escape leave it; `a` adds an event to the day: type `14:30 Title`, `9:00-10:30 Title` or just a title for all day, with a date first (`2026-10-15 14:30 Title`) for another day, Enter saves, Escape drops it; with the ring on an event you added, `e` changes it (its date is first in the field, so changing it moves the event; what else its file holds stays) and holding `d` for 0.7 s removes it, its row filling meanwhile; the row's Edit and Remove do the same by pointer, Remove held. An event changed elsewhere since it showed is not written over: the field says `Changed elsewhere` and keeps its text. Others are read-only |
-| Timer, Capture | arrows and Tab move the ring over the tiles (a running timer: Pause or Resume, Skip, Cancel; Capture: below its tiles, Rec Area, Rec Window and the audio choice, or while recording Pause or Resume), Enter or Space presses what it is on; the audio choice cycles none, system, mic, mix and stays open, and mic/mix is forgotten when Kanade restarts; a screenshot, color pick or recording starts as the island closes |
-| Window | arrows and Tab move the ring over the column controls (Consume right, Expel bottom, Maximize, Float), width presets (⅓, ½, ⅔, Preset) and workspace pills, Enter or Space presses what it is on |
-| Strip | arrows and Tab move the ring across columns and stacked tiles across workspaces on the focused monitor, Enter or Space focuses the window and collapses the island |
-| Emoji | typing searches by name or shortcode, arrows and Tab move the ring over the tiles and scroll to it, Page Up/Down move it a screenful of rows, Enter copies the ringed emoji and collapses the island once it is on the clipboard, or says `Not copied` and stays open; Space types |
-| Annotate | drag draws the chosen tool from press to release, Rectangle and Arrow choose it, Undo or Ctrl+Z takes back the last shape, Save writes the copy and closes, Escape closes without writing |
-| Screen time | Up, Down, Tab, Home and End move the ring through today's apps and scroll to it; the wheel scrolls. Off unless the `screen-time` Module is turned on |
-| Files | typing searches the desktop's recent files by name and by folder, arrows, Tab, Home and End move the ring and scroll to it, Enter opens the file with `xdg-open`, Right opens the folder it is in, Ctrl+R reads the shelf again (the footer's Refresh does the same by pointer); the wheel scrolls. A shelf, not a manager: nothing is deleted, renamed, moved, copied or dragged out |
-| Session | arrows and Tab move the ring, Enter or Space presses what it is on; a restart, power off or log out keeps it open on its countdown, the ring on Cancel |
-| Auth | polkit's prompt keeps every key from the window beneath. The password starts focused: characters and Space type, Backspace erases, Enter submits only a nonempty password. Tab/Shift+Tab and arrows move focus through the password, enabled Cancel/Authenticate and Details; Enter or Space presses a focused control. While checking, input and Authenticate are unavailable; Cancel/Enter and Escape still cancel. A failed try clears and refocuses the password. Details shows the sanitized actual request and action ID; Tab reaches its scroll region, Up/Down, Page Up/Down, Home/End and Space scroll it, and Back returns to input. Escape cancels the whole request from every state, including Details. Caps Lock is shown only when the keyboard reports it active |
-| Settings | Tab and Shift+Tab move the ring through the pages, the controls, Undo and, while changes are staged, Discard and Save, Enter or Space presses what it is on, arrows step a choice, a number or the page list (Up/Down in a number field), Escape leaves a field or the ring |
-| Tray | arrows and Tab move the ring, Enter or Space presses what it is on, Right enters a submenu, Left or Escape goes back a level |
-| Controls | Up/Down and Tab move the ring, Left/Right move it or adjust a slider, Enter or Space presses what it is on (Stop sharing, while a screen share runs, and the pencil that arranges the tiles are the first targets, above the tiles; in the arrangement every button is a target, Escape drops the draft) |
-| Desk notes | a click on the card starts a note and takes the keyboard; typing writes into it, Enter starts another note, Backspace takes a letter and then the note's line break, Escape leaves editing and saves; a click elsewhere, another output, the overview or the face turning off ends editing the same way. Left, Right, Tab and the shortcuts are left alone; the card never takes the keyboard on its own |
-| Desk media | with the pointer already over the buttons, Left or Right draws a ring on one that can act and presses nothing; the next Left or Right moves it, skipping a button the player cannot do, and Enter or Space presses the one it shows. Escape clears the ring and presses nothing, and the next character goes to the window below. A note being typed, or a face held by its handle, takes the key instead. No keybind focuses the Desk |
-| Desk faces | a drag on a face's handle takes the pointer and asks for the keyboard on demand so Escape can put the face back where it stood. Losing the keyboard cancels the drag and restores that position too; releasing the pointer keeps the new place. The bar is the only part of a face that moves it, so a click anywhere else on the card still types into it |
-| Media, Controls, Weather, Session | a typed character collapses an island opened from a keybind, so it goes to the window beneath |
+| Any Surface | Escape collapses the Island. A pinned Island returns focus to the window beneath. Use the collapse shortcut to close it. |
+| Text fields | Left/Right move one character. Ctrl+Left/Right move one word. Home and End jump to either end. Hold Shift to select or press Ctrl+A for all. Typing replaces the selection. |
+| Text editing | Backspace and Delete remove a character, or a word with Ctrl. Ctrl+C copies and Ctrl+X cuts except in password fields. Ctrl+V pastes one line, up to 64 KiB. |
+| Dock menu | Up/Down select a row. Enter or Space activates it. Delete or Backspace closes the selected window on niri. Escape closes the menu. |
+| Media | Arrows and Tab select a player, timeline, playback button, speaker or Controls. Enter or Space activates it. Left/Right seek five seconds on the timeline or adjust volume on the speaker. |
+| Notifications | Arrows and Tab select a card or stack. Enter or Space activates it. Backspace dismisses the card or entire stack. Click a reply field, type and press Enter to send or Escape to leave. |
+| Launcher | Type to search. Up/Down, Home and End select a result. Enter activates it. Ctrl+1 through Ctrl+9 activate a result by number. Drag to select query text. Ctrl+C copies, Ctrl+V pastes and Ctrl+X leaves the query alone. |
+| Launcher actions | Ctrl+K opens actions for the selected result. Up/Down select one. Enter, Space or Ctrl+1 through Ctrl+9 run it. Escape or Ctrl+K returns to the results. |
+| Launcher shortcuts | Type `@` for Wallpapers, `:` for Emoji, `>` for Clipboard or `?` for commands. Try `?lock` for Lock Screen. |
+| Clipboard | Type to search. Arrows, Tab, Home and End move between entries, pins, delete buttons and Clear all. Enter uses the selected control. Hold Enter on Clear all for 0.7 seconds to clear unpinned history. |
+| Wallpapers | Type a filename. Arrows, Tab, Home and End select a picture or Shuffle. Page Up/Down move a page without wrapping. Enter sets the wallpaper and keeps the picker open. |
+| Keys | Type to search compositor and Kanade shortcuts. Up/Down, Tab, Home and End move through matches. |
+| Calendar | Left/Right move a day, Up/Down a week, n/p a month. Home or t jumps to today. Tab or Enter opens the agenda. Up/Down select an event. Tab, Enter or Escape returns to the month. |
+| Calendar events | Press a to add an event or e to edit a local one. Enter saves, Escape cancels. Hold d for 0.7 seconds to delete. Removing a repeating event deletes the series. |
+| Timer | Arrows and Tab select Pause, Resume, Skip or Cancel. Enter or Space activates the selection. |
+| Capture | Arrows and Tab select a capture mode, audio source or recording control. Enter or Space activates it. The audio selector cycles through none, system, mic and mix. |
+| Window | Arrows and Tab select Consume right, Expel bottom, Maximize, Float, a width (⅓, ½, ⅔ or Preset) or a workspace. Enter or Space applies it. |
+| Strip | Arrows and Tab move between columns and stacked windows across workspaces on the focused monitor. Enter or Space focuses the window and closes the Island. |
+| Emoji | Type a name or shortcode. Space adds a space. Arrows and Tab select a tile. Page Up/Down move a page. Enter copies and closes. If you see Not copied, the picker stays open. |
+| Annotate | Drag to draw with the selected tool. Undo or Ctrl+Z reverses the last edit. Save writes a copy. Escape leaves the text tool or closes without saving. |
+| Screen time | Up/Down, Tab, Home and End select an app in today’s list. The wheel scrolls. Enable the screen-time module first. |
+| Files | Type a filename or folder. Arrows, Tab, Home and End select a recent file. Enter opens it with xdg-open. Right opens its folder. Ctrl+R or Refresh reloads the list. |
+| Session | Arrows and Tab select an action. Enter or Space starts it. Focus moves to Cancel during a restart, shutdown or logout countdown. |
+| Auth | Type your password and press Enter. Backspace erases. Tab, Shift+Tab and arrows select controls. Enter or Space activates a button. Escape cancels even while checking or viewing Details. |
+| Auth details | Tab into the request. Scroll with Up/Down, Page Up/Down, Home, End or Space. Back returns to the password field. |
+| Settings | Tab and Shift+Tab move between pages, controls, Undo, Discard and Save. Enter or Space activates a control. Arrows change choices and pages. Up/Down adjust numbers. Escape leaves the field or clears focus. |
+| Tray | Arrows and Tab select an item. Enter or Space activates it. Right opens a submenu. Left or Escape returns one level. |
+| Controls | Up/Down and Tab select controls. Left/Right move or adjust sliders. Enter or Space activates a control. Look above the tiles for Stop sharing and the layout pencil. Escape discards layout edits. |
+| Desk notes | Click the card to type. Enter starts another note. Backspace deletes a character or line break. Escape saves and leaves the card. |
+| Desk media | Point at the buttons. Left or Right shows focus, then moves between available actions. Enter or Space activates one. Escape clears focus. |
+| Desk faces | Drag the handle and release to save. Escape or losing keyboard focus restores the old position. |
+| Media, Controls, Weather, Session | If a shortcut opened the Island, typing a character closes it and sends the character to the window below. |
+
+### Search the Launcher
+
+With the search field empty, you’ll see frequently used apps in Recents, then quicklinks in config order, commands, windows and apps. When matches tie, the apps you use most come first.
+
+- Type `private` to find a browser’s New Private Window action with `launcher.actions` enabled. Search by window title or app and press Enter to focus it with the `windows` module enabled.
+- Try `2+2*3`, `20% of 50`, `50 + 10%`, `0xff`, `0b101`, `255 to hex`, `10 cm to in`, `60 mph to km/h` or `100 f to c`. Enter copies the result.
+- Search for a panel such as `wifi`, `bluetooth`, `notifications`, `controls`, `weather`, `tray`, `session`, `timer`, `capture`, `clipboard`, `calendar`, `wallpapers`, `keys`, `screen time` or `files`. Try `magnification` for a setting or `dock settings` for a page.
+- With `launcher.commands` enabled, search for `caffeine`, `night light`, `focus`, `dnd`, `wifi`, `bluetooth`, `power profile`, `screenshot area`, `record`, `lock`, `shuffle` or `dictate`. Each command needs its module. A leading `?` limits results to commands and never offers the web. A lone `@`, `:` or `>` becomes a normal search if its panel is off.
+
+Ctrl+K also lets you copy a path or ID, run an app’s desktop action or pin and unpin Dock icons. Disabled rows explain why. Look below the list for errors saving pins. If you see `Not run`, check the reason. If you see `Not confirmed, may have run`, check the result before retrying.
+
+With no matches, choose **Search Google** to send the query to Google or **Open** to treat it as an address. Both use the default browser. If you see `Needs xdg-open`, install it to enable those choices.
+
+### Clipboard and private text
+
+Pinned entries come first and survive restarts. They count toward the 50-entry, 64 MiB history limit. Kanade drops the oldest unpinned entries first and limits pins to 20 entries and 16 MiB. Pictures appear as thumbnails. Hold Clear all by mouse or keyboard until the button fills. Releasing early cancels. [Remove sensitive pins separately](CLI.md#notifications-and-clipboard).
+
+Text fields support inline composition through `text-input-v3`. The polkit prompt takes all keyboard input. Only a nonempty password can submit. During verification you can still cancel. After a failed attempt Kanade clears and refocuses the field. Details shows the sanitized request and action ID. The Caps Lock indicator depends on the keyboard reporting its state.
