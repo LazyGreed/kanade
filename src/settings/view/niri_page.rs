@@ -7,17 +7,9 @@ use super::*;
 use crate::settings::niri::{Control, Current, Item, Number, Shown};
 
 // the footer's words on the page
-pub fn status(settings: &Settings, roles: &ThemeRoles) -> (String, Color) {
-    let said = |(text, warns): (String, bool)| {
-        (
-            text,
-            if warns {
-                theme::window_signals().warning
-            } else {
-                roles.primary
-            },
-        )
-    };
+pub fn status(settings: &Settings, roles: &Palette) -> (String, Color) {
+    let said =
+        |(text, warns): (String, bool)| (text, if warns { roles.warning } else { roles.cobalt });
 
     // a change waiting for Keep comes first, then niri's own words, then what the monitors last did
     if let Some(trial) = settings.outputs.countdown() {
@@ -25,20 +17,20 @@ pub fn status(settings: &Settings, roles: &ThemeRoles) -> (String, Color) {
     }
 
     match settings.niri.status() {
-        Some((text, true)) => (text, theme::window_signals().warning),
-        Some((text, false)) => (text, roles.on_surface_variant),
+        Some((text, true)) => (text, roles.warning),
+        Some((text, false)) => (text, roles.graphite),
         None => match settings.outputs.notice.clone() {
-            Some((text, true)) => (text, theme::window_signals().warning),
-            Some((text, false)) => (text, roles.on_surface_variant),
-            None => (niri::STANDING.to_owned(), roles.on_surface_variant),
+            Some((text, true)) => (text, roles.warning),
+            Some((text, false)) => (text, roles.graphite),
+            None => (niri::STANDING.to_owned(), roles.graphite),
         },
     }
 }
 
 // why the rows cannot be read or changed, in one box
-pub fn notices(settings: &Settings) -> Vec<Box<dyn Widget>> {
+pub fn notices(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
     let niri = &settings.niri;
-    let warning = theme::window_signals().warning;
+    let warning = roles.warning;
 
     let notice = if let Some(why) = &niri.unreadable {
         Some((format!("niri's config cannot be read: {why}"), warning))
@@ -50,7 +42,7 @@ pub fn notices(settings: &Settings) -> Vec<Box<dyn Widget>> {
     } else if !niri.loaded {
         Some((
             String::from("Reading niri's config\u{2026}"),
-            theme::roles().on_surface_variant,
+            roles.graphite,
         ))
     } else {
         None
@@ -66,7 +58,7 @@ pub fn notices(settings: &Settings) -> Vec<Box<dyn Widget>> {
         items.push(Box::new(super::notice(
             "Some of this config (spawn-at-startup, environment) niri reads only when it starts, \
              so a change to it applies after a restart",
-            theme::roles().on_surface_variant,
+            roles.graphite,
         )));
     }
 
@@ -104,7 +96,7 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(str::to_lowercase)
 }
 
-pub fn row(path: &'static str, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+pub fn row(path: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let item = niri::item(path).expect("the layout's niri rows are the page's options");
     let shown = settings.niri.shown(item);
     let enabled = shown.editable && !shown.busy;
@@ -143,7 +135,7 @@ pub fn row(path: &'static str, settings: &Settings, roles: &ThemeRoles) -> Box<d
     )
 }
 
-pub fn rule_row(id: &'static str, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+pub fn rule_row(id: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let preset = crate::niri_config::preset(id).expect("the layout's rule rows are presets");
     let status = settings
         .niri
@@ -186,7 +178,7 @@ pub fn rule_row(id: &'static str, settings: &Settings, roles: &ThemeRoles) -> Bo
         marks.push(Box::new(
             Text::new("Saving\u{2026}")
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.primary)
+                .color(roles.link)
                 .weight(theme::text::SEMIBOLD),
         ));
     }
@@ -217,7 +209,7 @@ pub fn rule_row(id: &'static str, settings: &Settings, roles: &ThemeRoles) -> Bo
     labeled(label, control, true, settings, roles)
 }
 
-fn label(item: &'static Item, shown: &Shown, settings: &Settings, roles: &ThemeRoles) -> Label {
+fn label(item: &'static Item, shown: &Shown, settings: &Settings, roles: &Palette) -> Label {
     let path = item.path;
     let mut marks: Vec<Box<dyn Widget>> = Vec::new();
 
@@ -236,14 +228,14 @@ fn label(item: &'static Item, shown: &Shown, settings: &Settings, roles: &ThemeR
         marks.push(Box::new(
             Text::new(mark)
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.primary)
+                .color(roles.link)
                 .weight(theme::text::SEMIBOLD),
         ));
     } else if shown.default && settings.niri.loaded && shown.owner.is_none() {
         marks.push(Box::new(
             Text::new("default")
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
         ));
     }
@@ -295,7 +287,7 @@ fn flag(
     shown: &Shown,
     enabled: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let path = item.path;
     let on = matches!(shown.current, Current::Flag(true));
@@ -320,21 +312,12 @@ fn flag(
 }
 
 // a value that cannot be changed now, as text
-fn readonly(text: String, roles: &ThemeRoles) -> Box<dyn Widget> {
-    Box::new(
-        Text::new(text)
-            .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
-            .weight(theme::text::MEDIUM),
-    )
-}
-
 fn text(
     item: &'static Item,
     example: &'static str,
     shown: &Shown,
     enabled: bool,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let path = item.path;
 
@@ -368,7 +351,7 @@ fn number(
     shown: &Shown,
     enabled: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     const SIDE: f32 = 30.0;
     const NUMBER: f32 = 56.0;
@@ -416,7 +399,7 @@ fn number(
 
     let unit = Text::new(unit)
         .size(theme::text::LABEL)
-        .color(roles.on_surface_variant)
+        .color(roles.graphite)
         .weight(theme::text::MEDIUM);
     let middle = NUMBER + 4.0 + fixed(Widget::width(&unit)) + 2.0 * 8.0;
     let inside = FIELD - 2.0;
@@ -439,16 +422,11 @@ fn number(
         btn.child(
             Text::new(sign)
                 .size(theme::text::BODY)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         )
     };
-    let divider = || {
-        Rectangle::new()
-            .width(1.0)
-            .height(inside)
-            .fill(faint(roles.outline))
-    };
+    let divider = || Rectangle::new().width(1.0).height(inside).fill(roles.rule);
 
     let token = ring::register(
         Stop::new(format!("field {id}"))
@@ -467,8 +445,7 @@ fn number(
         Rectangle::new()
             .width(2.0 * SIDE + middle + 2.0 + 2.0)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .align_child(Center, Center)
             .child(
                 Row::new(children![
@@ -484,7 +461,7 @@ fn number(
                                 TextInput::new(id)
                                     .width(NUMBER)
                                     .size(theme::text::LABEL)
-                                    .color(roles.on_surface)
+                                    .color(roles.ink)
                                     .on_submit(move |text| {
                                         let text = text.trim();
                                         if text.is_empty() {
@@ -513,7 +490,7 @@ fn number(
                 .align(Center),
             ),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
@@ -521,15 +498,10 @@ fn number(
 // The chords the config itself writes: what each does, and a field that stages a rename of it for
 // Save. The rows come from the file, not from the layout's static list, so the ids they need are
 // interned. A bind an include owns, and a `/-` one, are not in the list: the engine refuses those.
-pub fn bindings(settings: &Settings, roles: &ThemeRoles) -> Column {
+pub fn bindings(settings: &Settings, roles: &Palette) -> Column {
     let niri = &settings.niri;
     let mut items: Vec<Box<dyn Widget>> = vec![
-        Box::new(
-            Text::new("Key bindings")
-                .size(theme::text::TITLE)
-                .color(roles.on_surface)
-                .weight(theme::text::SEMIBOLD),
-        ),
+        Box::new(section_heading("Key bindings", roles)),
         Box::new(wrapped(
             Text::new(
                 "The chords niri's own config binds. A new chord in a row and Enter stages a \
@@ -537,7 +509,7 @@ pub fn bindings(settings: &Settings, roles: &ThemeRoles) -> Column {
                  its options or the comments around it",
             )
             .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
             content(),
         )),
@@ -550,19 +522,16 @@ pub fn bindings(settings: &Settings, roles: &ThemeRoles) -> Column {
             "Reading niri's config\u{2026}"
         };
 
-        items.push(Box::new(card_of(
+        items.push(Box::new(ruled(
             vec![readonly(said.to_owned(), roles)],
             roles,
         )));
     } else {
         let mut card: Vec<Box<dyn Widget>> = Vec::new();
         for bind in niri.bindings() {
-            if !card.is_empty() {
-                card.push(Box::new(hairline(inner(), roles)));
-            }
             card.push(bind_row(bind, settings, roles));
         }
-        items.push(Box::new(card_of(card, roles)));
+        items.push(Box::new(ruled(card, roles)));
     }
 
     Column::new(items).width(content()).gap(HEADING)
@@ -572,7 +541,7 @@ pub fn bindings(settings: &Settings, roles: &ThemeRoles) -> Column {
 fn bind_row(
     bind: &crate::niri_config::Binding,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     const WIDE: f32 = 240.0;
 
@@ -584,7 +553,7 @@ fn bind_row(
         marks.push(Box::new(
             Text::new("Not saved")
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.primary)
+                .color(roles.link)
                 .weight(theme::text::SEMIBOLD),
         ));
     }
@@ -600,9 +569,9 @@ fn bind_row(
                 text_field(id, WIDE, "New chord, like Mod+B", roles, move |text| {
                     niri::rebind(old.clone(), text);
                 }),
-                Text::new("Enter stages the chord; Save writes it")
+                Text::new("Enter stages the change")
                     .size(theme::text::LABEL_SMALL)
-                    .color(roles.on_surface_variant)
+                    .color(roles.graphite)
                     .weight(theme::text::MEDIUM),
             ])
             .width(WIDE)

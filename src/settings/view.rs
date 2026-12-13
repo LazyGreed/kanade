@@ -9,12 +9,12 @@ use std::collections::HashMap;
 pub(crate) use kanade_runtime::service::Service;
 pub(crate) use kanade_runtime::ui::{Role, Semantics};
 pub(crate) use kanade_runtime::{
-    Center, Color, Column, Cursor, Key, Padding, Parent, Rectangle, Row, ScrollArea, SpaceBetween,
-    Stack, Start, Text, TextInput, Widget, Window, children,
+    Center, Color, Column, Cursor, Key, Padding, Parent, Rectangle, Row, ScrollArea, Stack, Start,
+    Text, TextInput, Widget, Window, children,
 };
 
 pub(crate) use crate::theme::space::TARGET;
-pub(crate) use crate::theme::{self, ThemeRoles, radius};
+pub(crate) use crate::theme::{self, Palette};
 
 pub(crate) use super::layout::{PAGES, Page};
 pub(crate) use super::ring::{self, Stop};
@@ -27,6 +27,7 @@ mod modules_page;
 mod niri_page;
 mod outputs_page;
 mod place_page;
+mod previews;
 mod search;
 mod sidebar;
 mod umbriel_page;
@@ -43,10 +44,9 @@ pub(crate) const MIN_WIDTH: f32 = 680.0;
 pub(crate) const MIN_HEIGHT: f32 = 420.0;
 
 // the page's column, a gutter short of the window's edge so a scrolled row clears it, no wider than reads well
-pub(crate) const PAD: f32 = 24.0;
+pub(crate) const PAD: f32 = 28.0;
 pub(crate) const GUTTER: f32 = 8.0;
-pub(crate) const MOST_CONTENT: f32 = 680.0;
-pub(crate) const PAGE_TITLE: f32 = 17.0;
+pub(crate) const MOST_CONTENT: f32 = 864.0;
 
 const DIVIDER: f32 = 1.0;
 
@@ -63,21 +63,11 @@ pub(crate) fn content() -> f32 {
     (main_width() - 2.0 * PAD - GUTTER).min(MOST_CONTENT)
 }
 
-// a card's rows
-pub(crate) fn inner() -> f32 {
-    content() - 2.0 * CARD_INSET
-}
-
-// a control wider than this goes under its label
-pub(crate) fn most_beside() -> f32 {
-    inner() * 0.55
-}
-
 pub fn window() -> Window {
     ring::begin();
 
     let settings = Settings::read();
-    let roles = theme::roles();
+    let roles = Palette::for_tone(settings.read.appearance.tone);
 
     // the niri page's inputs hold what the worker last read
     niri::sync_inputs(&settings.niri);
@@ -85,7 +75,7 @@ pub fn window() -> Window {
     outputs::sync_inputs(&settings.outputs);
     place::sync_inputs(&settings);
 
-    let canvas = theme::settings_canvas(&roles);
+    let canvas = roles.paper;
     Window::new()
         .title("Kanade Settings")
         .size(WIDTH, HEIGHT)
@@ -97,7 +87,7 @@ pub fn window() -> Window {
                 Rectangle::new()
                     .width(DIVIDER)
                     .height(Parent)
-                    .fill(theme::over(theme::settings_card_border(&roles), canvas)),
+                    .fill(roles.rule),
                 Rectangle::new()
                     .width(Parent)
                     .height(Parent)
@@ -119,7 +109,7 @@ fn key(key: Key) {
 }
 
 // the header, the page or the search's results, the footer
-fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
+fn main(settings: &Settings, roles: &Palette) -> Column {
     let page = PAGES
         .iter()
         .find(|page| page.name == settings.page)
@@ -129,7 +119,7 @@ fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
     let title = if searching { "Search" } else { page.title };
 
     // built in the order the keyboard goes through them
-    let header = header(page, searching, title, roles);
+    let header = header(page, settings, title, roles);
     let body = if searching {
         results(settings, roles)
     } else {
@@ -166,104 +156,83 @@ fn main(settings: &Settings, roles: &ThemeRoles) -> Column {
     .height(Parent)
 }
 
-// compact macOS-style toolbar header with the page's colored squircle badge and title
-fn header(page: &'static Page, searching: bool, title: &str, roles: &ThemeRoles) -> Rectangle {
-    let badge = if searching {
-        Rectangle::new()
-            .width(22.0)
-            .height(22.0)
-            .radius(6.0)
-            .fill(roles.primary)
-            .align_child(Center, Center)
-            .child(crate::icon::Icon::Search.on(13.0, roles.on_primary))
+fn column_left() -> f32 {
+    (main_width() - GUTTER - content()) / 2.0
+}
+
+// The compositor can tile any window at the top edge. Its absolute position is unknown.
+const HEADER_INSET: f32 = crate::island::geometry::COMPACT.height + 16.0;
+
+fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette) -> Rectangle {
+    let (_, height) = kanade_runtime::window_size();
+    let short = height > 0.0 && height < 540.0;
+    let mut lines = children![space(HEADER_INSET)];
+    let compact_search = is_compact() && (ring::is_at("search") || settings.searching());
+    if !short && !compact_search {
+        let pages = super::layout::visible_pages(crate::sources::compositor::active());
+        let index = pages
+            .iter()
+            .position(|p| p.name == page.name)
+            .unwrap_or_default()
+            + 1;
+        let context = if settings.searching() {
+            "ALL SETTINGS".to_owned()
+        } else {
+            format!("{index:02} / {}", page.group.to_uppercase())
+        };
+        let meta = Text::new(context)
+            .size(theme::text::LABEL_SMALL)
+            .weight(theme::text::SEMIBOLD)
+            .color(roles.link);
+        lines.push(Box::new(meta));
+        lines.push(Box::new(space(4.0)));
+    }
+    if compact_search {
+        lines.push(search_input(content(), roles));
     } else {
-        page_badge(page, 22.0, 6.0, 13.0)
-    };
-
-    let title = Text::new(title)
-        .size(PAGE_TITLE)
-        .color(roles.on_surface)
-        .weight(theme::text::SEMIBOLD);
-    // measured before eliding: elided text takes the width it is given
-    let natural = fixed(Widget::width(&title));
-    let room = title_room().map_or(natural, |room| (room - 32.0).max(0.0).min(natural));
-    let title = if room < natural { title.elide() } else { title };
-    let title = Rectangle::new()
-        .width(room)
-        .height(fixed(Widget::height(&title)))
-        .child(title);
-
-    // the title spans the page's column, so it starts where the page does
+        let size = if short {
+            26.0
+        } else if content() >= 720.0 {
+            38.0
+        } else {
+            32.0
+        };
+        let heading = Text::new(title).size(size).weight(700).color(roles.ink);
+        lines.push(Box::new(wrapped(heading, content())));
+    }
+    lines.push(Box::new(space(if short { 10.0 } else { 14.0 })));
+    let column = Column::new(lines).width(content());
     Rectangle::new()
         .width(Parent)
-        .height(BAR)
+        .height(fixed(Widget::height(&column)))
         .padding(Padding {
-            top: 0.0,
-            right: PAD,
-            bottom: 0.0,
             left: column_left(),
+            ..sides(0.0)
         })
-        .align_child(Start, Center)
-        .child(Row::new(children![badge, title]).gap(10.0).align(Center))
-}
-
-// where the page's column starts in the main area; a window wider than the column centers it
-fn column_left() -> f32 {
-    PAD + ((main_width() - 2.0 * PAD - GUTTER - content()) / 2.0).max(0.0)
-}
-
-// a window within this of a monitor's width is maximized on it (niri's gaps leave a little)
-pub(crate) const MAXIMIZED_WITHIN: f32 = 80.0;
-
-// the Island's widest form that rests over the header (Compact) and a gap beside it
-pub(crate) const UNDER_ISLAND: f32 = crate::island::geometry::COMPACT.width + 24.0;
-
-/*
- * how wide the header's title may be: in a window maximized on a monitor the Island sits over the
- * middle of the window, so a long title ends before it instead of running under it; none otherwise
- * (niri does not say where a tiled window is, so a narrower window is not placed under it)
- */
-fn title_room() -> Option<f32> {
-    let (width, _) = kanade_runtime::window_size();
-    let maximized = kanade_runtime::Monitors::read()
-        .all()
-        .iter()
-        .any(|monitor| {
-            let monitor = monitor.width as f32;
-
-            width <= monitor && width >= monitor - MAXIMIZED_WITHIN
-        });
-
-    if !maximized {
-        return None;
-    }
-
-    let island_left = width / 2.0 - UNDER_ISLAND / 2.0 - sidebar_width() - DIVIDER;
-
-    Some((island_left - column_left()).max(0.0))
+        .child(column)
 }
 
 // a page's summary, what is wrong with the files, then its sections
-fn page_body(page: &'static Page, settings: &Settings, roles: &ThemeRoles) -> Column {
-    let mut items = children![
-        space(10.0),
-        wrapped(
-            Text::new(page.summary)
-                .size(theme::text::LABEL)
-                .color(roles.on_surface_variant)
-                .weight(theme::text::MEDIUM),
-            content(),
-        ),
-    ];
+fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Column {
+    let mut items = children![wrapped(
+        Text::new(page.summary)
+            .size(theme::text::BODY_LARGE)
+            .color(roles.graphite)
+            .weight(theme::text::MEDIUM),
+        content(),
+    ),];
     if page.name == niri::PAGE {
-        items.extend(niri_page::notices(settings));
+        items.extend(niri_page::notices(settings, roles));
     } else if page.name == umbriel::PAGE {
-        items.extend(umbriel_page::notices(settings));
+        items.extend(umbriel_page::notices(settings, roles));
     } else {
-        items.extend(notices(settings));
+        items.extend(notices(settings, roles));
     }
 
-    for section in page.sections {
+    for (index, section) in page.sections.iter().enumerate() {
+        if index > 0 && (section.rows.len() == 1 || section.title.is_empty()) {
+            items.push(Box::new(hairline(content(), roles)));
+        }
         items.push(Box::new(section_view(
             section.title,
             section.rows.iter().collect(),
@@ -282,7 +251,15 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &ThemeRoles) -> Co
 
     items.push(Box::new(space(PAD)));
 
-    Column::new(items).width(content()).gap(SECTIONS)
+    body_column(items)
+}
+
+fn body_column(items: Vec<Box<dyn Widget>>) -> Column {
+    Column::new(children![
+        space(16.0),
+        Column::new(items).width(content()).gap(10.0)
+    ])
+    .width(content())
 }
 
 thread_local! {
@@ -303,6 +280,63 @@ mod compositor_tests {
     use super::*;
     use crate::settings::layout::{MODULES, Row as Line};
     use crate::sources::compositor::Compositor;
+
+    #[test]
+    fn page_bodies_measure_in_both_tones_including_technical_details() {
+        use crate::look::Tone;
+        for (tone, inspect) in [(Tone::Light, false), (Tone::Dark, true)] {
+            let roles = Palette::for_tone(tone);
+            for page in PAGES {
+                ring::begin();
+                let settings = Settings {
+                    page: page.name,
+                    inspect,
+                    ..Default::default()
+                };
+                let body = page_body(page, &settings, &roles);
+                let height = fixed(Widget::height(&body));
+                assert!(height.is_finite() && height > 0.0, "{}", page.name);
+                assert_eq!(fixed(Widget::width(&body)), content());
+                if page.name == "appearance" {
+                    assert!(ring::has_stop("choice appearance.tone"));
+                    assert!(ring::has_stop("choice appearance.finish"));
+                    assert!(ring::has_stop("font"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn options_wrap_between_controls_and_keep_their_measured_height() {
+        let options = || {
+            children![
+                Rectangle::new().width(100.0).height(30.0),
+                Rectangle::new().width(150.0).height(34.0)
+            ]
+        };
+        let narrow = flow(options(), 257.0, 8.0);
+        assert_eq!(fixed(Widget::width(&narrow)), 150.0);
+        assert_eq!(fixed(Widget::height(&narrow)), 70.0);
+        let wide = flow(options(), 258.0, 8.0);
+        assert_eq!(fixed(Widget::width(&wide)), 258.0);
+        assert_eq!(fixed(Widget::height(&wide)), 34.0);
+    }
+
+    #[test]
+    fn preview_rows_reserve_room_for_help_and_technical_keys() {
+        // 920px window, 264px sidebar in JetBrains Mono, divider and gutters.
+        let width = 591.0;
+        for count in [2, 3, 4] {
+            let group = preview_width(width, count) * count as f32
+                + (count - 1) as f32 * PREVIEW_GAP
+                + 2.0 * HALO;
+            assert!(group <= width);
+            assert_eq!(fits_beside(width, group, false), count == 2);
+            assert!(!fits_beside(width, group, true));
+            assert!(fits_beside(MOST_CONTENT, group, true));
+        }
+        assert!(fits_beside(width, 52.0, true));
+    }
 
     #[test]
     fn search_excludes_inactive_compositor_rows_and_rules() {
@@ -382,13 +416,13 @@ mod compositor_tests {
 
     #[test]
     fn footer_auto_save_and_restart_pending_states() {
-        let roles = theme::roles();
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
         let mut settings = Settings::default();
 
         // Initial clean state shows empty status
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "");
-        assert_eq!(ink, roles.on_surface_variant);
+        assert_eq!(ink, roles.graphite);
 
         // When a known Kanade setting is saved
         settings.history.push(vec![crate::settings::file::Replaced {
@@ -398,7 +432,7 @@ mod compositor_tests {
         }]);
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "Saved automatically: Color tone");
-        assert_eq!(ink, roles.on_surface_variant);
+        assert_eq!(ink, roles.graphite);
 
         // When an unknown setting is saved
         settings.history.push(vec![crate::settings::file::Replaced {
@@ -408,13 +442,13 @@ mod compositor_tests {
         }]);
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "Saved automatically");
-        assert_eq!(ink, roles.on_surface_variant);
+        assert_eq!(ink, roles.graphite);
 
         // Persistent restart notice takes precedence over auto-save confirmation
         settings.pending = vec!["island.position".to_string()];
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "1 change pending restart");
-        assert_eq!(ink, roles.primary);
+        assert_eq!(ink, roles.cobalt);
         ring::begin();
         let _ = footer(&settings, &roles);
         assert!(ring::has_stop("pill restart"));
@@ -422,7 +456,7 @@ mod compositor_tests {
         settings.pending.push("appearance.font".to_string());
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "2 changes pending restart");
-        assert_eq!(ink, roles.primary);
+        assert_eq!(ink, roles.cobalt);
         ring::begin();
         let _ = footer(&settings, &roles);
         assert!(ring::has_stop("pill restart"));
@@ -430,7 +464,7 @@ mod compositor_tests {
 
     #[test]
     fn footer_restart_button_visibility() {
-        let roles = theme::roles();
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
         let mut settings = Settings::default();
 
         // 1. Clean settings: no restart button
@@ -500,7 +534,7 @@ mod compositor_tests {
 
     #[test]
     fn footer_staged_compositor_changes_and_search_mode() {
-        let roles = theme::roles();
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
         let mut settings = Settings {
             page: niri::PAGE,
             ..Default::default()
@@ -516,7 +550,7 @@ mod compositor_tests {
             .stage("layout.gaps", vec![("layout.gaps", Some("24".into()))]);
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "1 unsaved change");
-        assert_eq!(ink, theme::window_signals().warning);
+        assert_eq!(ink, roles.warning);
 
         // Multiple staged changes
         settings.niri.stage(
@@ -525,24 +559,24 @@ mod compositor_tests {
         );
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "2 unsaved changes");
-        assert_eq!(ink, theme::window_signals().warning);
+        assert_eq!(ink, roles.warning);
 
         // In search mode, staged change is displayed deterministically without ring dependence
         settings.query = "gaps".to_string(); // searching() == true
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "2 unsaved changes");
-        assert_eq!(ink, theme::window_signals().warning);
+        assert_eq!(ink, roles.warning);
 
         // Discard staged changes in search mode returns footer to clean state
         settings.niri.discard();
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "");
-        assert_eq!(ink, roles.on_surface_variant);
+        assert_eq!(ink, roles.graphite);
     }
 
     #[test]
     fn footer_display_trial_notice() {
-        let roles = theme::roles();
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
         let mut settings = Settings {
             page: outputs_page::PAGE,
             ..Default::default()
@@ -561,7 +595,7 @@ mod compositor_tests {
 
         let (status, ink) = footer_status(&settings, &roles);
         assert_eq!(status, "Keep display changes? Reverting in 15s");
-        assert_eq!(ink, roles.primary);
+        assert_eq!(ink, roles.cobalt);
 
         let actions = outputs_page::actions(&settings, &roles);
         assert_eq!(actions.len(), 2);

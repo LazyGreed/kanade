@@ -8,11 +8,11 @@ use crate::settings::layout::{MODULES, Page, Row as Line, visible_pages};
 use crate::settings::ring::{self, Stop};
 use crate::settings::{Settings, hover, niri, turn_to, umbriel};
 use crate::sources::compositor::Compositor;
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, Palette};
 
 use super::{
-    CARD_INSET, PAD, SECTIONS, content, fixed, help, hover_wash, inner, left, niri_page, notices,
-    outlined, section_view_matched, setting, sides, space, umbriel_page,
+    PAD, content, fixed, help, hover_wash, left, niri_page, notices, outlined,
+    section_view_matched, setting, sides, space, umbriel_page,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,17 +422,25 @@ pub(crate) fn quick_link(
     target: &'static str,
     icon: Icon,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let id = format!("empty destination {target}");
     let hovered = settings.is_hovered(&id);
     let hover_id = id.clone();
-    let press = move || turn_to(target);
+    let press = move || {
+        super::sidebar::leave_search();
+        match target {
+            "network" | "audio" => {
+                crate::settings::turn_to_setting("modules", &format!("switch modules.{target}"))
+            }
+            _ => turn_to(target),
+        }
+    };
 
-    let icon_widget = icon.on(14.0, roles.primary);
+    let icon_widget = icon.on(14.0, roles.cobalt);
     let text_widget = Text::new(label)
         .size(theme::text::LABEL)
-        .color(roles.on_surface)
+        .color(roles.ink)
         .weight(theme::text::SEMIBOLD);
 
     let width = 14.0 + 8.0 + fixed(Widget::width(&text_widget)) + 2.0 * 12.0;
@@ -444,7 +452,6 @@ pub(crate) fn quick_link(
     let btn = Rectangle::new()
         .width(width)
         .height(34.0)
-        .radius(radius::ROW)
         .padding(sides(12.0))
         .align_child(Start, Center)
         .cursor(Cursor::Pointer)
@@ -454,76 +461,57 @@ pub(crate) fn quick_link(
         .child(row);
 
     let btn = if hovered {
-        btn.fill(hover_wash(roles)).border(1.0, roles.primary)
+        btn.fill(hover_wash(roles))
     } else {
-        btn.fill(roles.surface_container_high)
-            .border(1.0, roles.edge())
+        btn.fill(roles.paper)
     };
 
     outlined(
         btn,
         ring::register(Stop::new(id).press(press)),
-        Some(roles.edge()),
+        Some(if hovered {
+            roles.cobalt
+        } else {
+            roles.graphite
+        }),
         roles,
     )
 }
 
-fn empty_state(query: &str, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+fn empty_state(query: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let title = Text::new(format!("No results for \u{201c}{query}\u{201d}"))
         .size(theme::text::TITLE)
-        .color(roles.on_surface)
+        .color(roles.ink)
         .weight(theme::text::SEMIBOLD);
 
-    let mut buttons: Vec<Box<dyn Widget>> = SUGGESTED_PAGES
+    let comp = crate::sources::compositor::active();
+    let buttons = SUGGESTED_PAGES
         .iter()
+        .filter(|(_, target, _)| *target != "compositor" || comp != Compositor::None)
         .map(|&(label, target, icon)| quick_link(label, target, icon, settings, roles))
         .collect();
-
-    let row2_buttons = buttons.split_off(3);
-    let row1_buttons = buttons;
-
-    let row1 = Row::new(row1_buttons).gap(10.0).align(Center);
-    let row2 = Row::new(row2_buttons).gap(10.0).align(Center);
-
-    let content_col = Column::new(children![title, space(8.0), row1, row2])
-        .width(inner())
-        .gap(10.0);
-
-    let height = fixed(Widget::height(&content_col)) + 2.0 * CARD_INSET * 1.5;
-
     Box::new(
-        Rectangle::new()
-            .width(content())
-            .height(height)
-            .radius(radius::CARD)
-            .fill(roles.card())
-            .padding(CARD_INSET * 1.5)
-            .child(content_col),
+        Column::new(children![
+            super::wrapped(title, content()),
+            super::flow(buttons, content(), 10.0)
+        ])
+        .gap(16.0),
     )
 }
 
 // every row matching the search, ranked by match relevance
-pub(crate) fn results(settings: &Settings, roles: &ThemeRoles) -> Column {
+pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
     let query = settings.query.trim().to_lowercase();
 
-    let mut items = children![
-        space(14.0),
-        Text::new(format!(
-            "Results for \u{201c}{}\u{201d}",
-            settings.query.trim()
-        ))
-        .size(theme::text::BODY)
-        .color(roles.on_surface_variant)
-        .weight(theme::text::MEDIUM),
-    ];
-    items.extend(notices(settings));
+    let mut items: Vec<Box<dyn Widget>> = Vec::new();
+    items.extend(notices(settings, roles));
     if visible_pages(crate::sources::compositor::active())
         .iter()
         .flat_map(|page| page.sections)
         .flat_map(|section| section.rows)
         .any(|row| matches!(row, Line::Niri(_) | Line::NiriRule(_)) && matches(row, &query))
     {
-        items.extend(niri_page::notices(settings));
+        items.extend(niri_page::notices(settings, roles));
     }
     if visible_pages(crate::sources::compositor::active())
         .iter()
@@ -531,7 +519,7 @@ pub(crate) fn results(settings: &Settings, roles: &ThemeRoles) -> Column {
         .flat_map(|section| section.rows)
         .any(|row| matches!(row, Line::Umbriel(_) | Line::UmbrielRule(_)) && matches(row, &query))
     {
-        items.extend(umbriel_page::notices(settings));
+        items.extend(umbriel_page::notices(settings, roles));
     }
 
     struct MatchedSection {
@@ -574,6 +562,22 @@ pub(crate) fn results(settings: &Settings, roles: &ThemeRoles) -> Column {
     matched_sections.sort_by_key(|a| std::cmp::Reverse(a.max_score));
 
     let found = !matched_sections.is_empty();
+    if found {
+        let count: usize = matched_sections
+            .iter()
+            .map(|section| section.rows.len())
+            .sum();
+        let noun = if count == 1 { "match" } else { "matches" };
+        items.insert(
+            0,
+            Box::new(super::wrapped(
+                Text::new(format!("{count} {noun} for “{}”", settings.query.trim()))
+                    .size(theme::text::BODY_LARGE)
+                    .color(roles.graphite),
+                content(),
+            )),
+        );
+    }
 
     for matched in matched_sections {
         let first_stop = matched.rows.iter().find_map(|(row, _)| row_stop_id(row));
@@ -594,7 +598,7 @@ pub(crate) fn results(settings: &Settings, roles: &ThemeRoles) -> Column {
 
     items.push(Box::new(space(PAD)));
 
-    Column::new(items).width(content()).gap(SECTIONS)
+    super::body_column(items)
 }
 
 // whether a row's settings mention the query; the Modules row, whether a Module does, as it shows those

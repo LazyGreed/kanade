@@ -1,4 +1,4 @@
-//! The Outputs section of the niri page: one card for each connected monitor, its controls trying a
+//! The Displays page lists the connected monitors, its controls trying a
 //! change in niri at once and the footer asking to keep it (`settings::outputs`). A press posts to
 //! the worker; nothing here asks niri or touches the config.
 
@@ -11,16 +11,16 @@ use crate::settings::outputs::{
 
 pub const PAGE: &str = "displays";
 
-const CANVAS_HEIGHT: f32 = 220.0;
+const CANVAS_HEIGHT: f32 = 184.0;
 const CANVAS_PADDING: f32 = 20.0;
 
 // the section: a heading and a card for each monitor, or why there are none
-pub fn section(settings: &Settings, roles: &ThemeRoles) -> Column {
+pub fn section(settings: &Settings, roles: &Palette) -> Column {
     let state = &settings.outputs;
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
 
     if let Some(why) = &state.error {
-        items.push(Box::new(notice(why, theme::window_signals().warning)));
+        items.push(Box::new(notice(why, roles.warning)));
     } else if !state.loaded {
         items.push(plain(
             "Asking the compositor for its outputs\u{2026}",
@@ -42,7 +42,7 @@ pub fn section(settings: &Settings, roles: &ThemeRoles) -> Column {
         items.push(Box::new(
             Text::new("Disconnected monitors")
                 .size(theme::text::TITLE)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         ));
 
@@ -51,11 +51,11 @@ pub fn section(settings: &Settings, roles: &ThemeRoles) -> Column {
         }
     }
 
-    Column::new(items).width(content()).gap(HEADING * 2.0)
+    Column::new(items).width(content()).gap(SECTIONS)
 }
 
 // Revert and Keep, while a change waits for one of them
-pub fn actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box<dyn Widget>> {
+pub fn actions(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
     if settings.outputs.trial.is_none() {
         return Vec::new();
     }
@@ -75,25 +75,18 @@ pub fn actions(settings: &Settings, roles: &ThemeRoles) -> Vec<Box<dyn Widget>> 
 }
 
 /// The footer's words while a trial runs or after Keep/Revert.
-pub fn status(settings: &Settings, roles: &ThemeRoles) -> Option<(String, Color)> {
+pub fn status(settings: &Settings, roles: &Palette) -> Option<(String, Color)> {
     if let Some((text, warns)) = settings.outputs.countdown() {
-        return Some((
-            text,
-            if warns {
-                theme::window_signals().warning
-            } else {
-                roles.primary
-            },
-        ));
+        return Some((text, if warns { roles.warning } else { roles.cobalt }));
     }
 
     if let Some((text, warns)) = &settings.outputs.notice {
         return Some((
             text.clone(),
             if *warns {
-                theme::window_signals().warning
+                roles.warning
             } else {
-                roles.on_surface_variant
+                roles.graphite
             },
         ));
     }
@@ -101,25 +94,16 @@ pub fn status(settings: &Settings, roles: &ThemeRoles) -> Option<(String, Color)
     None
 }
 
-fn plain(text: &str, roles: &ThemeRoles) -> Box<dyn Widget> {
+fn plain(text: &str, roles: &Palette) -> Box<dyn Widget> {
     Box::new(
         Text::new(text)
             .size(theme::text::BODY)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
     )
 }
 
 // a value that cannot be changed now, as text
-fn readonly(text: String, roles: &ThemeRoles) -> Box<dyn Widget> {
-    Box::new(
-        Text::new(text)
-            .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
-            .weight(theme::text::MEDIUM),
-    )
-}
-
 // why a monitor's controls do nothing, if they do not
 fn blocker(settings: &Settings, monitor: &Monitor) -> Option<String> {
     let state = &settings.outputs;
@@ -139,7 +123,7 @@ fn blocker(settings: &Settings, monitor: &Monitor) -> Option<String> {
         .map(|trial| format!("Keep or revert the change to {} first", trial.output))
 }
 
-fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
     let state = &settings.outputs;
@@ -161,7 +145,7 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> B
     let mut marks: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(name.clone())
             .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
     )];
 
@@ -169,7 +153,7 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> B
         marks.push(Box::new(
             Text::new("Trying")
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.primary)
+                .color(roles.link)
                 .weight(theme::text::SEMIBOLD),
         ));
     }
@@ -187,18 +171,18 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> B
         ));
     }
 
-    let heading = Row::new(
+    let heading = flow(
         std::iter::once(Box::new(
             Text::new(output.product())
                 .size(theme::text::TITLE)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         ) as Box<dyn Widget>)
         .chain(marks)
         .collect(),
-    )
-    .gap(10.0)
-    .align(Center);
+        content(),
+        10.0,
+    );
 
     let block = format!(
         "Saved in the output configuration for {}",
@@ -215,9 +199,9 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> B
         Text::new(if detail.is_empty() { block } else { detail })
             .size(theme::text::LABEL_SMALL)
             .color(if blocked.is_some() {
-                theme::window_signals().warning
+                roles.warning
             } else {
-                roles.on_surface_variant
+                roles.graphite
             })
             .weight(theme::text::MEDIUM),
         content(),
@@ -234,26 +218,19 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &ThemeRoles) -> B
     }
     rows.push(position_row(monitor, acts && on, settings, roles));
 
-    let mut card = Vec::new();
-    for row in rows {
-        if !card.is_empty() {
-            card.push(Box::new(hairline(inner(), roles)) as Box<dyn Widget>);
-        }
-        card.push(row);
-    }
-
     let selected = settings.outputs.selected.as_deref() == Some(&name);
-    let card_rect = card_of(card, roles);
-    let card_rect = if selected {
-        card_rect.border(1.5, roles.primary)
-    } else {
-        card_rect
-    };
-
+    if selected {
+        head.push(Box::new(
+            Rectangle::new()
+                .width(content())
+                .height(2.0)
+                .fill(roles.cobalt),
+        ));
+    }
     Box::new(
         Column::new(vec![
             Box::new(Column::new(head).width(content()).gap(2.0)),
-            Box::new(card_rect),
+            Box::new(ruled(rows, roles)),
         ])
         .width(content())
         .gap(HEADING),
@@ -288,7 +265,7 @@ fn enabled_row(
     acts: bool,
     alone: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
@@ -327,7 +304,7 @@ fn mode_row(
     monitor: &Monitor,
     acts: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
@@ -369,21 +346,20 @@ fn mode_row(
         if open { "\u{25b4}" } else { "\u{25be}" }
     ))
     .size(theme::text::LABEL)
-    .color(roles.on_surface)
+    .color(roles.ink)
     .weight(theme::text::SEMIBOLD);
     let width = fixed(Widget::width(&text)) + 2.0 * 12.0;
     let chooser = button(
         Rectangle::new()
             .width(width)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .semantics(|| Semantics::new(Role::Button, "mode"))
             .align_child(Center, Center)
             .child(text),
         format!("output {name} mode"),
         toggle,
-        Some(roles.edge()),
+        Some(roles.graphite),
         settings,
         roles,
     );
@@ -414,7 +390,7 @@ fn mode_row(
         let mut words = children![
             Text::new(mode.label())
                 .size(theme::text::LABEL)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(if here {
                     theme::text::SEMIBOLD
                 } else {
@@ -426,16 +402,15 @@ fn mode_row(
                 words.push(Box::new(
                     Text::new(shown)
                         .size(theme::text::LABEL_SMALL)
-                        .color(roles.on_surface_variant)
+                        .color(roles.graphite)
                         .weight(theme::text::MEDIUM),
                 ));
             }
         }
 
         let line = Rectangle::new()
-            .width(inner())
+            .width(content())
             .height(32.0)
-            .radius(radius::ROW)
             .padding(sides(12.0))
             .semantics(|| Semantics::new(Role::Item, "mode").content(mode.text()))
             .align_child(Start, Center)
@@ -444,14 +419,14 @@ fn mode_row(
         let hovered = settings.is_hovered(&mode_id);
         let line = if here {
             if hovered {
-                line.fill(theme::mix(faint(roles.primary), roles.on_surface, 0.08))
+                line.fill(roles.paper)
             } else {
-                line.fill(faint(roles.primary))
+                line.fill(roles.inset).border(2.0, roles.cobalt)
             }
         } else if hovered {
-            line.fill(theme::mix(roles.surface, roles.on_surface, 0.08))
+            line.fill(roles.inset)
         } else {
-            line.fill(roles.surface)
+            line.fill(roles.paper)
         };
 
         lines.push(button_styled(
@@ -461,7 +436,7 @@ fn mode_row(
 
     labeled(
         row_label(&output.name, "output-mode", "Mode", help, None),
-        Box::new(Column::new(lines).width(inner()).gap(4.0)),
+        Box::new(Column::new(lines).width(content()).gap(4.0)),
         false,
         settings,
         roles,
@@ -472,7 +447,7 @@ fn scale_row(
     monitor: &Monitor,
     acts: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
@@ -526,7 +501,7 @@ fn transform_row(
     monitor: &Monitor,
     acts: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
@@ -573,12 +548,7 @@ fn transform_row(
     )
 }
 
-fn vrr_row(
-    monitor: &Monitor,
-    acts: bool,
-    settings: &Settings,
-    roles: &ThemeRoles,
-) -> Box<dyn Widget> {
+fn vrr_row(monitor: &Monitor, acts: bool, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
     let hint = monitor.config.vrr;
@@ -617,7 +587,7 @@ fn position_row(
     monitor: &Monitor,
     acts: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let output = &monitor.output;
     let name = output.name.clone();
@@ -639,7 +609,7 @@ fn position_row(
             Row::new(children![
                 Text::new(axis.to_ascii_uppercase().to_string())
                     .size(theme::text::LABEL)
-                    .color(roles.on_surface_variant)
+                    .color(roles.graphite)
                     .weight(theme::text::SEMIBOLD),
                 position_field(id, roles, apply),
             ])
@@ -683,7 +653,7 @@ fn position_row(
 // a whole number, kept as typed for Apply; Enter applies
 fn position_field(
     id: &'static str,
-    roles: &ThemeRoles,
+    roles: &Palette,
     apply: impl Fn() + Clone + 'static,
 ) -> Box<dyn Widget> {
     let token = ring::register(Stop::new(format!("field {id}")).input(id));
@@ -692,15 +662,14 @@ fn position_field(
         Rectangle::new()
             .width(84.0)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .padding(sides(10.0))
             .align_child(Start, Center)
             .child(
                 TextInput::new(id)
                     .width(Parent)
                     .size(theme::text::LABEL)
-                    .color(roles.on_surface)
+                    .color(roles.ink)
                     .on_change(move |text| outputs::typed(id, text))
                     .on_submit(move |text| {
                         outputs::typed(id, text);
@@ -708,7 +677,7 @@ fn position_field(
                     }),
             ),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
@@ -720,10 +689,9 @@ fn chips(
     chosen: Option<usize>,
     pick: impl Fn(usize) + Clone + 'static,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
-    const INSET: f32 = 3.0;
-    const HEIGHT: f32 = 28.0;
+    const HEIGHT: f32 = 30.0;
 
     let count = labels.len();
     let segments: Vec<Box<dyn Widget>> = labels
@@ -736,18 +704,13 @@ fn chips(
             let hover_seg = seg_id.clone();
             let text = Text::new(label.clone())
                 .size(theme::text::LABEL)
-                .color(if here {
-                    roles.on_primary
-                } else {
-                    roles.on_surface
-                })
+                .color(if here { roles.paper } else { roles.ink })
                 .weight(theme::text::SEMIBOLD);
             let width = fixed(Widget::width(&text)) + 24.0;
             let pick = pick.clone();
             let segment = Rectangle::new()
                 .width(width)
                 .height(HEIGHT)
-                .radius(HEIGHT / 2.0)
                 .semantics(move || {
                     Semantics::new(Role::Tab, "option")
                         .label(label)
@@ -764,7 +727,7 @@ fn chips(
                 if hovered {
                     segment.fill(hover_primary(roles))
                 } else {
-                    segment.fill(roles.primary)
+                    segment.fill(roles.cobalt)
                 }
             } else if hovered {
                 segment.fill(hover_wash(roles))
@@ -774,17 +737,7 @@ fn chips(
         })
         .collect();
 
-    let row = Row::new(segments).gap(2.0);
-    let width = fixed(Widget::width(&row)) + 2.0 * INSET;
-    let trough = Rectangle::new()
-        .width(width)
-        .height(HEIGHT + 2.0 * INSET)
-        .radius(HEIGHT / 2.0 + INSET)
-        .fill(roles.track())
-        .border(1.0, roles.edge())
-        .padding(INSET)
-        .child(row);
-
+    let trough = option_group(segments, roles);
     let at = chosen.unwrap_or(0);
     let token = ring::register(Stop::new(id).step(move |direction| {
         let next = (at as i32 + direction).clamp(0, count as i32 - 1);
@@ -792,7 +745,7 @@ fn chips(
         pick(next as usize);
     }));
 
-    halo(trough, token, HEIGHT / 2.0 + INSET, roles)
+    halo(trough, token, 0.0, roles)
 }
 
 // `-`, a number to type over, `+`, in one outlined capsule; Up and Down step it
@@ -803,7 +756,7 @@ fn capsule(
     more: impl Fn() + Clone + 'static,
     submit: impl Fn(String) + 'static,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     const SIDE: f32 = 30.0;
     const NUMBER: f32 = 64.0;
@@ -828,16 +781,11 @@ fn capsule(
         btn.child(
             Text::new(sign)
                 .size(theme::text::BODY)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         )
     };
-    let divider = || {
-        Rectangle::new()
-            .width(1.0)
-            .height(inside)
-            .fill(faint(roles.outline))
-    };
+    let divider = || Rectangle::new().width(1.0).height(inside).fill(roles.rule);
     let (down, up) = (less.clone(), more.clone());
     let token = ring::register(Stop::new(id.clone()).input(input).step(move |direction| {
         // Up raises the number, as the arrows of a number field do
@@ -852,8 +800,7 @@ fn capsule(
         Rectangle::new()
             .width(2.0 * SIDE + middle + 2.0 + 2.0)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .align_child(Center, Center)
             .child(
                 Row::new(children![
@@ -868,7 +815,7 @@ fn capsule(
                             TextInput::new(input)
                                 .width(NUMBER)
                                 .size(theme::text::LABEL)
-                                .color(roles.on_surface)
+                                .color(roles.ink)
                                 .on_change(move |text| outputs::typed(input, text))
                                 .on_submit(submit)
                         ),
@@ -878,12 +825,12 @@ fn capsule(
                 .align(Center),
             ),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
 
-fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let state = &settings.outputs;
     let canvas_w = content();
     let canvas_h = CANVAS_HEIGHT;
@@ -898,9 +845,8 @@ fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
         let empty_box = Rectangle::new()
             .width(canvas_w)
             .height(canvas_h)
-            .radius(radius::CARD)
-            .fill(roles.surface_container)
-            .border(1.0, roles.edge())
+            .fill(roles.inset)
+            .border(1.0, roles.graphite)
             .semantics(|| Semantics::new(Role::Region, "outputs-canvas"))
             .align_child(Center, Center)
             .child(plain("All monitors are currently disabled", roles));
@@ -1010,9 +956,8 @@ fn canvas_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
     let container = Rectangle::new()
         .width(canvas_w)
         .height(canvas_h)
-        .radius(radius::CARD)
-        .fill(roles.surface_container)
-        .border(1.0, roles.edge())
+        .fill(roles.inset)
+        .border(1.0, roles.graphite)
         .semantics(|| Semantics::new(Role::Region, "outputs-canvas"))
         .clip()
         .child(Stack::new(layers).width(canvas_w).height(canvas_h));
@@ -1026,7 +971,7 @@ fn monitor_box(
     height: f32,
     selected: bool,
     ghost: bool,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Rectangle {
     let output = &monitor.output;
     let logical = output.logical.unwrap();
@@ -1036,11 +981,11 @@ fn monitor_box(
         .size(theme::text::LABEL)
         .weight(theme::text::SEMIBOLD)
         .color(if ghost {
-            roles.on_surface_variant
+            roles.graphite
         } else if selected {
-            roles.primary
+            roles.link
         } else {
-            roles.on_surface
+            roles.ink
         });
 
     let res_scale = format!(
@@ -1051,38 +996,47 @@ fn monitor_box(
     );
     let sub = Text::new(res_scale)
         .size(theme::text::LABEL_SMALL)
-        .color(roles.on_surface_variant);
+        .color(roles.graphite);
 
-    let items: Vec<Box<dyn Widget>> = if height >= 40.0 {
-        vec![Box::new(label), Box::new(sub)]
-    } else {
-        vec![Box::new(label)]
-    };
+    let mut items: Vec<Box<dyn Widget>> = Vec::new();
+    if height >= 24.0 && width >= 32.0 {
+        if fixed(Widget::width(&label)) > width - 8.0 {
+            items.push(Box::new(
+                Rectangle::new()
+                    .width(width - 8.0)
+                    .height(fixed(Widget::height(&label)))
+                    .child(label.elide()),
+            ));
+        } else {
+            items.push(Box::new(label));
+        }
+        if height >= 44.0 && fixed(Widget::width(&sub)) <= width - 8.0 {
+            items.push(Box::new(sub));
+        }
+    }
     let content = Column::new(items).align(Center).gap(2.0);
 
     let rect = Rectangle::new()
         .width(width)
         .height(height)
-        .radius(radius::ROW)
         .align_child(Center, Center)
         .child(content);
 
     if ghost {
-        rect.fill(roles.surface_container_high)
+        rect.fill(roles.inset)
             .opacity(0.4)
-            .border(1.0, roles.edge())
+            .border(1.0, roles.graphite)
     } else if selected {
-        rect.fill(roles.surface_container_high)
-            .border(2.0, roles.primary)
+        rect.fill(roles.inset).border(2.0, roles.cobalt)
     } else {
-        rect.fill(roles.surface).border(1.0, roles.edge())
+        rect.fill(roles.paper).border(1.0, roles.graphite)
     }
 }
 
 fn disconnected_view(
     disconnected: &Disconnected,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let name = disconnected.name.clone();
     let state = &settings.outputs;
@@ -1092,7 +1046,7 @@ fn disconnected_view(
     let mut marks: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new("Disconnected")
             .size(theme::text::LABEL_SMALL)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
     )];
 
@@ -1108,18 +1062,18 @@ fn disconnected_view(
         ));
     }
 
-    let heading = Row::new(
+    let heading = flow(
         std::iter::once(Box::new(
             Text::new(name.clone())
                 .size(theme::text::TITLE)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         ) as Box<dyn Widget>)
         .chain(marks)
         .collect(),
-    )
-    .gap(10.0)
-    .align(Center);
+        content(),
+        10.0,
+    );
 
     let block = format!(
         "Saved in the output configuration for {}",
@@ -1144,9 +1098,9 @@ fn disconnected_view(
             Text::new(if detail.is_empty() { block } else { detail })
                 .size(theme::text::LABEL_SMALL)
                 .color(if state.blocked.is_some() {
-                    theme::window_signals().warning
+                    roles.warning
                 } else {
-                    roles.on_surface_variant
+                    roles.graphite
                 })
                 .weight(theme::text::MEDIUM),
             content(),
@@ -1219,18 +1173,10 @@ fn disconnected_view(
         rows.push(plain("No managed properties set in this block", roles));
     }
 
-    let mut card = Vec::new();
-    for row in rows {
-        if !card.is_empty() {
-            card.push(Box::new(hairline(inner(), roles)) as Box<dyn Widget>);
-        }
-        card.push(row);
-    }
-
     Box::new(
         Column::new(vec![
             Box::new(Column::new(head).width(content()).gap(2.0)),
-            Box::new(card_of(card, roles)),
+            Box::new(ruled(rows, roles)),
         ])
         .width(content())
         .gap(HEADING),

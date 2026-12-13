@@ -3,18 +3,17 @@ use std::rc::Rc;
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Align, Button, Canvas, Center, Color, Column, Cursor, End, Gradient, Padding, Parent, Path,
-    Rectangle, Reveal, Row, Shape, Size, SpaceBetween, Stack, Start, Text, TextInput, Widget,
-    children,
+    Align, Button, Canvas, Center, Color, Column, Cursor, End, Padding, Parent, Path, Rectangle,
+    Reveal, Row, Shape, Size, SpaceBetween, Stack, Start, Text, TextInput, Widget, children,
 };
 use toml::Value;
 
+use super::previews::{finish_preview, tone_preview};
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
 use crate::look::{Along, Edge, ShellMode};
 use crate::modules::{self, CORE, Module};
-use crate::pane;
 use crate::settings::health;
 use crate::settings::layout::{MODULES, Page, Row as Line};
 use crate::settings::login;
@@ -25,26 +24,24 @@ use crate::settings::{
     font_search, hover, input, path, select_font, turn_to_setting,
 };
 use crate::theme::space::TARGET;
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, Palette};
 use crate::tiles::{self, Placed};
 
 use super::{
-    MatchScore, content, inner, modules_view, most_beside, niri_page, outputs_page, place_page,
-    row_stop_id, umbriel_page,
+    MatchScore, content, modules_view, niri_page, outputs_page, place_page, row_stop_id,
+    umbriel_page,
 };
 
-pub(crate) const BAR: f32 = 48.0;
-pub(crate) const CARD_INSET: f32 = 14.0;
-pub(crate) const ENTRY: f32 = 34.0;
-pub(crate) const FIELD: f32 = 30.0;
+pub(crate) const ENTRY: f32 = 40.0;
+pub(crate) const FIELD: f32 = 36.0;
 pub(crate) const FONT_FIELD: f32 = 320.0;
 pub(crate) const HALO: f32 = 4.0;
 pub(crate) const HEADING: f32 = 6.0;
 pub(crate) const MOST_MEASURE: f32 = 440.0;
 pub(crate) const RING: f32 = 2.0;
-pub(crate) const ROW_INSET: f32 = 10.0;
-pub(crate) const SECTIONS: f32 = 18.0;
-pub(crate) const VERDICT: f32 = 40.0;
+pub(crate) const ROW_INSET: f32 = 16.0;
+pub(crate) const SECTIONS: f32 = 20.0;
+pub(crate) const VERDICT: f32 = 52.0;
 
 // the field that edits the sound of the selected notification rule
 const RULE_SOUND: &str = "notifications rule sound";
@@ -96,20 +93,20 @@ pub(crate) fn change_all(changes: Vec<(Vec<String>, Option<Value>)>) {
     }
 }
 
-pub(crate) fn hover_wash(roles: &ThemeRoles) -> Color {
-    theme::faded(roles.on_surface, 0.08)
+pub(crate) fn hover_wash(roles: &Palette) -> Color {
+    roles.inset
 }
 
-pub(crate) fn hover_primary(roles: &ThemeRoles) -> Color {
-    theme::mix(roles.primary, roles.on_primary, 0.12)
+pub(crate) fn hover_primary(roles: &Palette) -> Color {
+    roles.link
 }
 
-pub(crate) fn hover_container(roles: &ThemeRoles) -> Color {
-    theme::mix(roles.surface_container_high, roles.on_surface, 0.08)
+pub(crate) fn hover_container(roles: &Palette) -> Color {
+    theme::mix(roles.inset, roles.ink, 0.04)
 }
 
 // what in the files keeps a change from applying, each in a box
-pub(crate) fn notices(settings: &Settings) -> Vec<Box<dyn Widget>> {
+pub(crate) fn notices(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
     let problems = [
         settings.unreadable.clone(),
         settings
@@ -123,71 +120,58 @@ pub(crate) fn notices(settings: &Settings) -> Vec<Box<dyn Widget>> {
     problems
         .into_iter()
         .flatten()
-        .map(|problem| {
-            Box::new(notice(&problem, theme::window_signals().warning)) as Box<dyn Widget>
-        })
+        .map(|problem| Box::new(notice(&problem, roles.warning)) as Box<dyn Widget>)
         .collect()
 }
 
 pub(crate) fn notice(text: &str, ink: Color) -> Rectangle {
-    let text = Text::new(text)
-        .size(theme::text::LABEL)
-        .color(ink)
-        .weight(theme::text::MEDIUM)
-        .wrap();
-    let height = text.height_in(content() - 2.0 * 12.0);
-
-    Rectangle::new()
-        .width(content())
-        .height(height + 2.0 * 10.0)
-        .radius(radius::ROW)
-        .fill(faint(ink))
-        .padding(Padding {
-            top: 10.0,
-            right: 12.0,
-            bottom: 10.0,
-            left: 12.0,
-        })
-        .child(text)
+    let line = wrapped(
+        Text::new(text).size(theme::text::BODY).color(ink),
+        content() - 16.0,
+    );
+    let height = fixed(Widget::height(&line));
+    Rectangle::new().width(content()).height(height).child(
+        Row::new(children![
+            Rectangle::new().width(3.0).height(height).fill(ink),
+            line,
+        ])
+        .gap(13.0),
+    )
 }
 
-/*
- * a section's rows on a card, hairlines between them, under a heading when it has several rows:
- * one row is titled by its own label. The Modules row draws its own cards. `query` narrows the
- * Modules to those it mentions
- */
+pub(crate) fn readonly(text: String, roles: &Palette) -> Box<dyn Widget> {
+    let label = Text::new(text)
+        .size(theme::text::LABEL)
+        .color(roles.graphite)
+        .weight(theme::text::MEDIUM);
+    let width = fixed(Widget::width(&label)).ceil().clamp(1.0, content());
+    Box::new(wrapped(label, width))
+}
+
+pub(crate) fn section_heading(title: &str, roles: &Palette) -> Row {
+    Row::new(children![
+        Text::new(title).size(18.0).color(roles.ink).weight(700),
+        hairline(Parent, roles),
+    ])
+    .width(content())
+    .gap(16.0)
+    .align(Center)
+}
+
 pub(crate) fn section_view(
     title: &'static str,
     rows: Vec<&Line>,
     settings: &Settings,
     query: Option<&str>,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Column {
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
 
-    if (rows.len() > 1 || rows.iter().any(|row| matches!(row, Line::Outputs))) && !title.is_empty()
-    {
-        items.push(Box::new(
-            Rectangle::new()
-                .width(content())
-                .height(20.0)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left: 4.0,
-                })
-                .align_child(Start, Center)
-                .child(
-                    Text::new(title)
-                        .size(theme::text::LABEL)
-                        .color(roles.on_surface)
-                        .weight(theme::text::SEMIBOLD),
-                ),
-        ));
+    if !title.is_empty() && rows.len() > 1 {
+        items.push(Box::new(section_heading(title, roles)));
     }
 
-    let mut card: Vec<Box<dyn Widget>> = Vec::new();
+    let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
     for row in rows {
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
@@ -199,14 +183,11 @@ pub(crate) fn section_view(
             continue;
         }
 
-        if !card.is_empty() {
-            card.push(Box::new(hairline(inner(), roles)));
-        }
-        card.push(row_view(row, settings, roles));
+        rows_view.push(row_view(row, settings, roles));
     }
 
-    if !card.is_empty() {
-        items.push(Box::new(card_of(card, roles)));
+    if !rows_view.is_empty() {
+        items.push(Box::new(ruled(rows_view, roles)));
     }
 
     Column::new(items).width(content()).gap(HEADING)
@@ -219,12 +200,12 @@ pub(crate) fn section_view_matched(
     rows: Vec<(&'static Line, MatchScore)>,
     settings: &Settings,
     query: Option<&str>,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Column {
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
     items.push(found_heading(page, title, first_stop, settings, roles));
 
-    let mut card: Vec<Box<dyn Widget>> = Vec::new();
+    let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
     for (row, match_score) in rows {
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
@@ -236,10 +217,7 @@ pub(crate) fn section_view_matched(
             continue;
         }
 
-        if !card.is_empty() {
-            card.push(Box::new(hairline(inner(), roles)));
-        }
-        card.push(row_view_detailed(
+        rows_view.push(row_view_detailed(
             row,
             Some((page.name, match_score)),
             settings,
@@ -247,8 +225,8 @@ pub(crate) fn section_view_matched(
         ));
     }
 
-    if !card.is_empty() {
-        items.push(Box::new(card_of(card, roles)));
+    if !rows_view.is_empty() {
+        items.push(Box::new(ruled(rows_view, roles)));
     }
 
     Column::new(items).width(content()).gap(HEADING)
@@ -260,46 +238,51 @@ pub(crate) fn found_heading(
     title: &str,
     first_stop: Option<&str>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let name = page.name;
     let target_stop = first_stop.unwrap_or("").to_string();
     let target_stop_clone = target_stop.clone();
     let mut path = children![
-        page.icon.on(14.0, roles.on_surface_variant),
+        page.icon.on(16.0, roles.cobalt),
         Text::new(page.title)
-            .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
+            .size(theme::text::BODY)
+            .color(roles.link)
             .weight(theme::text::SEMIBOLD),
     ];
     if !title.is_empty() {
         path.push(Box::new(
             Text::new("\u{203a}")
                 .size(theme::text::LABEL)
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
         ));
         path.push(Box::new(
             Text::new(title)
                 .size(theme::text::LABEL)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::SEMIBOLD),
         ));
     }
 
-    let row = Row::new(path).gap(8.0).align(Center);
+    let row = flow(path, content() - 16.0, 8.0);
     let width = fixed(Widget::width(&row)) + 2.0 * 8.0;
     let id = format!("open {name} {title}");
     let hovered = settings.is_hovered(&id);
     let hover_id = id.clone();
 
-    let press = move || turn_to_setting(name, &target_stop_clone);
-    let press_stop = move || turn_to_setting(name, &target_stop);
+    let press = move || {
+        super::sidebar::leave_search();
+        turn_to_setting(name, &target_stop_clone)
+    };
+    let press_stop = move || {
+        super::sidebar::leave_search();
+        turn_to_setting(name, &target_stop)
+    };
 
     let control = Rectangle::new()
         .width(width)
-        .height(28.0)
-        .radius(radius::ROW - 4.0)
+        .height(fixed(Widget::height(&row)).max(32.0))
         .padding(sides(8.0))
         .align_child(Start, Center)
         .cursor(Cursor::Pointer)
@@ -324,28 +307,40 @@ pub(crate) fn found_heading(
     )
 }
 
-/*
- * a card's rows, the same `CARD_INSET` in from its edge on every side, so a row's hover wash stays
- * clear of the card's corner instead of meeting it. The inset and `radius::CARD` are the same, so a
- * row's straight edge begins where the card's corner ends and the row keeps its own smaller
- * `radius::ROW`: a nested radius of `radius::CARD - CARD_INSET` would be square here. The height
- * adds the inset back, so the column still fits
- */
-pub(crate) fn card_of(rows: Vec<Box<dyn Widget>>, roles: &ThemeRoles) -> Rectangle {
-    let column = Column::new(rows).width(inner());
-    let height = fixed(Widget::height(&column)) + 2.0 * CARD_INSET;
-
-    Rectangle::new()
-        .width(content())
-        .height(height)
-        .radius(10.0)
-        .fill(theme::settings_card(roles))
-        .border(1.0, theme::settings_card_border(roles))
-        .padding(CARD_INSET)
-        .child(column)
+pub(crate) fn ruled(rows: Vec<Box<dyn Widget>>, roles: &Palette) -> Column {
+    let mut items: Vec<Box<dyn Widget>> = Vec::new();
+    for row in rows {
+        if !items.is_empty() {
+            items.push(Box::new(hairline(content(), roles)));
+        }
+        items.push(row);
+    }
+    Column::new(items).width(content())
 }
 
-pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+// Keep entire controls together when a long option or action no longer fits on one line.
+pub(crate) fn flow(items: Vec<Box<dyn Widget>>, width: f32, gap: f32) -> Column {
+    let mut lines: Vec<Box<dyn Widget>> = Vec::new();
+    let mut row = Vec::new();
+    let mut used = 0.0;
+    for item in items {
+        let w = fixed(item.width());
+        if !row.is_empty() && used + w > width {
+            lines.push(Box::new(
+                Row::new(std::mem::take(&mut row)).gap(gap).align(Center),
+            ));
+            used = 0.0;
+        }
+        used += w + gap;
+        row.push(item);
+    }
+    if !row.is_empty() {
+        lines.push(Box::new(Row::new(row).gap(gap).align(Center)));
+    }
+    Column::new(lines).gap(6.0)
+}
+
+pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     row_view_detailed(row, None, settings, roles)
 }
 
@@ -353,7 +348,7 @@ pub(crate) fn row_view_detailed(
     row: &Line,
     match_info: Option<(&'static str, MatchScore)>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let (direct_nav, hint) = match match_info {
         Some((page_name, _score)) => {
@@ -430,8 +425,7 @@ pub(crate) fn row_view_detailed(
  * the Health page's checks as doctor words them, each with its verdict and detail lines under it,
  * over how many need attention and Check again. Read-only: the checks ran off the draw thread
  */
-pub(crate) fn health_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
-    let signals = theme::window_signals();
+pub(crate) fn health_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let waiting = health::needing(&settings.health);
 
     let summary = if settings.health_loading {
@@ -447,9 +441,9 @@ pub(crate) fn health_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wi
         )
     };
     let ink = if waiting > 0 && !settings.health_loading {
-        signals.warning
+        roles.warning
     } else {
-        roles.on_surface
+        roles.ink
     };
 
     let again = link(
@@ -462,29 +456,32 @@ pub(crate) fn health_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wi
     );
     let mut items = children![
         Row::new(children![
-            Text::new(summary)
-                .size(theme::text::BODY)
-                .color(ink)
-                .weight(theme::text::SEMIBOLD),
+            wrapped(
+                Text::new(summary)
+                    .size(theme::text::TITLE)
+                    .color(ink)
+                    .weight(theme::text::SEMIBOLD),
+                content() - fixed(again.width()) - 12.0
+            ),
             again,
         ])
-        .width(inner())
+        .width(content())
         .justify(SpaceBetween)
         .align(Center),
     ];
 
-    let body = inner() - VERDICT - 10.0;
+    let body = content() - VERDICT - 10.0;
     for check in &settings.health {
         let (word, ink) = match check.verdict {
-            Verdict::Ok => ("ok", roles.on_surface_variant),
-            Verdict::Warn => ("warn", signals.warning),
-            Verdict::Fail => ("fail", signals.critical),
+            Verdict::Ok => ("OK", roles.graphite),
+            Verdict::Warn => ("WARN", roles.warning),
+            Verdict::Fail => ("FAIL", roles.critical),
         };
 
         let mut lines = children![wrapped(
             Text::new(check.text.clone())
                 .size(theme::text::LABEL)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::MEDIUM),
             body,
         )];
@@ -492,13 +489,13 @@ pub(crate) fn health_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wi
             lines.push(Box::new(wrapped(
                 Text::new(line.clone())
                     .size(theme::text::LABEL_SMALL)
-                    .color(roles.on_surface_variant)
+                    .color(roles.graphite)
                     .weight(theme::text::MEDIUM),
                 body,
             )));
         }
 
-        items.push(Box::new(hairline(inner(), roles)));
+        items.push(Box::new(hairline(content(), roles)));
         items.push(Box::new(
             Row::new(children![
                 Rectangle::new().width(VERDICT).height(18.0).child(
@@ -509,12 +506,12 @@ pub(crate) fn health_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wi
                 ),
                 Column::new(lines).width(body).gap(2.0),
             ])
-            .width(inner())
+            .width(content())
             .gap(10.0),
         ));
     }
 
-    Box::new(Column::new(items).width(inner()).gap(10.0))
+    Box::new(Column::new(items).width(content()).gap(10.0))
 }
 
 pub(crate) fn is_status_warning(text: &str) -> bool {
@@ -529,14 +526,13 @@ pub(crate) fn is_status_warning(text: &str) -> bool {
  * the Login screen page's status as `kanade sddm status` words it, over whether SDDM reads the
  * overlay, and the root commands still to run, each to copy. Read-only: Kanade never runs them
  */
-pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
-    let signals = theme::window_signals();
-    let body = inner();
+pub(crate) fn login_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    let body = content();
 
     let (summary, ink) = match &settings.login {
-        _ if settings.login_loading => (String::from("Checking\u{2026}"), roles.on_surface),
-        None => (String::from("Not checked yet"), roles.on_surface),
-        Some(Err(_)) => (String::from("Cannot be checked"), signals.warning),
+        _ if settings.login_loading => (String::from("Checking\u{2026}"), roles.ink),
+        None => (String::from("Not checked yet"), roles.ink),
+        Some(Err(_)) => (String::from("Cannot be checked"), roles.warning),
         Some(Ok(status))
             if status.enabled
                 && status.ready
@@ -544,14 +540,14 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
         {
             (
                 String::from("Enabled: SDDM reads the ready overlay"),
-                roles.on_surface,
+                roles.ink,
             )
         }
         Some(Ok(status)) if status.enabled => (
             String::from("Enabled: SDDM reads the overlay, and a row below is not current"),
-            signals.warning,
+            roles.warning,
         ),
-        Some(Ok(_)) => (String::from("Not enabled yet"), signals.warning),
+        Some(Ok(_)) => (String::from("Not enabled yet"), roles.warning),
     };
 
     let again = link(
@@ -564,13 +560,16 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
     );
     let mut items = children![
         Row::new(children![
-            Text::new(summary)
-                .size(theme::text::BODY)
-                .color(ink)
-                .weight(theme::text::SEMIBOLD),
+            wrapped(
+                Text::new(summary)
+                    .size(theme::text::TITLE)
+                    .color(ink)
+                    .weight(theme::text::SEMIBOLD),
+                content() - fixed(again.width()) - 12.0
+            ),
             again,
         ])
-        .width(inner())
+        .width(content())
         .justify(SpaceBetween)
         .align(Center),
     ];
@@ -586,29 +585,29 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
     };
 
     match &settings.login {
-        Some(Err(error)) => items.push(line(error.clone(), roles.on_surface_variant)),
+        Some(Err(error)) => items.push(line(error.clone(), roles.graphite)),
         Some(Ok(status)) => {
             for text in &status.lines {
                 let ink = if is_status_warning(text) {
-                    signals.warning
+                    roles.warning
                 } else {
-                    roles.on_surface_variant
+                    roles.graphite
                 };
                 items.push(line(text.clone(), ink));
             }
 
-            items.push(Box::new(hairline(inner(), roles)));
+            items.push(Box::new(hairline(content(), roles)));
             items.push(line(
                 if !status.steps.is_empty() {
-                    String::from(
-                        "In this order (Kanade never runs the commands for root; the last one only acts once the theme is in place):",
-                    )
+                    String::from("Run these commands in order. Kanade never runs commands as root.")
                 } else if status.blocked {
-                    String::from("As root: edit the file named above, which no command of Kanade's can outdo")
+                    String::from("Edit the file named above as root. Kanade cannot override it.")
                 } else {
-                    String::from("Nothing to do as root; `kanade sddm sync` writes the look")
+                    String::from(
+                        "Run kanade sddm sync to update the theme. Root access is unnecessary.",
+                    )
                 },
-                roles.on_surface,
+                roles.ink,
             ));
 
             for (index, step) in status.steps.iter().enumerate() {
@@ -622,7 +621,7 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
                         wrapped(
                             Text::new(shown)
                                 .size(theme::text::LABEL_SMALL)
-                                .color(roles.on_surface)
+                                .color(roles.ink)
                                 .weight(theme::text::MEDIUM),
                             body - 70.0,
                         ),
@@ -640,7 +639,7 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
                             },
                         ),
                     ])
-                    .width(inner())
+                    .width(content())
                     .justify(SpaceBetween)
                     .align(Center),
                 ));
@@ -649,7 +648,7 @@ pub(crate) fn login_view(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Wid
         None => {}
     }
 
-    Box::new(Column::new(items).width(inner()).gap(8.0))
+    Box::new(Column::new(items).width(content()).gap(8.0))
 }
 
 // a row's label over its help, with its marks, and what Show technical details shows
@@ -685,7 +684,7 @@ pub(crate) fn label(
     shown: &[&'static Setting],
     title: &str,
     help: &str,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Label {
     let mut marks: Vec<Box<dyn Widget>> = Vec::new();
 
@@ -764,26 +763,33 @@ pub(crate) fn label(
     }
 }
 
+const LABEL_GAP: f32 = 24.0;
+
+pub(super) fn fits_beside(width: f32, control: f32, technical: bool) -> bool {
+    let minimum = if technical { 360.0 } else { 220.0 };
+    width - control - LABEL_GAP >= minimum
+}
+
 // a label with its control beside it, or under it when the control is wide
 pub(crate) fn labeled(
     label: Label,
     control: Box<dyn Widget>,
     beside: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let width = fixed(control.width());
-    let beside = beside && width <= most_beside();
+    let beside = beside && fits_beside(content(), width, settings.inspect);
     let text_width = if beside {
-        inner() - width - 24.0
+        content() - width - LABEL_GAP
     } else {
-        inner()
+        content()
     }
     .min(MOST_MEASURE);
 
     let title_text = Text::new(&label.title)
-        .size(theme::text::BODY)
-        .color(roles.on_surface)
+        .size(theme::text::BODY_LARGE)
+        .color(roles.ink)
         .weight(theme::text::SEMIBOLD);
 
     let title_widget: Box<dyn Widget> = if let Some((page, stop_id)) = label.direct_nav {
@@ -793,17 +799,19 @@ pub(crate) fn labeled(
         let hovered = settings.is_hovered(&id);
         let hover_id = id.clone();
 
+        let room = fixed(Widget::width(&title_text))
+            .ceil()
+            .min(text_width - 26.0);
         let title_row = Row::new(children![
-            title_text,
-            Icon::Forward.on(12.0, roles.on_surface_variant),
+            wrapped(title_text, room),
+            Icon::Forward.on(12.0, roles.graphite),
         ])
         .gap(6.0)
         .align(Center);
 
         let mut btn = Rectangle::new()
             .width(fixed(Widget::width(&title_row)) + 8.0)
-            .height(24.0)
-            .radius(5.0)
+            .height(fixed(Widget::height(&title_row)).max(24.0))
             .padding(sides(4.0))
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
@@ -818,7 +826,8 @@ pub(crate) fn labeled(
 
         Box::new(btn)
     } else {
-        Box::new(title_text)
+        let room = fixed(Widget::width(&title_text)).ceil().min(text_width);
+        Box::new(wrapped(title_text, room))
     };
 
     let mut title_items: Vec<Box<dyn Widget>> = vec![title_widget];
@@ -826,18 +835,18 @@ pub(crate) fn labeled(
         title_items.push(Box::new(
             Text::new(hint)
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
         ));
     }
     title_items.extend(label.marks);
 
     let mut lines = children![
-        Row::new(title_items).height(24.0).gap(10.0).align(Center),
+        flow(title_items, text_width, 10.0),
         wrapped(
             Text::new(label.help)
-                .size(theme::text::LABEL)
-                .color(roles.on_surface_variant)
+                .size(theme::text::BODY)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
             text_width,
         ),
@@ -846,7 +855,7 @@ pub(crate) fn labeled(
         lines.push(Box::new(wrapped(
             Text::new(detail)
                 .size(theme::text::LABEL_SMALL)
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
             text_width,
         )));
@@ -855,7 +864,7 @@ pub(crate) fn labeled(
         lines.push(Box::new(wrapped(
             Text::new(off)
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::window_signals().warning)
+                .color(roles.warning)
                 .weight(theme::text::MEDIUM),
             text_width,
         )));
@@ -869,20 +878,19 @@ pub(crate) fn labeled(
         lines.push(Box::new(wrapped(
             Text::new(value)
                 .size(theme::text::LABEL_SMALL)
-                .font("monospace")
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
             text_width,
         )));
     }
     let text = Column::new(lines).width(text_width).gap(4.0);
 
-    let content: Box<dyn Widget> = if beside {
+    let line_content: Box<dyn Widget> = if beside {
         let height = fixed(Widget::height(&text)).max(fixed(control.height()));
 
         Box::new(
             Row::new(vec![Box::new(text), control])
-                .width(inner())
+                .width(content())
                 .height(height)
                 .justify(SpaceBetween)
                 .align(Center),
@@ -890,21 +898,20 @@ pub(crate) fn labeled(
     } else {
         Box::new(
             Column::new(vec![Box::new(text), control])
-                .width(inner())
+                .width(content())
                 .gap(12.0),
         )
     };
 
-    let height = fixed(content.height()) + 2.0 * ROW_INSET;
+    let height = fixed(line_content.height()) + 2.0 * ROW_INSET;
 
     let node = label.node;
     let hover_id = label.hover_id;
     let hovered = settings.is_hovered(&hover_id);
 
     let mut row = Rectangle::new()
-        .width(inner())
+        .width(content())
         .height(height)
-        .radius(radius::ROW)
         .padding(Padding {
             top: ROW_INSET,
             right: 0.0,
@@ -919,7 +926,7 @@ pub(crate) fn labeled(
         row = row.fill(hover_wash(roles));
     }
 
-    Box::new(row.child(Column::new(vec![content]).width(inner())))
+    Box::new(row.child(Column::new(vec![line_content]).width(content())))
 }
 
 // one config key shown in technical mode, with a Copy action that puts the key on the clipboard
@@ -927,7 +934,7 @@ pub(crate) fn copy_key_row(
     key: &str,
     width: f32,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let id = format!("copy {key}");
     let hovered = settings.is_hovered(&id);
@@ -945,20 +952,19 @@ pub(crate) fn copy_key_row(
 
     let text = Text::new("Copy")
         .size(theme::text::LABEL_SMALL)
-        .color(roles.primary)
+        .color(roles.link)
         .weight(theme::text::SEMIBOLD);
     let button_width = 14.0 + 6.0 + fixed(Widget::width(&text)) + 12.0;
 
     let control = Rectangle::new()
         .width(button_width)
-        .height(20.0)
-        .radius(5.0)
+        .height(24.0)
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(hover_id.clone(), inside))
         .semantics(|| Semantics::new(Role::Button, "copy"))
         .on_click(left(move || press_click()))
         .child(
-            Row::new(children![Icon::Clipboard.on(12.0, roles.primary), text,])
+            Row::new(children![Icon::Clipboard.on(12.0, roles.cobalt), text,])
                 .gap(6.0)
                 .align(Center),
         );
@@ -969,33 +975,29 @@ pub(crate) fn copy_key_row(
         control
     };
 
-    let row = Row::new(children![
-        Text::new(key)
-            .size(theme::text::LABEL_SMALL)
-            .font("monospace")
-            .color(roles.primary)
-            .weight(theme::text::MEDIUM)
-            .elide(),
-        outlined(
-            control,
-            ring::register(Stop::new(id).press(move || press())),
-            None,
-            roles,
-        ),
-    ])
-    .width(width)
-    .gap(8.0)
-    .justify(SpaceBetween)
-    .align(Center);
-
-    Box::new(row)
+    let key_text = Text::new(key)
+        .size(theme::text::LABEL_SMALL)
+        .color(roles.link)
+        .weight(theme::text::MEDIUM);
+    let key_width = fixed(Widget::width(&key_text)).ceil().min(width);
+    let copy = outlined(
+        control,
+        ring::register(Stop::new(id).press(move || press())),
+        None,
+        roles,
+    );
+    Box::new(flow(
+        children![wrapped(key_text, key_width), copy],
+        width,
+        8.0,
+    ))
 }
 
 // what sets the key, by its Kind, showing the value the files give, and whether it fits beside
 pub(crate) fn control(
     settings: &Settings,
     setting: &'static Setting,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> (Box<dyn Widget>, bool) {
     let read = &settings.read;
     let key = setting.key;
@@ -1140,9 +1142,7 @@ pub(crate) fn control(
 
             (stepper(setting, number, steps, settings, roles), true)
         }
-        Kind::Text(_) if key == "appearance.font" => {
-            (Box::new(font_picker(settings, roles)), false)
-        }
+        Kind::Text(_) if key == "appearance.font" => (Box::new(font_picker(settings, roles)), true),
         Kind::Path(_) | Kind::Text(_) | Kind::Node(_) | Kind::PamService(_) => (
             Box::new(field_with_hint(
                 input(setting),
@@ -1265,7 +1265,7 @@ pub(crate) fn control(
 
             rows.push(text_field(
                 input(setting),
-                inner(),
+                content(),
                 "app id = .desktop file id, then Enter",
                 roles,
                 move |text| match text.split_once('=') {
@@ -1281,7 +1281,7 @@ pub(crate) fn control(
                 },
             ));
 
-            (Box::new(Column::new(rows).width(inner()).gap(6.0)), false)
+            (Box::new(Column::new(rows).width(content()).gap(6.0)), false)
         }
         Kind::Modules(_) => unreachable!("section_view draws the Modules row itself"),
         Kind::Gestures(_) => unreachable!("gestures are set in config files only"),
@@ -1294,7 +1294,7 @@ pub(crate) fn control(
                 rows.push(Box::new(
                     Text::new("No rules yet; add one below")
                         .size(theme::text::LABEL)
-                        .color(roles.on_surface_variant)
+                        .color(roles.graphite)
                         .weight(theme::text::MEDIUM),
                 ));
             }
@@ -1331,8 +1331,8 @@ pub(crate) fn control(
 
                 rows.push(text_field(
                     RULE_SOUND,
-                    inner(),
-                    "Sound for the selected rule: a file, a theme name, off or default; empty follows the urgency",
+                    content(),
+                    "File, theme, off or default. Clear to follow urgency.",
                     roles,
                     move |text| {
                         let mut next = rules.clone();
@@ -1355,7 +1355,7 @@ pub(crate) fn control(
 
             rows.push(text_field(
                 input(setting),
-                inner(),
+                content(),
                 "Add or change a rule by app: Slack = off",
                 roles,
                 move |text| {
@@ -1374,7 +1374,7 @@ pub(crate) fn control(
                 },
             ));
 
-            (Box::new(Column::new(rows).width(inner()).gap(6.0)), false)
+            (Box::new(Column::new(rows).width(content()).gap(6.0)), false)
         }
         Kind::Quicklinks(_) => unreachable!("launcher.quicklinks is set in config files only"),
         Kind::Argv(_) => unreachable!("hooks are set in config files only"),
@@ -1385,7 +1385,7 @@ pub(crate) fn control(
     }
 }
 
-pub(crate) fn font_picker(settings: &Settings, roles: &ThemeRoles) -> Column {
+pub(crate) fn font_picker(settings: &Settings, roles: &Palette) -> Column {
     const SUGGESTIONS: usize = 8;
 
     let families = settings.fonts.clone();
@@ -1396,16 +1396,14 @@ pub(crate) fn font_picker(settings: &Settings, roles: &ThemeRoles) -> Column {
         Rectangle::new()
             .width(FONT_FIELD)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .padding(sides(10.0))
             .align_child(Start, Center)
-            .child(
+            .child(input_hint(
                 TextInput::new(FONT_SEARCH)
                     .width(Parent)
                     .size(theme::text::LABEL)
-                    .color(roles.on_surface)
-                    .placeholder("Search installed font families")
+                    .color(roles.ink)
                     .on_change(font_search)
                     .on_submit(move |query| {
                         if let Some(family) = crate::settings::fonts::matching(&families, &query, 1)
@@ -1415,13 +1413,20 @@ pub(crate) fn font_picker(settings: &Settings, roles: &ThemeRoles) -> Column {
                             select_font(Some(family));
                         }
                     }),
-            ),
+                FONT_SEARCH,
+                "Search installed fonts",
+                theme::text::LABEL,
+                roles,
+            )),
         ring::register(Stop::new("font").input(FONT_SEARCH)),
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     );
 
     let mut items = children![field];
+    if let Some(family) = chosen {
+        items.push(Box::new(font_note(&format!("Selected: {family}"), roles)));
+    }
     if settings.fonts_loading {
         items.push(Box::new(font_note(
             "Listing installed font families…",
@@ -1435,17 +1440,19 @@ pub(crate) fn font_picker(settings: &Settings, roles: &ThemeRoles) -> Column {
             roles,
         )));
     } else if query.trim().is_empty() {
-        let system = if chosen.is_some() {
-            "Use the system default"
-        } else {
-            "Using the default: Open Sauce One"
-        };
         if chosen.is_some() {
-            items.push(font_choice(system, false, settings, roles, || {
-                select_font(None)
-            }));
+            items.push(font_choice(
+                "Use the default font",
+                false,
+                settings,
+                roles,
+                || select_font(None),
+            ));
         } else {
-            items.push(Box::new(font_note(system, roles)));
+            items.push(Box::new(font_note(
+                &format!("Default: {}", theme::FONT),
+                roles,
+            )));
         }
     } else if matching.is_empty() {
         items.push(Box::new(font_note("No installed family matches", roles)));
@@ -1470,14 +1477,14 @@ pub(crate) fn font_choice(
     name: &str,
     selected: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     let id = format!("font {name}");
     let hovered = settings.is_hovered(&id);
     let text = Text::new(name.to_owned())
         .size(theme::text::LABEL)
-        .color(roles.on_surface)
+        .color(roles.ink)
         .weight(if selected {
             theme::text::SEMIBOLD
         } else {
@@ -1487,7 +1494,6 @@ pub(crate) fn font_choice(
     let row = Rectangle::new()
         .width(320.0)
         .height(34.0)
-        .radius(radius::ROW - 4.0)
         .padding(sides(10.0))
         .semantics(|| {
             Semantics::new(Role::Button, "font")
@@ -1500,7 +1506,7 @@ pub(crate) fn font_choice(
         if hovered {
             row.fill(hover_container(roles))
         } else {
-            row.fill(roles.surface_container_high)
+            row.fill(roles.inset)
         }
     } else if hovered {
         row.fill(hover_wash(roles))
@@ -1511,11 +1517,11 @@ pub(crate) fn font_choice(
     button_styled(row, id, press, None, false, settings, roles)
 }
 
-pub(crate) fn font_note(text: &str, roles: &ThemeRoles) -> Rectangle {
+pub(crate) fn font_note(text: &str, roles: &Palette) -> Rectangle {
     wrapped(
         Text::new(text)
             .size(theme::text::LABEL_SMALL)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
         FONT_FIELD,
     )
@@ -1526,7 +1532,7 @@ pub(crate) fn position(
     settings: &Settings,
     edge: &'static Setting,
     align: &'static Setting,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Rectangle {
     let (Kind::Choice(_, edge_field), Kind::Choice(_, align_field)) = (&edge.kind, &align.kind)
     else {
@@ -1570,7 +1576,6 @@ pub(crate) fn position(
         let mut cell = Rectangle::new()
             .width(cell_width)
             .height(cell_height)
-            .radius(7.0)
             .semantics(|| {
                 Semantics::new(Role::Button, spot(to))
                     .selected(here)
@@ -1579,15 +1584,14 @@ pub(crate) fn position(
             .align_child(Center, Center);
 
         if hovered && selectable {
-            cell = cell.fill(hover_wash(roles));
+            cell = cell.fill(roles.paper);
         }
 
         let cell = cell.child(
             Rectangle::new()
-                .width(width)
-                .height(height)
-                .radius(5.0)
-                .fill(if here { roles.primary } else { roles.edge() }),
+                .width(if !here && sideways { 4.0 } else { width })
+                .height(if !here && !sideways { 4.0 } else { height })
+                .fill(if here { roles.cobalt } else { roles.graphite }),
         );
 
         if selectable {
@@ -1622,9 +1626,8 @@ pub(crate) fn position(
     Rectangle::new()
         .width(176.0)
         .height(116.0)
-        .radius(radius::ROW)
-        .fill(roles.track())
-        .border(1.0, roles.edge())
+        .fill(roles.inset)
+        .border(1.0, roles.graphite)
         .padding(6.0)
         .child(
             Column::new(children![top, sides, bottom])
@@ -1655,7 +1658,7 @@ pub(crate) fn list(
     placeholder: &str,
     cycle: Option<fn(&str) -> Option<String>>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Column {
     let key = setting.key;
     let to = |list: Vec<String>| move || change(path(key, None), Some(strings(&list)));
@@ -1721,7 +1724,7 @@ pub(crate) fn list(
 
     rows.push(text_field(
         input(setting),
-        inner(),
+        content(),
         placeholder,
         roles,
         move |text| {
@@ -1736,7 +1739,7 @@ pub(crate) fn list(
         },
     ));
 
-    Column::new(rows).width(inner()).gap(6.0)
+    Column::new(rows).width(content()).gap(6.0)
 }
 
 // a list's entry with its actions at the end
@@ -1744,20 +1747,15 @@ pub(crate) fn entry_line(
     text: &str,
     actions: Vec<Box<dyn Widget>>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Rectangle {
     let hover_id = format!("entry {text}");
     let hovered = settings.is_hovered(&hover_id);
 
     let entry = Rectangle::new()
-        .width(inner())
+        .width(content())
         .height(ENTRY)
-        .radius(radius::ROW)
-        .fill(if hovered {
-            theme::mix(roles.surface, roles.on_surface, 0.08)
-        } else {
-            roles.surface
-        })
+        .fill(if hovered { roles.paper } else { roles.inset })
         .padding(sides(12.0))
         .semantics(|| Semantics::new(Role::Item, "entry").content(text))
         .align_child(Start, Center)
@@ -1767,7 +1765,7 @@ pub(crate) fn entry_line(
         Row::new(children![
             Text::new(text)
                 .size(theme::text::LABEL)
-                .color(roles.on_surface)
+                .color(roles.ink)
                 .weight(theme::text::MEDIUM)
                 .elide(),
             Row::new(actions).gap(4.0).align(Center),
@@ -1784,7 +1782,7 @@ pub(crate) fn switch(
     id: String,
     on: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     let hovered = settings.is_hovered(&id);
@@ -1797,32 +1795,28 @@ pub(crate) fn switch(
     )
 }
 
-pub(crate) fn switch_track(on: bool, hovered: bool, roles: &ThemeRoles) -> Rectangle {
+pub(crate) fn switch_track(on: bool, hovered: bool, roles: &Palette) -> Rectangle {
     const KNOB: f32 = 18.0;
-    const TRACK_H: f32 = 22.0;
+    const TRACK_H: f32 = 24.0;
 
     let track = Rectangle::new()
-        .width(38.0)
+        .width(44.0)
         .height(TRACK_H)
         .radius(TRACK_H / 2.0)
-        .padding(2.0);
+        .padding(3.0);
 
     let (track, knob, end) = if on {
         let fill = if hovered {
             hover_primary(roles)
         } else {
-            roles.primary
+            roles.cobalt
         };
-        (track.fill(fill), roles.on_primary, Align::from(End))
+        (track.fill(fill), roles.paper, Align::from(End))
     } else {
-        let fill = if hovered {
-            theme::mix(roles.track(), roles.on_surface, 0.12)
-        } else {
-            roles.track()
-        };
+        let fill = if hovered { roles.paper } else { roles.inset };
         (
-            track.fill(fill).border(1.0, roles.edge()),
-            roles.on_surface,
+            track.fill(fill).border(1.0, roles.graphite),
+            if hovered { roles.ink } else { roles.graphite },
             Align::from(Start),
         )
     };
@@ -1839,18 +1833,29 @@ pub(crate) fn switch_track(on: bool, hovered: bool, roles: &ThemeRoles) -> Recta
         )
 }
 
+pub(crate) fn option_group(segments: Vec<Box<dyn Widget>>, roles: &Palette) -> Rectangle {
+    const INSET: f32 = 2.0;
+    let rows = flow(segments, content() - 2.0 * (INSET + HALO), 2.0);
+    Rectangle::new()
+        .width(fixed(Widget::width(&rows)) + 2.0 * INSET)
+        .height(fixed(Widget::height(&rows)) + 2.0 * INSET)
+        .fill(roles.paper)
+        .border(1.0, roles.graphite)
+        .padding(INSET)
+        .child(rows)
+}
+
 // a Choice's options side by side in a trough, the chosen one filled; one stop, Left and Right choose
 pub(crate) fn segmented(
     id: String,
     options: &'static Choices,
     chosen: &str,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     enabled: bool,
     choose: impl Fn(&'static str) + Clone + 'static,
 ) -> Box<dyn Widget> {
-    const INSET: f32 = 2.0;
-    const HEIGHT: f32 = 24.0;
+    const HEIGHT: f32 = 30.0;
 
     let segments: Vec<Box<dyn Widget>> = options
         .names
@@ -1862,11 +1867,7 @@ pub(crate) fn segmented(
             let hover_seg = seg_id.clone();
             let text = Text::new(humanize(options, option))
                 .size(theme::text::LABEL)
-                .color(if here {
-                    roles.on_primary
-                } else {
-                    roles.on_surface
-                })
+                .color(if here { roles.paper } else { roles.ink })
                 .weight(theme::text::SEMIBOLD);
             let width = fixed(Widget::width(&text)) + 20.0;
             let choose = choose.clone();
@@ -1874,7 +1875,6 @@ pub(crate) fn segmented(
             let segment = Rectangle::new()
                 .width(width)
                 .height(HEIGHT)
-                .radius(5.5)
                 .semantics(|| {
                     Semantics::new(Role::Tab, option)
                         .selected(here)
@@ -1894,7 +1894,7 @@ pub(crate) fn segmented(
                 if hovered {
                     segment.fill(hover_primary(roles))
                 } else {
-                    segment.fill(roles.primary)
+                    segment.fill(roles.cobalt)
                 }
             } else if hovered && enabled {
                 segment.fill(hover_wash(roles))
@@ -1911,18 +1911,7 @@ pub(crate) fn segmented(
         })
         .collect();
 
-    let row = Row::new(segments).gap(2.0);
-    let width = fixed(Widget::width(&row)) + 2.0 * INSET;
-
-    let trough = Rectangle::new()
-        .width(width)
-        .height(HEIGHT + 2.0 * INSET)
-        .radius(7.5)
-        .fill(roles.track())
-        .border(1.0, theme::settings_card_border(roles))
-        .padding(INSET)
-        .child(row);
-
+    let trough = option_group(segments, roles);
     if !enabled {
         return Box::new(trough);
     }
@@ -1939,7 +1928,19 @@ pub(crate) fn segmented(
         choose(names[next as usize]);
     }));
 
-    halo(trough, token, 7.5, roles)
+    halo(trough, token, 0.0, roles)
+}
+
+pub(super) const PREVIEW_GAP: f32 = 8.0;
+
+pub(super) fn preview_width(width: f32, count: usize) -> f32 {
+    let available = width - 2.0 * HALO - (count - 1) as f32 * PREVIEW_GAP;
+    let preferred = match count {
+        2 => 156.0,
+        3 => 144.0,
+        _ => 112.0,
+    };
+    (available / count as f32).floor().min(preferred)
 }
 
 // a Choice as cards that each show what choosing it does; one stop, the arrows choose
@@ -1948,80 +1949,62 @@ pub(crate) fn cards(
     options: &'static Choices,
     chosen: &str,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     preview: impl Fn(&'static str) -> Box<dyn Widget>,
     choose: impl Fn(&'static str) + Clone + 'static,
 ) -> Box<dyn Widget> {
-    const THUMB: (f32, f32) = (96.0, 56.0);
-    const CARD: f32 = 8.0;
-    const GAP: f32 = 8.0;
-
-    let cards: Vec<Box<dyn Widget>> = options
+    let width = preview_width(content(), options.names.len());
+    let figures = options
         .names
         .iter()
         .map(|&option| {
             let here = option == chosen;
-            let card_id = format!("{id} {option}");
-            let hovered = settings.is_hovered(&card_id);
-            let hover_card = card_id.clone();
+            let key = format!("{id} {option}");
+            let hovered = settings.is_hovered(&key);
             let choose = choose.clone();
-            let card = Rectangle::new()
-                .width(THUMB.0 + 2.0 * CARD)
-                .height(THUMB.1 + 2.0 * CARD + 22.0)
-                .radius(radius::ROW + 2.0)
-                .padding(CARD)
+            let caption = Text::new(humanize(options, option))
+                .size(theme::text::LABEL)
+                .weight(if here { 700 } else { theme::text::MEDIUM })
+                .color(if here { roles.link } else { roles.ink });
+            let mut labels = children![caption];
+            if here {
+                labels.push(Box::new(Icon::Check.on(13.0, roles.link)));
+            }
+            let frame = Rectangle::new()
+                .width(width)
+                .height(100.0)
                 .semantics(|| Semantics::new(Role::Tab, option).selected(here))
                 .cursor(Cursor::Pointer)
-                .on_hover(move |inside| hover(hover_card.clone(), inside))
+                .on_hover(move |inside| hover(key.clone(), inside))
                 .on_click(left(move || choose(option)))
-                .child(
-                    Column::new(children![
-                        Rectangle::new()
-                            .width(THUMB.0)
-                            .height(THUMB.1)
-                            .radius(radius::ROW - 2.0)
-                            .child(preview(option)),
-                        Rectangle::new()
-                            .width(THUMB.0)
-                            .height(22.0)
-                            .align_child(Center, Center)
-                            .child(
-                                Text::new(humanize(options, option))
-                                    .size(theme::text::LABEL)
-                                    .color(roles.on_surface)
-                                    .weight(if here {
-                                        theme::text::SEMIBOLD
-                                    } else {
-                                        theme::text::MEDIUM
-                                    }),
-                            ),
-                    ])
-                    .gap(0.0),
-                );
-
-            Box::new(if here {
-                if hovered {
-                    card.fill(theme::mix(roles.track(), roles.on_surface, 0.08))
-                        .border(2.0, hover_primary(roles))
-                } else {
-                    card.fill(roles.track()).border(2.0, roles.primary)
-                }
-            } else if hovered {
-                card.fill(hover_wash(roles))
-                    .border(1.0, roles.on_surface_variant)
-            } else {
-                card.border(1.0, roles.edge())
-            }) as Box<dyn Widget>
+                .child(Column::new(children![
+                    Rectangle::new()
+                        .width(width)
+                        .height(66.0)
+                        .fill(roles.inset)
+                        .align_child(Center, Center)
+                        .child(preview(option)),
+                    Rectangle::new()
+                        .width(width)
+                        .height(31.0)
+                        .fill(if hovered { roles.inset } else { roles.paper })
+                        .align_child(Center, Center)
+                        .child(Row::new(labels).gap(6.0).align(Center)),
+                    Rectangle::new()
+                        .width(width)
+                        .height(if here { 3.0 } else { 1.0 })
+                        .fill(if here {
+                            roles.cobalt
+                        } else if hovered {
+                            roles.ink
+                        } else {
+                            roles.graphite
+                        }),
+                ]));
+            Box::new(frame) as Box<dyn Widget>
         })
         .collect();
-
-    let count = cards.len() as f32;
-    let row = Row::new(cards).gap(GAP);
-    let (width, height) = (
-        count * (THUMB.0 + 2.0 * CARD) + (count - 1.0) * GAP,
-        THUMB.1 + 2.0 * CARD + 22.0,
-    );
-    let group = Rectangle::new().width(width).height(height).child(row);
+    let group = flow(figures, content() - 2.0 * HALO, PREVIEW_GAP);
 
     let at = options
         .names
@@ -2035,133 +2018,11 @@ pub(crate) fn cards(
         choose(names[next as usize]);
     }));
 
-    halo(group, token, radius::ROW + 2.0, roles)
-}
-
-// the tone's surface with a card and a line of text on it, as Settings and apps draw it
-pub(crate) fn tone_preview(option: &str) -> Box<dyn Widget> {
-    let tone = theme_tone(option);
-    let roles = crate::appearance::roles(tone);
-
-    Box::new(
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
-            .padding(8.0)
-            .child(
-                Column::new(children![
-                    Rectangle::new()
-                        .width(40.0)
-                        .height(6.0)
-                        .radius(3.0)
-                        .fill(roles.on_surface),
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(24.0)
-                        .radius(6.0)
-                        .fill(roles.card())
-                        .padding(6.0)
-                        .align_child(Start, Center)
-                        .child(
-                            Rectangle::new()
-                                .width(28.0)
-                                .height(8.0)
-                                .radius(4.0)
-                                .fill(roles.primary),
-                        ),
-                ])
-                .gap(6.0),
-            ),
-    )
-}
-
-pub(crate) fn theme_tone(option: &str) -> crate::look::Tone {
-    crate::look::Tone::named(option)
-}
-
-// the Island in a finish over the wallpaper's colors; Blur's is translucent over a band it blurs
-pub(crate) fn finish_preview(option: &str) -> Box<dyn Widget> {
-    let finish = crate::look::Finish::named(option);
-    let roles = crate::appearance::island_roles(finish);
-    let blurs = finish == crate::look::Finish::Blur;
-
-    let pill = Rectangle::new()
-        .width(64.0)
-        .height(24.0)
-        .radius(12.0)
-        .fill(if blurs {
-            theme::faded(roles.surface, pane::BLUR_FILL)
-        } else {
-            roles.surface
-        })
-        .border(
-            1.0,
-            if blurs {
-                theme::pane_edge()
-            } else {
-                roles.outline
-            },
-        )
-        .padding(sides(8.0))
-        .align_child(Start, Center)
-        .child(
-            Row::new(children![
-                Rectangle::new()
-                    .width(8.0)
-                    .height(8.0)
-                    .radius(4.0)
-                    .fill(roles.primary),
-                Rectangle::new()
-                    .width(24.0)
-                    .height(5.0)
-                    .radius(2.5)
-                    .fill(roles.on_surface),
-            ])
-            .gap(6.0)
-            .align(Center),
-        );
-
-    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
-
-    // what lies behind, which a blurred pane softens
-    if blurs {
-        layers.push(Box::new(
-            Rectangle::new()
-                .width(Parent)
-                .height(Parent)
-                .align_child(Center, Center)
-                .child(
-                    Rectangle::new()
-                        .width(Parent)
-                        .height(10.0)
-                        .fill(theme::faded(roles.primary, 0.7)),
-                ),
-        ));
-    }
-
-    layers.push(Box::new(
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .align_child(Center, Center)
-            .child(pill),
-    ));
-
-    Box::new(
-        Rectangle::new()
-            .width(Parent)
-            .height(Parent)
-            .radius(radius::ROW - 2.0)
-            .fill(backdrop())
-            .clip()
-            .child(Stack::new(layers)),
-    )
+    halo(group, token, 0.0, roles)
 }
 
 // a spring settling on its target: the curve of its position over time, the target a guide line
-pub(crate) fn spring_preview(option: &str, roles: &ThemeRoles) -> Box<dyn Widget> {
+pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
     const WIDTH: f32 = 96.0;
     const HEIGHT: f32 = 56.0;
     const PAD_X: f32 = 10.0;
@@ -2203,11 +2064,11 @@ pub(crate) fn spring_preview(option: &str, roles: &ThemeRoles) -> Box<dyn Widget
     let guide = Path::new()
         .move_to(start.0, start.1)
         .line_to(target.0, target.1)
-        .stroke(1.0, roles.edge());
+        .stroke(1.0, roles.graphite);
 
     Box::new(Canvas::new().width(WIDTH).height(HEIGHT).shapes(vec![
         Box::new(guide),
-        Box::new(curve.stroke(2.0, roles.primary)),
+        Box::new(curve.stroke(2.0, roles.cobalt)),
     ]))
 }
 
@@ -2217,7 +2078,7 @@ pub(crate) fn stepper(
     value: u64,
     steps: Steps,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     const SIDE: f32 = 30.0;
     const NUMBER: f32 = 52.0;
@@ -2253,41 +2114,29 @@ pub(crate) fn stepper(
 
     let unit = Text::new(unit)
         .size(theme::text::LABEL)
-        .color(roles.on_surface_variant)
+        .color(roles.graphite)
         .weight(theme::text::MEDIUM);
     let middle = NUMBER + 4.0 + fixed(Widget::width(&unit)) + 2.0 * 8.0;
     let inside = FIELD - 2.0;
 
-    // a side button's outer corners follow the capsule's, so its ring does not poke out of them
-    let corner = radius::ROW - 3.0;
     let side = |node: &'static str, sign: &str, value: u64| {
         let side_id = format!("stepper {id} {node}");
-        let outer = node == "less";
         let btn = Rectangle::new()
             .width(SIDE)
             .height(inside)
-            .radius_top_left(if outer { corner } else { 0.0 })
-            .radius_bottom_left(if outer { corner } else { 0.0 })
-            .radius_top_right(if outer { 0.0 } else { corner })
-            .radius_bottom_right(if outer { 0.0 } else { corner })
             .semantics(|| Semantics::new(Role::Button, node))
             .align_child(Center, Center)
             .child(
                 Text::new(sign)
                     .size(theme::text::BODY)
-                    .color(roles.on_surface)
+                    .color(roles.ink)
                     .weight(theme::text::SEMIBOLD),
             );
 
         // Tab reaches it and Enter or Space steps it, as a click does
         button(btn, side_id, to(value), None, settings, roles)
     };
-    let divider = || {
-        Rectangle::new()
-            .width(1.0)
-            .height(inside)
-            .fill(faint(roles.outline))
-    };
+    let divider = || Rectangle::new().width(1.0).height(inside).fill(roles.rule);
 
     let less = side("less", "\u{2212}", value.saturating_sub(step));
     let token = ring::register(
@@ -2307,8 +2156,7 @@ pub(crate) fn stepper(
         Rectangle::new()
             .width(2.0 * SIDE + middle + 2.0 + 2.0)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .align_child(Center, Center)
             .child(
                 Row::new(children![
@@ -2324,7 +2172,7 @@ pub(crate) fn stepper(
                                 TextInput::new(id)
                                     .width(NUMBER)
                                     .size(theme::text::LABEL)
-                                    .color(roles.on_surface)
+                                    .color(roles.ink)
                                     .on_submit(typed),
                                 unit,
                             ])
@@ -2337,7 +2185,7 @@ pub(crate) fn stepper(
                 .align(Center),
             ),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
@@ -2346,7 +2194,7 @@ pub(crate) fn stepper(
 pub(crate) fn field_with_hint(
     id: &'static str,
     placeholder: &str,
-    roles: &ThemeRoles,
+    roles: &Palette,
     submit: impl Fn(String) + 'static,
 ) -> Column {
     const WIDE: f32 = 260.0;
@@ -2355,7 +2203,7 @@ pub(crate) fn field_with_hint(
         text_field(id, WIDE, placeholder, roles, submit),
         Text::new("Enter saves; empty resets")
             .size(theme::text::LABEL_SMALL)
-            .color(roles.on_surface_variant)
+            .color(roles.graphite)
             .weight(theme::text::MEDIUM),
     ])
     .width(WIDE)
@@ -2368,25 +2216,31 @@ pub(crate) fn text_button(
     node: &'static str,
     label: &str,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     button(
         Rectangle::new()
-            .width(28.0)
-            .height(28.0)
-            .radius(radius::ROW - 4.0)
+            .width(
+                (fixed(Widget::width(
+                    &Text::new(label)
+                        .size(theme::text::BODY)
+                        .weight(theme::text::SEMIBOLD),
+                )) + 16.0)
+                    .max(30.0),
+            )
+            .height(30.0)
             .semantics(|| Semantics::new(Role::Button, node))
             .align_child(Center, Center)
             .child(
                 Text::new(label)
                     .size(theme::text::BODY)
-                    .color(roles.on_surface)
+                    .color(roles.ink)
                     .weight(theme::text::SEMIBOLD),
             ),
         id,
         press,
-        Some(roles.edge()),
+        Some(roles.graphite),
         settings,
         roles,
     )
@@ -2397,17 +2251,16 @@ pub(crate) fn icon_button(
     node: &'static str,
     icon: Icon,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     button(
         Rectangle::new()
             .width(28.0)
             .height(28.0)
-            .radius(radius::ROW - 4.0)
             .semantics(|| Semantics::new(Role::Button, node))
             .align_child(Center, Center)
-            .child(icon.on(14.0, roles.on_surface_variant)),
+            .child(icon.on(14.0, roles.graphite)),
         id,
         press,
         None,
@@ -2422,20 +2275,19 @@ pub(crate) fn link(
     node: &'static str,
     label: &str,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     let text = Text::new(label)
         .size(theme::text::LABEL_SMALL)
-        .color(roles.primary)
+        .color(roles.link)
         .weight(theme::text::SEMIBOLD);
     let width = fixed(Widget::width(&text)) + 8.0;
 
     button(
         Rectangle::new()
             .width(width)
-            .height(20.0)
-            .radius(5.0)
+            .height(24.0)
             .semantics(|| Semantics::new(Role::Button, node))
             .align_child(Center, Center)
             .child(text),
@@ -2447,12 +2299,30 @@ pub(crate) fn link(
     )
 }
 
+// The runtime halves placeholder opacity. Paint hints at the same contrast as help text.
+pub(crate) fn input_hint(
+    input: TextInput,
+    id: &'static str,
+    hint: &str,
+    size: f32,
+    roles: &Palette,
+) -> Stack {
+    let mut layers: Vec<Box<dyn Widget>> = Vec::new();
+    if TextInput::text(id).is_empty() && !TextInput::is_focused(id) {
+        layers.push(Box::new(
+            Text::new(hint).size(size).color(roles.graphite).elide(),
+        ));
+    }
+    layers.push(Box::new(input));
+    Stack::new(layers).width(Parent)
+}
+
 // a text input, saved by Enter
 pub(crate) fn text_field(
     id: &'static str,
     width: f32,
     placeholder: &str,
-    roles: &ThemeRoles,
+    roles: &Palette,
     submit: impl Fn(String) + 'static,
 ) -> Box<dyn Widget> {
     let token = ring::register(Stop::new(format!("field {id}")).input(id));
@@ -2461,20 +2331,22 @@ pub(crate) fn text_field(
         Rectangle::new()
             .width(width)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .padding(sides(10.0))
             .align_child(Start, Center)
-            .child(
+            .child(input_hint(
                 TextInput::new(id)
                     .width(Parent)
                     .size(theme::text::LABEL)
-                    .color(roles.on_surface)
-                    .placeholder(placeholder)
+                    .color(roles.ink)
                     .on_submit(submit),
-            ),
+                id,
+                placeholder,
+                theme::text::LABEL,
+                roles,
+            )),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
@@ -2487,10 +2359,10 @@ pub(crate) fn outlined(
     control: Rectangle,
     ring: Option<u64>,
     resting: Option<Color>,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     match (ring, resting) {
-        (Some(token), _) => Box::new(Reveal::new(control.border(RING, roles.ring()), token)),
+        (Some(token), _) => Box::new(Reveal::new(control.border(RING, roles.cobalt), token)),
         (None, Some(edge)) => Box::new(control.border(1.0, edge)),
         (None, None) => Box::new(control),
     }
@@ -2504,18 +2376,18 @@ pub(crate) fn halo(
     control: impl Widget + 'static,
     ring: Option<u64>,
     corner: f32,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let (width, height) = (fixed(control.width()), fixed(control.height()));
     let around = Rectangle::new()
         .width(width + 2.0 * HALO)
         .height(height + 2.0 * HALO)
-        .radius(corner + HALO)
+        .radius(if corner > 0.0 { corner + HALO } else { 0.0 })
         .padding(HALO)
         .child(control);
 
     match ring {
-        Some(token) => Box::new(Reveal::new(around.border(RING, roles.ring()), token)),
+        Some(token) => Box::new(Reveal::new(around.border(RING, roles.cobalt), token)),
         None => Box::new(around),
     }
 }
@@ -2527,7 +2399,7 @@ pub(crate) fn button(
     press: impl Fn() + 'static,
     resting: Option<Color>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     button_styled(control, id, press, resting, true, settings, roles)
 }
@@ -2539,7 +2411,7 @@ pub(crate) fn button_styled(
     resting: Option<Color>,
     wash: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let id = id.into();
     let hover_id = id.clone();
@@ -2567,45 +2439,31 @@ pub(crate) fn pill(
     primary: bool,
     enabled: bool,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     press: fn(),
 ) -> Box<dyn Widget> {
     let id = format!("pill {node}");
     let hovered = enabled && settings.is_hovered(&id);
     let text = Text::new(word)
         .size(theme::text::LABEL)
-        .color(if primary {
-            roles.on_primary
-        } else {
-            roles.on_surface
-        })
+        .color(if primary { roles.paper } else { roles.ink })
         .weight(theme::text::SEMIBOLD);
     let control = Rectangle::new()
-        .width(84.0)
-        .height(28.0)
-        .radius(7.0)
+        .width((fixed(Widget::width(&text)) + 28.0).max(72.0))
+        .height(FIELD)
         .semantics(move || Semantics::new(Role::Button, node).disabled(!enabled))
         .align_child(Center, Center)
         .child(text);
 
-    let control = if !enabled {
-        let control = if primary {
-            control.fill(roles.primary)
-        } else {
-            control.fill(theme::settings_card(roles))
-        };
-
-        control.opacity(theme::DISABLED)
-    } else if primary {
-        if hovered {
-            control.fill(hover_primary(roles))
-        } else {
-            control.fill(roles.primary)
-        }
-    } else if hovered {
-        control.fill(hover_wash(roles))
+    let control = if primary {
+        control.fill(if hovered { roles.link } else { roles.ink })
     } else {
-        control.fill(theme::settings_card(roles))
+        control.fill(if hovered { roles.inset } else { roles.paper })
+    };
+    let control = if enabled {
+        control
+    } else {
+        control.opacity(theme::DISABLED)
     };
 
     if !enabled {
@@ -2616,7 +2474,7 @@ pub(crate) fn pill(
         control,
         id,
         press,
-        (!primary).then(|| theme::settings_card_border(roles)),
+        (!primary).then_some(roles.ink),
         false,
         settings,
         roles,
@@ -2629,7 +2487,7 @@ pub(crate) fn pressed(
     id: String,
     press: impl Fn() + 'static,
     corner: f32,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
     let hover_id = id.clone();
     let press: Rc<dyn Fn()> = Rc::new(press);
@@ -2647,10 +2505,10 @@ pub(crate) fn pressed(
     )
 }
 
-pub(crate) fn restart(roles: &ThemeRoles) -> Text {
+pub(crate) fn restart(roles: &Palette) -> Text {
     Text::new("Restart to apply")
         .size(theme::text::LABEL_SMALL)
-        .color(roles.primary)
+        .color(roles.link)
         .weight(theme::text::SEMIBOLD)
 }
 
@@ -2699,23 +2557,8 @@ pub(crate) fn owner(key: &str) -> Option<&'static Module> {
         .find(|module| module.settings.iter().any(|setting| setting.key == key))
 }
 
-// the gradient of Settings' mark without Kanade's icon
-pub(crate) fn backdrop() -> Gradient {
-    let [from, middle, to] = theme::SCENE;
-
-    Gradient::linear(120.0, [(0.0, from), (0.5, middle), (1.0, to)])
-}
-
-// a color faint enough for a box's fill or a quiet line
-pub(crate) fn faint(color: Color) -> Color {
-    theme::faded(color, 0.2)
-}
-
-pub(crate) fn hairline(width: impl Into<Size>, roles: &ThemeRoles) -> Rectangle {
-    Rectangle::new()
-        .width(width)
-        .height(1.0)
-        .fill(theme::settings_card_border(roles))
+pub(crate) fn hairline(width: impl Into<Size>, roles: &Palette) -> Rectangle {
+    Rectangle::new().width(width).height(1.0).fill(roles.rule)
 }
 
 pub(crate) fn space(height: f32) -> Rectangle {
@@ -2724,7 +2567,7 @@ pub(crate) fn space(height: f32) -> Rectangle {
 
 // text wrapped to `width`, as tall as its lines
 pub(crate) fn wrapped(text: Text, width: f32) -> Rectangle {
-    let text = text.wrap();
+    let text = text.wrap_anywhere();
     let height = text.height_in(width);
 
     Rectangle::new().width(width).height(height).child(text)
