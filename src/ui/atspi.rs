@@ -1,0 +1,1808 @@
+//! The AT-SPI bridge (ADR next-access): the semantic tree (ADR 0095) served as a real
+//! `org.a11y.atspi` application on the accessibility bus, so a screen reader can find it.
+//!
+//! The tree is not copied here. Every D-Bus request asks `kanade ui describe` over Kanade's own IPC
+//! socket, so the AT-SPI tree is the same one the `ui` Module serves, under the same
+//! `ui.describe` mode, the same lock gate and the same scrubbing (ADR 0096, ADR 0098): content is
+//! redacted outside `content` mode, a password's text is never in the tree at all, and while the
+//! session is locked the application has no children. The answer is reused for a second, so a
+//! client enumerating a window makes one call, not one per property, and nothing is read or built
+//! while no client asks: the bridge idles on the D-Bus connection.
+//!
+//! Opt-in: `KANADE_ATSPI=1` starts it; without it no thread and no bus connection is made. The
+//! accessibility bus is found the way every toolkit finds it: `org.a11y.Bus.GetAddress` on the
+//! session bus (`AT_SPI_BUS_ADDRESS` overrides it for a test bus), then the application registers
+//! with `org.a11y.atspi.Socket.Embed` on the registry.
+//!
+//! Served interfaces: `Accessible`, `Component`, `Action` (a node that takes a click),
+//! `Application` on the root, and `Cache` for bulk reads. Not served: `Text`, `EditableText`,
+//! `Value`, `Selection`, `Table`, and no object events; a client re-reads the cache instead. See
+//! the wiki's Accessibility page for what that costs.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use kanade_runtime::ui::Role;
+use serde_json::Value as Json;
+use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::{OwnedObjectPath, Structure, Type};
+
+// how long one `ui describe` answer is reused: long enough that a client walking a window makes one
+// call, short enough that a Surface opening or closing is seen a second later
+const FRESH: Duration = Duration::from_secs(1);
+
+const ROOT: &str = "/org/a11y/atspi/accessible/root";
+const CACHE: &str = "/org/a11y/atspi/cache";
+const NULL: &str = "/org/a11y/atspi/null";
+
+const ACCESSIBLE: &str = "org.a11y.atspi.Accessible";
+const APPLICATION: &str = "org.a11y.atspi.Application";
+const COMPONENT: &str = "org.a11y.atspi.Component";
+const ACTION: &str = "org.a11y.atspi.Action";
+
+// AT-SPI roles (atspi-constants.h, AtspiRole)
+const ROLE_INVALID: u32 = 0;
+const ROLE_FRAME: u32 = 23;
+const ROLE_LIST: u32 = 31;
+const ROLE_LIST_ITEM: u32 = 32;
+const ROLE_MENU: u32 = 33;
+const ROLE_MENU_ITEM: u32 = 35;
+const ROLE_PAGE_TAB: u32 = 37;
+const ROLE_PANEL: u32 = 39;
+const ROLE_PASSWORD_TEXT: u32 = 40;
+const ROLE_BUTTON: u32 = 43;
+const ROLE_SLIDER: u32 = 51;
+const ROLE_TOGGLE_BUTTON: u32 = 62;
+const ROLE_UNKNOWN: u32 = 67;
+const ROLE_APPLICATION: u32 = 75;
+const ROLE_ENTRY: u32 = 79;
+
+// AT-SPI states (atspi-constants.h, AtspiStateType): the bit is the enum's place
+const STATE_CHECKED: u32 = 4;
+const STATE_EDITABLE: u32 = 7;
+const STATE_ENABLED: u32 = 8;
+const STATE_FOCUSABLE: u32 = 11;
+const STATE_FOCUSED: u32 = 12;
+const STATE_PRESSED: u32 = 20;
+const STATE_SELECTABLE: u32 = 22;
+const STATE_SELECTED: u32 = 23;
+const STATE_SENSITIVE: u32 = 24;
+const STATE_SHOWING: u32 = 25;
+const STATE_VISIBLE: u32 = 30;
+const STATE_CHECKABLE: u32 = 41;
+
+// what `start` did, for `kanade status`
+const OFF: u8 = 0;
+const STARTING: u8 = 1;
+const SERVING: u8 = 2;
+const UNAVAILABLE: u8 = 3;
+
+static STATE: AtomicU8 = AtomicU8::new(OFF);
+static BRIDGE: OnceLock<Arc<Shared>> = OnceLock::new();
+
+pub fn status() -> &'static str {
+    match STATE.load(Ordering::Relaxed) {
+        STARTING => "starting",
+        SERVING => "serving",
+        UNAVAILABLE => "unavailable",
+        _ => "off",
+    }
+}
+
+// whether `KANADE_ATSPI=1` asked for it; the Module's start calls this once
+pub fn start() {
+    if std::env::var("KANADE_ATSPI").as_deref() != Ok("1") {
+        return;
+    }
+
+    static ONCE: Once = Once::new();
+
+    ONCE.call_once(|| {
+        STATE.store(STARTING, Ordering::Relaxed);
+
+        let _ = thread::Builder::new()
+            .name(String::from("atspi"))
+            .spawn(|| match run() {
+                Ok(()) => STATE.store(SERVING, Ordering::Relaxed),
+                Err(_) => STATE.store(UNAVAILABLE, Ordering::Relaxed),
+            });
+    });
+}
+
+// brings the bridge up on the accessibility bus; the connection then lives in `BRIDGE` for the
+// rest of the process, served by zbus's own executor thread
+fn run() -> Result<(), String> {
+    let address = bus_address()?;
+    let connection = zbus::blocking::connection::Builder::address(address.as_str())
+        .map_err(|error| error.to_string())?
+        .build()
+        .map_err(|error| error.to_string())?;
+    let name = connection
+        .unique_name()
+        .map(ToString::to_string)
+        .ok_or_else(|| String::from("the accessibility bus gave no name"))?;
+
+    let root = path(ROOT);
+    let shared = Arc::new(Shared {
+        connection: connection.clone(),
+        name,
+        root: root.clone(),
+        parent: Mutex::new(Ref::null()),
+        application: AtomicI32::new(0),
+        address,
+        state: Mutex::new(State::default()),
+        fetching: Mutex::new(()),
+    });
+
+    let object_server = connection.object_server();
+
+    object_server
+        .at(
+            ROOT,
+            RootAccessible {
+                shared: shared.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    object_server
+        .at(
+            ROOT,
+            RootApplication {
+                shared: shared.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    object_server
+        .at(ROOT, RootComponent)
+        .map_err(|error| error.to_string())?;
+    object_server
+        .at(
+            CACHE,
+            CacheInterface {
+                shared: shared.clone(),
+            },
+        )
+        .map_err(|error| error.to_string())?;
+
+    // the registry hands back the object to report as the root's parent
+    let answer = register(&connection, &shared.name, &shared.root)?;
+
+    *shared
+        .parent
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = answer;
+
+    let _ = BRIDGE.set(shared);
+
+    Ok(())
+}
+
+// hands the registry this application's root and keeps the object it says is the parent
+fn register(connection: &Connection, name: &str, root: &OwnedObjectPath) -> Result<Ref, String> {
+    let registry = Proxy::new(
+        connection,
+        "org.a11y.atspi.Registry",
+        ROOT,
+        "org.a11y.atspi.Socket",
+    )
+    .map_err(|error| error.to_string())?;
+    let plug = Ref::new(String::from(name), root.clone());
+
+    registry
+        .call("Embed", &(plug,))
+        .map_err(|error| error.to_string())
+}
+
+fn bus_address() -> Result<String, String> {
+    if let Ok(address) = std::env::var("AT_SPI_BUS_ADDRESS")
+        && !address.is_empty()
+    {
+        return Ok(address);
+    }
+
+    let session = Connection::session().map_err(|error| error.to_string())?;
+    let bus = Proxy::new(&session, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus")
+        .map_err(|error| error.to_string())?;
+    bus.call("GetAddress", &())
+        .map_err(|error| error.to_string())
+}
+
+fn path(path: &str) -> OwnedObjectPath {
+    OwnedObjectPath::try_from(String::from(path)).expect("a valid object path")
+}
+
+fn node_path(slot: usize) -> OwnedObjectPath {
+    path(&format!("/org/a11y/atspi/accessible/n/{slot}"))
+}
+
+/// An object reference: the bus name that owns it and its path, AT-SPI's `(so)`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Type)]
+struct Ref(String, OwnedObjectPath);
+
+impl Ref {
+    fn new(name: String, path: OwnedObjectPath) -> Self {
+        Self(name, path)
+    }
+
+    fn null() -> Self {
+        Self(String::new(), path(NULL))
+    }
+}
+
+// a struct property is read as a `Structure`, which zvariant converts only from tuples
+impl<'a> From<Ref> for Structure<'a> {
+    fn from(reference: Ref) -> Self {
+        (reference.0, reference.1).into()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Key {
+    Root,
+    Frame(String),
+    Node(String, String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    key: Key,
+    slot: usize,
+    parent: Option<usize>,
+    children: Vec<usize>,
+    role: u32,
+    name: String,
+    description: String,
+    id: String,
+    bounds: [i32; 4],
+    states: Vec<u32>,
+    interfaces: Vec<String>,
+    action: Option<(String, String)>,
+}
+
+impl Entry {
+    fn defunct(key: Key, slot: usize) -> Self {
+        Self {
+            key,
+            slot,
+            parent: None,
+            children: Vec::new(),
+            role: ROLE_INVALID,
+            name: String::new(),
+            description: String::new(),
+            id: String::new(),
+            bounds: [0; 4],
+            states: Vec::new(),
+            interfaces: Vec::new(),
+            action: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    entries: Vec<Entry>,
+    by_slot: HashMap<usize, usize>,
+    slots: HashMap<Key, usize>,
+    keys: HashMap<usize, Key>,
+    next: usize,
+    fetched: Option<Instant>,
+}
+
+struct Shared {
+    connection: Connection,
+    name: String,
+    root: OwnedObjectPath,
+    parent: Mutex<Ref>,
+    application: AtomicI32,
+    address: String,
+    state: Mutex<State>,
+    fetching: Mutex<()>,
+}
+
+impl Shared {
+    fn reference(&self, slot: usize) -> Ref {
+        let path = if slot == 0 {
+            self.root.clone()
+        } else {
+            node_path(slot)
+        };
+
+        Ref::new(self.name.clone(), path)
+    }
+
+    fn parent_reference(&self) -> Ref {
+        self.parent
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    // the entries as of now, asked again when the last answer is a second old
+    fn ensure(self: &Arc<Self>) {
+        // the lock screen's contents never leave it, not even for the second a cached tree lives
+        if crate::lock::holds() {
+            let empty = {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                state.entries.len() <= 1
+            };
+
+            if !empty {
+                self.rebuild(Vec::new());
+            }
+
+            return;
+        }
+
+        {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if state.fetched.is_some_and(|at| at.elapsed() < FRESH) {
+                return;
+            }
+        }
+
+        // one fetch at a time; a second caller waits and then finds the fresh answer
+        let _fetching = self
+            .fetching
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if state.fetched.is_some_and(|at| at.elapsed() < FRESH) {
+                return;
+            }
+        }
+
+        self.rebuild(describe());
+    }
+
+    fn rebuild(self: &Arc<Self>, windows: Vec<TreeWindow>) {
+        let entries = entries(&windows);
+
+        let (pending, slotted, by_slot) = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut slotted = Vec::with_capacity(entries.len());
+            let mut by_slot = HashMap::with_capacity(entries.len());
+            let mut pending = Vec::new();
+
+            for (at, mut entry) in entries.into_iter().enumerate() {
+                let slot = match state.slots.get(&entry.key) {
+                    Some(&slot) => slot,
+                    None => {
+                        let slot = state.next;
+
+                        state.next += 1;
+                        state.slots.insert(entry.key.clone(), slot);
+                        state.keys.insert(slot, entry.key.clone());
+                        pending.push(slot);
+                        slot
+                    }
+                };
+
+                entry.slot = slot;
+                by_slot.insert(slot, at);
+                slotted.push(entry);
+            }
+
+            (pending, slotted, by_slot)
+        };
+
+        // the new entries are published only once their objects exist, so a reference a client
+        // reads from the cache always resolves
+        for slot in pending {
+            self.export(slot);
+        }
+
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.entries = slotted;
+        state.by_slot = by_slot;
+        state.fetched = Some(Instant::now());
+    }
+
+    // one node's object on the bus, once; a path is never reused for another node, so a reference
+    // a client holds stays the node it named, or turns defunct
+    fn export(self: &Arc<Self>, slot: usize) {
+        if slot == 0 {
+            return;
+        }
+
+        let path = node_path(slot);
+        let object_server = self.connection.object_server();
+
+        let _ = object_server.at(
+            path.clone(),
+            NodeAccessible {
+                shared: self.clone(),
+                slot,
+            },
+        );
+        let _ = object_server.at(
+            path.clone(),
+            NodeComponent {
+                shared: self.clone(),
+                slot,
+            },
+        );
+        let _ = object_server.at(
+            path,
+            NodeAction {
+                shared: self.clone(),
+                slot,
+            },
+        );
+    }
+
+    fn entry(&self, slot: usize) -> Entry {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state
+            .by_slot
+            .get(&slot)
+            .and_then(|&at| state.entries.get(at))
+            .cloned()
+            .unwrap_or_else(|| {
+                let key = state.keys.get(&slot).cloned().unwrap_or(Key::Root);
+
+                Entry::defunct(key, slot)
+            })
+    }
+
+    fn reference_at(&self, at: usize) -> Ref {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state
+            .entries
+            .get(at)
+            .map_or_else(Ref::null, |entry| self.reference(entry.slot))
+    }
+
+    fn entry_at(&self, at: usize) -> Option<Entry> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.entries.get(at).cloned()
+    }
+
+    fn index_in_parent(&self, slot: usize) -> i32 {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(&at) = state.by_slot.get(&slot) else {
+            return -1;
+        };
+        let Some(parent) = state.entries.get(at).and_then(|entry| entry.parent) else {
+            return -1;
+        };
+
+        state
+            .entries
+            .get(parent)
+            .and_then(|parent| parent.children.iter().position(|&child| child == at))
+            .map_or(-1, |at| at as i32)
+    }
+
+    // the actions AT-SPI may take on a node: the same press `kanade ui press` makes
+    fn press(&self, action: &(String, String)) -> bool {
+        let arguments = vec![
+            String::from("ui"),
+            String::from("press"),
+            action.1.clone(),
+            String::from("--window"),
+            action.0.clone(),
+        ];
+
+        matches!(crate::cli::call(&arguments), Ok(crate::cli::Reply::Done(_)))
+    }
+
+    fn cache_items(&self) -> Vec<CacheItem> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let root = Ref::new(self.name.clone(), self.root.clone());
+        let parent = self.parent_reference();
+
+        state
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(at, entry)| {
+                let accessible = self.reference(entry.slot);
+                let parent = match entry.parent {
+                    Some(parent) => state
+                        .entries
+                        .get(parent)
+                        .map_or_else(Ref::null, |parent| self.reference(parent.slot)),
+                    None if at == 0 => parent.clone(),
+                    None => root.clone(),
+                };
+                let index = entry
+                    .parent
+                    .and_then(|parent| state.entries.get(parent))
+                    .and_then(|parent| parent.children.iter().position(|&child| child == at))
+                    .map_or(-1, |at| at as i32);
+
+                CacheItem(
+                    accessible,
+                    root.clone(),
+                    parent,
+                    index,
+                    entry.children.len() as i32,
+                    entry.interfaces.clone(),
+                    entry.name.clone(),
+                    entry.role,
+                    entry.description.clone(),
+                    entry.states.clone(),
+                )
+            })
+            .collect()
+    }
+}
+
+fn describe() -> Vec<TreeWindow> {
+    let arguments = vec![String::from("ui"), String::from("describe")];
+
+    match crate::cli::call(&arguments) {
+        Ok(crate::cli::Reply::Done(json)) => windows(&json),
+        _ => Vec::new(),
+    }
+}
+
+/// A window as `ui describe` gave it, and one of its nodes: the same fields, without the
+/// runtime's private ones.
+#[derive(Debug, Clone, PartialEq)]
+struct TreeWindow {
+    name: String,
+    width: f32,
+    height: f32,
+    nodes: Vec<TreeNode>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct TreeNode {
+    id: String,
+    parent: Option<usize>,
+    role: Role,
+    label: Option<String>,
+    bounds: [f32; 4],
+    disabled: bool,
+    selected: bool,
+    checked: Option<bool>,
+    focused: bool,
+    pressed: bool,
+    secret: bool,
+}
+
+fn windows(json: &str) -> Vec<TreeWindow> {
+    let Ok(parsed) = serde_json::from_str::<Json>(json) else {
+        return Vec::new();
+    };
+
+    let Some(list) = parsed.get("windows").and_then(Json::as_array) else {
+        return Vec::new();
+    };
+
+    list.iter().filter_map(window).collect()
+}
+
+fn window(json: &Json) -> Option<TreeWindow> {
+    let name = json.get("name")?.as_str()?.to_owned();
+    let size = json.get("size").and_then(Json::as_array);
+    let width = size
+        .and_then(|size| size.first())
+        .and_then(Json::as_f64)
+        .unwrap_or(0.0) as f32;
+    let height = size
+        .and_then(|size| size.get(1))
+        .and_then(Json::as_f64)
+        .unwrap_or(0.0) as f32;
+    let nodes = json.get("nodes").and_then(Json::as_array);
+    let nodes: Vec<ParsedNode> =
+        nodes.map_or_else(Vec::new, |nodes| nodes.iter().filter_map(node).collect());
+    let by_id: HashMap<String, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(at, node)| (node.id.clone(), at))
+        .collect();
+    let nodes = nodes
+        .into_iter()
+        .map(|node| TreeNode {
+            parent: node
+                .parent_id
+                .as_ref()
+                .and_then(|parent| by_id.get(parent).copied()),
+            id: node.id,
+            role: node.role,
+            label: node.label,
+            bounds: node.bounds,
+            disabled: node.disabled,
+            selected: node.selected,
+            checked: node.checked,
+            focused: node.focused,
+            pressed: node.pressed,
+            secret: node.secret,
+        })
+        .collect();
+
+    Some(TreeWindow {
+        name,
+        width,
+        height,
+        nodes,
+    })
+}
+
+// a node with its parent still an id, as the JSON says it
+struct ParsedNode {
+    id: String,
+    parent_id: Option<String>,
+    role: Role,
+    label: Option<String>,
+    bounds: [f32; 4],
+    disabled: bool,
+    selected: bool,
+    checked: Option<bool>,
+    focused: bool,
+    pressed: bool,
+    secret: bool,
+}
+
+fn node(json: &Json) -> Option<ParsedNode> {
+    let id = json.get("id")?.as_str()?.to_owned();
+    let role = role_from_name(json.get("role")?.as_str()?)?;
+    let bounds = json.get("bounds").and_then(Json::as_array)?;
+    let number = |at: usize| bounds.get(at).and_then(Json::as_f64).unwrap_or(0.0) as f32;
+    let parent_id = json.get("parent").and_then(Json::as_str).map(str::to_owned);
+
+    Some(ParsedNode {
+        id,
+        parent_id,
+        role,
+        label: json.get("label").and_then(Json::as_str).map(str::to_owned),
+        bounds: [number(0), number(1), number(2), number(3)],
+        disabled: json
+            .get("disabled")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+        selected: json
+            .get("selected")
+            .and_then(Json::as_bool)
+            .unwrap_or(false),
+        checked: json.get("checked").and_then(Json::as_bool),
+        focused: json.get("focused").and_then(Json::as_bool).unwrap_or(false),
+        pressed: json.get("pressed").and_then(Json::as_bool).unwrap_or(false),
+        secret: json.get("secret").and_then(Json::as_bool).unwrap_or(false),
+    })
+}
+
+fn role_from_name(name: &str) -> Option<Role> {
+    Some(match name {
+        "region" => Role::Region,
+        "button" => Role::Button,
+        "toggle" => Role::Toggle,
+        "slider" => Role::Slider,
+        "textinput" => Role::TextInput,
+        "list" => Role::List,
+        "item" => Role::Item,
+        "menu" => Role::Menu,
+        "menuitem" => Role::MenuItem,
+        "tab" => Role::Tab,
+        _ => return None,
+    })
+}
+
+// the AT-SPI role of a semantic role; a password field is never an ordinary entry
+fn role(role: Role, secret: bool) -> u32 {
+    match role {
+        Role::Region => ROLE_PANEL,
+        Role::Button => ROLE_BUTTON,
+        Role::Toggle => ROLE_TOGGLE_BUTTON,
+        Role::Slider => ROLE_SLIDER,
+        Role::TextInput if secret => ROLE_PASSWORD_TEXT,
+        Role::TextInput => ROLE_ENTRY,
+        Role::List => ROLE_LIST,
+        Role::Item => ROLE_LIST_ITEM,
+        Role::Menu => ROLE_MENU,
+        Role::MenuItem => ROLE_MENU_ITEM,
+        Role::Tab => ROLE_PAGE_TAB,
+    }
+}
+
+fn role_name(role: u32) -> &'static str {
+    match role {
+        ROLE_FRAME => "frame",
+        ROLE_LIST => "list",
+        ROLE_LIST_ITEM => "list item",
+        ROLE_MENU => "menu",
+        ROLE_MENU_ITEM => "menu item",
+        ROLE_PAGE_TAB => "page tab",
+        ROLE_PANEL => "panel",
+        ROLE_PASSWORD_TEXT => "password text",
+        ROLE_BUTTON => "push button",
+        ROLE_SLIDER => "slider",
+        ROLE_TOGGLE_BUTTON => "toggle button",
+        ROLE_APPLICATION => "application",
+        ROLE_ENTRY => "entry",
+        ROLE_INVALID => "invalid",
+        ROLE_UNKNOWN => "unknown",
+        _ => "unknown",
+    }
+}
+
+#[derive(Default)]
+struct States {
+    disabled: bool,
+    focused: bool,
+    focusable: bool,
+    editable: bool,
+    checked: Option<bool>,
+    selectable: bool,
+    selected: bool,
+    pressed: bool,
+}
+
+// the state word of an entry, each bit the place of an AT-SPI state
+fn states(entry: &States) -> Vec<u32> {
+    let mut bits = [0u32; 2];
+    let mut set = |state: u32| bits[(state / 32) as usize] |= 1 << (state % 32);
+
+    if !entry.disabled {
+        set(STATE_ENABLED);
+        set(STATE_SENSITIVE);
+    }
+
+    set(STATE_SHOWING);
+    set(STATE_VISIBLE);
+
+    if entry.focused {
+        set(STATE_FOCUSED);
+    }
+
+    if entry.focusable {
+        set(STATE_FOCUSABLE);
+    }
+
+    if entry.editable {
+        set(STATE_EDITABLE);
+    }
+
+    if let Some(checked) = entry.checked {
+        set(STATE_CHECKABLE);
+
+        if checked {
+            set(STATE_CHECKED);
+        }
+    }
+
+    if entry.selectable {
+        set(STATE_SELECTABLE);
+    }
+
+    if entry.selected {
+        set(STATE_SELECTED);
+    }
+
+    if entry.pressed {
+        set(STATE_PRESSED);
+    }
+
+    let mut words = bits.len();
+
+    while words > 0 && bits[words - 1] == 0 {
+        words -= 1;
+    }
+
+    bits[..words].to_vec()
+}
+
+// a node's name for AT-SPI: its public label, else the end of its id, which is source text. A
+// redacted label is never said, and content never becomes a name here
+fn name(node: &TreeNode) -> String {
+    if let Some(label) = &node.label
+        && !label.is_empty()
+        && label != kanade_runtime::ui::REDACTED
+    {
+        return label.clone();
+    }
+
+    let end = node.id.rsplit('/').next().unwrap_or(&node.id);
+
+    end.trim_end_matches(|character: char| character.is_ascii_digit() || character == '#')
+        .to_owned()
+}
+
+fn bounds(bounds: [f32; 4]) -> [i32; 4] {
+    bounds.map(|value| value.round() as i32)
+}
+
+// the whole tree flat, root first: one frame per window, then the window's nodes in drawing order
+fn entries(windows: &[TreeWindow]) -> Vec<Entry> {
+    let mut entries = vec![Entry {
+        key: Key::Root,
+        slot: 0,
+        parent: None,
+        children: Vec::new(),
+        role: ROLE_APPLICATION,
+        name: String::from("Kanade"),
+        description: String::new(),
+        id: String::from("kanade"),
+        bounds: [0; 4],
+        states: states(&States::default()),
+        interfaces: vec![
+            String::from(ACCESSIBLE),
+            String::from(APPLICATION),
+            String::from(COMPONENT),
+        ],
+        action: None,
+    }];
+
+    for window in windows {
+        let frame = entries.len();
+
+        entries.push(Entry {
+            key: Key::Frame(window.name.clone()),
+            slot: 0,
+            parent: Some(0),
+            children: Vec::new(),
+            role: ROLE_FRAME,
+            name: window.name.clone(),
+            description: String::new(),
+            id: window.name.clone(),
+            bounds: bounds([0.0, 0.0, window.width, window.height]),
+            states: states(&States::default()),
+            interfaces: vec![String::from(ACCESSIBLE), String::from(COMPONENT)],
+            action: None,
+        });
+        entries[0].children.push(frame);
+
+        // whose node is at which entry, so a parent id finds its node
+        let mut placed: HashMap<&str, usize> = HashMap::new();
+
+        for node in &window.nodes {
+            let at = entries.len();
+            let parent = node
+                .parent
+                .and_then(|parent| window.nodes.get(parent))
+                .and_then(|parent| placed.get(parent.id.as_str()).copied())
+                .unwrap_or(frame);
+            let role = role(node.role, node.secret);
+            let interactive = !node.disabled;
+            let mut interfaces = vec![String::from(ACCESSIBLE), String::from(COMPONENT)];
+
+            if interactive {
+                interfaces.push(String::from(ACTION));
+            }
+
+            let said = States {
+                disabled: node.disabled,
+                focused: node.focused,
+                focusable: node.role == Role::TextInput,
+                editable: node.role == Role::TextInput,
+                checked: node.checked,
+                selectable: matches!(node.role, Role::Item | Role::Tab | Role::MenuItem),
+                selected: node.selected,
+                pressed: node.pressed,
+            };
+
+            entries.push(Entry {
+                key: Key::Node(window.name.clone(), node.id.clone()),
+                slot: 0,
+                parent: Some(parent),
+                children: Vec::new(),
+                role,
+                name: name(node),
+                description: String::new(),
+                id: node.id.clone(),
+                bounds: bounds(node.bounds),
+                states: states(&said),
+                interfaces,
+                action: interactive.then(|| (window.name.clone(), node.id.clone())),
+            });
+            entries[parent].children.push(at);
+            placed.insert(&node.id, at);
+        }
+    }
+
+    entries
+}
+
+/// One object of the cache, as `org.a11y.atspi.Cache.GetItems` says it.
+#[derive(serde::Serialize, serde::Deserialize, Type)]
+struct CacheItem(
+    Ref,
+    Ref,
+    Ref,
+    i32,
+    i32,
+    Vec<String>,
+    String,
+    u32,
+    String,
+    Vec<u32>,
+);
+
+// one node's entry as of now
+fn entry(shared: &Arc<Shared>, slot: usize) -> Entry {
+    shared.ensure();
+    shared.entry(slot)
+}
+
+struct RootAccessible {
+    shared: Arc<Shared>,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Accessible")]
+impl RootAccessible {
+    #[zbus(property)]
+    fn name(&self) -> String {
+        String::from("Kanade")
+    }
+
+    #[zbus(property)]
+    fn description(&self) -> String {
+        String::new()
+    }
+
+    #[zbus(property)]
+    fn parent(&self) -> Ref {
+        self.shared.parent_reference()
+    }
+
+    #[zbus(property)]
+    fn child_count(&self) -> i32 {
+        self.shared.ensure();
+
+        self.shared.entry(0).children.len() as i32
+    }
+
+    #[zbus(property)]
+    fn locale(&self) -> String {
+        String::from("C")
+    }
+
+    #[zbus(property)]
+    fn accessible_id(&self) -> String {
+        String::from("kanade")
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn get_child_at_index(&self, index: i32) -> Ref {
+        self.shared.ensure();
+
+        if index < 0 {
+            return Ref::null();
+        }
+
+        self.shared
+            .entry(0)
+            .children
+            .get(index as usize)
+            .map_or_else(Ref::null, |&child| self.shared.reference_at(child))
+    }
+
+    fn get_children(&self) -> Vec<Ref> {
+        self.shared.ensure();
+
+        self.shared
+            .entry(0)
+            .children
+            .iter()
+            .map(|&child| self.shared.reference_at(child))
+            .collect()
+    }
+
+    fn get_index_in_parent(&self) -> i32 {
+        -1
+    }
+
+    fn get_role(&self) -> u32 {
+        ROLE_APPLICATION
+    }
+
+    fn get_role_name(&self) -> String {
+        String::from(role_name(ROLE_APPLICATION))
+    }
+
+    fn get_localized_role_name(&self) -> String {
+        self.get_role_name()
+    }
+
+    fn get_state(&self) -> Vec<u32> {
+        states(&States::default())
+    }
+
+    fn get_attributes(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    fn get_relation_set(&self) -> Vec<(u32, Vec<Ref>)> {
+        Vec::new()
+    }
+
+    fn get_interfaces(&self) -> Vec<String> {
+        vec![
+            String::from(ACCESSIBLE),
+            String::from(APPLICATION),
+            String::from(COMPONENT),
+        ]
+    }
+}
+
+struct RootApplication {
+    shared: Arc<Shared>,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Application")]
+impl RootApplication {
+    #[zbus(property)]
+    fn toolkit_name(&self) -> String {
+        String::from("kanade")
+    }
+
+    #[zbus(property)]
+    fn toolkit_version(&self) -> String {
+        String::from(env!("CARGO_PKG_VERSION"))
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> String {
+        String::from(env!("CARGO_PKG_VERSION"))
+    }
+
+    #[zbus(property)]
+    fn atspi_version(&self) -> String {
+        String::from("2.1")
+    }
+
+    #[zbus(property)]
+    fn interface_version(&self) -> u32 {
+        1
+    }
+
+    #[zbus(property)]
+    fn id(&self) -> i32 {
+        self.shared.application.load(Ordering::Relaxed)
+    }
+
+    #[zbus(property)]
+    fn set_id(&self, id: i32) {
+        self.shared.application.store(id, Ordering::Relaxed);
+    }
+
+    fn get_locale(&self, _lctype: u32) -> String {
+        String::from("C")
+    }
+
+    fn get_application_bus_address(&self) -> String {
+        self.shared.address.clone()
+    }
+}
+
+struct RootComponent;
+
+#[zbus::interface(name = "org.a11y.atspi.Component")]
+impl RootComponent {
+    fn contains(&self, _x: i32, _y: i32, _coord_type: u32) -> bool {
+        false
+    }
+
+    fn get_accessible_at_point(&self, _x: i32, _y: i32, _coord_type: u32) -> Ref {
+        Ref::null()
+    }
+
+    fn get_extents(&self, _coord_type: u32) -> (i32, i32, i32, i32) {
+        (0, 0, 0, 0)
+    }
+
+    fn get_position(&self, _coord_type: u32) -> (i32, i32) {
+        (0, 0)
+    }
+
+    fn get_size(&self) -> (i32, i32) {
+        (0, 0)
+    }
+
+    fn get_layer(&self) -> u32 {
+        7
+    }
+
+    fn get_mdi_z_order(&self) -> i16 {
+        -1
+    }
+
+    fn grab_focus(&self) -> bool {
+        false
+    }
+
+    fn get_alpha(&self) -> f64 {
+        1.0
+    }
+
+    fn set_extents(&self, _x: i32, _y: i32, _width: i32, _height: i32, _coord_type: u32) -> bool {
+        false
+    }
+
+    fn set_position(&self, _x: i32, _y: i32, _coord_type: u32) -> bool {
+        false
+    }
+
+    fn set_size(&self, _width: i32, _height: i32) -> bool {
+        false
+    }
+
+    fn scroll_to(&self, _kind: u32) -> bool {
+        false
+    }
+
+    fn scroll_to_point(&self, _coord_type: u32, _x: i32, _y: i32) -> bool {
+        false
+    }
+}
+
+struct NodeAccessible {
+    shared: Arc<Shared>,
+    slot: usize,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Accessible")]
+impl NodeAccessible {
+    #[zbus(property)]
+    fn name(&self) -> String {
+        entry(&self.shared, self.slot).name
+    }
+
+    #[zbus(property)]
+    fn description(&self) -> String {
+        entry(&self.shared, self.slot).description
+    }
+
+    #[zbus(property)]
+    fn parent(&self) -> Ref {
+        let entry = entry(&self.shared, self.slot);
+
+        match entry.parent {
+            Some(parent) => self.shared.reference_at(parent),
+            None => self.shared.parent_reference(),
+        }
+    }
+
+    #[zbus(property)]
+    fn child_count(&self) -> i32 {
+        entry(&self.shared, self.slot).children.len() as i32
+    }
+
+    #[zbus(property)]
+    fn locale(&self) -> String {
+        String::from("C")
+    }
+
+    #[zbus(property)]
+    fn accessible_id(&self) -> String {
+        entry(&self.shared, self.slot).id
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn get_child_at_index(&self, index: i32) -> Ref {
+        if index < 0 {
+            return Ref::null();
+        }
+
+        entry(&self.shared, self.slot)
+            .children
+            .get(index as usize)
+            .map_or_else(Ref::null, |&child| self.shared.reference_at(child))
+    }
+
+    fn get_children(&self) -> Vec<Ref> {
+        let entry = entry(&self.shared, self.slot);
+
+        entry
+            .children
+            .iter()
+            .map(|&child| self.shared.reference_at(child))
+            .collect()
+    }
+
+    fn get_index_in_parent(&self) -> i32 {
+        self.shared.index_in_parent(self.slot)
+    }
+
+    fn get_role(&self) -> u32 {
+        entry(&self.shared, self.slot).role
+    }
+
+    fn get_role_name(&self) -> String {
+        String::from(role_name(entry(&self.shared, self.slot).role))
+    }
+
+    fn get_localized_role_name(&self) -> String {
+        self.get_role_name()
+    }
+
+    fn get_state(&self) -> Vec<u32> {
+        entry(&self.shared, self.slot).states
+    }
+
+    fn get_attributes(&self) -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    fn get_relation_set(&self) -> Vec<(u32, Vec<Ref>)> {
+        Vec::new()
+    }
+
+    fn get_interfaces(&self) -> Vec<String> {
+        entry(&self.shared, self.slot).interfaces
+    }
+}
+
+struct NodeComponent {
+    shared: Arc<Shared>,
+    slot: usize,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Component")]
+impl NodeComponent {
+    fn contains(&self, x: i32, y: i32, _coord_type: u32) -> bool {
+        let [left, top, width, height] = entry(&self.shared, self.slot).bounds;
+
+        x >= left && x < left + width && y >= top && y < top + height
+    }
+
+    fn get_accessible_at_point(&self, x: i32, y: i32, coord_type: u32) -> Ref {
+        let entry = entry(&self.shared, self.slot);
+
+        for &child in &entry.children {
+            let Some(child_entry) = self.shared.entry_at(child) else {
+                continue;
+            };
+            let [left, top, width, height] = child_entry.bounds;
+
+            if x >= left && x < left + width && y >= top && y < top + height {
+                return self.shared.reference_at(child);
+            }
+        }
+
+        if self.contains(x, y, coord_type) {
+            self.shared.reference(entry.slot)
+        } else {
+            Ref::null()
+        }
+    }
+
+    fn get_extents(&self, _coord_type: u32) -> (i32, i32, i32, i32) {
+        let [x, y, width, height] = entry(&self.shared, self.slot).bounds;
+
+        (x, y, width, height)
+    }
+
+    fn get_position(&self, _coord_type: u32) -> (i32, i32) {
+        let [x, y, _, _] = entry(&self.shared, self.slot).bounds;
+
+        (x, y)
+    }
+
+    fn get_size(&self) -> (i32, i32) {
+        let [_, _, width, height] = entry(&self.shared, self.slot).bounds;
+
+        (width, height)
+    }
+
+    fn get_layer(&self) -> u32 {
+        if entry(&self.shared, self.slot).role == ROLE_FRAME {
+            7
+        } else {
+            3
+        }
+    }
+
+    fn get_mdi_z_order(&self) -> i16 {
+        -1
+    }
+
+    fn grab_focus(&self) -> bool {
+        let entry = entry(&self.shared, self.slot);
+
+        if entry.role != ROLE_ENTRY && entry.role != ROLE_PASSWORD_TEXT {
+            return false;
+        }
+
+        entry
+            .action
+            .is_some_and(|action| self.shared.press(&action))
+    }
+
+    fn get_alpha(&self) -> f64 {
+        1.0
+    }
+
+    fn set_extents(&self, _x: i32, _y: i32, _width: i32, _height: i32, _coord_type: u32) -> bool {
+        false
+    }
+
+    fn set_position(&self, _x: i32, _y: i32, _coord_type: u32) -> bool {
+        false
+    }
+
+    fn set_size(&self, _width: i32, _height: i32) -> bool {
+        false
+    }
+
+    fn scroll_to(&self, _kind: u32) -> bool {
+        false
+    }
+
+    fn scroll_to_point(&self, _coord_type: u32, _x: i32, _y: i32) -> bool {
+        false
+    }
+}
+
+struct NodeAction {
+    shared: Arc<Shared>,
+    slot: usize,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Action")]
+impl NodeAction {
+    #[zbus(property)]
+    fn n_actions(&self) -> i32 {
+        i32::from(entry(&self.shared, self.slot).action.is_some())
+    }
+
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn get_actions(&self) -> Vec<(String, String, String)> {
+        match entry(&self.shared, self.slot).action {
+            Some(_) => vec![(String::from("Click"), String::new(), String::new())],
+            None => Vec::new(),
+        }
+    }
+
+    fn get_name(&self, index: i32) -> String {
+        match (index, entry(&self.shared, self.slot).action) {
+            (0, Some(_)) => String::from("click"),
+            _ => String::new(),
+        }
+    }
+
+    fn get_localized_name(&self, index: i32) -> String {
+        match (index, entry(&self.shared, self.slot).action) {
+            (0, Some(_)) => String::from("Click"),
+            _ => String::new(),
+        }
+    }
+
+    fn get_description(&self, index: i32) -> String {
+        match (index, entry(&self.shared, self.slot).action) {
+            (0, Some(_)) => String::from("Presses the control"),
+            _ => String::new(),
+        }
+    }
+
+    fn get_key_binding(&self, _index: i32) -> String {
+        String::new()
+    }
+
+    fn do_action(&self, index: i32) -> bool {
+        match (index, entry(&self.shared, self.slot).action) {
+            (0, Some(action)) => self.shared.press(&action),
+            _ => false,
+        }
+    }
+}
+
+struct CacheInterface {
+    shared: Arc<Shared>,
+}
+
+#[zbus::interface(name = "org.a11y.atspi.Cache")]
+impl CacheInterface {
+    #[zbus(property)]
+    fn version(&self) -> u32 {
+        1
+    }
+
+    fn get_items(&self) -> Vec<CacheItem> {
+        self.shared.ensure();
+        self.shared.cache_items()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, parent: Option<usize>, role: Role) -> TreeNode {
+        TreeNode {
+            id: String::from(id),
+            parent,
+            role,
+            label: None,
+            bounds: [0.0, 0.0, 10.0, 10.0],
+            disabled: false,
+            selected: false,
+            checked: None,
+            focused: false,
+            pressed: false,
+            secret: false,
+        }
+    }
+
+    // a real pair of D-Bus connections, the server built on a thread while this one builds the
+    // client: the p2p server waits for the client's handshake
+    #[allow(deprecated)]
+    fn linked() -> (zbus::blocking::Connection, zbus::blocking::Connection) {
+        let (server_stream, client_stream) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let building = thread::spawn(move || {
+            let server = zbus::blocking::connection::Builder::unix_stream(server_stream)
+                .server(zbus::Guid::generate())
+                .unwrap()
+                .p2p()
+                .build()
+                .unwrap();
+
+            sender.send(server).unwrap();
+        });
+        let client = zbus::blocking::connection::Builder::unix_stream(client_stream)
+            .p2p()
+            .build()
+            .unwrap();
+        let server = receiver.recv().unwrap();
+
+        building.join().unwrap();
+
+        (server, client)
+    }
+
+    fn window(nodes: Vec<TreeNode>) -> TreeWindow {
+        TreeWindow {
+            name: String::from("kanade"),
+            width: 100.0,
+            height: 50.0,
+            nodes,
+        }
+    }
+
+    #[test]
+    fn roles_are_real_atspi_roles_and_a_password_is_never_an_entry() {
+        assert_eq!(role(Role::Region, false), 39);
+        assert_eq!(role(Role::Button, false), 43);
+        assert_eq!(role(Role::Toggle, false), 62);
+        assert_eq!(role(Role::Slider, false), 51);
+        assert_eq!(role(Role::TextInput, false), 79);
+        assert_eq!(role(Role::TextInput, true), 40);
+        assert_eq!(role(Role::List, false), 31);
+        assert_eq!(role(Role::Item, false), 32);
+        assert_eq!(role(Role::Menu, false), 33);
+        assert_eq!(role(Role::MenuItem, false), 35);
+        assert_eq!(role(Role::Tab, false), 37);
+
+        assert_eq!(role_name(43), "push button");
+        assert_eq!(role_name(40), "password text");
+    }
+
+    #[test]
+    fn a_state_word_sets_the_bits_atspi_names() {
+        let said = states(&States {
+            disabled: true,
+            focused: true,
+            checked: Some(true),
+            ..States::default()
+        });
+
+        // ENABLED and SENSITIVE are absent while disabled; FOCUSED, CHECKED and SHOWING are set
+        assert_eq!(said[0] & (1 << STATE_ENABLED), 0);
+        assert_eq!(said[0] & (1 << STATE_SENSITIVE), 0);
+        assert_eq!(said[0] & (1 << STATE_FOCUSED), 1 << STATE_FOCUSED);
+        assert_eq!(said[0] & (1 << STATE_CHECKED), 1 << STATE_CHECKED);
+        assert_eq!(said[0] & (1 << STATE_SHOWING), 1 << STATE_SHOWING);
+        // CHECKABLE is bit 41, in the second word
+        assert_eq!(
+            said[1] & (1 << (STATE_CHECKABLE - 32)),
+            1 << (STATE_CHECKABLE - 32)
+        );
+    }
+
+    #[test]
+    fn a_redacted_label_is_never_the_name_and_a_password_keeps_no_text() {
+        let mut secret = node("authentication/password", None, Role::TextInput);
+        secret.label = Some(String::from(kanade_runtime::ui::REDACTED));
+        secret.secret = true;
+
+        let tree = entries(&[window(vec![secret])]);
+        let password = tree
+            .iter()
+            .find(|entry| entry.id == "authentication/password")
+            .unwrap();
+
+        assert_eq!(password.name, "password");
+        assert_eq!(password.role, 40);
+        assert!(
+            !password
+                .interfaces
+                .contains(&String::from("org.a11y.atspi.Text"))
+        );
+    }
+
+    #[test]
+    fn windows_are_frames_and_parents_are_kept() {
+        let tree = entries(&[window(vec![
+            node("panel", None, Role::Region),
+            node("panel/item", Some(0), Role::Button),
+            node("panel/item#2", Some(0), Role::Button),
+        ])]);
+
+        assert_eq!(tree[0].role, ROLE_APPLICATION);
+        assert_eq!(tree[0].children, [1]);
+        assert_eq!(tree[1].role, ROLE_FRAME);
+        assert_eq!(tree[1].name, "kanade");
+        assert_eq!(tree[1].parent, Some(0));
+        assert_eq!(tree[2].id, "panel");
+        assert_eq!(tree[2].parent, Some(1));
+        assert_eq!(tree[3].parent, Some(2));
+        assert_eq!(tree[4].parent, Some(2));
+        assert_eq!(tree[2].children, [3, 4]);
+        assert_eq!(tree[3].bounds, [0, 0, 10, 10]);
+        assert!(tree[3].action.is_some());
+    }
+
+    #[test]
+    fn the_describe_json_is_read_back_into_windows() {
+        let json = r#"{"windows":[{"name":"kanade","size":[320.0,48.0],"scale":1.0,"nodes":[
+            {"id":"panel","parent":null,"role":"region","bounds":[0.0,0.0,320.0,48.0],"label":"Island"},
+            {"id":"panel/button","parent":"panel","role":"button","bounds":[4.0,4.0,20.0,20.0],"disabled":true}
+        ]}]}"#;
+
+        let windows = windows(json);
+
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].name, "kanade");
+        assert_eq!(windows[0].width, 320.0);
+        assert_eq!(windows[0].nodes.len(), 2);
+        assert_eq!(windows[0].nodes[0].label.as_deref(), Some("Island"));
+        assert!(windows[0].nodes[1].disabled);
+        assert_eq!(windows[0].nodes[1].role, Role::Button);
+        assert_eq!(windows[0].nodes[1].parent, Some(0));
+    }
+
+    #[test]
+    fn no_tree_means_no_children_but_the_application_stays() {
+        let tree = entries(&[]);
+
+        assert_eq!(tree.len(), 1);
+        assert_eq!(tree[0].children, Vec::<usize>::new());
+        assert_eq!(tree[0].role, ROLE_APPLICATION);
+    }
+
+    // a real D-Bus connection, so the interface's signatures, properties and the cache tuple are
+    // checked by the wire and not only by the Rust types
+    #[test]
+    // the blocking builder's std UnixStream form, which this build has no tokio feature to clash with
+    #[allow(deprecated)]
+    fn a_node_answers_over_a_real_dbus_connection() {
+        let (server, client) = linked();
+
+        let shared = Arc::new(Shared {
+            connection: server.clone(),
+            name: String::from(":test"),
+            root: path(ROOT),
+            parent: Mutex::new(Ref::null()),
+            application: AtomicI32::new(0),
+            address: String::new(),
+            state: Mutex::new(State::default()),
+            fetching: Mutex::new(()),
+        });
+
+        server
+            .object_server()
+            .at(
+                ROOT,
+                RootAccessible {
+                    shared: shared.clone(),
+                },
+            )
+            .unwrap();
+        shared.rebuild(vec![window(vec![
+            node("panel", None, Role::Region),
+            node("panel/button", Some(0), Role::Button),
+        ])]);
+
+        let (button, frame) = {
+            let state = shared.state.lock().unwrap();
+            let find = |id: &str| {
+                state
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .unwrap()
+                    .slot
+            };
+
+            let frame = state
+                .entries
+                .iter()
+                .find(|entry| matches!(entry.key, Key::Frame(_)))
+                .unwrap()
+                .slot;
+
+            (find("panel/button"), frame)
+        };
+
+        let call = |path: &OwnedObjectPath, interface: &str, method: &str| {
+            client
+                .call_method(None::<&str>, path.as_str(), Some(interface), method, &())
+                .unwrap()
+        };
+
+        let button_path = node_path(button);
+        let role: u32 = call(&button_path, ACCESSIBLE, "GetRole")
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert_eq!(role, ROLE_BUTTON);
+
+        let role_name: String = call(&button_path, ACCESSIBLE, "GetRoleName")
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert_eq!(role_name, "push button");
+
+        let children: Vec<Ref> = call(&button_path, ACCESSIBLE, "GetChildren")
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert!(children.is_empty());
+
+        // the frame holds the panel, and the root holds the frame
+        let frame_path = node_path(frame);
+        let children: Vec<Ref> = call(&frame_path, ACCESSIBLE, "GetChildren")
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert_eq!(children.len(), 1);
+
+        let child: Ref = client
+            .call_method(
+                None::<&str>,
+                path(ROOT).as_str(),
+                Some(ACCESSIBLE),
+                "GetChildAtIndex",
+                &(0i32,),
+            )
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert_eq!(child.1, frame_path);
+
+        // a property goes through org.freedesktop.DBus.Properties
+        let reply = client
+            .call_method(
+                None::<&str>,
+                button_path.as_str(),
+                Some("org.freedesktop.DBus.Properties"),
+                "Get",
+                &(ACCESSIBLE, "Name"),
+            )
+            .unwrap();
+        let name: zbus::zvariant::OwnedValue = reply.body().deserialize().unwrap();
+
+        assert_eq!(String::try_from(name).unwrap(), "button");
+
+        server
+            .object_server()
+            .at(
+                CACHE,
+                CacheInterface {
+                    shared: shared.clone(),
+                },
+            )
+            .unwrap();
+
+        let items: Vec<CacheItem> = call(&path(CACHE), "org.a11y.atspi.Cache", "GetItems")
+            .body()
+            .deserialize()
+            .unwrap();
+
+        assert_eq!(items.len(), 4);
+        assert!(
+            items
+                .iter()
+                .any(|item| item.7 == ROLE_BUTTON && item.6 == "button")
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.7 == ROLE_FRAME && item.6 == "kanade")
+        );
+    }
+
+    struct MockRegistry;
+
+    #[zbus::interface(name = "org.a11y.atspi.Socket")]
+    impl MockRegistry {
+        fn embed(&self, plug: Ref) -> Ref {
+            assert_eq!(plug.0, ":test");
+            assert_eq!(plug.1, path(ROOT));
+
+            Ref::new(
+                String::from(":registry"),
+                path("/org/a11y/atspi/accessible/root"),
+            )
+        }
+    }
+
+    // the Embed call and its answer, the one step that makes an exported application discoverable
+    #[test]
+    fn embed_hands_the_registry_the_root_and_keeps_its_answer() {
+        let (server, client) = linked();
+
+        server.object_server().at(ROOT, MockRegistry).unwrap();
+
+        let parent = register(&client, ":test", &path(ROOT)).unwrap();
+
+        assert_eq!(parent.0, ":registry");
+        assert_eq!(parent.1, path("/org/a11y/atspi/accessible/root"));
+    }
+
+    #[test]
+    fn a_name_is_the_label_else_the_static_id() {
+        let mut labelled = node("controls/wifi", None, Role::Toggle);
+        labelled.label = Some(String::from("Wi-Fi"));
+
+        let mut redacted = node("controls/wifi#2", None, Role::Toggle);
+        redacted.label = Some(String::from(kanade_runtime::ui::REDACTED));
+
+        assert_eq!(name(&labelled), "Wi-Fi");
+        assert_eq!(name(&redacted), "wifi");
+        assert_eq!(name(&node("item#2", None, Role::Item)), "item");
+    }
+}

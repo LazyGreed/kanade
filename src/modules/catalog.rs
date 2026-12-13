@@ -1943,6 +1943,7 @@ notifications dnd on until <HH:MM>
         }],
         start: |app| {
             ui::reread();
+            ui::start();
             app
         },
     },
