@@ -14,8 +14,10 @@ KANADE_ATSPI=1 kanade
 ```
 
 It needs a running accessibility bus (`at-spi-bus-launcher`, started by most
-desktops when an assistive technology asks for it). `kanade status` says
-`at-spi: serving`, `off` or `unavailable`.
+desktops when an assistive technology asks for it). If the bus or its registry
+is not up yet the bridge retries for a few seconds; after that it gives up and
+`kanade status` says `at-spi: unavailable` until the shell restarts. `kanade
+status` says `at-spi: serving`, `off` or `unavailable`.
 
 ## What a screen reader sees
 
@@ -28,7 +30,8 @@ frame, and every control the views describe is a node under it, with:
 - states: enabled, sensitive, showing, visible, focused, focusable, editable,
   checked/checkable, selected/selectable, pressed;
 - its bounds, in the window's logical pixels;
-- its children, and a stable object reference a client can hold.
+- its children, and a stable object reference a client can hold, with an
+  accessible id that is window-qualified (`window/node`).
 
 A node that takes a click also offers the `click` action, which presses it
 through the same input path a real pointer uses. A text input's `GrabFocus`
@@ -43,9 +46,9 @@ user only). A password field's text is never exposed in any mode.
 ## Lock
 
 While the session is locked, Kanade's application on the accessibility bus has
-no children. This is checked before the short-lived cache, so a tree read before
-the lock is not served during it, and the lock screen's contents are never in
-the tree.
+no children. This is checked before the short-lived cache and again after a
+fetch returns, so a tree read before the lock is not served during it, and the
+lock screen's contents are never in the tree.
 
 ## Limitations
 

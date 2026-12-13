@@ -21,7 +21,8 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, Once, OnceLock};
+use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,16 @@ use zbus::zvariant::{OwnedObjectPath, Structure, Type};
 // how long one `ui describe` answer is reused: long enough that a client walking a window makes one
 // call, short enough that a Surface opening or closing is seen a second later
 const FRESH: Duration = Duration::from_secs(1);
+
+// how long a request waits for the tree before answering with what it has; over `cli`'s own
+// patience for the shell
+const WAIT: Duration = Duration::from_secs(10);
+
+// bring-up attempts while the accessibility bus or registry may still be starting, and the first
+// pause between them (doubled up to `RETRY_MOST`)
+const ATTEMPTS: u32 = 4;
+const RETRY: Duration = Duration::from_secs(1);
+const RETRY_MOST: Duration = Duration::from_secs(8);
 
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const CACHE: &str = "/org/a11y/atspi/cache";
@@ -103,13 +114,43 @@ pub fn start() {
     ONCE.call_once(|| {
         STATE.store(STARTING, Ordering::Relaxed);
 
-        let _ = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name(String::from("atspi"))
-            .spawn(|| match run() {
-                Ok(()) => STATE.store(SERVING, Ordering::Relaxed),
-                Err(_) => STATE.store(UNAVAILABLE, Ordering::Relaxed),
+            .spawn(|| {
+                let state = match bring_up() {
+                    Ok(()) => SERVING,
+                    Err(_) => UNAVAILABLE,
+                };
+
+                STATE.store(state, Ordering::Relaxed);
             });
+
+        // a thread that never started must not leave `kanade status` saying `starting` forever
+        if spawned.is_err() {
+            STATE.store(UNAVAILABLE, Ordering::Relaxed);
+        }
     });
+}
+
+// the bus or the registry may start a moment after the shell, so a failure is retried a few times
+fn bring_up() -> Result<(), String> {
+    let mut pause = RETRY;
+
+    for attempt in 1..=ATTEMPTS {
+        match run() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                if attempt == ATTEMPTS {
+                    return Err(error);
+                }
+            }
+        }
+
+        thread::sleep(pause);
+        pause = (pause * 2).min(RETRY_MOST);
+    }
+
+    Err(String::from("the accessibility bus was not reachable"))
 }
 
 // brings the bridge up on the accessibility bus; the connection then lives in `BRIDGE` for the
@@ -126,16 +167,13 @@ fn run() -> Result<(), String> {
         .ok_or_else(|| String::from("the accessibility bus gave no name"))?;
 
     let root = path(ROOT);
-    let shared = Arc::new(Shared {
-        connection: connection.clone(),
+    let shared = Shared::new(
+        connection.clone(),
         name,
-        root: root.clone(),
-        parent: Mutex::new(Ref::null()),
-        application: AtomicI32::new(0),
+        root.clone(),
         address,
-        state: Mutex::new(State::default()),
-        fetching: Mutex::new(()),
-    });
+        Source::default(),
+    );
 
     let object_server = connection.object_server();
 
@@ -300,9 +338,104 @@ struct Shared {
     address: String,
     state: Mutex<State>,
     fetching: Mutex<()>,
+    requests: mpsc::Sender<()>,
+    done: Mutex<u64>,
+    settled: Condvar,
+    source: Source,
+}
+
+// what the bridge reads its tree from, and whether the session is locked: function pointers, so a
+// test serves its own answer instead of a shell
+#[derive(Clone, Copy)]
+struct Source {
+    describe: fn() -> Vec<TreeWindow>,
+    locked: fn() -> bool,
+}
+
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            describe,
+            locked: crate::lock::holds,
+        }
+    }
 }
 
 impl Shared {
+    fn new(
+        connection: Connection,
+        name: String,
+        root: OwnedObjectPath,
+        address: String,
+        source: Source,
+    ) -> Arc<Self> {
+        let (requests, receiver) = mpsc::channel();
+        let shared = Arc::new(Self {
+            connection,
+            name,
+            root,
+            parent: Mutex::new(Ref::null()),
+            application: AtomicI32::new(0),
+            address,
+            state: Mutex::new(State::default()),
+            fetching: Mutex::new(()),
+            requests,
+            done: Mutex::new(0),
+            settled: Condvar::new(),
+            source,
+        });
+
+        // `ui describe` blocks on Kanade's IPC, and exporting a node takes the object server's
+        // lock: neither may run on zbus's executor, which is where an interface method runs
+        let weak = Arc::downgrade(&shared);
+
+        let _ = thread::Builder::new()
+            .name(String::from("atspi tree"))
+            .spawn(move || {
+                while receiver.recv().is_ok() {
+                    let Some(shared) = weak.upgrade() else {
+                        break;
+                    };
+
+                    shared.work();
+                }
+            });
+
+        shared
+    }
+
+    // one fetch, off the executor: the answer is dropped if the session locked while it was made
+    fn work(self: &Arc<Self>) {
+        let fresh = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            state.fetched.is_some_and(|at| at.elapsed() < FRESH)
+        };
+
+        if !fresh {
+            let windows = if (self.source.locked)() {
+                Vec::new()
+            } else {
+                (self.source.describe)()
+            };
+
+            if (self.source.locked)() {
+                self.truncate();
+            } else {
+                self.rebuild(windows);
+            }
+        }
+
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *done += 1;
+        self.settled.notify_all();
+    }
     fn reference(&self, slot: usize) -> Ref {
         let path = if slot == 0 {
             self.root.clone()
@@ -323,32 +456,13 @@ impl Shared {
     // the entries as of now, asked again when the last answer is a second old
     fn ensure(self: &Arc<Self>) {
         // the lock screen's contents never leave it, not even for the second a cached tree lives
-        if crate::lock::holds() {
-            let empty = {
-                let state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-                state.entries.len() <= 1
-            };
-
-            if !empty {
-                self.rebuild(Vec::new());
-            }
-
+        if (self.source.locked)() {
+            self.truncate();
             return;
         }
 
-        {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-            if state.fetched.is_some_and(|at| at.elapsed() < FRESH) {
-                return;
-            }
+        if self.fresh() {
+            return;
         }
 
         // one fetch at a time; a second caller waits and then finds the fresh answer
@@ -357,18 +471,70 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-            if state.fetched.is_some_and(|at| at.elapsed() < FRESH) {
-                return;
-            }
+        if self.fresh() {
+            return;
         }
 
-        self.rebuild(describe());
+        let before = *self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if self.requests.send(()).is_err() {
+            return;
+        }
+
+        let deadline = Instant::now() + WAIT;
+        let mut done = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        while *done == before {
+            let left = deadline.saturating_duration_since(Instant::now());
+
+            if left.is_zero() {
+                break;
+            }
+
+            let (next, waited) = self
+                .settled
+                .wait_timeout(done, left)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            done = next;
+
+            if waited.timed_out() && *done == before {
+                break;
+            }
+        }
+    }
+
+    fn fresh(&self) -> bool {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        state.fetched.is_some_and(|at| at.elapsed() < FRESH)
+    }
+
+    // the locked session has the application and nothing under it; slots are kept, so the same
+    // node is the same reference when the session unlocks
+    fn truncate(&self) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if state.entries.len() > 1 {
+            state.entries.truncate(1);
+            state.entries[0].children.clear();
+            state.by_slot.clear();
+            state.by_slot.insert(0, 0);
+        }
+
+        state.fetched = None;
     }
 
     fn rebuild(self: &Arc<Self>, windows: Vec<TreeWindow>) {
@@ -842,6 +1008,17 @@ fn name(node: &TreeNode) -> String {
         .to_owned()
 }
 
+// a node's accessible id: the window's name in front of the node's own id, which is only unique
+// inside one window, and a frame's own marker so it cannot be the application root. The key is
+// stable per slot, so a client sees the same id for the same node
+fn accessible(entry: &Entry) -> String {
+    match &entry.key {
+        Key::Root => entry.id.clone(),
+        Key::Frame(window) => format!("{window}#window"),
+        Key::Node(window, id) => format!("{window}/{id}"),
+    }
+}
+
 fn bounds(bounds: [f32; 4]) -> [i32; 4] {
     bounds.map(|value| value.round() as i32)
 }
@@ -1213,7 +1390,7 @@ impl NodeAccessible {
 
     #[zbus(property)]
     fn accessible_id(&self) -> String {
-        entry(&self.shared, self.slot).id
+        accessible(&entry(&self.shared, self.slot))
     }
 
     #[zbus(property)]
@@ -1439,6 +1616,8 @@ struct CacheInterface {
 
 #[zbus::interface(name = "org.a11y.atspi.Cache")]
 impl CacheInterface {
+    // Cache version 2 adds only the `Ready` signal (at-spi2-core, xml/Cache.xml); this bridge
+    // emits no signals, so it says 1 and a client calls GetItems directly instead of waiting
     #[zbus(property)]
     fn version(&self) -> u32 {
         1
@@ -1453,6 +1632,7 @@ impl CacheInterface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     fn node(id: &str, parent: Option<usize>, role: Role) -> TreeNode {
         TreeNode {
@@ -1504,6 +1684,27 @@ mod tests {
             height: 50.0,
             nodes,
         }
+    }
+
+    fn unlocked() -> bool {
+        false
+    }
+
+    fn no_windows() -> Vec<TreeWindow> {
+        Vec::new()
+    }
+
+    fn bridge(connection: &Connection) -> Arc<Shared> {
+        Shared::new(
+            connection.clone(),
+            String::from(":test"),
+            path(ROOT),
+            String::new(),
+            Source {
+                describe: no_windows,
+                locked: unlocked,
+            },
+        )
     }
 
     #[test]
@@ -1625,16 +1826,7 @@ mod tests {
     fn a_node_answers_over_a_real_dbus_connection() {
         let (server, client) = linked();
 
-        let shared = Arc::new(Shared {
-            connection: server.clone(),
-            name: String::from(":test"),
-            root: path(ROOT),
-            parent: Mutex::new(Ref::null()),
-            application: AtomicI32::new(0),
-            address: String::new(),
-            state: Mutex::new(State::default()),
-            fetching: Mutex::new(()),
-        });
+        let shared = bridge(&server);
 
         server
             .object_server()
@@ -1804,5 +1996,111 @@ mod tests {
         assert_eq!(name(&labelled), "Wi-Fi");
         assert_eq!(name(&redacted), "wifi");
         assert_eq!(name(&node("item#2", None, Role::Item)), "item");
+    }
+
+    // the accessible id is unique across windows, where a node id alone is not
+    #[test]
+    fn accessible_ids_are_window_qualified() {
+        let mut first = window(vec![
+            node("panel", None, Role::Region),
+            node("panel/button", Some(0), Role::Button),
+        ]);
+        first.name = String::from("kanade");
+        let mut second = window(vec![node("panel", None, Role::Region)]);
+        second.name = String::from("kanade-dock");
+
+        let tree = entries(&[first, second]);
+        let ids: Vec<String> = tree.iter().map(accessible).collect();
+        let mut unique = ids.clone();
+        unique.sort();
+        unique.dedup();
+
+        assert_eq!(ids[0], "kanade");
+        assert_eq!(ids.len(), unique.len());
+        assert!(ids.contains(&String::from("kanade#window")));
+        assert!(ids.contains(&String::from("kanade/panel")));
+        assert!(ids.contains(&String::from("kanade-dock/panel")));
+    }
+
+    static LOCKED: AtomicBool = AtomicBool::new(false);
+    static FETCHES: AtomicUsize = AtomicUsize::new(0);
+    static LOCK_ON_FETCH: AtomicBool = AtomicBool::new(false);
+
+    fn mock_locked() -> bool {
+        LOCKED.load(Ordering::SeqCst)
+    }
+
+    fn mock_describe() -> Vec<TreeWindow> {
+        FETCHES.fetch_add(1, Ordering::SeqCst);
+
+        if LOCK_ON_FETCH.swap(false, Ordering::SeqCst) {
+            LOCKED.store(true, Ordering::SeqCst);
+        }
+
+        vec![window(vec![
+            node("panel", None, Role::Region),
+            node("panel/button", Some(0), Role::Button),
+        ])]
+    }
+
+    #[test]
+    fn a_cold_read_fetches_once_and_a_locked_session_is_never_served_the_old_tree() {
+        let (server, _client) = linked();
+
+        LOCKED.store(false, Ordering::SeqCst);
+        FETCHES.store(0, Ordering::SeqCst);
+        LOCK_ON_FETCH.store(false, Ordering::SeqCst);
+
+        let shared = Shared::new(
+            server,
+            String::from(":test"),
+            path(ROOT),
+            String::new(),
+            Source {
+                describe: mock_describe,
+                locked: mock_locked,
+            },
+        );
+
+        // cold: nothing is built, and the first read waits for one fetch
+        shared.ensure();
+        assert_eq!(FETCHES.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.entry(0).children.len(), 1);
+
+        let slots: Vec<usize> = {
+            let state = shared.state.lock().unwrap();
+            state.entries.iter().map(|entry| entry.slot).collect()
+        };
+
+        // the answer is reused for a second
+        shared.ensure();
+        assert_eq!(FETCHES.load(Ordering::SeqCst), 1);
+
+        // locked: no children, and nothing is fetched
+        LOCKED.store(true, Ordering::SeqCst);
+        shared.ensure();
+        assert_eq!(shared.entry(0).children.len(), 0);
+        assert_eq!(FETCHES.load(Ordering::SeqCst), 1);
+
+        // an answer that arrives after the lock is dropped, not published
+        LOCKED.store(false, Ordering::SeqCst);
+        LOCK_ON_FETCH.store(true, Ordering::SeqCst);
+        shared.state.lock().unwrap().fetched = None;
+        shared.ensure();
+        assert!(mock_locked());
+        assert_eq!(FETCHES.load(Ordering::SeqCst), 2);
+        assert_eq!(shared.entry(0).children.len(), 0);
+
+        // unlocking fetches again, and the same nodes keep their slots
+        LOCKED.store(false, Ordering::SeqCst);
+        shared.state.lock().unwrap().fetched = None;
+        shared.ensure();
+
+        let again: Vec<usize> = {
+            let state = shared.state.lock().unwrap();
+            state.entries.iter().map(|entry| entry.slot).collect()
+        };
+
+        assert_eq!(again, slots);
     }
 }
