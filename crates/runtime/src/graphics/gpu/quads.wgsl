@@ -10,7 +10,7 @@ struct Quad {
     // not premultiplied, 0 to 1
     color: vec4<f32>,
 
-    // border thickness, continuous-profile flags (shape/outer/inner), unused, and kind
+    // border thickness, flags (continuous shape/outer/inner, outer/inner present), unused, kind
     // 0 a shape, 1 a letter, 2 an image
     shape: vec4<f32>,
 
@@ -108,17 +108,22 @@ fn coverage(distance: f32) -> f32 {
 fn fragment(corner: Corner) -> @location(0) vec4<f32> {
     let quad = quads[corner.index];
 
-    // sampled for every quad, since sampling has to happen outside of branches
-    let image = textureSample(picture, picture_sampler, corner.source);
+    // Derivatives need uniform control flow, but only images need to sample the mip chain.
+    let dx = dpdx(corner.source);
+    let dy = dpdy(corner.source);
 
     let flags = u32(quad.shape.y);
-    let outer_clip = coverage(rounded_rectangle(corner.point, quad.clip, quad.clip_radius, (flags & 2u) != 0u));
-    let inner_clip = coverage(rounded_rectangle(corner.point, quad.inner_clip, quad.inner_radius, (flags & 4u) != 0u));
-
-    let clip = outer_clip * inner_clip;
+    var clip = 1.0;
+    if (flags & 8u) != 0u {
+        clip = coverage(rounded_rectangle(corner.point, quad.clip, quad.clip_radius, (flags & 2u) != 0u));
+    }
+    if (flags & 16u) != 0u {
+        clip *= coverage(rounded_rectangle(corner.point, quad.inner_clip, quad.inner_radius, (flags & 4u) != 0u));
+    }
 
     // images hold premultiplied colors already, the color's alpha fades them
     if quad.shape.w == 2.0 {
+        let image = textureSampleGrad(picture, picture_sampler, corner.source, dx, dy);
         return image * quad.color.a * clip;
     }
 
