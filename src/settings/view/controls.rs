@@ -907,7 +907,7 @@ pub(crate) fn labeled(
 
     let node = label.node;
 
-    let mut row = Rectangle::new()
+    let row = Rectangle::new()
         .width(content())
         .height(height)
         .padding(Padding {
@@ -917,17 +917,25 @@ pub(crate) fn labeled(
             left: 0.0,
         })
         .semantics(|| Semantics::new(Role::Region, node))
-        .align_child(Start, Center);
+        .align_child(Start, Center)
+        .child(Column::new(vec![line_content]).width(content()));
 
-    if node != "appearance.font" {
-        let hover_id = label.hover_id;
-        if settings.is_hovered(&hover_id) {
-            row = row.fill(hover_wash(roles));
-        }
-        row = row.on_hover(move |inside| hover(hover_id.clone(), inside));
+    if node == "appearance.font" {
+        return Box::new(row);
     }
 
-    Box::new(row.child(Column::new(vec![line_content]).width(content())))
+    // Keep the row at the same stack index across hover changes so target keys stay stable.
+    const OVERHANG: f32 = 12.0;
+    let hover_id = label.hover_id;
+    let mut wash = Rectangle::new()
+        .width(content() + 2.0 * OVERHANG)
+        .height(height)
+        .translate(-OVERHANG, 0.0);
+    if settings.is_hovered(&hover_id) {
+        wash = wash.fill(hover_wash(roles));
+    }
+    let row = row.on_hover(move |inside| hover(hover_id.clone(), inside));
+    Box::new(Stack::new(children![wash, row]).width(content()))
 }
 
 // one config key shown in technical mode, with a Copy action that puts the key on the clipboard
