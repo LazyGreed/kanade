@@ -20,14 +20,13 @@ impl Gpu {
         &self,
         index: usize,
         scene: &Scene,
-        canvas: &Texture,
+        size: (u32, u32),
     ) -> Option<&Texture> {
         let Some(Some(painted)) = self.painted.get(index) else {
             return None;
         };
 
-        let same_size =
-            painted.result.width() == canvas.width() && painted.result.height() == canvas.height();
+        let same_size = (painted.result.width(), painted.result.height()) == size;
 
         if !same_size || !same(&painted.scene, scene) {
             return None;
@@ -55,11 +54,20 @@ impl Gpu {
             None
         };
 
-        let old = std::mem::replace(&mut self.painted[index], painted);
+        self.painted[index] = painted;
+    }
 
-        if let Some(old) = old {
-            self.give_back(old.result);
+    // Repaint in place when the animation stays in the same size bucket.
+    pub(super) fn paint_target(&mut self, index: usize, size: (u32, u32)) -> Texture {
+        let Some(old) = self.painted.get_mut(index).and_then(Option::take) else {
+            return self.take_scratch(size.0, size.1);
+        };
+        if (old.result.width(), old.result.height()) == size {
+            return old.result;
         }
+        let target = self.take_scratch(size.0, size.1);
+        self.give_back(old.result);
+        target
     }
 
     // places this frame didn't reach are gone, like a closed popup

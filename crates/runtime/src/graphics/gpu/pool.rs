@@ -7,7 +7,7 @@ use super::{Gpu, texture};
 
 // keep enough spares for a canvas/group pass and a vello scratch without retaining transient spikes
 const MAX_SPARE_CANVAS: usize = 2;
-const MAX_SPARE_SCRATCH: usize = 1;
+const MAX_SPARE_SCRATCH: usize = 4;
 
 /*
  * textures the size of the window are needed several times a frame,
@@ -35,18 +35,24 @@ impl Gpu {
 
     pub(super) fn give_back(&mut self, texture: Texture) {
         let usage = texture.usage();
-        let limit = if usage == texture::CANVAS {
-            MAX_SPARE_CANVAS
-        } else if usage == texture::SCRATCH {
-            MAX_SPARE_SCRATCH
-        } else {
+        let matching = self.spare.iter().filter(|t| t.usage() == usage);
+        if usage == texture::SCRATCH {
+            // Keep recent buckets within the previous one-canvas pixel budget.
+            let pixels = |t: &Texture| u64::from(t.width()) * u64::from(t.height());
+            let budget = u64::from(self.config.width) * u64::from(self.config.height);
+            let mut total = pixels(&texture) + matching.clone().map(pixels).sum::<u64>();
+            let mut count = matching.count();
+            while count >= MAX_SPARE_SCRATCH || total > budget {
+                let Some(old) = self.spare.iter().position(|t| t.usage() == usage) else {
+                    return;
+                };
+                total -= pixels(&self.spare.remove(old));
+                count -= 1;
+            }
+        } else if usage != texture::CANVAS || matching.count() >= MAX_SPARE_CANVAS {
             return;
-        };
-
-        let retained = self.spare.iter().filter(|t| t.usage() == usage).count();
-        if retained < limit {
-            self.spare.push(texture);
         }
+        self.spare.push(texture);
     }
 
     // a size the window left is not drawn again; a spare of the size it has now still is
@@ -68,7 +74,7 @@ impl Gpu {
 
         let index = self.spare.iter().position(fits)?;
 
-        Some(self.spare.swap_remove(index))
+        Some(self.spare.remove(index))
     }
 
     fn clear(&mut self, canvas: &Texture) {

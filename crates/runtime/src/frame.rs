@@ -10,6 +10,24 @@ use crate::service;
 thread_local! {
     // smoothed hint for pointer target count so frames avoid repeated Vec growth reallocations
     static TARGET_HINT: Cell<usize> = const { Cell::new(16) };
+    static VISIBILITY_ONLY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True when the runtime will only inspect the layer window's visibility.
+pub fn visibility_only() -> bool {
+    VISIBILITY_ONLY.get()
+}
+
+pub(crate) fn probe_visibility<T>(view: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            VISIBILITY_ONLY.set(self.0);
+        }
+    }
+
+    let _restore = Restore(VISIBILITY_ONLY.replace(true));
+    view()
 }
 
 // one window's frame: what the gpu draws, and where the widgets take the pointer
@@ -89,6 +107,20 @@ mod tests {
 
     use super::*;
     use crate::Rectangle;
+
+    #[test]
+    fn visibility_probe_restores_the_previous_scope_even_on_unwind() {
+        assert!(!visibility_only());
+        probe_visibility(|| {
+            assert!(visibility_only());
+            let failed = std::panic::catch_unwind(|| probe_visibility(|| panic!("view failed")));
+            assert!(failed.is_err());
+            assert!(visibility_only());
+        });
+        assert!(!visibility_only());
+        assert!(std::panic::catch_unwind(|| probe_visibility(|| panic!("view failed"))).is_err());
+        assert!(!visibility_only());
+    }
 
     struct StaleService;
     struct ActiveService;

@@ -206,7 +206,7 @@ impl OpenWindow {
         clock::set(self.frame_clock.probe_now(Instant::now()));
 
         let (content, _) = frame::run_view(
-            || self.view.run(),
+            || frame::probe_visibility(|| self.view.run()),
             self.width as f32 / ui,
             self.height as f32 / ui,
         );

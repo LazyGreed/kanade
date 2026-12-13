@@ -42,6 +42,7 @@ pub mod worker;
 pub use allocator::limit as limit_allocator;
 pub use animation::request_frame;
 pub use app::App;
+pub use frame::visibility_only;
 pub use full::Full;
 pub use graphics::continuous;
 pub use graphics::font::{

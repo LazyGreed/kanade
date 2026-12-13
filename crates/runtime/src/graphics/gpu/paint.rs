@@ -7,9 +7,16 @@ use crate::graphics::renderer::Command;
 use crate::graphics::{Area, Corners, Transform};
 
 use super::Gpu;
+use super::bounds::Bounds;
 use super::convert::bezier;
 use super::quads::{Clip, Clips};
 use super::shade::Material;
+
+#[derive(Default)]
+struct Batch {
+    scene: Scene,
+    bounds: Bounds,
+}
 
 /*
  * rectangles, borders and letters go to the quads, anything else to vello;
@@ -23,7 +30,7 @@ impl Gpu {
     }
 
     fn run_clipped(&mut self, commands: Vec<Command>, canvas: &Texture, clips: Clips) {
-        let mut scene = Scene::new();
+        let mut scene = Batch::default();
 
         self.gather(commands, canvas, clips, &mut scene);
 
@@ -35,7 +42,7 @@ impl Gpu {
         commands: Vec<Command>,
         canvas: &Texture,
         clips: Clips,
-        scene: &mut Scene,
+        scene: &mut Batch,
     ) {
         for command in commands {
             match route(&command) {
@@ -223,16 +230,21 @@ impl Gpu {
     }
 
     // vello's drawing so far goes down first, so the quads land on top of it
-    fn paint_pending_vello(&mut self, scene: &mut Scene, canvas: &Texture) {
-        if !scene.encoding().is_empty() {
-            self.paint(scene, canvas);
+    fn paint_pending_vello(&mut self, batch: &mut Batch, canvas: &Texture) {
+        let bounds = std::mem::take(&mut batch.bounds);
+        if !batch.scene.encoding().is_empty() {
+            self.paint(
+                &mut batch.scene,
+                canvas,
+                bounds.size(canvas.width(), canvas.height()),
+            );
         }
     }
 
     // and the other way round, with the quads' clip handed to vello
     fn add_to_vello(
         &mut self,
-        scene: &mut Scene,
+        batch: &mut Batch,
         command: Command,
         canvas: &Texture,
         clips: Clips,
@@ -251,6 +263,8 @@ impl Gpu {
             paths.push(path);
         }
 
+        batch.bounds.include(&command);
+        let scene = &mut batch.scene;
         for path in &paths {
             scene.push_layer(
                 Fill::NonZero,
@@ -268,11 +282,11 @@ impl Gpu {
         }
     }
 
-    fn flush(&mut self, scene: &mut Scene, canvas: &Texture) {
+    fn flush(&mut self, scene: &mut Batch, canvas: &Texture) {
         self.quads
             .draw(&self.device, &self.queue, canvas, &mut self.frame);
 
-        self.paint(scene, canvas);
+        self.paint_pending_vello(scene, canvas);
     }
 }
 

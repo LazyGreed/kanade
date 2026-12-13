@@ -27,7 +27,8 @@ impl Gpu {
 
     // takes away from the canvas as much as the scene covers
     pub(super) fn erase_covered(&mut self, scene: &Scene, canvas: &Texture, strength: f32) {
-        let coverage = self.render(scene, canvas);
+        let coverage = self.take_scratch(canvas.width(), canvas.height());
+        self.render(scene, &coverage);
 
         let encoder = self.frame.acquire(&self.device);
 

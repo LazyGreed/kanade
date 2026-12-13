@@ -1,7 +1,9 @@
+use std::cell::OnceCell;
+
 use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, BufferBindingType,
+    BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBindingType,
     BufferUsages, ColorTargetState, ColorWrites, CommandEncoder, Device, FragmentState, LoadOp,
     Operations, PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipeline, RenderPipelineDescriptor, ShaderModule, ShaderStages, StoreOp, TextureFormat,
@@ -9,12 +11,12 @@ use vello::wgpu::{
 };
 
 /*
- * a fragment shader from passes.wgsl run once for every pixel of the target,
- * reading one source texture of the same size and four settings numbers
+ * a fragment shader from passes.wgsl reading the source at device coordinates
  */
 pub struct Pass {
     pipeline: RenderPipeline,
     inputs: BindGroupLayout,
+    opaque: [OnceCell<Buffer>; 2],
 }
 
 impl Pass {
@@ -68,7 +70,11 @@ impl Pass {
             cache: None,
         });
 
-        Self { pipeline, inputs }
+        Self {
+            pipeline,
+            inputs,
+            opaque: Default::default(),
+        }
     }
 
     pub fn run(
@@ -79,16 +85,21 @@ impl Pass {
         target: &TextureView,
         settings: [f32; 4],
     ) {
-        let settings: Vec<u8> = settings
-            .iter()
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
-
-        let settings = device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &settings,
-            usage: BufferUsages::UNIFORM,
-        });
+        let create = || {
+            device.create_buffer_init(&BufferInitDescriptor {
+                label: None,
+                contents: settings.map(f32::to_ne_bytes).as_flattened(),
+                usage: BufferUsages::UNIFORM,
+            })
+        };
+        let dynamic;
+        let settings = match settings {
+            [1.0, y @ (0.0 | 1.0), 0.0, 0.0] => self.opaque[y as usize].get_or_init(create),
+            _ => {
+                dynamic = create();
+                &dynamic
+            }
+        };
 
         let inputs = device.create_bind_group(&BindGroupDescriptor {
             label: None,
@@ -121,6 +132,10 @@ impl Pass {
             ..Default::default()
         });
 
+        let source = source.texture();
+        if source.size() != target.texture().size() {
+            pass.set_scissor_rect(0, 0, source.width(), source.height());
+        }
         pass.set_pipeline(&self.pipeline);
 
         pass.set_bind_group(0, &inputs, &[]);
