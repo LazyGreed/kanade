@@ -4,7 +4,7 @@ pkgver=0.1.1
 pkgrel=1
 pkgdesc="An Island-first desktop shell for niri and Umbriel"
 arch=('x86_64')
-url="https://github.com/0x1d1e/kanade"
+url="https://github.com/LazyGreed/kanade"
 license=('Apache-2.0')
 depends=(
     'wayland'

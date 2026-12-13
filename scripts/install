@@ -4,10 +4,10 @@
 # Kanade's own and is replaced (the old one kept as kanade.service.bak.DATE); change it with
 # `systemctl --user edit kanade.service`. A niri config of yours is never replaced.
 # The curl URL reads this script from main. A piped run builds main, or the branch/tag in --ref.
-#   curl -fsSL https://raw.githubusercontent.com/0x1d1e/kanade/main/scripts/install | sh
-#   curl -fsSL https://raw.githubusercontent.com/0x1d1e/kanade/main/scripts/install | sh -s -- --shell-only
-#   curl -fsSL https://raw.githubusercontent.com/0x1d1e/kanade/main/scripts/install | sh -s -- --yes
-#   curl -fsSL https://raw.githubusercontent.com/0x1d1e/kanade/main/scripts/install | sh -s -- --ref v0.1.0
+#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh
+#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --shell-only
+#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --yes
+#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --ref v0.1.0
 # or scripts/install from a checkout, which builds that checkout. Options:
 #     --optional    also the packages of the optional features
 #     --shell-only  Kanade without the desktop packages or a niri config
@@ -21,7 +21,7 @@
 #     --ref REF     compile that branch or tag instead of main; refused from a checkout
 set -eu
 
-repo=https://github.com/0x1d1e/kanade
+repo=https://github.com/LazyGreed/kanade
 usage='usage: install [--optional] [--shell-only] [--no-niri] [--niri] [--sddm] [--sddm-greeter keep|niri] [--uninstall] [--yes] [--ref REF]'
 
 # one branch or tag name. Not empty, not an option, not a range, not a URL, not a shell word.

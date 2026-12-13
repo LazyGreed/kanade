@@ -70,7 +70,7 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "An Island-first desktop shell for niri and Umbriel";
-    homepage = "https://github.com/0x1d1e/kanade";
+    homepage = "https://github.com/LazyGreed/kanade";
     license = lib.licenses.asl20;
     mainProgram = "kanade";
     platforms = lib.platforms.linux;

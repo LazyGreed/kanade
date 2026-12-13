@@ -1,51 +1,52 @@
 # Umbriel
 
-Umbriel is the compositor Kanade supports in place of niri. Kanade picks a reachable Umbriel IPC socket (`$UMBRIEL_SOCKET`, else `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`) before niri, then follows only that compositor's events. Install Umbriel separately; `scripts/install` does not install its package. [Installation](Installation.md) covers the desktop setup, [Settings](Settings.md) the window, and [Limitations](Limitations.md) what remains niri-only.
+Install Umbriel separately, then follow [Installation](Installation.md) for Kanade. At startup Kanade checks `$UMBRIEL_SOCKET` or `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`. If it can reach Umbriel, it follows Umbriel's events. Otherwise it tries niri.
 
-## Config and startup
+## Startup
 
-Kanade reads and edits `$UMBRIEL_CONFIG`, else `$XDG_CONFIG_HOME/umbriel/config.toml` (default `~/.config/umbriel/config.toml`). Kanade never writes `/etc/umbriel/config.toml`; the Keys Surface falls back to reading it when your own config is missing.
+The installer copies `dist/umbriel/config.toml` only if you have no user config. If you already have one, add `"kanade"` to the `autostart` list under `[general]` and make sure Umbriel can find `~/.cargo/bin` on `PATH`. Start Kanade once. The systemd user unit belongs to niri.
 
-The installer copies `dist/umbriel/config.toml` there when the file is missing, and keeps an existing one. It starts `kanade` through `[general] autostart`, includes the `blur-kanade` layer rule, and includes `kanade.toml` optionally, which `appearance.sync` writes. Keep Umbriel as the startup owner and `~/.cargo/bin` on its PATH. Edit the colors in `appearance`, not in `config.toml`: they belong to `kanade.toml`.
+The supplied config enables blur behind Kanade and optionally includes `kanade.toml`. If you use `appearance.sync`, change colors in Kanade's Appearance settings. Kanade rewrites that include.
 
-## Settings
+## Key bindings
 
-`kanade settings open umbriel` opens the Umbriel page, also under Compositor while Umbriel runs. Its sections are General & Session, Effects, Layout & Scrolling, Tabs, Appearance & Blur, Title Bar, Colors, Animations, Overview & Hot Corners, Input & Focus, Keyboard, Touchpad, Mouse & Cursor, and Recommended rules.
+Add entries to the existing `[keybinds]` table. `Mod` means Super. The supplied config includes these shortcuts.
 
-- Changes are staged until **Save**; **Discard** drops them, and closing the window discards unsaved edits.
-- Save validates the original and the result with `umbriel config validate -c <file>` (TOML syntax only when the `umbriel` binary is missing), replaces the file atomically, then requests `umbriel msg config-reload`.
-- A failed reload is reported separately: the file was written and **Undo** stays available, but the running compositor may still use its old config.
-- Backups live under `$XDG_STATE_HOME/kanade/umbriel-config/`. Undo takes back the last change while the file still matches it.
-- A symlink is edited through to its target when both belong to you and neither is under `/etc`; the symlink is preserved. Hard-linked files and files changed elsewhere are refused.
-- A missing config can be created from Kanade's supplied default on request.
-- Recommended rules: `blur-kanade` (blur behind the Island, Dock, menus, Banners and Launcher) and `overview-wallpaper` (keep the wallpaper in the overview). Applying or removing one writes at once instead of waiting for Save.
+```toml
+[keybinds]
+"Mod+comma" = "spawn kanade settings open"
+"Mod+Space" = "spawn kanade launcher toggle"
+"Mod+L" = "spawn kanade lock"
+```
 
-### Outputs
+`kanade keys open` lists Umbriel bindings, including those from included files, alongside nonconflicting niri bindings. [Settings](Settings.md#key-bindings) can rename a chord in the main file. Edit included files directly.
 
-The page shares the Outputs canvas and monitor cards of the niri page. Monitor snapshots come from Umbriel, and trials use `output-set` and change only compositor memory.
+## Editing the config
 
-**Keep** writes the connector's `[output."<connector>"]` properties (`enabled`, `mode`, `position`, `scale`, `transform`, `vrr`) through the editor and requests a reload. **Revert** restores the pre-trial snapshot without writing the config. The last enabled monitor cannot be disabled. An Umbriel without `output-set` can show monitors but refuses trials. Recovery uses `$XDG_STATE_HOME/kanade/umbriel-outputs-pending.json`, separate from niri's record.
+`kanade settings open umbriel` edits `$UMBRIEL_CONFIG` or `$XDG_CONFIG_HOME/umbriel/config.toml` (normally `~/.config/umbriel/config.toml`). If your file is missing, Settings can create it from the supplied default. Keys can read `/etc/umbriel/config.toml` as a fallback. Kanade leaves system files alone.
 
-## Keybinds
+```sh
+kanade umbriel-config validate
+kanade umbriel-config get layout.gap
+kanade umbriel-config rules
+```
 
-Umbriel's binds are the `[keybinds]` table of its `config.toml`, e.g. `"Mod+Return" = "spawn kitty"` or `"Mod+Q" = { action = "window-close", repeat = false }`. `Mod` is always Super. Included files are read too.
+Save validates the old and new files with `umbriel config validate -c <file>`, replaces the file and requests `umbriel msg config-reload`. Without the executable, validation covers TOML syntax only. If reload fails, the running compositor may still use the old settings. Use Undo or [restore a backup](CLI.md#compositor-config) from `$XDG_STATE_HOME/kanade/umbriel-config/`.
 
-- The Keys Surface lists them, and niri's binds alongside when no chord collides.
-- The Settings page lists the table and stages chord renames. Save writes the renames together with the staged option changes, preserving each bind's action and options. A chord already in the table is refused.
-- Only the main file's `[keybinds]` table is renamed; a bind from an include is not edited.
+Kanade follows a symlink if you own both the link and its regular-file target, both paths are outside `/etc`, and the target and its directory are writable. It preserves the link. Hard links and concurrent edits block the write.
 
-`kanade umbriel-config` changes single keys without a running shell: `validate`, `get <path>`, `set <path> <value>`, `remove <path>`, `undo`, `backups`, `restore <n>|orig`, and `rules [apply|remove <id>]`. Put `--config <file>` right after the verb to edit another file. See [CLI](CLI.md).
+Recommended rule switches write immediately. `blur-kanade` enables blur behind Kanade windows and `overview-wallpaper` keeps the wallpaper in the overview. For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[output."<connector>"]`.
+
+## Capture and windows
+
+Use `kanade capture screenshot area` or `output`. Install `grim` for output shots and `slurp` with `grim` for the fallback area picker. Kanade offers the PNG to `wl-copy`. A clipboard failure leaves the saved file intact.
+
+Window screenshots, color picking, dynamic cast targets, stopping a share through niri and screen or window recording require niri. The Dock can list and focus Umbriel windows. Use Umbriel's close shortcut to close one.
 
 ## Recovery
 
-Under Umbriel, bare `kanade` starts a non-rendering parent named `kanade-recover` (an owner lock in `$XDG_RUNTIME_DIR/kanade-recovery.owner`), which runs one rendering shell and restarts it after any child exit.
+Under Umbriel, `kanade` starts `kanade-recover`. This parent process restarts the shell when it exits. Run `kanade status` for the parent PID and `kanade doctor` to check ownership. To stop Kanade while unlocked, send SIGTERM to the parent. Stopping only the child triggers a restart.
 
-- Restart delay starts at 250 ms and doubles to at most 8 s; a shell that ran 30 s resets it.
-- The parent keeps acknowledged lock intent in memory, so a replacement restores a pending or held lock even though Umbriel supplies no logind `LockedHint`. A crash after an unlock but before its confirmation can cause a conservative relock.
-- Duplicate starts are refused, including while an older direct shell runs. `kanade status` names the parent's PID and `kanade doctor` checks that it owns the running shell; `pgrep -x kanade` names only the rendering child.
-- To stop recovery, send SIGTERM to the parent PID from `kanade status`. Stopping only the child restarts it. Compositor exit stops both, and `scripts/dev` controls the parent too.
-- No passwords or lock-state markers are written to disk.
-- Recovery requires the parent to survive. Abrupt parent death kills the child and loses lock intent; the parent is not restarted, and a hung shell is not detected. Do not stop it while locked expecting a fresh start to restore the lock screen. If it dies while locked, use another TTY with a compatible replacement locker; ending the session is the last resort.
-- The systemd unit stays under `niri.service`; Umbriel needs no separate unit.
+The parent remembers pending and confirmed locks in memory. A replacement shell relocks after a crash, even if the previous shell unlocked just before it crashed and never confirmed the unlock. The parent cannot detect a hung child.
 
-See [ADR 0147](../adr/0147-umbriel-compositor-support-and-config-editor.md) and [ADR 0149](../adr/0149-umbriel-starts-a-shell-recovery-parent.md).
+**Keep the parent running while locked.** If it dies abruptly, the child exits and the parent loses the lock state. The session can stay blank. Use another TTY to start a compatible replacement locker. Ending the session risks losing unsaved work.

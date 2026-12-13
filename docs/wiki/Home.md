@@ -1,23 +1,24 @@
 # Kanade wiki
 
-Kanade is a desktop shell for [niri](https://github.com/niri-wm/niri) and Umbriel, centered on an adaptive activity island. Start at [Installation](Installation.md) to set up a compositor and run it, at [Configuration](Configuration.md) to change how it behaves, and at [CLI](CLI.md) to drive it from scripts. The [README](../../README.md) gives the short overview.
+[Install Kanade](Installation.md) on niri or [set up Umbriel](Umbriel.md). Once the shell is running, use `kanade settings` to change it or `kanade doctor` to check the session.
 
-| Page | Covers |
-|---|---|
-| [Installation](Installation.md) | requirements, building, running as a systemd user unit, recovering a crashing shell |
-| [Umbriel](Umbriel.md) | running under Umbriel: its config, settings page, keybinds, recovery parent |
-| [CLI](CLI.md) | every `kanade <verb>`, and exit statuses |
-| [Configuration](Configuration.md) | config layers, every key and its default, Modules |
-| [Settings](Settings.md) | the Settings window, compositor config editing for niri and Umbriel, and Outputs trials |
-| [Desk](Desk.md) | clock, agenda, media buttons and notes on the desktop |
-| [Live Activities and Hooks](Live-Activities.md) | showing a program's work on the Island, and running commands on events |
-| [Hooks](Hooks.md) | running your own commands on session events |
-| [Gestures](Gestures.md) | recording a stroke and running a verb when you draw it |
-| [Capture](Capture.md) | screenshots and annotation, the color picker, sharing targets, screen recording |
-| [Dictation](Dictation.md) | speaking to text with the Gemini API, what is sent to Google, setting up the key and consent |
-| [Google Calendar](Google-Calendar.md) | signing in with your own OAuth client |
-| [SDDM login screen](SDDM.md) | `kanade sddm`: Kanade's login screen theme, other themes, the overlay and the two root steps |
-| [Keyboard](Keyboard.md) | niri keybinds, idle locking, keys inside each Surface |
-| [Limitations](Limitations.md) | known gaps and what runs worse without an optional tool |
+## Set up your desktop
 
-For the decisions behind it, see the [ADRs](../adr/), and the archived target design at [design](../archived/design.md). The names used here, such as Island, Surface and Activity, are defined in [CONTEXT.md](../../CONTEXT.md).
+- [Settings](Settings.md) and [configuration files](Configuration.md) cover the same shell. Use Settings for previews and the configuration reference to look up defaults.
+- [Keybindings](Keyboard.md), [gestures](Gestures.md) and [accessibility](Accessibility.md) cover how to operate the shell.
+- [Wallpapers](Wallpapers.md) and [Desk](Desk.md) cover the background and the clock, notes and other widgets on it.
+- [SDDM](SDDM.md) shows how to match the login screen to the lock screen.
+
+## Use the Island
+
+- Set up local calendars, subscriptions and reminders in [Configuration](Configuration.md), or connect [Google Calendar](Google-Calendar.md).
+- [Capture](Capture.md) explains how to take a screenshot, record a window or share your screen.
+- [Dictation](Dictation.md) explains how to enter text by voice and what goes to Google.
+
+## Write a script
+
+Use the [CLI](CLI.md) to control Kanade, [Live Activities](Live-Activities.md) to show progress on the Island, and [Hooks](Hooks.md) to run commands when something changes.
+
+## Measure memory use
+
+[Sample the running shell](../memory.md) to compare memory use at rest, with a Surface open or after unlocking.

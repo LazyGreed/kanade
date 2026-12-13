@@ -160,17 +160,21 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Crates
 
-Every crate the binary links on Linux, as of `Cargo.lock`. After a dependency change, list them again with:
+Every crate Cargo builds for the binary on Linux, normal and build dependencies alike, as of `Cargo.lock`. After a dependency change, list them again with:
 
 ```sh
-cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}|{r}' --locked | sort -u
+cargo tree -e normal,build --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}|{r}' --locked | sort -u
 ```
+
+Each crate is under its own license. A binary distributed with them must include their copyright and license notices, which each crate ships in its source.
 
 | Crate | Version | License | Source |
 |---|---|---|---|
 | adler2 | v2.0.1 | 0BSD OR MIT OR Apache-2.0 | https://github.com/oyvindln/adler2 |
 | ahash | v0.8.12 | MIT OR Apache-2.0 | https://github.com/tkaitchuck/ahash |
 | allocator-api2 | v0.2.21 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
+| annotate-snippets | v0.11.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/annotate-snippets-rs |
+| anstyle | v1.0.15 | MIT OR Apache-2.0 | https://github.com/rust-cli/anstyle.git |
 | arrayref | v0.3.9 | BSD-2-Clause | https://github.com/droundy/arrayref |
 | arrayvec | v0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
 | ash | v0.38.0+1.3.281 | MIT OR Apache-2.0 | https://github.com/ash-rs/ash |
@@ -186,6 +190,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | async-trait | v0.1.92 | MIT OR Apache-2.0 | https://github.com/dtolnay/async-trait |
 | atomic-waker | v1.1.2 | Apache-2.0 OR MIT | https://github.com/smol-rs/atomic-waker |
 | base64 | v0.23.1 | MIT OR Apache-2.0 | https://github.com/marshallpierce/rust-base64 |
+| bindgen | v0.72.1 | BSD-3-Clause | https://github.com/rust-lang/rust-bindgen |
 | bitflags | v2.13.2 | MIT OR Apache-2.0 | https://github.com/bitflags/bitflags |
 | bit-set | v0.10.0 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-set |
 | bit-vec | v0.9.1 | Apache-2.0 OR MIT | https://github.com/contain-rs/bit-vec |
@@ -197,12 +202,16 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | calcard | v0.3.14 | Apache-2.0 OR MIT | https://github.com/stalwartlabs/calcard |
 | calloop | v0.14.5 | MIT | https://github.com/Smithay/calloop |
 | calloop-wayland-source | v0.4.1 | MIT | https://github.com/smithay/calloop-wayland-source |
+| cexpr | v0.6.0 | Apache-2.0/MIT | https://github.com/jethrogb/rust-cexpr |
+| cfg-expr | v0.20.11 | MIT OR Apache-2.0 | https://github.com/EmbarkStudios/cfg-expr |
 | cfg-if | v1.0.5 | MIT OR Apache-2.0 | https://github.com/rust-lang/cfg-if |
 | chrono-tz | v0.10.4 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono-tz |
+| clang-sys | v1.9.1 | Apache-2.0 | https://github.com/KyleMayes/clang-sys |
 | chrono | v0.4.45 | MIT OR Apache-2.0 | https://github.com/chronotope/chrono |
 | codespan-reporting | v0.13.1 | Apache-2.0 | https://github.com/brendanzab/codespan |
 | color | v0.3.3 | Apache-2.0 OR MIT | https://github.com/linebender/color |
 | concurrent-queue | v2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/concurrent-queue |
+| cookie-factory | v0.3.3 | MIT | https://github.com/rust-bakery/cookie-factory |
 | core_maths | v0.1.1 | MIT | https://github.com/robertbastian/core_maths |
 | crc32fast | v1.5.2 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast |
 | crossbeam-utils | v0.8.23 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
@@ -234,6 +243,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | getrandom | v0.2.17 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | getrandom | v0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-random/getrandom |
 | gif | v0.14.2 | MIT OR Apache-2.0 | https://github.com/image-rs/image-gif |
+| glob | v0.3.4 | MIT OR Apache-2.0 | https://github.com/rust-lang/glob |
 | glow | v0.17.0 | MIT OR Apache-2.0 OR Zlib | https://github.com/grovesNL/glow |
 | gpu-allocator | v0.28.0 | MIT OR Apache-2.0 | https://github.com/Traverse-Research/gpu-allocator |
 | guillotiere | v0.7.0 | MIT/Apache-2.0 | https://github.com/nical/guillotiere |
@@ -250,6 +260,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | indexmap | v2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
 | inotify-sys | v0.1.8 | ISC | https://github.com/hannobraun/inotify-sys |
 | inotify | v0.11.5 | ISC | https://github.com/hannobraun/inotify-rs |
+| itertools | v0.13.0 | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
 | itoa | v1.0.18 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | khronos-egl | v6.0.0 | MIT/Apache-2.0 | https://github.com/timothee-haudebourg/khronos-egl |
 | kurbo | v0.13.1 | Apache-2.0 OR MIT | https://github.com/linebender/kurbo |
@@ -273,6 +284,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | miniz_oxide | v0.9.1 | MIT OR Zlib OR Apache-2.0 | https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide |
 | naga-types | v30.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
 | naga | v30.0.1 | MIT OR Apache-2.0 | https://github.com/gfx-rs/wgpu |
+| nom | v8.0.0 | MIT | https://github.com/rust-bakery/nom |
 | num-derive | v0.4.2 | MIT OR Apache-2.0 | https://github.com/rust-num/num-derive |
 | num-traits | v0.2.19 | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits |
 | once_cell | v1.21.4 | MIT OR Apache-2.0 | https://github.com/matklad/once_cell |
@@ -311,6 +323,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | ring | v0.17.14 | Apache-2.0 AND ISC | https://github.com/briansmith/ring |
 | roxmltree | v0.21.1 | MIT OR Apache-2.0 | https://github.com/RazrFalcon/roxmltree |
 | rustc-hash | v1.1.0 | Apache-2.0/MIT | https://github.com/rust-lang-nursery/rustc-hash |
+| rustc-hash | v2.1.4 | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | rustix | v1.1.5 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/rustix |
 | rustls-pki-types | v1.15.1 | MIT OR Apache-2.0 | https://github.com/rustls/pki-types |
 | rustls | v0.23.45 | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
@@ -324,6 +337,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | serde_repr | v0.1.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/serde-repr |
 | serde_spanned | v1.1.1 | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | serde | v1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| shlex | v1.3.0 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | signal-hook-registry | v1.4.8 | MIT OR Apache-2.0 | https://github.com/vorner/signal-hook |
 | simd-adler32 | v0.3.10 | MIT | https://github.com/mcountryman/simd-adler32 |
 | simplecss | v0.2.2 | Apache-2.0 OR MIT | https://github.com/linebender/simplecss |
@@ -340,6 +354,8 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | svgtypes | v0.16.1 | Apache-2.0 OR MIT | https://github.com/linebender/svgtypes |
 | syn | v2.0.119 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
 | syn | v3.0.6 | MIT OR Apache-2.0 | https://github.com/dtolnay/syn |
+| system-deps | v7.0.8 | MIT OR Apache-2.0 | https://github.com/gdesmott/system-deps |
+| target-lexicon | v0.13.5 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/target-lexicon |
 | termcolor | v1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor |
 | thiserror-impl | v2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror | v2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
@@ -370,6 +386,7 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | vello_encoding | v0.11.0 | Apache-2.0 OR MIT | https://github.com/linebender/vello |
 | vello_shaders | v0.11.0 | Apache-2.0 OR MIT | https://github.com/linebender/vello |
 | vello | v0.11.0 | Apache-2.0 OR MIT | https://github.com/linebender/vello |
+| version-compare | v0.2.1 | MIT | https://gitlab.com/timvisee/version-compare |
 | wayland-backend | v0.3.17 | MIT | https://github.com/smithay/wayland-rs |
 | wayland-client | v0.31.15 | MIT | https://github.com/smithay/wayland-rs |
 | wayland-csd-frame | v0.3.0 | MIT | https://github.com/rust-windowing/wayland-csd-frame |

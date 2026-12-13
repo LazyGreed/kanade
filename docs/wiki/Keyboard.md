@@ -1,8 +1,10 @@
 # Keyboard
 
+Run `kanade keys open` to search compositor bindings and the keys below. Set global shortcuts in your compositor. For Umbriel, see [Key bindings](Umbriel.md#key-bindings).
+
 ## niri keybinds
 
-Every Surface opens from a verb, so a niri keybind reaches it. Add these lines inside the `binds` block of `~/.config/niri/config.kdl`:
+Add the shortcuts you want inside the existing `binds` block in `~/.config/niri/config.kdl`. Replace conflicting bindings, then run `niri validate`. To change just a chord, use [Settings](Settings.md#key-bindings) or `kanade niri-config rebind`.
 
 ```kdl
 Mod+Alt+Space hotkey-overlay-title="Island: Launcher" { spawn "kanade" "launcher" "toggle"; }
@@ -19,11 +21,9 @@ Mod+Alt+P hotkey-overlay-title="Island: Session" { spawn "kanade" "session" "men
 Mod+Alt+Escape hotkey-overlay-title="Island: Collapse" { spawn "kanade" "island" "collapse"; }
 ```
 
-`peek down` / `peek up` and `dictate down` / `up` are for niri's press and release binds. Kanade grabs no key. Tap Super opening the Launcher stays a niri bind to `kanade launcher toggle`. A bound chord can be renamed without touching its action: the Settings niri page's Key bindings section, or `kanade niri-config rebind` ([Settings](Settings.md), [CLI](CLI.md), [ADR 0161](../adr/0161-niri-bind-rename.md)).
+For a shortcut you hold, pair `kanade peek down` on press with `kanade peek up` on release. [Dictation](Dictation.md) uses `dictate down` and `dictate up` the same way.
 
 ## Screenshots, recording and caffeine
-
-Screenshots and caffeine work the same way:
 
 ```kdl
 Print hotkey-overlay-title="Screenshot: Area" { spawn "kanade" "capture" "screenshot" "area"; }
@@ -37,13 +37,11 @@ Mod+Alt+K hotkey-overlay-title="Caffeine" { spawn "kanade" "caffeine" "toggle"; 
 Mod+Alt+L hotkey-overlay-title="Lock" { spawn "kanade" "lock"; }
 ```
 
-With `capture.annotate` on, a screenshot `capture screenshot` saved opens the annotation editor on the focused output. Drag to draw a rectangle or an arrow; press Rectangle or Arrow to choose.
-
-Undo or Ctrl+Z takes the last shape back. Save writes `<stem>-annotated.png` beside the original, and Escape closes without writing. Off by default in Settings' Screenshots section.
+Check the [capture requirements](Capture.md) before binding a recording shortcut. To edit screenshots, enable `capture.annotate` under Notifications & privacy. Save writes `<stem>-annotated.png` beside the original. Escape discards the edits.
 
 ## Gestures
 
-The pointer-gesture launcher opens from a key as well; Kanade grabs no key of its own. Draw with the left button held; Escape or a right click cancels, and so does 8 seconds without a stroke ending:
+[Record a gesture](Gestures.md) before using this shortcut.
 
 ```kdl
 Mod+G hotkey-overlay-title="Gesture" { spawn "kanade" "gesture"; }
@@ -51,13 +49,12 @@ Mod+G hotkey-overlay-title="Gesture" { spawn "kanade" "gesture"; }
 
 ## Idle and locking
 
-Kanade can lock on idle itself: turn on the `idle` Module (`kanade module enable idle`, then restart Kanade) and stop any idle daemon.
+Run `kanade doctor` before relying on automatic locking. Kanade needs a PAM service (`login` by default) that uses hidden prompts. You can answer up to four, including the password. A prompt that echoes input causes authentication to fail. If the service file is missing, Kanade refuses to lock and the machine can wake unlocked.
 
-After `idle.dim` seconds the screens fade toward dark, and any input brings them back. At `idle.lock` the session locks, then `idle.screen_off` turns the monitors off and `idle.suspend` suspends, each 0 for never; see [Configuration](Configuration.md).
+Choose one idle manager.
 
-A video playing, caffeine or any logind idle inhibitor holds every stage. `kanade idle status` says how it stands, and `kanade doctor` warns when hypridle runs beside it.
-
-With the Module off, as by default, an idle daemon locks the same way as the keybind. For hypridle, in `~/.config/hypr/hypridle.conf`:
+- To use Kanade, run `kanade module enable idle`, restart Kanade and stop your other idle daemon. Set `idle.dim`, `idle.lock`, `idle.screen_off` and `idle.suspend` in seconds since the last input. Zero disables a stage. Check `kanade idle status` for inhibitors. With `lock.grace` above zero, anyone can dismiss an idle lock without a password during that interval.
+- To keep hypridle, leave Kanade's `idle` Module off and add the following to `~/.config/hypr/hypridle.conf`.
 
 ```ini
 general {
@@ -70,17 +67,15 @@ listener {
 }
 ```
 
-Kanade locks before sleep on its own, so no `before_sleep_cmd` is needed, and caffeine keeps the `idle` Module or hypridle from locking or suspending. An explicit suspend still locks while caffeine is on.
+Caffeine holds idle actions in Kanade and daemons that honor logind inhibitors. An explicit suspend still triggers a lock request. Kanade delays sleep only up to logind's deadline. If the lock misses that deadline, Kanade retries on wake.
 
-`kanade lock` exits 0 only once niri holds the lock for that call and no password typed since was accepted, never for a lock ending right before it, so a suspend hook can wait on it. It exits 3 at once when a password typed on the lock screen unlocks it or is being checked as it is called, and with 1 when niri refuses the lock, as while another locker holds the session. On the lock screen, type the password and press Enter.
+For scripts, `kanade lock` exits 0 once the compositor confirms the lock for this request, 1 on refusal or 3 if confirmation times out or an unlock is in progress or just succeeded. Check `kanade lock status` before proceeding. To unlock, type your password and press Enter.
 
 ## Keys in Kanade's Surfaces
 
-An island opened this way takes the keyboard. If nothing on it is used for 5 s and the pointer never comes onto it, it collapses and gives the keyboard back. An island opened with a click gets keys after the click.
+A shortcut gives the Island keyboard focus. If you leave the pointer outside and stop using the keyboard for five seconds, it collapses. Click the Island to use the keyboard after opening it with the pointer.
 
-A Launcher set to `launcher.style = "detached"` is not an island Surface but a window of its own. It holds the keyboard while it is open, so no 5 s hold closes it, and Escape (with no actions open), a click outside it or the keyboard leaving it closes it.
-
-The table below lists what each Surface does with a key; the Keys Surface searches it beside niri's own binds.
+With `launcher.style = "detached"`, the Launcher holds focus in its own window without the timeout. Escape closes the actions list first, then the window. Clicking outside or losing keyboard focus also closes it.
 
 | Where | Keys |
 |---|---|
