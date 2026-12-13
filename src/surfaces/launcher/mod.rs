@@ -140,6 +140,11 @@ const ICON_GAP: f32 = 12.0;
 const QUERY: f32 = theme::text::TITLE_LARGE;
 const CARET: f32 = 2.0;
 
+// a calculator's value read out in dots this far apart and this round, and the return keycap's room
+const DOT_PITCH: f32 = 3.5;
+const DOT_RADIUS: f32 = 1.4;
+const KEYCAP: f32 = 24.0;
+
 // the air the selection keeps around the letters it covers
 const SELECTION_INSET: f32 = 4.0;
 
@@ -1670,13 +1675,7 @@ fn row(
         roles.on_surface_variant
     };
 
-    let mut lines = children![
-        Text::new(&answer.title)
-            .size(theme::text::BODY)
-            .color(roles.on_surface)
-            .weight(theme::text::SEMIBOLD)
-            .elide()
-    ];
+    let mut lines = children![title(answer, selected, roles)];
 
     let detail = failed.unwrap_or(&answer.detail);
 
@@ -1738,6 +1737,32 @@ fn row(
 }
 
 /*
+ * the answer's title: a value the dot matrix can read out, like a calculator's, as dots, while they
+ * fit the room past the mark and the return keycap; else its text, elided. A glyph the matrix has
+ * not got keeps the text, so nothing is cut
+ */
+fn title(answer: &Answer, selected: bool, roles: &ThemeRoles) -> Box<dyn Widget> {
+    let hint = if selected { KEYCAP + ICON_GAP } else { 0.0 };
+    let room = width() - 2.0 * ROW_INSET - 2.0 - ICON - 2.0 * ICON_GAP - hint;
+
+    if answer.mark == Mark::Dots
+        && let Some(dots) =
+            theme::dots::text(&answer.title, DOT_PITCH, DOT_RADIUS, roles.on_surface)
+        && matches!(dots.width(), Size::Fixed(wide) if wide <= room)
+    {
+        return Box::new(dots);
+    }
+
+    Box::new(
+        Text::new(&answer.title)
+            .size(theme::text::BODY)
+            .color(roles.on_surface)
+            .weight(theme::text::SEMIBOLD)
+            .elide(),
+    )
+}
+
+/*
  * an app's icon, a wallpaper, a letter or sign on the quiet tile, or an emoji; nothing while an
  * image decodes, so no row shifts
  */
@@ -1755,6 +1780,8 @@ fn mark(mark: &Mark, selected: bool, roles: &ThemeRoles) -> Box<dyn Widget> {
                 .fill(Image::contain(path).thumbnail(pixels, pixels)),
         ),
         Mark::Tile(sign) => Box::new(view::tile(None, sign, ICON, radius::ICON, roles)),
+        // the title carries the dot matrix; its tile keeps the sign it reads out
+        Mark::Dots => Box::new(view::tile(None, "=", ICON, radius::ICON, roles)),
         // on the plate a letter gets, so every mark without a picture shares one shape
         Mark::Icon(icon) => {
             let plate = if selected {
