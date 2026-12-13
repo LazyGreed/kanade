@@ -6,6 +6,7 @@
 //! `blur-kanade` layer rule blurs the layer surface where its alpha passes. The blur is the
 //! compositor's either way, so Kanade copies nothing of the screen.
 
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -136,14 +137,43 @@ pub fn blurs(shown: f32) -> bool {
  * each wholly inside its outline, so no blur shows past a pane's edge
  */
 pub fn behind(bodies: impl IntoIterator<Item = Body>, origin: (f32, f32)) -> Vec<InputArea> {
-    if !behind_available() {
+    // Keep the availability reads even when the runtime discards the window's blur region.
+    if !behind_available() || kanade_runtime::visibility_only() {
         return Vec::new();
     }
 
     bodies
         .into_iter()
-        .flat_map(|body| strips(body, origin))
+        .flat_map(|body| cached_strips(body, origin))
         .collect()
+}
+
+struct Region {
+    body: Body,
+    origin: (f32, f32),
+    areas: Vec<InputArea>,
+}
+
+fn cached_strips(body: Body, origin: (f32, f32)) -> Vec<InputArea> {
+    // Keep the Island and Dock outlines together when their frames alternate.
+    thread_local! {
+        static RECENT: RefCell<[Option<Region>; 2]> = const { RefCell::new([None, None]) };
+    }
+    RECENT.with_borrow_mut(|recent| {
+        for region in recent.iter().flatten() {
+            if region.body == body && region.origin == origin {
+                return region.areas.clone();
+            }
+        }
+        let areas = strips(body, origin);
+        recent[1] = recent[0].take();
+        recent[0] = Some(Region {
+            body,
+            origin,
+            areas: areas.clone(),
+        });
+        areas
+    })
 }
 
 // a rect of the compositor's blur has no corners, so a rounded outline is a stack of strips
@@ -404,6 +434,39 @@ mod tests {
         assert!(!blurs(0.0));
         assert!(blurs(0.5));
         assert!(blurs(1.0));
+    }
+
+    #[test]
+    fn cached_strips_match_the_exact_outline_and_origin() {
+        let mut body = super::Body {
+            x: 10.25,
+            y: 12.75,
+            width: 120.0,
+            height: 44.0,
+            radius: 16.0,
+            join: None,
+        };
+        let check = |body, origin| {
+            let expected = super::strips(body, origin);
+            assert_eq!(super::cached_strips(body, origin), expected);
+            assert_eq!(super::cached_strips(body, origin), expected);
+        };
+        let origin = (10.0, 12.0);
+        check(body, origin);
+        check(body, (10.5, 13.0));
+        body.join = Some(crate::pane::Join {
+            x: 80.0,
+            y: 52.0,
+            width: 100.0,
+            height: 36.0,
+            radius: 12.0,
+            blend: 4.0,
+        });
+        check(body, origin);
+        body.join.as_mut().unwrap().blend = 14.0;
+        check(body, origin);
+        body.radius = 8.0;
+        check(body, origin);
     }
 
     #[test]

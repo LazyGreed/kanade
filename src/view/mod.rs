@@ -356,20 +356,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to island changes
     let island = IslandService::read();
 
-    island_at(
-        monitor,
-        &island,
-        clock::now(),
-        kanade_runtime::visibility_only(),
-    )
-}
-
-fn island_at(
-    monitor: &Monitor,
-    island: &IslandService,
-    now: Instant,
-    probing: bool,
-) -> LayerWindow {
+    let now = clock::now();
     let _on = shape::On::take(monitor);
 
     let keyboard = island.keyboard(&monitor.name);
@@ -441,8 +428,6 @@ fn island_at(
         island.settled(&monitor.name, now),
     );
 
-    let visible = !covered || raised;
-
     // the spring is ours, so the view asks for frames until it rests
     if !island.settled(&monitor.name, now) {
         request_frame();
@@ -480,32 +465,6 @@ fn island_at(
     let body_rect = stand.body(pose);
     let area = stand.area(pose, still);
 
-    // The merged Dock remembers its last position, and Satellite marks advance their clocks.
-    let (laid, scene) = dock_in(
-        monitor,
-        shell.as_ref(),
-        scene,
-        (body_rect, shape.radius),
-        area,
-    );
-    let satellite_layers = if island.overview() {
-        Vec::new()
-    } else {
-        satellites(
-            island.satellites(&monitor.name),
-            &monitor.name,
-            body_rect,
-            hang,
-            canvas,
-            shape,
-            now,
-        )
-    };
-
-    if probing {
-        return LayerWindow::new().width(1.0).height(1.0).visible(visible);
-    }
-
     // folded, the pointer on the Island brings the Dock out rather than peeking or showing the tray
     let peeks = !shell
         .as_ref()
@@ -518,7 +477,7 @@ fn island_at(
         island.presentation(&monitor.name) == Presentation::Expanded(Surface::Launcher);
 
     let (holder, room) = form_holder(
-        island,
+        &island,
         monitor,
         content,
         (body_rect, hang),
@@ -526,6 +485,13 @@ fn island_at(
         now,
     );
 
+    let (laid, scene) = dock_in(
+        monitor,
+        shell.as_ref(),
+        scene,
+        (body_rect, shape.radius),
+        area,
+    );
     let plate = scene.plate();
     let pane_body = scene.pane(pose);
 
@@ -534,7 +500,7 @@ fn island_at(
         .as_ref()
         .zip(laid.as_ref())
         .is_some_and(|(shell, laid)| shell.form != Merge::Fold || laid.held > 0.0);
-    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && visible;
+    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && (!covered || raised);
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     // a layer that is not there takes its place all the same, so the targets after keep theirs
@@ -560,7 +526,7 @@ fn island_at(
 
     layers.push(marks(cluster, body_rect, sideways).unwrap_or_else(nothing));
     layers.push(
-        hud(island, monitor, body_rect, hang, now).map_or_else(nothing, |hud| Box::new(hud) as _),
+        hud(&island, monitor, body_rect, hang, now).map_or_else(nothing, |hud| Box::new(hud) as _),
     );
 
     let mut body = Rectangle::new()
@@ -605,7 +571,17 @@ fn island_at(
      * the body grows over the Satellites as they fade, and they never take the pointer. They come
      * and go, but only about a body smaller than Media's, and rarely mid-press
      */
-    under.extend(satellite_layers);
+    if !island.overview() {
+        under.extend(satellites(
+            island.satellites(&monitor.name),
+            &monitor.name,
+            body_rect,
+            hang,
+            canvas,
+            shape,
+            now,
+        ));
+    }
 
     let mut layers = vec![canvas_at(vec![
         Box::new(hover),
@@ -658,7 +634,7 @@ fn island_at(
         .anchor_vertical(place.anchor.vertical())
         .anchor_horizontal(place.anchor.horizontal())
         .layer(if covered { Layer::Overlay } else { Layer::Top })
-        .visible(visible)
+        .visible(!covered || raised)
         .space(Zone::Ignore)
         .namespace("kanade")
         // the panes' outlines, the body drawn alone or united with the Dock's plate
@@ -1027,56 +1003,6 @@ fn hover_target(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn visibility_probe_starts_autohide_and_privacy_fades_before_paint() {
-        use crate::sources::privacy::{Privacy, Sensors};
-
-        // The configuration and animation records are process-wide.
-        const CHILD: &str = "KANADE_ISLAND_PROBE_TEST";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap()])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let mut config = config::Config::default();
-        config.island_place.autohide = true;
-        crate::modules::resolve_fixture(&config);
-        config::install(config);
-        let monitor = Monitor {
-            name: "probe-test".into(),
-            width: 1920,
-            height: 1080,
-        };
-        let island = IslandService::read();
-        let idle = Instant::now();
-        let probe = idle + autohide::DELAY;
-        let paint = probe + Duration::from_millis(16);
-        island_at(&monitor, &island, idle, true);
-        island_at(&monitor, &island, probe, true);
-        assert!(autohide::moving(&monitor.name, probe));
-        let expected = autohide::at(&monitor.name, paint);
-        assert!(expected < 1.0);
-        island_at(&monitor, &island, paint, false);
-        assert_eq!(autohide::at(&monitor.name, paint), expected);
-
-        Privacy::write().sensors = Some(Sensors {
-            microphone: true,
-            camera: false,
-            apps: Vec::new(),
-        });
-        let capture = paint + Duration::from_millis(16);
-        island_at(&monitor, &island, capture, true);
-        // A delayed callback should find the dot fully faded in, not starting its fade.
-        let delayed = capture + Duration::from_secs(2);
-        island_at(&monitor, &island, delayed, false);
-        let dot = cluster::read(&monitor.name, false, delayed).unwrap();
-        assert!(!dot.moving);
-    }
 
     #[test]
     fn outside_areas_punches_exact_island_hole_without_overlap() {
