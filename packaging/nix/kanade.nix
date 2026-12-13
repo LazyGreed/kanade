@@ -9,6 +9,7 @@
   expat,
   vulkan-loader,
   libpulseaudio,
+  pipewire,
   pam,
   dbus,
 }:
@@ -21,7 +22,11 @@ rustPlatform.buildRustPackage {
 
   cargoLock.lockFile = ../../Cargo.lock;
 
-  nativeBuildInputs = [ pkg-config ];
+  # bindgen, which the PipeWire bindings build with, needs clang and libclang
+  nativeBuildInputs = [
+    pkg-config
+    rustPlatform.bindgenHook
+  ];
 
   buildInputs = [
     wayland
@@ -31,6 +36,7 @@ rustPlatform.buildRustPackage {
     expat
     vulkan-loader
     libpulseaudio
+    pipewire
     pam
     dbus
   ];
