@@ -93,7 +93,7 @@ pub struct IslandService {
     press: Spring<1>,
     pressed_on: Option<String>,
 
-    // from `resize` and `fit`, else the defaults: how large each body grows (ADR 0030)
+    // from `resize` and `fit`, else the defaults: how large each body grows
     sizes: Sizes,
 
     // an AutoExpand's Surface open, until it gives the islands back or the user takes them
@@ -157,7 +157,7 @@ struct Island {
     inside: bool,
 
     /*
-     * the visit the island waits on, as `kanade dmenu` does and the first-start tour (ADR 0123):
+     * the visit the island waits on, as `kanade dmenu` does and the first-start tour:
      * neither the hold nor the grace collapses it
      */
     waits: Option<u64>,
@@ -592,7 +592,7 @@ mod tests {
     }
 
     /*
-     * the first-start tour (ADR 0123): a start has a window focused, so it takes no keyboard and
+     * the first-start tour: a start has a window focused, so it takes no keyboard and
      * typing still reaches that window, and it stays until the user closes it rather than for the
      * hold an island opened without a press would get
      */
@@ -628,7 +628,7 @@ mod tests {
     }
 
     /*
-     * ADR 0131: the detached Launcher is its own window, so opening it over an island Surface
+     * the detached Launcher is its own window, so opening it over an island Surface
      * leaves no Raised::Expanded and no held keyboard behind. Otherwise the island keeps the
      * Exclusive keyboard the detached window needs to confirm focus, and its HOLD expiry
      * collapses the Launcher instead of itself.

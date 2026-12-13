@@ -1331,7 +1331,7 @@ impl Corner {
 pub const DESK_FACES: &[&str] = &["clock", "weather", "agenda", "notes", "media"];
 
 // where a Desk face stands on one output: its top left corner, in whole logical pixels from the
-// output's own (ADR 0143). A face given none stands in the corner stack
+// output's own. A face given none stands in the corner stack
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spot {
     pub x: i32,
@@ -1723,7 +1723,7 @@ pub const WALLPAPER: &[Setting] = &[
             set: |config, on| config.wallpaper_moving = on,
         }),
         tail: Tail {
-            hint: Some("Draw animated GIFs and APNGs as they were made"),
+            hint: Some("Play animated GIFs, APNGs and local videos"),
             ..Tail::DEFAULT
         },
     },
@@ -2151,7 +2151,7 @@ pub const LIVE: &[Setting] = &[Setting {
     },
 }];
 
-// the longest `lock.grace`, so a lock the idle Module asked for is never open for long (ADR 0066)
+// the longest `lock.grace`, so a lock the idle Module asked for is never open for long
 pub const LOCK_GRACE: Range = Range { least: 0, most: 30 };
 
 pub const LOCK: &[Setting] = &[
@@ -2336,7 +2336,7 @@ pub(super) fn after(seconds: u32) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(u64::from(seconds)))
 }
 
-// what the idle Module does, and when (ADR 0047)
+// what the idle Module does, and when
 pub const IDLE: &[Setting] = &[
     Setting {
         key: "idle.dim",

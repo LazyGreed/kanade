@@ -82,7 +82,7 @@ impl Rows {
 
     /*
      * how tall a list Surface of `count` rows under a header asks the body to be, a state for none;
-     * the island caps it at the Controls' height (ADR 0030)
+     * the island caps it at the Controls' height
      */
     pub fn asks(self, count: usize) -> f32 {
         let rows = if count == 0 {

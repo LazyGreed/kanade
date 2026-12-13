@@ -1,4 +1,4 @@
-//! A window as the thing recorded (ADR 0117): the ScreenCast session niri gives for it, the PipeWire
+//! A window as the thing recorded: the ScreenCast session niri gives for it, the PipeWire
 //! node it casts on, and the sessions Kanade must not leave behind. niri takes no prompt for a
 //! window, and keeps a session until it is stopped, even when the program that made it is gone, so
 //! every session Kanade makes is written down (the ledger, a file of its own) until it is confirmed

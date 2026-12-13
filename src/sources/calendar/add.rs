@@ -1,4 +1,4 @@
-//! An event typed into the Calendar Surface (ADR 0045), kept as an iCalendar file of its own in
+//! An event typed into the Calendar Surface, kept as an iCalendar file of its own in
 //! `$XDG_DATA_HOME/kanade/events`, one file per event, which the `calendar` Module reads like any
 //! other. The text is `[dates ][start[-end] ]title[@place][!reminder][*repeat]`, a date as
 //! `2026-10-15` and a time as `14:30`: with no date it is the chosen day, with no time the event
@@ -8,7 +8,7 @@
 //! `*daily`, `*weekly`, `*weekdays`, `*monthly` or `*yearly` a repeat, and `~Europe/Berlin` the time
 //! zone of a timed event. With no zone the times are floating and keep their wall time. Changing
 //! one rewrites its SUMMARY, DTSTART, DTEND, LOCATION, RRULE and reminder, and keeps what else the
-//! file holds (ADR 0113); its zone is kept, not changed.
+//! file holds; its zone is kept, not changed.
 
 use std::fs;
 use std::io;

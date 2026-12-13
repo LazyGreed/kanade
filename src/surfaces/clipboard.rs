@@ -2,10 +2,10 @@
 //! It opens only from IPC or a keybind, so it always holds the keyboard, like the Launcher: typing
 //! searches, the arrow keys move a ring over each entry, its pin, its delete and Clear all, and Enter
 //! presses what the ring is on. Pressing an entry copies it and closes the island once it is on the
-//! clipboard, or says it was not copied; pressing its pin pins it, or unpins it (ADR 0114). It says
+//! clipboard, or says it was not copied; pressing its pin pins it, or unpins it. It says
 //! when the history is empty and when nothing matches. Text shows as its first words; an image as
 //! a thumbnail, once its preview is written to tmpfs (`sources::clipboard::preview`), else its kind
-//! and size. Only the pins are kept across restarts (ADR 0115); the rest of the history never leaves
+//! and size. Only the pins are kept across restarts; the rest of the history never leaves
 //! memory.
 
 use std::collections::{HashMap, HashSet};
@@ -328,7 +328,7 @@ fn content(count: usize) -> f32 {
     count as f32 * ROW + count.saturating_sub(1) as f32 * ROW_GAP
 }
 
-// how tall `count` entries found ask the body to be, or a state for none; the island caps it (ADR 0030)
+// how tall `count` entries found ask the body to be, or a state for none; the island caps it
 fn asks(count: usize) -> f32 {
     let list = if count == 0 { STATE } else { content(count) };
 

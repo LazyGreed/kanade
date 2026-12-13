@@ -1,4 +1,4 @@
-//! Voice dictation through the Gemini API (ADR 0111): the recording is kept in memory, wrapped as
+//! Voice dictation through the Gemini API: the recording is kept in memory, wrapped as
 //! WAV and sent in one request after it stops. Nothing records or sends without a key in the
 //! Secret Service and the user's recorded consent to the disclosure.
 //!

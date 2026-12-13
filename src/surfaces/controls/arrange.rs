@@ -1,4 +1,4 @@
-//! Arranging the Controls tiles (ADR 0067): the pencil in the header opens a draft of
+//! Arranging the Controls tiles: the pencil in the header opens a draft of
 //! `controls.tiles`. Choose a tile, move it earlier or later, give it another size, hide it, or bring
 //! a hidden one back; Done saves the draft, and Escape or the back chevron drops it. The draft lives
 //! in the Surface's focus, so leaving the Surface drops it too. An edit that would not fit the

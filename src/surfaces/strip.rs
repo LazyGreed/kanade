@@ -1,4 +1,4 @@
-//! The compositor strip minimap (ADR 0133): every workspace of the focused monitor as a strip of
+//! The compositor strip minimap: every workspace of the focused monitor as a strip of
 //! columns, each column its windows stacked, widths and heights from the compositor. A viewport
 //! frame marks what the monitor shows of the active workspace's strip; off-screen columns dim.
 //! Clicking a tile focuses that window and collapses the island; arrows move a 2D ring across

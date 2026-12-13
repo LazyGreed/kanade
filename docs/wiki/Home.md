@@ -11,7 +11,7 @@
 
 ## Use the Island
 
-- Set up local calendars, subscriptions and reminders in [Configuration](Configuration.md), or connect [Google Calendar](Google-Calendar.md).
+- [Calendar](Calendar.md) covers adding events, subscriptions and reminders. You can also connect [Google Calendar](Google-Calendar.md).
 - [Capture](Capture.md) explains how to take a screenshot, record a window or share your screen.
 - [Dictation](Dictation.md) explains how to enter text by voice and what goes to Google.
 

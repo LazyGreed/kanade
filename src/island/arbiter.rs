@@ -1,4 +1,4 @@
-//! The Arbiter (CONTEXT.md). Pure: posts and now in, Frame out.
+//! The Arbiter. Pure: posts and now in, Frame out.
 //!
 //! Activities compete for the primary: the highest Priority, tie by the newest post. The Ongoing
 //! and Critical Persistent ones that lose it become Satellites, and Media joins them beside a
@@ -359,7 +359,7 @@ mod tests {
         persistent(Id::new(Kind::Timer, "countdown"), Priority::Ongoing)
     }
 
-    // a workspace switch: Transient, Glance, FocusedOutput, interrupting nothing (ADR 0007)
+    // a workspace switch: Transient, Glance, FocusedOutput, interrupting nothing
     fn workspace() -> Activity {
         shown(Id::new(Kind::Workspace, "eDP-1"), Priority::Glance, OSD)
     }
@@ -666,7 +666,7 @@ mod tests {
         assert_eq!(primary(&arbiter, t0 + ms(2200)), None);
     }
 
-    // ADR 0007: it outranks the primary and interrupts nothing; the primary returns with no repost
+    // it outranks the primary and interrupts nothing; the primary returns with no repost
     #[test]
     fn a_workspace_switch_wins_the_primary_while_it_lives() {
         let t0 = Instant::now();

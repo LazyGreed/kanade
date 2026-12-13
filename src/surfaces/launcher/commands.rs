@@ -255,7 +255,7 @@ const TABLE: &[Command] = &[
     },
     /*
      * a row because the user types its name; the key and the consent it needs are still asked for
-     * by `kanade dictate key|consent` in a terminal, so a press without them is refused (ADR 0112)
+     * by `kanade dictate key|consent` in a terminal, so a press without them is refused
      */
     Command {
         gate: Gate::Dictation,
@@ -453,7 +453,7 @@ impl LauncherProvider for Commands {
 
 /*
  * the commands `?` lists: every one that fits, from a single letter, since no other provider
- * answers after the `?` (ADR 0135). A typo is not a fit here: the mode lists by name
+ * answers after the `?`. A typo is not a fit here: the mode lists by name
  */
 impl Commands {
     pub fn find_any(&self, query: &str) -> Vec<Answer> {
@@ -465,7 +465,6 @@ impl Commands {
     /*
      * the commands whose name fits `query`; nothing below `from` letters, and the empty query
      * lists every command. `typo` admits a name a typo away, for the ordinary search only
-     * (ADR 0152)
      */
     fn matching(&self, query: &str, from: usize, typo: bool) -> Vec<Answer> {
         // an empty query lists every command; a query shorter than `from` lists none
@@ -571,7 +570,7 @@ pub fn outcome(called: Result<Reply, String>) -> Result<(), String> {
 
 /*
  * runs the verb of a row through the shell's own socket and waits for its answer (call it off the
- * view thread). Not while the session is locked, as a gesture does not (ADR 0107)
+ * view thread). Not while the session is locked, as a gesture does not
  */
 pub fn dispatch(verb: &'static [&'static str]) -> Result<(), String> {
     if denied(verb) {
@@ -594,7 +593,7 @@ pub fn dispatch(verb: &'static [&'static str]) -> Result<(), String> {
 
 /*
  * verbs that type into windows, run programs, end the session, wait for input, or record the mic
- * are excluded; `press` checks again. Microphone recording is only selectable by name (ADR 0116).
+ * are excluded; `press` checks again. Microphone recording is only selectable by name.
  */
 pub fn denied(words: &[&str]) -> bool {
     let Ok((_, call)) = cli::parse(words) else {

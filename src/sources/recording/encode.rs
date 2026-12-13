@@ -1,4 +1,4 @@
-//! Which encoder records, and how it is told (ADR 0116, Update): the quality setting as the number
+//! Which encoder records, and how it is told: the quality setting as the number
 //! each encoder takes, the render nodes a VA-API encode may use, the choice between VA-API, NVENC
 //! and software from what a probe found, and the arguments that follow from it for `wf-recorder`,
 //! the window's GStreamer pipeline and the probes. Pure data and text: the probes themselves, which
@@ -297,7 +297,7 @@ impl Encoding {
                 // every keyframe stalls this encoder for ~130 ms on a cast's frames (four of them
                 // come out together, then the keyframe), which the muxer's wall clock shows as a
                 // burst of equal times and a gap; the longest GOP it takes makes that once per
-                // 1024 frames, and `x264enc` has no such stall (ADR 0117, Update)
+                // 1024 frames, and `x264enc` has no such stall
                 String::from("key-int-max=1024"),
                 String::from("rate-control=cqp"),
                 format!("qpi={qp}"),

@@ -105,7 +105,7 @@ pub fn install(config: Config) {
 
 /*
  * the interface scale in effect and each overridden output's own, as the runtime takes them: the
- * global scale first, then the outputs whose config overrides it (ADR 0091)
+ * global scale first, then the outputs whose config overrides it
  */
 pub fn ui_scales(config: &Config) -> (f32, Vec<(String, f32)>) {
     let outputs = config
@@ -158,7 +158,7 @@ pub fn read_applied() -> (Config, Vec<String>, Vec<PathBuf>) {
 
 /*
  * the layers as `read` gives them but without KANADE_REDUCED_MOTION and the desktop's accessibility
- * preferences (ADR 0080), which no file sets, and only
+ * preferences, which no file sets, and only
  * with the settings file for `settings`: without it is what a value there is compared with
  */
 pub fn layers(settings: bool) -> (Config, Vec<String>) {

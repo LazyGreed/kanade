@@ -1,5 +1,5 @@
 //! Umbriel starts bare `kanade`; this parent owns one shell and its ephemeral lock intent.
-//! No Wayland connection, Modules, passwords or persisted lock state live here (ADR 0149).
+//! No Wayland connection, Modules, passwords or persisted lock state live here.
 
 use std::env;
 use std::io::{self, Read, Write};

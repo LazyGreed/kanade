@@ -36,7 +36,7 @@ pub fn roles(tone: Tone) -> ThemeRoles {
     matugen::roles(tone)
 }
 
-// the Island, Dock and Banners' ramp in a finish (ADRs 0050, 0051)
+// the Island, Dock and Banners' ramp in a finish
 pub fn island_roles(finish: Finish) -> ThemeRoles {
     matugen::island_roles(finish)
 }

@@ -1,7 +1,7 @@
 //! `bar.on`: the Island's small forms drawn as a bar along its edge instead of a pill around
 //! their content. The bar is the same Island, its content laid along a longer body: the time and
 //! date leading, the battery trailing, a dot rhythm between them, and the capture dots at the end
-//! as always. It is a presentation of the one core, not another core (ADR 0163).
+//! as always. It is a presentation of the one core, not another core.
 
 use kanade_runtime::{
     Center, Color, Justify, Monitor, Padding, Parent, Rectangle, Row, Start, Text, Widget, children,

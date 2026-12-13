@@ -1,5 +1,5 @@
 //! The Google account's credentials in the Secret Service (`sources::secrets`), never in a file
-//! Kanade writes (ADR 0016). One item, found by its attributes, holds the OAuth client and the
+//! Kanade writes. One item, found by its attributes, holds the OAuth client and the
 //! refresh token as JSON; `Credentials`' `Debug` leaves the secrets out.
 
 use std::fmt;

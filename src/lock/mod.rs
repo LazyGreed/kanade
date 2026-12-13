@@ -1,4 +1,4 @@
-//! The lock screen (ADRs 0018, 0025): `kanade-lock` holds ext-session-lock over its own
+//! The lock screen: `kanade-lock` holds ext-session-lock over its own
 //! Wayland connection and draws it, as soon as niri sizes each lock surface; the shell hands it
 //! what each output's shows (`scene`) and checks the password typed with PAM. Every monitor shows
 //! the time, the date, who is signed in and a password field, and nothing else: no notification,
@@ -11,7 +11,7 @@
 //!
 //! A crash while locked leaves niri locked on red; its user unit restarts the shell, which reads
 //! logind's `LockedHint` and locks again. Under Umbriel, the recovery parent instead keeps
-//! acknowledged lock intent in memory and passes it to the replacement (ADR 0149).
+//! acknowledged lock intent in memory and passes it to the replacement.
 
 use std::env;
 use std::panic::{self, AssertUnwindSafe};
@@ -105,13 +105,13 @@ struct Requests {
     // the sleep logind is being asked whether it ended (`awake`), one at a time
     asking: Option<u64>,
 
-    // what PAM last said during the check under way, or the error it ended on (ADR 0065)
+    // what PAM last said during the check under way, or the error it ended on
     note: Option<Note>,
 
     // a secret PAM asks for after the password, named by its prompt, waited for from the field
     prompt: Option<String>,
 
-    // until when input unlocks without a password (ADR 0066): set only for the lock the idle
+    // until when input unlocks without a password: set only for the lock the idle
     // Module asked for when none held, and gone with any later request, sleep, unlock or the end
     grace: Option<Duration>,
 }
@@ -749,7 +749,7 @@ fn request_lock(
     // only spawns, so nothing waits on it under the requests
     look_up();
 
-    // a screen recording is saved and ends (ADR 0116); only spawns, so nothing waits under the requests
+    // a screen recording is saved and ends; only spawns, so nothing waits under the requests
     recording::locked();
     dictation::locked();
     kanade_runtime::capture::clear_all();
@@ -836,7 +836,7 @@ fn boot() -> Duration {
 
 /*
  * input on the lock screen, on its thread: unlocks as an accepted password does if a grace is
- * open (ADR 0066), else a media control pressed asks the player. The same steps as `checked`: the
+ * open, else a media control pressed asks the player. The same steps as `checked`: the
  * unlock is asked under the requests, so no request or sleep falls between the decision and the ask
  */
 fn touched(input: Input) {
@@ -867,7 +867,7 @@ fn touched(input: Input) {
 
 /*
  * the idle Module powered the monitors off (`dark`), or input lit them: the first key after they
- * went off is what woke them, so the lock screen does not type it (ADR 0065). Only while a lock
+ * went off is what woke them, so the lock screen does not type it. Only while a lock
  * holds; the lock cannot know of monitors powered off any other way
  */
 pub fn display(dark: bool) {
@@ -945,7 +945,7 @@ pub fn hold(patience: Duration) -> Result<(), String> {
 }
 
 /*
- * the lock of idle (`crate::idle`), as `hold` does it, and with `grace` (ADR 0066) if it is some
+ * the lock of idle (`crate::idle`), as `hold` does it, and with `grace` if it is some
  * and no lock held or was on its way: input unlocks it, without a password, until `grace` after
  * niri holds it. The caller gives none for a lock asked again after one failed. The grace is the
  * lock of this request alone, and ends with any other request, a sleep, an unlock or the lock
@@ -1148,7 +1148,7 @@ fn say(requests: &Requests) {
     }
 
     // whether the session is locked changed, as it does here and nowhere else: a moving wallpaper
-    // draws no shot while it is (ADR 0144)
+    // draws no shot while it is
     wallpaper_moving::paused();
 }
 
@@ -1400,7 +1400,7 @@ mod tests {
         requests
     }
 
-    // ADR 0066: input unlocks inside the grace, once, as a password does
+    // input unlocks inside the grace, once, as a password does
     #[test]
     fn input_in_the_grace_unlocks_once() {
         let now = boot();
@@ -1489,7 +1489,7 @@ mod tests {
         assert!(!requests.graceable());
     }
 
-    // ADR 0065: PAM's messages show for the check under way; its error stays until the next try
+    // PAM's messages show for the check under way; its error stays until the next try
     #[test]
     fn pam_messages_show_for_the_check_under_way() {
         let mut requests = Requests::new();

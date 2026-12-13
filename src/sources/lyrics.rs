@@ -1,4 +1,4 @@
-//! Synced lyrics for the Media Surface (`media.lyrics`, ADR 0063): the line of the playing track at
+//! Synced lyrics for the Media Surface (`media.lyrics`): the line of the playing track at
 //! its MPRIS position, from a `.lrc` file beside the track a local URL names, or also from LRCLIB.
 //!
 //! Nothing here runs until the Surface is open with the setting on. The media follower then says

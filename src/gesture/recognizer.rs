@@ -2,7 +2,7 @@
 //! `SAMPLES` points, turned so its first point lies on the x axis through the centroid, scaled
 //! to a unit square and moved to the origin; a candidate is compared with each template at the
 //! best angle within `ANGLE` (golden-section search), and matches only when its score is high
-//! enough and clearly above every other gesture's (ADR 0105).
+//! enough and clearly above every other gesture's.
 //!
 //! Two departures from the paper, both for strokes a user draws by hand: the scale is uniform, so
 //! a straight line does not blow its noise up to a square, and a stroke too short to mean anything

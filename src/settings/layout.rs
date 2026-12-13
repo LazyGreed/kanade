@@ -1,4 +1,4 @@
-//! Settings' pages (ADR 0029): what the window shows, by task, not by the Module owning each key.
+//! Settings' pages: what the window shows, by task, not by the Module owning each key.
 //! Every key of the schema shows on exactly one page, and every Module but the core in exactly one
 //! group of the Modules page; the tests hold both.
 
@@ -63,13 +63,13 @@ pub enum Row {
         align: &'static str,
     },
 
-    // `kanade doctor`'s checks, run in the shell (ADR 0088); it has no key
+    // `kanade doctor`'s checks, run in the shell; it has no key
     Health,
 
     // what `kanade sddm status` finds and the root commands still to run; it has no key
     Login,
 
-    // an option of niri's own config (`niri`, ADR 0119), by its path in `config.kdl`; it has no key
+    // an option of niri's own config (`niri`), by its path in `config.kdl`; it has no key
     Niri(&'static str),
 
     // the connected monitors, a card each, tried live and then kept or reverted (`outputs`)
@@ -85,7 +85,7 @@ pub enum Row {
     UmbrielRule(&'static str),
 
     // finds the Weather location from a place name or the IP address, and sets `weather.location`
-    // and `weather.place` (ADR 0136); it has no key of its own, those two keep their own rows
+    // and `weather.place`; it has no key of its own, those two keep their own rows
     Place,
 }
 

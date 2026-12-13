@@ -1,4 +1,4 @@
-//! The previews of the clipboard's pictures (ADR 0114): the runtime draws images from files, so a
+//! The previews of the clipboard's pictures: the runtime draws images from files, so a
 //! picture's bytes are written, only once a row that shows it is built, to `$XDG_RUNTIME_DIR/
 //! kanade-clipboard/<pid>/<id>.<ext>`, a tmpfs, owner-only (the directories 0700, a file 0600). Never
 //! anywhere else: with no runtime directory there is no preview. A preview is deleted with its entry,

@@ -1,4 +1,4 @@
-//! The Files Surface: the desktop's recent files as a shelf (ADR 0141), searched by name and folder
+//! The Files Surface: the desktop's recent files as a shelf, searched by name and folder
 //! as it is typed. It opens from IPC, a keybind or the Launcher, so it always holds the keyboard,
 //! like the Clipboard: typing searches, the arrow keys move a ring, and Enter opens the file with
 //! `xdg-open`, through the Launcher's own opener, so an address that begins with a dash is refused
@@ -517,7 +517,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
 /*
  * opens a file, or the folder it is in, with `xdg-open` through the Launcher's own opener, so the
- * dash guard and the argv with no shell are the Launcher's (ADR 0130, 0141). Off the draw thread, as
+ * dash guard and the argv with no shell are the Launcher's. Off the draw thread, as
  * an opener may live as long as the app it started; the Surface says it was not opened if it was not
  */
 fn open(path: &Path, visit: u64) {

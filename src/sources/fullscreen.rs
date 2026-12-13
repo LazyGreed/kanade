@@ -1,10 +1,10 @@
-//! Which outputs a fullscreen window covers (ADR 0021). A fullscreen window covers the Island's Top
+//! Which outputs a fullscreen window covers. A fullscreen window covers the Island's Top
 //! layer, and niri sends a covered window frames only about once a second, so the OSD would show
 //! late; over such an output the Island moves to the Overlay layer, hidden but for the OSD, as a
 //! hidden window draws at once.
 //!
 //! Two sources meet here: the runtime's `Toplevels` hears from the compositor which windows are
-//! fullscreen (ADR 0034), and the selected compositor's IPC which window each output shows and how
+//! fullscreen, and the selected compositor's IPC which window each output shows and how
 //! big its tile is. A window covers its output only while both hold: one fullscreen in a tile as big
 //! as the output. One fullscreen in a column, as niri's windowed fullscreen keeps it, covers nothing;
 //! nor does a window maximized to the edges, nor any, whoever has the keyboard, on a workspace not

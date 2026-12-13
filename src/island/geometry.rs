@@ -1,5 +1,5 @@
 //! Where the island body sits inside its canvas, and which part of the canvas takes the pointer.
-//! The window resizes only with the largest body or the output (ADR 0030), never in a morph: only
+//! The window resizes only with the largest body or the output, never in a morph: only
 //! the body moves inside it. The canvas hangs from an output's top or bottom edge, at its left,
 //! middle or right, or from its left or right edge, in the middle (`Hang`), and the body sits
 //! against that edge and side of it.
@@ -13,7 +13,7 @@ use super::presentation::{Content, Presentation, Segment, Surface};
 /*
  * the layer window around the largest body: room on both sides for its shadow and for a bouncy
  * spring to carry it past its target and back (`bounded`), the same at every edge. The room is what
- * the privacy cluster's pill once needed (ADR 0033), kept so no canvas, merge or Satellite moves
+ * the privacy cluster's pill once needed, kept so no canvas, merge or Satellite moves
  */
 pub const ROOM_WIDTH: f32 = 2.0 * ROOM;
 const ROOM_HEIGHT: f32 = ROOM_WIDTH;
@@ -216,7 +216,7 @@ pub const TIME_INSET: f32 = 24.0;
 pub const TRAY_END: f32 = 16.0;
 
 /*
- * the privacy cluster's dots (ADR 0033): each one's size and the gap between, and from the body's
+ * the privacy cluster's dots: each one's size and the gap between, and from the body's
  * trailing end to the last dot and from the first dot to what the form draws
  */
 pub const DOT: f32 = 8.0;
@@ -438,7 +438,7 @@ pub const DEFAULT_LARGEST: Shape = largest(520.0, 400.0);
 
 /*
  * how large each body grows: the largest, which the canvas is around, and how tall the content of
- * each Surface with a list asks its body to be, up to that (ADR 0030)
+ * each Surface with a list asks its body to be, up to that
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sizes {

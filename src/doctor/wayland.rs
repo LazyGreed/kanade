@@ -30,7 +30,7 @@ const OPTIONAL: &[(&str, &str)] = &[
     ("wp_viewporter", "windows draw at whole scales"),
 ];
 
-// the compositor's blur, which the finish `blur` draws over (ADR 0057)
+// the compositor's blur, which the finish `blur` draws over
 const BLUR: (&str, &str) = (
     "ext_background_effect_manager_v1",
     "the finish blur draws as the tinted solid, not translucent",

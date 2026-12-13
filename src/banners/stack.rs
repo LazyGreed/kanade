@@ -1,7 +1,7 @@
-//! Which Banners show and for how long (ADR 0007): at most `MOST` at a time, the rest queued in
+//! Which Banners show and for how long: at most `MOST` at a time, the rest queued in
 //! arrival order with Critical ones ahead. Low shows 4 s, normal 6 s, Critical until closed, unless
 //! its notification's rule gives a time. The pointer on any Banner pauses every timer, and so does
-//! the user being away (ADR 0157). Under DND only Critical ones show, and those whose rule bypasses
+//! the user being away. Under DND only Critical ones show, and those whose rule bypasses
 //! DND. Time is an input; this never reads a clock.
 
 use std::collections::VecDeque;
@@ -11,7 +11,7 @@ use crate::sources::notifications::Urgency;
 
 use crate::island::activity::Toast;
 
-// ADR 0007: more would cover too much of the focused output
+// more would cover too much of the focused output
 pub const MOST: usize = 3;
 
 const LOW: Duration = Duration::from_secs(4);
@@ -71,7 +71,7 @@ pub struct Banner {
     // key and label
     pub actions: Vec<(String, String)>,
 
-    // the sender takes a typed reply (ADR 0079): the placeholder of the field under the actions
+    // the sender takes a typed reply: the placeholder of the field under the actions
     pub reply: Option<String>,
 
     // from its notification's rule: kept in the history once the Banner is gone, shown under DND,
@@ -344,7 +344,7 @@ impl Stack {
     }
 
     /*
-     * the user went away or came back (ADR 0157): away pauses every running time where it stands,
+     * the user went away or came back: away pauses every running time where it stands,
      * and being back starts the Banners it paused with their full time again. Sticky ones and a
      * reply being typed stay, and the queue is untouched, so a Banner promoted behind them still
      * has its full time. False when it already was. A hovered return stays paused, as the pointer
@@ -463,7 +463,7 @@ impl Stack {
     }
 
     // takes down every Banner whose time ran out, and shows queued ones in their place. While the
-    // user is away no time runs out (ADR 0157)
+    // user is away no time runs out
     pub fn expire(&mut self, now: Instant) {
         if !self.present {
             return;

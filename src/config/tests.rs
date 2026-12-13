@@ -1073,7 +1073,7 @@ fn calendar_paths_are_a_list_of_paths() {
 }
 
 // a feed is https, `webcal://` read as it, and a refusal never repeats the address, which may
-// hold a secret (ADR 0062)
+// hold a secret
 #[test]
 fn a_subscription_is_https_and_a_refusal_names_no_address() {
     let (config, problems) = one(
@@ -1422,7 +1422,7 @@ fn a_v1_toast_timing_migrates_away() {
     assert_eq!(problems, said(&[(3, "unknown key timings.toast")]));
 }
 
-// `privacy.style` went with the dots (ADR 0033): an older file with it applies without a complaint
+// `privacy.style` went with the dots: an older file with it applies without a complaint
 #[test]
 fn an_older_privacy_style_migrates_away() {
     for text in [

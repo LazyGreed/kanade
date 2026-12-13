@@ -1,4 +1,4 @@
-//! The notification daemon (ADR 0027 step 1): Kanade owns `org.freedesktop.Notifications` and
+//! The notification daemon: Kanade owns `org.freedesktop.Notifications` and
 //! keeps the list, the history, that `notifications` follows.
 
 mod image_hint;
@@ -21,7 +21,7 @@ pub struct Notifications {
     running: bool,
 }
 
-// the history's bounds (docs/archived/design.md): this many of one app, and this many in all
+// the history's bounds: this many of one app, and this many in all
 const PER_APP: usize = 20;
 const TOTAL: usize = 100;
 
@@ -193,7 +193,7 @@ impl Notifications {
     }
 
     /*
-     * a reply typed on a notification that asked for one (ADR 0079): told to its sender alone,
+     * a reply typed on a notification that asked for one: told to its sender alone,
      * then closed unless it is resident. The text is cut to `REPLY_LIMIT` characters, kept
      * nowhere and never logged. False when there is nothing to reply to, text empty or no field
      */

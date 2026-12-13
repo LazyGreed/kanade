@@ -1,4 +1,4 @@
-//! The Island's body and the Satellites beside it as one liquid shape (ADR 0101): each dot is
+//! The Island's body and the Satellites beside it as one liquid shape: each dot is
 //! smoothly united with the body and the dots before it, so one coming out of the body pulls a neck
 //! that thins and snaps as it parts. A layer of its own under the body, which draws its own fill.
 
@@ -89,7 +89,7 @@ pub fn blob(body: Body, gap: f32, dots: &[Dot]) -> Option<Rectangle> {
         return None;
     }
 
-    // the body's own fill, so the dots and the body are one pane (ADR 0101)
+    // the body's own fill, so the dots and the body are one pane
     let dot = rgba(super::body_fill());
     let near = dot;
 

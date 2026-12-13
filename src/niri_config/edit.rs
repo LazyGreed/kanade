@@ -1,4 +1,4 @@
-//! The text engine of the niri config editor (ADR 0119): a setting at a dotted path is read,
+//! The text engine of the niri config editor: a setting at a dotted path is read,
 //! set or removed by splicing replacement text into the file's own bytes at the spans the KDL
 //! parser gives its nodes. Nothing outside the spliced range changes: comments, `/-` slashdash,
 //! blank lines, line endings and a last line with no newline stay as they were. The `kdl` crate's

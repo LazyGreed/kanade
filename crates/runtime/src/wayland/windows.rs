@@ -122,7 +122,7 @@ impl WaylandState {
     }
 
     /*
-     * puts a changed UI scale (ADR 0091) into effect: the monitors the views see, every layer
+     * puts a changed UI scale into effect: the monitors the views see, every layer
      * window's size, margin and regions, and the backdrop regions follow it as the windows draw
      * again, so nothing is drawn at one scale and told to the compositor at another
      */

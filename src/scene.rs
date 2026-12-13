@@ -1,5 +1,5 @@
 //! Where the parts of one output's Island window stand: the body, what takes the pointer, the
-//! pane under it and, merged with the Dock (ADR 0031), the Dock's plate under one pane. A pure
+//! pane under it and, merged with the Dock, the Dock's plate under one pane. A pure
 //! function of the Island's pose, the shell and the Dock's strip: `view::island` draws from it,
 //! hit-tests with it and hands its input region to the runtime, so each reads one answer. What
 //! reads Services, as the pose at an instant, stays with its caller.

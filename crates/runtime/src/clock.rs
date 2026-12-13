@@ -1,5 +1,5 @@
 //! The instant one frame samples, and the per-window clock that predicts when it reaches the
-//! screen (ADR 0154). Views read [`now`]; deadlines and input keep `Instant::now`.
+//! screen. Views read [`now`]; deadlines and input keep `Instant::now`.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};

@@ -191,7 +191,7 @@ pub const ALL: &[Module] = &[
             app
         },
     },
-    // the running apps for the Dock (ADR 0014), from the selected compositor
+    // the running apps for the Dock, from the selected compositor
     Module {
         name: "windows",
         about: "Matches the compositor's windows to their apps, for the Dock",
@@ -387,7 +387,7 @@ pub const ALL: &[Module] = &[
             app
         },
     },
-    // live Activities a script, a build or a download posts with `kanade activity` (ADR 0042)
+    // live Activities a script, a build or a download posts with `kanade activity`
     Module {
         name: "live",
         about: "Activities other programs show with `kanade activity`",
@@ -415,7 +415,7 @@ pub const ALL: &[Module] = &[
             app
         },
     },
-    // an app's progress through the Unity launcher entry signal, shown as a live Activity (ADR 0083)
+    // an app's progress through the Unity launcher entry signal, shown as a live Activity
     Module {
         name: "launcher-entry",
         about: "Progress apps report through their launcher entry, as live Activities",
@@ -432,7 +432,7 @@ pub const ALL: &[Module] = &[
         },
     },
     // Audio: the default speaker and microphone in Controls and Media, and their OSD.
-    // Kanade's own adapter adds the devices and app streams (ADR 0011); while it is off nothing
+    // Kanade's own adapter adds the devices and app streams; while it is off nothing
     // reads Audio
     Module {
         name: "audio",
@@ -662,7 +662,7 @@ notifications dnd on until <HH:MM>
             app.window_per_monitor(banners::window)
         },
     },
-    // the Desk (ADR 0137): faces of Services on the desktop; reads none while its keys are off
+    // the Desk: faces of Services on the desktop; reads none while its keys are off
     Module {
         name: "desk",
         about: "Faces of Services on the desktop, under every window",
@@ -677,7 +677,7 @@ notifications dnd on until <HH:MM>
             crate::sources::compositor::watch_overview(desk::follow_overview);
 
             // the notes card's file is read and written by a thread of its own, so no drawing
-            // waits on the disk (ADR 0140)
+            // waits on the disk
             supervise::spawn("desk-notes", desk::notes::run);
 
             app.window_per_monitor(desk::window)
@@ -741,7 +741,7 @@ notifications dnd on until <HH:MM>
         },
     },
     // polkit's own agent: it answers password requests on the system bus,
-    // shown on the Island only while the session is unlocked (ADR 0120: no helper, no action)
+    // shown on the Island only while the session is unlocked (no helper, no action)
     Module {
         name: "polkit",
         about: "Answers polkit password requests from the Island while the session is unlocked",
@@ -935,7 +935,7 @@ notifications dnd on until <HH:MM>
             // fills an empty folder once, from the Favorites list: done, not stopped
             supervise::spawn_once("wallpaper-seed", wallpaper::seed);
 
-            // a moving wallpaper is drawn by the shell itself, over the still awww drew (ADR 0144);
+            // a moving wallpaper is drawn by the shell itself, over the still awww drew;
             // its pacing thread starts on demand when `play` is first asked
 
             // what holds a moving wallpaper back: the lock, compositor overview, a fullscreen window
@@ -1064,7 +1064,7 @@ notifications dnd on until <HH:MM>
             app
         },
     },
-    // the events' reminders, on the island (ADR 0043)
+    // the events' reminders, on the island
     Module {
         name: "calendar-reminders",
         about: "Reminders of calendar events on the island",
@@ -1091,7 +1091,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * a Google account's calendars, synced into files the calendar reads (ADR 0016); idle until
+     * a Google account's calendars, synced into files the calendar reads; idle until
      * signed in
      */
     Module {
@@ -1142,7 +1142,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * public iCalendar feeds, fetched into read-only files `calendar` reads (ADR 0062); fetches
+     * public iCalendar feeds, fetched into read-only files `calendar` reads; fetches
      * nothing without a `calendar.subscriptions`
      */
     Module {
@@ -1176,7 +1176,7 @@ notifications dnd on until <HH:MM>
             app
         },
     },
-    // the weather for `weather.location`, from Open-Meteo (ADR 0017); fetches nothing without one
+    // the weather for `weather.location`, from Open-Meteo; fetches nothing without one
     Module {
         name: "weather",
         about: "Open-Meteo forecasts for a set location",
@@ -1326,7 +1326,7 @@ notifications dnd on until <HH:MM>
     /*
      * screenshots and the color picker, by niri, whose own notification says when each screenshot
      * is saved. Screen recording, by wf-recorder, which niri counts as a cast, so `privacy` shows it on its own;
-     * a window's, by niri's screen cast through GStreamer and ffmpeg (ADR 0117)
+     * a window's, by niri's screen cast through GStreamer and ffmpeg
      */
     Module {
         name: "capture",
@@ -1475,7 +1475,7 @@ notifications dnd on until <HH:MM>
             app
         },
     },
-    // today's focused time per app, from focus events the shell already receives (ADR 0138).
+    // today's focused time per app, from focus events the shell already receives.
     // Off, it starts nothing and the Surface does not open
     Module {
         name: "screen-time",
@@ -1504,7 +1504,7 @@ notifications dnd on until <HH:MM>
             app
         },
     },
-    // the desktop's recent files as a shelf, read on request and never managed (ADR 0141)
+    // the desktop's recent files as a shelf, read on request and never managed
     Module {
         name: "files-surface",
         about: "The desktop's recent files, as a shelf",
@@ -1561,7 +1561,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * a stroke drawn with the pointer runs a verb of Kanade (ADR 0105 to 0109): the overlay opens
+     * a stroke drawn with the pointer runs a verb of Kanade: the overlay opens
      * only on `kanade gesture`, which the user binds, so Kanade grabs no key. Inert until a
      * gesture is recorded
      */
@@ -1622,7 +1622,7 @@ notifications dnd on until <HH:MM>
         start: |app| app,
     },
     /*
-     * speech to text through the Gemini API (ADR 0111): off by default, as the audio goes to Google.
+     * speech to text through the Gemini API: off by default, as the audio goes to Google.
      * Nothing records or sends without a key in the Secret Service and the user's consent, both
      * given with `kanade dictate`, which runs in the user's terminal
      */
@@ -1676,7 +1676,7 @@ notifications dnd on until <HH:MM>
         start: |app| app,
     },
     /*
-     * warms the screen by `wlsunset` (ADR 0046), all day or from sunset to sunrise, as
+     * warms the screen by `wlsunset`, all day or from sunset to sunrise, as
      * `night-light.mode` says; held by its own thread, so it dies with Kanade
      */
     Module {
@@ -1716,7 +1716,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * one switch for do not disturb, caffeine and the night light (ADR 0060), through the Modules
+     * one switch for do not disturb, caffeine and the night light, through the Modules
      * that own them; each is optional, so Focus runs with whichever are on
      */
     Module {
@@ -1744,7 +1744,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * the lock screen (ADR 0018), drawn by `kanade-lock` (ADR 0025), in the shell process; at
+     * the lock screen, drawn by `kanade-lock`, in the shell process; at
      * start it locks again a session logind still counts as locked, which a crash left on niri's
      * red screen
      */
@@ -1858,7 +1858,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * idle in the shell (ADR 0047): a dim grace, then the lock, screens off and suspend; off by
+     * idle in the shell: a dim grace, then the lock, screens off and suspend; off by
      * default, as hypridle may already do it
      */
     Module {
@@ -1922,7 +1922,7 @@ notifications dnd on until <HH:MM>
             app
         },
     },
-    // the windows' semantic tree and acts by name, for scripts, tests and agents (ADR 0095)
+    // the windows' semantic tree and acts by name, for scripts, tests and agents
     Module {
         name: ui::MODULE,
         about: "The windows as a named tree to read and press by name, with kanade ui",
@@ -1948,7 +1948,7 @@ notifications dnd on until <HH:MM>
         },
     },
     /*
-     * commands the user lists for events (ADR 0055); the Module that owns an event fires it, so
+     * commands the user lists for events; the Module that owns an event fires it, so
      * this one has no thread or window of its own, and off, it makes every fire do nothing
      */
     Module {

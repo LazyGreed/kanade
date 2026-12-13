@@ -1,8 +1,8 @@
-//! Timed Do Not Disturb (ADR 0075): `kanade notifications dnd on 15m` or `on until 08:00` turns it
+//! Timed Do Not Disturb: `kanade notifications dnd on 15m` or `on until 08:00` turns it
 //! on and off again by itself.
 //!
 //! What ends it is a moment on the wall clock, kept here and waited for on a `CLOCK_REALTIME` timer
-//! (`clock::WallTimer`, as the calendar reminders do, ADR 0043): nothing polls, a suspend that
+//! (`clock::WallTimer`, as the calendar reminders do): nothing polls, a suspend that
 //! passes the moment ends it on resume, and a clock set makes the thread look again.
 //!
 //! The moment is cleared by every other setting of DND (`notifications::set_dnd`), under the same

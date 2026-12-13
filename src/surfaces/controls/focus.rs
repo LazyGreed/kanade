@@ -35,7 +35,7 @@ pub enum Subsurface {
     // Focus & Do Not Disturb detail drawer (DND, timed DND, Caffeine, Night Light)
     Focus,
 
-    // the tiles being arranged: the draft, not yet saved, and the one chosen (ADR 0067)
+    // the tiles being arranged: the draft, not yet saved, and the one chosen
     Arrange { draft: Vec<Placed>, chosen: usize },
 }
 

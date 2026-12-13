@@ -1,7 +1,7 @@
-//! The default speaker's and microphone's volume and mute (ADR 0027 step 1), from the sound server
+//! The default speaker's and microphone's volume and mute, from the sound server
 //! over libpulse, which PipeWire also speaks. Event-driven: the sound server announces every
 //! volume change. `audio`'s Mixer has every device and stream; this is the one level each the
-//! sliders and the OSD need, kept when `wpctl` is missing (ADR 0011).
+//! sliders and the OSD need, kept when `wpctl` is missing.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

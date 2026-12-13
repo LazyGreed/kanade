@@ -1,4 +1,4 @@
-//! Lock before sleep (docs/archived/design.md Idle/suspend): logind says `PrepareForSleep(true)` as the
+//! Lock before sleep: logind says `PrepareForSleep(true)` as the
 //! machine is about to suspend or hibernate, and waits on delay inhibitors, up to its
 //! `InhibitDelayMaxUSec`, before it sleeps. While awake Kanade holds one, asks for a lock as sleep
 //! comes, and lets go once a lock screen confirms it (`lock::hold`), so the session wakes locked
@@ -24,7 +24,7 @@
 //! between. Only logind saying it is not opens the gate: a bus lost, or a logind that does not
 //! answer, keeps it as it was.
 //!
-//! An idle lock is the idle Module's (`crate::idle`, ADR 0047), or an idle daemon's, like hypridle
+//! An idle lock is the idle Module's (`crate::idle`), or an idle daemon's, like hypridle
 //! running `kanade lock`; both honor caffeine's idle inhibitor.
 
 use std::os::fd::OwnedFd;

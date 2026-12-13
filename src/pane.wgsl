@@ -1,9 +1,9 @@
-// Kanade's pane, under a body's content (src/pane/, ADR 0050, ADR 0156): clean single-rim frosted
+// Kanade's pane, under a body's content (src/pane/): clean single-rim frosted
 // glass with overhead sheen, subtle outer separation, and fast single-IGN anti-banding dither.
 // The runtime gives uv (0 to 1 across the body), size in logical pixels and `values` (16 vec4s):
 //   values[0]: radius, translucent glass flag (1 when blurred), reserved, united flag (1 when joined)
 //   values[1] to [3], only when values[0].w is 1, a body united with a second one, as the Island
-//   with the Dock (ADR 0031), the whole rect being the two's bounds: the body's rect, the second
+//   with the Dock, the whole rect being the two's bounds: the body's rect, the second
 //   rect, then the second's radius and the fillet radius
 //   values[4]: the fill, plain rgba, reached ~72% of the way down
 //   values[5]: the fill at the top, lifted in OKLCH lightness for overhead sheen
@@ -12,7 +12,7 @@
 //   values[8]: subtle outer dark separation (attenuated in src/pane/mod.rs), outermost half-pixel
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
-// it (ADR 0121), so a body at rest draws no frames of its own.
+// it, so a body at rest draws no frames of its own.
 
 // Shared with shell clips, blur spans, Satellite joins and shadows.
 fn rounded(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {

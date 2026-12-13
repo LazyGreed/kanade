@@ -1,4 +1,4 @@
-//! The shelf of recent files (ADR 0141): what the desktop's own `recently-used.xbel` names, kept
+//! The shelf of recent files: what the desktop's own `recently-used.xbel` names, kept
 //! newest first, read only when the Files Surface opens or asks again, never every frame. It is a
 //! shelf, not a manager: nothing here writes, moves or removes a file, and a file's contents are
 //! never read, only its path and its modification time. A missing, oversized or malformed file is

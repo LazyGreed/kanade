@@ -1,4 +1,4 @@
-//! What a recording is told (ADR 0116, ADR 0117), as pure data and text: the rectangle of an area, the
+//! What a recording is told, as pure data and text: the rectangle of an area, the
 //! audio source, the arguments of `wf-recorder`, `gst-launch-1.0` and `ffmpeg`, and the list
 //! that joins the segments. Nothing here runs a program or reads a file.
 
@@ -11,7 +11,7 @@ pub const RECORDER: &str = "wf-recorder";
 pub const JOINER: &str = "ffmpeg";
 
 // a window is recorded by these two, the first encoding what niri casts of it and the second, the
-// same program as the joiner, writing the file (ADR 0117)
+// same program as the joiner, writing the file
 pub const ENCODER: &str = "gst-launch-1.0";
 pub const MUXER: &str = JOINER;
 
@@ -226,7 +226,7 @@ impl Source {
 }
 
 /*
- * the arguments of `wf-recorder` for one segment, encoded as `encoding` says (ADR 0116). Damage
+ * the arguments of `wf-recorder` for one segment, encoded as `encoding` says. Damage
  * tracked (no `-D`), as only that is a cast to niri, so the privacy cluster shows it. An area is named by its geometry alone: the recorder
  * finds the output it lies on
  */
@@ -256,7 +256,7 @@ const SQUARE_PIXELS: &str = "video/x-raw(ANY),pixel-aspect-ratio=1/1";
 /*
  * GStreamer arguments encoding a PipeWire segment to stdout as H.264 (-e ends the stream).
  * `keepalive-time` and `resend-last` re-emit static buffers so wallclock muxing keeps duration;
- * variable framerate is preserved without `videorate` (ADR 0117, which collapses to one frame).
+ * variable framerate is preserved without `videorate`, which collapses the stream to one frame.
  */
 pub fn encoder(node: u64, size: (u32, u32), encoding: &Encoding) -> Vec<String> {
     let mut arguments: Vec<String> = [

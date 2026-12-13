@@ -46,14 +46,14 @@ choice! {
 choice! {
     // what the Island, Dock and Banners are made of: `appearance.finish`
     Finish {
-        // opaque and dark, tinted toward the wallpaper's hue, with light text (ADR 0050)
+        // opaque and dark, tinted toward the wallpaper's hue, with light text
         TintedSolid = "tinted-solid",
 
-        // opaque and light, tinted toward the wallpaper's hue, with dark ink (ADR 0051)
+        // opaque and light, tinted toward the wallpaper's hue, with dark ink
         Paper = "paper",
 
         // the tinted solid's ramp, or paper's while `appearance.tone` is light, translucent over the
-        // compositor's blur of what lies behind it, the windows too (ADR 0057)
+        // compositor's blur of what lies behind it, the windows too
         Blur = "blur",
     }
 }
@@ -208,14 +208,14 @@ choice! {
         Dots = "dots",
 
         // bars that follow what the default sink plays, captured from its monitor; the synthetic
-        // bars stand in while the capture is unavailable or has not answered yet (ADR next-spectrum)
+        // bars stand in while the capture is unavailable or has not answered yet
         Audio = "audio",
         Off = "off",
     }
 }
 
 choice! {
-    // where the Media Surface gets a track's synced lyrics, `media.lyrics` (ADR 0063)
+    // where the Media Surface gets a track's synced lyrics, `media.lyrics`
     LyricsSource {
         // none are looked up
         Off = "off",
@@ -229,7 +229,7 @@ choice! {
 }
 
 choice! {
-    // what `kanade ui describe` says of the windows, `ui.describe` (ADR 0096)
+    // what `kanade ui describe` says of the windows, `ui.describe`
     UiDescribe {
         // roles, names, states and places; what a user or the world wrote is `<redacted>`
         Structure = "structure",

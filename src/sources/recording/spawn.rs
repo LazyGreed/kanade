@@ -230,7 +230,7 @@ pub(super) fn step(given: Given, ran: Ran, fault: Fault) -> Option<(Again, Given
 }
 
 /*
- * a segment whose program failed, when the recording has a way left to try (`again`, ADR 0116):
+ * a segment whose program failed, when the recording has a way left to try (`again`):
  * says so, notes it on the recording and gives the number of the segment to start again, which is
  * the one it was. None when it is not to be tried. `fault` says what failed: an encoder failure or
  * a stall may change the download, while a muxer failure only walks on to the software encoder. A

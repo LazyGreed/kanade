@@ -1,4 +1,4 @@
-//! Night light (ADR 0046): `night-light.mode` warms the screen all day or from sunset to sunrise,
+//! Night light: `night-light.mode` warms the screen all day or from sunset to sunrise,
 //! by `wlsunset`, which Kanade holds while it is on. The compositor gives the gamma back once
 //! wlsunset dies, so off is killing it. It runs only through setpriv, so it dies with Kanade.
 //!

@@ -1,6 +1,6 @@
-//! Activities and the Frame the Arbiter makes of them (CONTEXT.md). Pure data.
+//! Activities and the Frame the Arbiter makes of them. Pure data.
 //!
-//! Lifetime, Priority, Scope and Interrupt are set apart and none follows from another (ADR 0009).
+//! Lifetime, Priority, Scope and Interrupt are set apart and none follows from another.
 //! `Activity::new` refuses only what cannot be carried out, never an unusual combination.
 
 #![expect(dead_code, reason = "the Arbiter and the sources use these, #17-#33")]
@@ -25,18 +25,18 @@ pub enum Kind {
     Session,
     Mode,
 
-    // posted by another program through `kanade activity` (ADR 0042)
+    // posted by another program through `kanade activity`
     Live,
 
     NightLight,
 
-    // a calendar event about to start (ADR 0043)
+    // a calendar event about to start
     Reminder,
 
-    // speech being turned into text (ADR 0111)
+    // speech being turned into text
     Dictation,
 
-    // today's focused time crossed its limit (ADR 0138)
+    // today's focused time crossed its limit
     ScreenTime,
 }
 
@@ -333,7 +333,7 @@ impl Detail {
 
 /*
  * a calendar event about to start, or the reminders past the few shown at once, as its source
- * words them (ADR 0043)
+ * words them
  */
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reminder {
@@ -561,7 +561,7 @@ pub enum Awake {
 }
 
 /*
- * where a dictation stands (ADR 0111): what the island says of it, never the audio. `serial` names
+ * where a dictation stands: what the island says of it, never the audio. `serial` names
  * this recording, so a stale Stop never reaches a newer one. The seconds are of audio heard, which
  * is also what the 120 s cap counts
  */
@@ -645,7 +645,7 @@ pub enum Leaving {
 }
 
 /*
- * what another program said of its live Activity (`kanade activity`, ADR 0042), plain text already
+ * what another program said of its live Activity (`kanade activity`), plain text already
  * bounded and stripped of control characters
  */
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -662,7 +662,7 @@ pub struct Job {
     pub ended: Option<Ended>,
 
     // which start of its id this is, 0 for one the shell posts itself; a pill's press names it, so a
-    // press of an earlier start's is ignored (ADR 0110)
+    // press of an earlier start's is ignored
     pub serial: u32,
 }
 
@@ -771,7 +771,7 @@ pub struct Activity {
 impl Activity {
     /*
      * every policy field set by the source that posts it. Unusual combinations stand, like a
-     * Persistent FocusedOutput or a Critical that interrupts nothing (ADR 0009)
+     * Persistent FocusedOutput or a Critical that interrupts nothing
      */
     pub fn new(
         id: Id,

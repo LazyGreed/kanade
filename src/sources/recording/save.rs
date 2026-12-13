@@ -33,7 +33,7 @@ pub fn heard(heard: Heard) {
     }
 }
 
-// what `kanade doctor` says of the encoder a recording would use (ADR 0116, Update)
+// what `kanade doctor` says of the encoder a recording would use
 pub struct Report {
     // the encoder and its node, none when nothing encodes
     pub encoder: Option<String>,

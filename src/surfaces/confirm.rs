@@ -1,4 +1,4 @@
-//! Confirm by holding (ADR 0085): a destructive press that counts only when kept for `HOLD`. A target
+//! Confirm by holding: a destructive press that counts only when kept for `HOLD`. A target
 //! pressed with the pointer, or a key held, fills toward the end of it, which then does the act; let
 //! go before it, the fill drains and nothing happens, so a tap or a stray key destroys nothing. The
 //! act runs on the timer's thread, never in a view.

@@ -1,4 +1,4 @@
-//! Where the text of a dictation goes (ADR 0111): the clipboard, or into the focused window. Typing
+//! Where the text of a dictation goes: the clipboard, or into the focused window. Typing
 //! into a window the user did not mean would put their words, maybe private, in front of someone
 //! else's app or a chat, so the choice is a pure function that falls back to the clipboard, marked
 //! sensitive, whenever it cannot be sure: the session is locked, the window in front is not the one

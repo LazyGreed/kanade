@@ -710,7 +710,7 @@ fn toggle(role: Role, name: &'static str, status: &str, on: bool, disabled: bool
 
 /*
  * the active power profile, on while it is not Balanced; pressing it asks for the next one the
- * machine has, as `kanade power-profile cycle` does (ADR 0084). Not pressable without the daemon
+ * machine has, as `kanade power-profile cycle` does. Not pressable without the daemon
  */
 fn power_profile() -> Switch {
     let profiles = Profiles::read().clone();

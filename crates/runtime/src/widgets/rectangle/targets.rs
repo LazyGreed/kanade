@@ -36,7 +36,7 @@ impl Rectangle {
     }
 
     /*
-     * says what the rectangle is for `kanade ui` (ADR 0095). Asked for only while `ui.describe`
+     * says what the rectangle is for `kanade ui`. Asked for only while `ui.describe`
      * keeps a tree, so with it off nothing is built, and the content a node shows is never read
      */
     pub fn semantics(mut self, semantics: impl FnOnce() -> Semantics) -> Self {

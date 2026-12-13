@@ -91,17 +91,17 @@ pub(super) fn resolved_places() -> Vec<PathBuf> {
     let mut places = places(&config::get().calendars, data_home().as_deref());
 
     // Google's, once the sync thread vouched for it and a sync made it, either then telling this
-    // to read again (ADR 0016)
+    // to read again
     if modules::on("google-calendar") {
         places.extend(google::vouched().filter(|dir| dir.is_dir()));
     }
 
-    // the feeds `calendar.subscriptions` names, mirrored by their thread (ADR 0062)
+    // the feeds `calendar.subscriptions` names, mirrored by their thread
     if modules::on("calendar-subscriptions") {
         places.extend(subscriptions::directory().filter(|dir| dir.is_dir()));
     }
 
-    // the events added in the Calendar Surface, whatever `calendar.paths` names (ADR 0045)
+    // the events added in the Calendar Surface, whatever `calendar.paths` names
     places.extend(add::directory());
 
     places
@@ -487,7 +487,7 @@ pub(crate) fn occurrences(
 
 /*
  * the occurrences that overlap `range`, in seconds since the epoch, each with its event's UID and
- * the alarms of it that show (ADR 0043); a rule that runs to the limit gives the ones it reached
+ * the alarms of it that show; a rule that runs to the limit gives the ones it reached
  */
 pub(super) fn reminded(
     calendars: &[ICalendar],

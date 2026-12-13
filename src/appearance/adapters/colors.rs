@@ -1,4 +1,4 @@
-//! Kanade's own application color targets from the wallpaper scheme (ADR 0041): GTK3 and GTK4
+//! Kanade's own application color targets from the wallpaper scheme: GTK3 and GTK4
 //! CSS, qt5ct and qt6ct color schemes, a KDE color scheme, niri's window colors, kitty's colors,
 //! and Pywalfox's colors for Firefox and Zen.
 //!

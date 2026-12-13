@@ -1,5 +1,5 @@
-//! Microphone, camera and screen capture for the privacy cluster (ADR 0005): what captures now,
-//! never an Activity. The microphone and camera come from PipeWire here (ADR 0003), screen casts
+//! Microphone, camera and screen capture for the privacy cluster: what captures now,
+//! never an Activity. The microphone and camera come from PipeWire here, screen casts
 //! from the island's niri stream (`niri.rs`), each writing its half of `Privacy`.
 //!
 //! PipeWire is the only place that knows: the portal has no signal for a microphone, and apps

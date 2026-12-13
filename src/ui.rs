@@ -1,8 +1,8 @@
-//! `kanade ui` (ADR 0095): the windows' semantic tree as JSON, and acts on a node by name. The tree
+//! `kanade ui`: the windows' semantic tree as JSON, and acts on a node by name. The tree
 //! is the runtime's (`kanade_runtime::ui`), read off the input targets the views already build; this
 //! is the CLI's words, the lock and mode checks, and the JSON.
 //!
-//! What a script or agent may read is `ui.describe` (ADR 0096): the default says roles, names and
+//! What a script or agent may read is `ui.describe`: the default says roles, names and
 //! states, and `<redacted>` for any label or value a user or the world wrote. Nothing is asked of
 //! the runtime while the session is locked or the mode is off, and the Module off asks nothing.
 
@@ -150,7 +150,7 @@ pub fn status() -> Vec<String> {
     ]
 }
 
-// the AT-SPI bridge, if `KANADE_ATSPI=1` asked for it (ADR next-access)
+// the AT-SPI bridge, if `KANADE_ATSPI=1` asked for it
 pub fn start() {
     atspi::start();
 }

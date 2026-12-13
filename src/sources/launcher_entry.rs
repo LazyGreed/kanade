@@ -1,7 +1,7 @@
-//! Progress an app reports through its launcher entry (ADR 0083): the Unity `LauncherEntry`
+//! Progress an app reports through its launcher entry: the Unity `LauncherEntry`
 //! signal, `com.canonical.Unity.LauncherEntry.Update(app_uri, properties)`, which Chromium and
 //! Firefox downloads, Nautilus and others send on the session bus. An entry whose `progress-visible`
-//! is true is a live Activity (ADR 0042) titled with the app's name; it ends as done at full, and goes
+//! is true is a live Activity titled with the app's name; it ends as done at full, and goes
 //! when the entry hides it. `count` and `urgent` are not shown.
 //!
 //! Any process on the session bus can send the signal, so what comes in is bounded as a client's

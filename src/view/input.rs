@@ -48,7 +48,7 @@ pub(super) fn expand(monitor: &str) {
     }
 }
 
-// a press on an AutoExpand's Surface makes it the user's, so it is not given back (ADR 0009)
+// a press on an AutoExpand's Surface makes it the user's, so it is not given back
 pub(crate) fn claim() {
     if IslandService::read().auto() {
         IslandService::write().claim(Instant::now());
@@ -135,7 +135,7 @@ pub fn key(monitor: &str, key: Key) {
     }
 
     // polkit's own authentication prompt on the Island: its keys answer nothing behind it, and
-    // Escape cancels it (ADR 0146)
+    // Escape cancels it
     if modules::on("polkit") && surfaces::auth::key(monitor, key) {
         return;
     }
@@ -181,7 +181,7 @@ pub fn key(monitor: &str, key: Key) {
     }
 
     // the Launcher's actions are a level of it, so Escape closes them for the list, as a
-    // sub-surface's Escape goes back rather than collapsing the island (`CONTEXT.md` Sub-surface)
+    // sub-surface's Escape goes back rather than collapsing the island
     if modules::on("launcher") && surfaces::launcher::key(monitor, key) {
         return;
     }

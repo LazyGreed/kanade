@@ -1,4 +1,4 @@
-//! The audio-reactive visualizer (`media.visualizer = "audio"`, ADR next-spectrum): the bars of what
+//! The audio-reactive visualizer (`media.visualizer = "audio"`): the bars of what
 //! the default sink plays, captured in process from PipeWire. The stream asks to capture the sink's
 //! monitor (`stream.capture.sink`), never a source, so it is no microphone: the privacy indicator,
 //! which counts a stream linked from a microphone or camera, never lights for it (`privacy.rs`).

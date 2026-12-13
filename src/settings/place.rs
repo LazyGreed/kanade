@@ -1,4 +1,4 @@
-//! Settings' place finder for the Weather location (ADR 0136): a name typed as "City, Country"
+//! Settings' place finder for the Weather location: a name typed as "City, Country"
 //! is searched through Open-Meteo's geocoding, and "Use my location" asks ipwho.is where the IP
 //! address is. Each runs on a worker when the user presses it and puts its result in the Service;
 //! a place that is settled, by the text or by being picked, is written to `weather.location` and

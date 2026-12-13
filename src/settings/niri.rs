@@ -1,4 +1,4 @@
-//! The niri page's data and its worker (ADR 0119): which options of niri's `config.kdl` the page
+//! The niri page's data and its worker: which options of niri's `config.kdl` the page
 //! offers, what the file gives for each, and the queue that changes them. A press stages the
 //! change in memory and the row shows it as not saved; Save sends every staged change as one
 //! `apply`, which the engine validates and writes with one backup, and Discard drops them. The

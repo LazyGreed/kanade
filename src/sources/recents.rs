@@ -1,5 +1,5 @@
 //! What the Launcher started, and the queries that led to it: one anchor per item whose score
-//! halves every ten days, so an old habit fades and a new one takes over (ADR 0127). The highest
+//! halves every ten days, so an old habit fades and a new one takes over. The highest
 //! scores list first for an empty query (the Recents), and the score orders the answers that fit a
 //! query alike, never above a better fit; a query that launched an item before lifts it again for
 //! seventeen days. Apps, Kanade's own commands and the destinations it opens are all kept here, one

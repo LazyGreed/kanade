@@ -676,7 +676,7 @@ pub(super) fn starts(
 /*
  * split recurring events from the rest because calcard's occurrence limit applies to a whole
  * calendar, so a runaway rule would otherwise hide the events after it. Copies keep time zones and
- * each event's alarms (ADR 0043).
+ * each event's alarms.
  */
 pub(super) fn series(calendar: ICalendar) -> Vec<ICalendar> {
     let uid = |component: &ICalendarComponent| text(component, &ICalendarProperty::Uid);

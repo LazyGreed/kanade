@@ -73,7 +73,7 @@ pub(super) struct Take {
     // what ended it when it was not a stop: the window it records closed, or niri stopped sharing it
     pub(super) cut: Cut,
 
-    // why it records with the software encoder when the one chosen did not start (ADR 0116); none
+    // why it records with the software encoder when the one chosen did not start; none
     // while it has not had to
     pub(super) software: Option<String>,
 

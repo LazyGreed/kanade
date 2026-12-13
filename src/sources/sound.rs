@@ -1,7 +1,7 @@
 //! Notification sounds (`notifications.sound`): a notification arriving plays a sound through a
 //! helper program, `pw-play` or else `canberra-gtk-play`, so Kanade links no audio library.
 //!
-//! Which sound comes from layers, the first that says something winning (ADR 0118): the matching
+//! Which sound comes from layers, the first that says something winning: the matching
 //! rule's `sound` (a file or a name, or none), the sender's hints (`sound-file` an absolute path,
 //! `sound-name` a freedesktop sound theme name, or `suppress-sound` for none), the sound of the
 //! notification's urgency (`notifications.sound_low`, `_normal`, `_critical`),

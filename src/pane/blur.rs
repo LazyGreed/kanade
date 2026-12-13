@@ -1,4 +1,4 @@
-//! The Blur finish: the compositor blurs what lies behind each pane (ADR 0057, ADR 0153).
+//! The Blur finish: the compositor blurs what lies behind each pane.
 //!
 //! Under niri the pane is the tinted solid's ramp, translucent, and the window asks
 //! `ext-background-effect` (in the runtime) to blur behind the rects this module cuts from the

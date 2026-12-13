@@ -1,10 +1,10 @@
-//! Live Activities from outside (ADR 0042): `kanade activity` lets a script, a build or a download
+//! Live Activities from outside: `kanade activity` lets a script, a build or a download
 //! show what it does on the Island. `start` posts a Persistent Ongoing Live Activity, `progress`
 //! and `detail` repost it, and `end` or `fail` turn it into a short Transient done or failed form,
 //! as a saved recording's. `run` wraps a command in all of it, on the client's side.
 //!
 //! What comes in is another program's, so it is bounded: at most `MOST` live at once, of which at
-//! most `NOTIFIED` are a notification's progress (ADR 0059), ids from a small alphabet that never
+//! most `NOTIFIED` are a notification's progress, ids from a small alphabet that never
 //! begins with `NOTIFICATION`, titles and details one line of plain text cut to a length, a verb for
 //! an id that is not live refused. A live Activity its program stops talking to is withdrawn after
 //! `live.stale` (`config::LIVE`), a notification's after that at most; `run` keeps its own alive
@@ -12,7 +12,7 @@
 //! `REPOST` after the last post is held and posted as it falls due, one that changes nothing is not
 //! posted. Titles and details are never logged.
 //!
-//! A poster may attach up to `ACTIONS` actions to its live Activity (`actions`, ADR 0110). The shell
+//! A poster may attach up to `ACTIONS` actions to its live Activity (`actions`). The shell
 //! only draws them as pills and queues a press for the poster, who reads it back (`pressed`, `wait`);
 //! it never runs anything for a press. Labels are cut to `LABEL` characters, never logged, and never
 //! look like the shell's own controls (`RESERVED`), best effort: invisible characters and edge
@@ -43,14 +43,14 @@ use crate::island::service::IslandService;
 // how many may be live at once; another is refused until one ends
 pub const MOST: usize = 8;
 
-// the ids of a notification's progress begin so (ADR 0059); a client's never do
+// the ids of a notification's progress begin so; a client's never do
 pub const NOTIFICATION: &str = "notification.";
 
 // how many of the live ones may be a notification's, so clients keep at least
 // `MOST - NOTIFIED - LAUNCHED`: a new one past it takes the place of the oldest of them
 pub const NOTIFIED: usize = 3;
 
-// the ids of an app's progress, from its launcher entry, begin so (ADR 0083); a client's never do
+// the ids of an app's progress, from its launcher entry, begin so; a client's never do
 pub const LAUNCHER: &str = "launcher.";
 
 // how many of the live ones may be an app's launcher entry
@@ -947,7 +947,7 @@ pub fn shown(now: Instant) -> Vec<Shown> {
 }
 
 /*
- * a press of the pill `key` of an Activity's, on the draw thread (ADR 0110): `subject` is the id and
+ * a press of the pill `key` of an Activity's, on the draw thread: `subject` is the id and
  * the start the pill was drawn for, `<id>#<serial>`. It is queued for the program that posted the
  * Activity, which reads it back; nothing is run for it
  */
@@ -986,7 +986,7 @@ pub fn act(key: &str, subject: &str) {
 }
 
 /*
- * a progress from this process rather than a client, a notification's `value` hint (ADR 0059):
+ * a progress from this process rather than a client, a notification's `value` hint:
  * starts the live Activity `id` unless it is live, then shows `title`, `detail` and `percent`.
  * Unheard from for `lasts`, else `live.stale`, and never longer, it is withdrawn. Refused past `MOST`,
  * as a client is; past `NOTIFIED` of them the oldest is withdrawn for it
@@ -1140,7 +1140,7 @@ fn activity(id: &str, job: Job, actions: Vec<Action>) -> Activity {
 const NIRI_CONFIG: &str = "niri config";
 
 /*
- * niri says its config failed to load (`niri::on_config_failed`, ADR 0071): the failed form of a
+ * niri says its config failed to load (`niri::on_config_failed`): the failed form of a
  * Live Activity, shown a while on the focused output. Nothing is live, so there is nothing to end
  * or to withdraw
  */
@@ -1179,7 +1179,7 @@ pub fn color_picked(hex: &str) {
 const GESTURE: &str = "gesture outcome";
 
 /*
- * a gesture that ran nothing (`gesture`, ADR 0107): not recognized, or its verb failed. The
+ * a gesture that ran nothing (`gesture`): not recognized, or its verb failed. The
  * failed form of a Live Activity a while on the focused output. `detail` is a verb's refusal,
  * kept to a line
  */
@@ -1329,7 +1329,7 @@ fn path_tail(path: &str) -> String {
 const HEALTH: &str = "health notice";
 
 /*
- * the first start finds `waiting` checks that need attention (`settings::spawn_notice`, ADR 0088):
+ * the first start finds `waiting` checks that need attention (`settings::spawn_notice`):
  * the failed form of a Live Activity a while on the focused output, naming where to look
  */
 pub fn health_attention(waiting: usize) {
@@ -1805,7 +1805,7 @@ mod tests {
             Some(start + Duration::from_secs(2) + stale)
         );
 
-        // nor the launcher entries' (ADR 0083), which keep to their share too
+        // nor the launcher entries', which keep to their share too
         let launched = |index: usize| format!("{LAUNCHER}app.{index}");
         let mut board = Board::new();
 

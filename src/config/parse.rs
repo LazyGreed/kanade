@@ -99,7 +99,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             timings.remove("toast");
         }
     },
-    // 3: privacy dots have no `privacy.style` choice, only `privacy.indicators` (ADR 0033)
+    // 3: privacy dots have no `privacy.style` choice, only `privacy.indicators`
     |table| {
         if let Some(Node::Table(privacy)) = table.get_mut("privacy").map(|entry| &mut entry.node) {
             privacy.remove("style");
@@ -108,7 +108,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     // 4: the old material names select Frosted Glass; 5 drops the key
     |_| {},
     // 5: the Island, Dock and Banners are solid black, with no `appearance.material` or
-    // `appearance.highlight` (ADR 0049)
+    // `appearance.highlight`
     |table| {
         if let Some(Node::Table(appearance)) =
             table.get_mut("appearance").map(|entry| &mut entry.node)
@@ -117,7 +117,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             appearance.remove("highlight");
         }
     },
-    // 6: map the removed Liquid Glass finish to tinted solid and drop refraction (ADR 0121)
+    // 6: map the removed Liquid Glass finish to tinted solid and drop refraction
     |table| {
         if let Some(Node::Table(appearance)) =
             table.get_mut("appearance").map(|entry| &mut entry.node)

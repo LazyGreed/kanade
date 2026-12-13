@@ -1,4 +1,4 @@
-//! Focused time per app (ADR 0138). Off, the Module starts nothing, so this file is never read
+//! Focused time per app. Off, the Module starts nothing, so this file is never read
 //! and no focus callback is registered. On, niri's existing window events feed a worker, which
 //! writes the private state file and posts the limit Transient. The draw thread only reads the
 //! Service.

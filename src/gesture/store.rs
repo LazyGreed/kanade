@@ -1,5 +1,5 @@
-//! The recorded gestures: `$XDG_STATE_HOME/kanade/gestures.toml`, readable by its owner only
-//! (ADR 0106). Each gesture is its name and the strokes it was recorded with, three of them,
+//! The recorded gestures: `$XDG_STATE_HOME/kanade/gestures.toml`, readable by its owner only.
+//! Each gesture is its name and the strokes it was recorded with, three of them,
 //! normalized (`recognizer::normalize`) and written as flat `x, y, x, y, ...` lists. What a
 //! gesture does lives in the config (`gestures.<name>`), never here.
 //!

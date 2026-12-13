@@ -1,4 +1,4 @@
-//! Screen recording (docs/archived/design.md Capture, ADR 0013, ADR 0116, ADR 0117): `kanade capture record
+//! Screen recording: `kanade capture record
 //! start` records the focused output or an area with wf-recorder, or a window with niri's screen
 //! cast (`window`), encoded on the GPU through VA-API or NVENC, else on the CPU, with no sound, the speakers' or the
 //! microphone's, to `~/Videos/Screencasts`; `pause` and `resume` end
@@ -13,7 +13,7 @@
 //! the recorder: each is answered later (`Later`), `start` once the file has its first frame and
 //! `stop` once it is saved.
 //!
-//! wf-recorder is a holder (ADR 0011): one recording runs while it does. The first segment is written
+//! wf-recorder is a holder: one recording runs while it does. The first segment is written
 //! to the recording's own file, so one that is never paused is there from its first frame; segments
 //! after a pause live in a hidden folder beside it, joined with the first at the end. `machine` moves
 //! the recording between states; the programs it runs (the recorder, the area picker, the joiner)

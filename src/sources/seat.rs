@@ -1,4 +1,4 @@
-//! Whether this session has the seat (ADR 0021). Keyboards and radios are heard whichever session
+//! Whether this session has the seat. Keyboards and radios are heard whichever session
 //! has it, so the OSD shows nothing while another one does, as after a switch to another VT.
 //!
 //! logind says so in its session's `Active`, followed over a zbus connection of Kanade's own whose

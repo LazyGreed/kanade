@@ -1,4 +1,4 @@
-//! The Launcher in a window of its own, `launcher.style = "detached"` (ADR 0131): one Overlay
+//! The Launcher in a window of its own, `launcher.style = "detached"`: one Overlay
 //! window per output, centred on the one it was opened on, holding the keyboard only while it is
 //! open and closing on Escape or on the keyboard leaving it. Its rows, its search and its presses
 //! are the Island's own (`super::typed`), so the two hosts never drift apart.
@@ -254,7 +254,7 @@ mod tests {
     const MONITOR: &str = "eDP-1";
 
     /*
-     * ADR 0131: the detached window takes the keyboard only while the Launcher is open in it, so a
+     * the detached window takes the keyboard only while the Launcher is open in it, so a
      * closed one is never focused and never eats a key meant for the window in front
      */
     #[test]

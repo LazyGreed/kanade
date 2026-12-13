@@ -1,4 +1,4 @@
-//! The OSD (ADR 0021): a volume, brightness or microphone mute change, a press of a
+//! The OSD: a volume, brightness or microphone mute change, a press of a
 //! level's key, or a mode turned on or off shows as a Transient on the focused output's Island, and
 //! a held key keeps posting it again, so it extends one OSD.
 //!
@@ -381,7 +381,7 @@ fn brightness() -> Option<u8> {
         return None;
     }
 
-    // a monitor over DDC/CI has no file; its level is the one `Brightness` keeps (ADR 0082)
+    // a monitor over DDC/CI has no file; its level is the one `Brightness` keeps
     if !file {
         return Some(shared);
     }

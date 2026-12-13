@@ -78,7 +78,7 @@ impl IslandService {
 
     /*
      * the config's largest body and what each output holds of it, where the Island hangs and what
-     * the time's Peek holds, at start, on each reload and as outputs change (ADR 0030); a body
+     * the time's Peek holds, at start, on each reload and as outputs change; a body
      * headed for the old ones morphs to the new, a small form standing upright along a side edge
      */
     pub fn resize(
@@ -163,7 +163,7 @@ impl IslandService {
 
     /*
      * how tall a list Surface's content asks its body to be, `fresh` as a new visit opens it and
-     * `visit` in the one open now, posted by its sources and key handlers as it changes (ADR 0030)
+     * `visit` in the one open now, posted by its sources and key handlers as it changes
      */
     pub fn fit(
         &mut self,
@@ -205,7 +205,7 @@ impl IslandService {
         self.presentations.withhold(surfaces);
     }
 
-    // `launcher.style`, at start and on each reload, from a watcher outside this module (ADR 0131)
+    // `launcher.style`, at start and on each reload, from a watcher outside this module
     pub fn set_launcher_style(&mut self, style: LauncherStyle) {
         self.presentations.set_launcher_style(style);
     }
@@ -640,7 +640,7 @@ impl IslandService {
 
     /*
      * the Surface open in this visit waits for the user, as `kanade dmenu` does and the first-start
-     * tour (ADR 0123): it stays open until the user answers, with Escape, a choice or another
+     * tour: it stays open until the user answers, with Escape, a choice or another
      * Surface, however long they take
      */
     pub fn wait(&mut self, monitor: &str) {

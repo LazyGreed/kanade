@@ -1,4 +1,4 @@
-//! The tray (ADR 0011): the StatusNotifierItems apps show, hosted by Kanade. Kanade serves the
+//! The tray: the StatusNotifierItems apps show, hosted by Kanade. Kanade serves the
 //! StatusNotifierWatcher items register with, unless another program already does; then it hosts
 //! that one's items, and takes over the name once that program quits. Each item's properties are
 //! read again when it says they changed, off this thread, so a slow or dead item stalls only its

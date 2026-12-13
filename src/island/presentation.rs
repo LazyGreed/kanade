@@ -1,4 +1,4 @@
-//! Per-island Presentation (CONTEXT.md). Pure: the Activities shown and input in,
+//! Per-island Presentation. Pure: the Activities shown and input in,
 //! Presentation out.
 //!
 //! Each island keeps its primary and top Satellite and what the user raised it to: a Peek of one
@@ -57,18 +57,18 @@ pub enum Surface {
     // every emoji as a grid, with the ones used lately first
     Emoji,
 
-    // today's focused time per app (ADR 0138)
+    // today's focused time per app
     ScreenTime,
 
-    // the desktop's recent files as a shelf, opened, never managed (ADR 0141)
+    // the desktop's recent files as a shelf, opened, never managed
     Files,
 
-    // polkit's password prompt, opened for a request and held until it ends (ADR 0146)
+    // polkit's password prompt, opened for a request and held until it ends
     Auth,
 }
 
 /*
- * where the Launcher opens, `launcher.style` (ADR 0131): pushed in by a watcher, since only a view
+ * where the Launcher opens, `launcher.style`: pushed in by a watcher, since only a view
  * may read the config. Detached, the Island never expands to it, and a window of its own draws it
  */
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -134,7 +134,7 @@ pub enum Presentation {
     Expanded(Surface),
 }
 
-// a part of a Split body: the primary leading, the top Satellite trailing (ADR 0010)
+// a part of a Split body: the primary leading, the top Satellite trailing
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Segment {
     #[default]
@@ -381,7 +381,7 @@ pub struct Presentations {
     // where the Launcher opens, pushed in from the config; Detached, it never expands an island
     launcher_style: LauncherStyle,
 
-    // the output the detached Launcher shows on, with this opening's visit (ADR 0131)
+    // the output the detached Launcher shows on, with this opening's visit
     detached: Option<(String, u64)>,
 
     // how many tray items there are, the same on every island
@@ -439,7 +439,7 @@ impl Presentations {
         self.launcher_style
     }
 
-    // the Launcher drawn by a window of its own, so no island expands to it (ADR 0131)
+    // the Launcher drawn by a window of its own, so no island expands to it
     fn detached(&self) -> bool {
         self.launcher_style == LauncherStyle::Detached
     }
@@ -577,7 +577,6 @@ impl Presentations {
         /*
          * the detached Launcher is a window of its own, so no island expands to it: it opens as
          * its own visit, which its keys and its search belong to, and Escape ends that visit
-         * (ADR 0131)
          */
         if self.detached_and_takes(monitor, input) {
             return;
@@ -680,7 +679,7 @@ impl Presentations {
         }
 
         // an island Surface opening ends the detached Launcher's visit: the two never stand at
-        // once, and a later collapse must end only the Surface (ADR 0131)
+        // once, and a later collapse must end only the Surface
         self.detached = None;
 
         // another island expanding ends a pin of any Presentation, not only of a Surface
@@ -1003,7 +1002,7 @@ mod tests {
     }
 
     /*
-     * ADR 0131: a detached Launcher is a window of its own, so the Island must not expand to it,
+     * a detached Launcher is a window of its own, so the Island must not expand to it,
      * while everything else the islands open still does; and Escape ends its visit alone
      */
     #[test]
@@ -1025,7 +1024,7 @@ mod tests {
     }
 
     /*
-     * ADR 0131: the detached Launcher and an island Surface are mutually exclusive, so a Surface
+     * the detached Launcher and an island Surface are mutually exclusive, so a Surface
      * opening while the detached Launcher stands ends its visit, and a later collapse ends only
      * the Surface, never leaving a stale detached Launcher behind
      */
@@ -1047,7 +1046,7 @@ mod tests {
     }
 
     /*
-     * ADR 0131: the place the Launcher opens is not the place it stands, so a change of style while
+     * the place the Launcher opens is not the place it stands, so a change of style while
      * it opens reports the output it stood on, which its own watcher closes, rather than carrying
      * the visit over from one host to the other
      */
@@ -1270,7 +1269,7 @@ mod tests {
         (presentations.get(MONITOR), presentations.pinned(MONITOR))
     }
 
-    // Rest has no Peek, so it raises to what a click opens, pinned like any Surface (ADR 0010)
+    // Rest has no Peek, so it raises to what a click opens, pinned like any Surface
     #[test]
     fn right_click_at_rest_opens_controls_pinned() {
         let mut presentations = Presentations::default();

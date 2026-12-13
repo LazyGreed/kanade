@@ -1,4 +1,4 @@
-//! Blur behind a layer window's panes, asked of the compositor with `ext-background-effect` (ADR 0057).
+//! Blur behind a layer window's panes, asked of the compositor with `ext-background-effect`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

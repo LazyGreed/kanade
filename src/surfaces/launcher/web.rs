@@ -1,6 +1,6 @@
 /*
- * The web is the Launcher's last resort (ADR 0130), and the only answer that sends the query off
- * machine. Disclose destinations; never log or keep the query or address (ADR 0019). Use only
+ * The web is the Launcher's last resort, and the only answer that sends the query off
+ * machine. Disclose destinations; never log or keep the query or address. Use only
  * `xdg-open`, with the search address fixed in the binary.
  */
 
@@ -27,7 +27,7 @@ const MISSING: &str = "Needs xdg-open";
 const FROM: usize = 2;
 
 // whether `query` is one the web is offered for at all: a query of one letter is a stray keystroke,
-// and `?` enters commands mode (ADR 0135)
+// and `?` enters commands mode
 pub fn asked(query: &str) -> bool {
     let query = query.trim();
 
@@ -120,13 +120,13 @@ fn allowed_target(target: &str) -> bool {
 
 /*
  * opens `address` in the default browser. It goes as one argument of `xdg-open`, by argv with no
- * shell, so no word of the query is ever a command (ADR 0055, 0112). Asked, not waited on: an
+ * shell, so no word of the query is ever a command. Asked, not waited on: an
  * opener may live as long as the browser it started, so the child is reaped on a thread of its own
  * and only the spawn decides whether it opened. The reason a failure gives never names the address
  */
 pub fn browse(address: &str) -> Result<(), String> {
     // `xdg-open` reads a leading dash as an option of its own and refuses `--` too, so such an
-    // address is not one: nothing is spawned for it, whatever a config url says (ADR 0130)
+    // address is not one: nothing is spawned for it, whatever a config url says
     if address.starts_with('-') {
         return Err(String::from("an address never begins with a dash"));
     }
@@ -194,7 +194,7 @@ mod tests {
     }
 
     // whatever was typed, the opener gets it as one argument of its own and no shell sees it, so no
-    // word of it can be a command (ADR 0055, 0112)
+    // word of it can be a command
     #[test]
     fn the_opener_gets_the_query_as_one_argument() {
         let command = command(&address("; rm -rf / && echo"));

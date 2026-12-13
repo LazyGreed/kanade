@@ -1,4 +1,4 @@
-//! D-Bus calls, properties, signals and incoming method calls over zbus (ADR 0027 step 1).
+//! D-Bus calls, properties, signals and incoming method calls over zbus.
 //!
 //! A bus that cannot be reached, a program that is not running or a reply of the wrong kind all
 //! answer with nothing rather than an error: a missing player or network service is normal, and

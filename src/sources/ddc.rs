@@ -1,4 +1,4 @@
-//! DDC/CI over a monitor's I2C bus, for the brightness of an external monitor (ADR 0082): the
+//! DDC/CI over a monitor's I2C bus, for the brightness of an external monitor: the
 //! packets of VCP feature 0x10, the monitors the kernel lists, and a thread that does the bus's
 //! slow reads and writes, so no Service lock or draw waits on a monitor.
 //!

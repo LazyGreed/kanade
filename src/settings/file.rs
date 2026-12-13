@@ -1,4 +1,4 @@
-//! The settings file's writes (docs/archived/design.md Config): a few keys changed at once, over the file as
+//! The settings file's writes: a few keys changed at once, over the file as
 //! it stands, so what the window does not show, like an output's keys, stays. A value the layers
 //! below already give removes the key instead, so the file holds only real overrides. The file is
 //! written whole to a temporary file beside it and renamed over it, so a reader never sees half of
@@ -581,8 +581,8 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    // the file can hold `calendar.subscriptions`, and a feed's address is often its only secret
-    // (ADR 0062): Kanade's own window writes it, so a new one is the owner's alone rather than the
+    // the file can hold `calendar.subscriptions`, and a feed's address is often its only secret:
+    // Kanade's own window writes it, so a new one is the owner's alone rather than the
     // umask's, and one already private keeps its own bits
     #[test]
     fn the_file_is_private_and_keeps_the_private_mode_it_had() {

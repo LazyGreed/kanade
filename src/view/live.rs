@@ -1,4 +1,4 @@
-//! The form of a live Activity from `kanade activity` (ADR 0042): its mark, its title, how far along
+//! The form of a live Activity from `kanade activity`: its mark, its title, how far along
 //! it is, and on Peek its detail with a bar. One with no amount shows no bar, as it cannot say.
 
 use kanade_runtime::ui::{Role, Semantics};

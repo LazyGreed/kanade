@@ -1,4 +1,4 @@
-//! What a restart, power off or log out would lose, for the countdown to say (ADR 0077): from
+//! What a restart, power off or log out would lose, for the countdown to say: from
 //! Kanade's own state (a recording, a Timer, live Activities) and, for a restart or power off, the
 //! block inhibitors on `shutdown` that logind lists, which make it refuse. A warning only: nothing
 //! here refuses or delays anything.

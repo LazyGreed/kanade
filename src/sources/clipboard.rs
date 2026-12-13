@@ -1,15 +1,15 @@
-//! The clipboard (ADR 0011): a history of what was copied, text and images, newest first,
+//! The clipboard: a history of what was copied, text and images, newest first,
 //! bounded and kept only in memory. Selection announcements arrive from the runtime's data-control
-//! protocol (ADR 0028). Restoring an entry hands it to `wl-copy --foreground`, a holder that serves
+//! protocol. Restoring an entry hands it to `wl-copy --foreground`, a holder that serves
 //! it until another program takes the selection; restoring another kills it. The new selection is
 //! announced like any other, so a restored entry moves to the top, and that announcement is what says
 //! the restore is done: a paste then gets it. Removing an entry or clearing the history forgets only
 //! the history, never what is on the clipboard now. What was copied is never logged, and an entry's
 //! `Debug` leaves it out.
 //! A selection its owner marks sensitive, like a password manager's (`x-kde-passwordManagerHint`),
-//! is never read (ADR 0019): offers with that MIME type are rejected before reading.
-//! An entry may be pinned (ADR 0114): it sorts first, the bounds never evict it and Clear all keeps
-//! it. Pins, and only pins, are kept in a private file across restarts (ADR 0115, `pins`); the rest
+//! is never read: offers with that MIME type are rejected before reading.
+//! An entry may be pinned: it sorts first, the bounds never evict it and Clear all keeps
+//! it. Pins, and only pins, are kept in a private file across restarts (`pins`); the rest
 //! of the history stays in memory. The pictures' previews are files on tmpfs only, `preview`.
 
 use std::fmt;
@@ -35,7 +35,7 @@ pub const ENTRIES: usize = 50;
 pub const ENTRY_BYTES: usize = 16 << 20;
 pub const TOTAL_BYTES: usize = 64 << 20;
 
-// the most entries pinned, and the most bytes all of them together may have (ADR 0114)
+// the most entries pinned, and the most bytes all of them together may have
 pub const PINS: usize = 20;
 pub const PIN_BYTES: usize = 16 << 20;
 
@@ -150,7 +150,7 @@ pub struct Entry {
 
     pub content: Content,
 
-    // kept first and out of the bounds' reach; it marks an entry that passed ADR 0019 already
+    // kept first and out of the bounds' reach; the entry passed the sensitive content check
     pub pinned: bool,
 }
 
@@ -408,7 +408,7 @@ pub fn pinned() -> usize {
     Clipboard::read().pins()
 }
 
-// pins the entry `id`, which already passed ADR 0019 to be kept; refused past the pins' caps. Writes
+// pins the entry `id`, which passed the sensitivity check; refused past the pins' caps. Writes
 // only a change
 pub fn pin(id: u64) -> Result<(), PinsFull> {
     let pinning = Clipboard::read().pinning(id);
@@ -436,7 +436,7 @@ pub fn unpin(id: u64) {
 }
 
 /*
- * changes the history, and saves the pins (ADR 0115) when that changed which are pinned or their
+ * changes the history, and saves the pins when that changed which are pinned or their
  * order: a pin, an unpin, a pinned entry removed, or one copied again, which moves it first. The
  * write is let go of before the save is asked for, and the save runs off this thread
  */

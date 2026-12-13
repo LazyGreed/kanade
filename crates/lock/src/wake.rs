@@ -1,4 +1,4 @@
-//! The key that wakes the monitors (ADR 0065): not typed into the password field. The shell says
+//! The key that wakes the monitors: not typed into the password field. The shell says
 //! when it powered them off and when input lit them; this decides which key was the waking one.
 //! Pure: time is an input, never read here.
 

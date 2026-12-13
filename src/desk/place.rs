@@ -1,4 +1,4 @@
-//! Where each Desk face stands on its output, and the drag that moves it (ADR 0143). A face the
+//! Where each Desk face stands on its output, and the drag that moves it. A face the
 //! config gives no place stands in the corner stack, one under the other from the corner
 //! `desk.clock_corner` names, exactly as the Desk has always stood. A face given one stands there,
 //! kept on the output.
@@ -62,7 +62,7 @@ pub struct Places {
     moving: BTreeMap<String, Moving>,
 
     // the outputs whose pointer is on a handle, so the window asks for the keyboard before the press
-    // that takes hold, as the notes card does (ADR 0140)
+    // that takes hold, as the notes card does
     over: BTreeSet<String>,
 }
 

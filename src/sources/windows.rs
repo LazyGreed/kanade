@@ -1,4 +1,4 @@
-//! Running windows and apps (docs/archived/design.md Modules, ADR 0014): the selected compositor's
+//! Running windows and apps: the selected compositor's
 //! windows, grouped by the app each belongs to, for the Dock. niri.rs reads them off its stream and
 //! hands them here as `Heard`, which it defines; Umbriel's snapshot is the same `Heard::All`, with
 //! its window ids already bridged to `u64`. This keeps them, matches each `app_id` to a `.desktop`
@@ -485,7 +485,7 @@ fn shown(entry: &Entry) -> DesktopEntry {
 }
 
 /*
- * the entry an app id belongs to (ADR 0014), first of: the override in `windows.apps`, which is
+ * the entry an app id belongs to, first of: the override in `windows.apps`, which is
  * final; the file id `<app_id>.desktop`; `StartupWMClass`; either ignoring case; the file id's last
  * dot-separated part ignoring case, so `dolphin` is `org.kde.dolphin.desktop`. Within one rule the
  * entry read first wins, so the user's own files win over the system's

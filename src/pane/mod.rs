@@ -1,7 +1,7 @@
 //! A pane: what the Island's body, the Dock and the Banners are drawn on, as the finish says. The
 //! solid finishes fill the body's outline, one rounded rect or two united, with the fill a hair
 //! lighter at the top, a top light edge and a rim. Blur is the tinted solid, translucent, over what
-//! the compositor blurs behind it (ADR 0057).
+//! the compositor blurs behind it.
 
 mod blob;
 mod blur;
@@ -25,7 +25,7 @@ pub struct Pane {
     pub radius: f32,
 
     /*
-     * the pane as two rects united, as the Island with the Dock (ADR 0031), by their places in a
+     * the pane as two rects united, as the Island with the Dock, by their places in a
      * pane `width` and `height` big; the shader then cuts the fill to the outline, as no rounded
      * rect clips it. None for one rounded rect
      */
@@ -122,7 +122,7 @@ fn shader_values_for(
 
 /*
  * the body's own fill, translucent over the blur as the pane is: what a Satellite standing apart
- * is filled with, so a dot and the body are one pane (ADR 0101)
+ * is filled with, so a dot and the body are one pane
  */
 pub fn body_fill() -> Color {
     let surface = theme::island().surface;

@@ -2,7 +2,7 @@
 //! actions, the open windows (`windows`), the calculator, where Kanade goes (Wi-Fi, Bluetooth, each
 //! Surface, Settings and each setting), and commands (`commands`, Kanade's own verbs), best answer
 //! first. A typed `@`, `:` or `>` opens the Surface of that name at once, and `?` lists the command
-//! table alone (ADR 0135).
+//! table alone.
 //! It opens only from IPC or a keybind, so it always holds the keyboard: typing searches, the arrow
 //! keys move the selection, Enter presses the selected answer and a click the one clicked. An app
 //! starts and the island closes; a value is copied, and the island closes once it is, or says it was
@@ -12,7 +12,7 @@
 //! and the Apps. `Ctrl+K` opens the actions of the selected answer (`actions`) in the list's place,
 //! `Ctrl+1` through `Ctrl+9` press the nth answer, and `kanade dmenu` opens it on a script's lines
 //! alone (`choose`). A query nothing answers offers to search Google for it or open it in the
-//! browser (`web`, ADR 0130).
+//! browser (`web`).
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -760,7 +760,6 @@ impl Layout {
 }
 
 // how tall a list `list` pixels high asks the body to be, or a state for none; the island caps it
-// (ADR 0030)
 fn asks(list: f32) -> f32 {
     let list = if list <= 0.0 { STATE } else { list };
 
@@ -843,7 +842,6 @@ pub fn start() {
  * `launcher.style`, pushed in: `island/` never reads the config, so the place the Launcher opens is
  * a field of its own Service, set here at start and on each reload. A change while the Launcher is
  * open closes it where it is rather than moving it: the place it opens is not the place it stands
- * (ADR 0131)
  */
 fn follow_style() {
     let style = config::get().launcher_style;
@@ -868,9 +866,9 @@ fn follow_style() {
     }
 }
 
-// whether `key` hands the Launcher off to a prefix's Surface (ADR 0135): only the key that typed
+// whether `key` hands the Launcher off to a prefix's Surface: only the key that typed
 // the character does, only while the Surface's Module is on, and never in a dmenu's visit, whose
-// stdin lines are the only provider (`CONTEXT.md`)
+// stdin lines are the only provider
 fn hands_off(visit: u64, key: Key, query: &str, offered: &Destinations) -> Option<Destination> {
     if !matches!(key, Key::Character(_)) || choose::of(visit).is_some() {
         return None;
@@ -1018,7 +1016,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
         Box::new(state("Finding apps", "", &roles))
     } else if let Some((title, detail)) = web::refused(query, web::openable) {
         // nothing answers it and the browser cannot be opened, so the row says why rather than
-        // offering a search that would do nothing (ADR 0130)
+        // offering a search that would do nothing
         Box::new(state(title, &detail, &roles))
     } else {
         Box::new(state(
@@ -1825,7 +1823,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 /*
  * the keys a Launcher's visit takes, once something says it is the one showing: the search, its
  * sections and its actions, and the press the key came to. Both hosts call this, so a detached
- * Launcher searches and presses exactly as one in the Island does (ADR 0131)
+ * Launcher searches and presses exactly as one in the Island does
  */
 fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     let search = Search::read().of(visit);
@@ -1933,7 +1931,7 @@ fn ask_for_paste(monitor: &str, visit: u64) {
 }
 
 /*
- * whether `visit` is still the Launcher this monitor shows, in either host (ADR 0131): a paste or a
+ * whether `visit` is still the Launcher this monitor shows, in either host: a paste or a
  * copy that lands after it closed changes nothing
  */
 fn showing(monitor: &str, visit: u64) -> bool {
@@ -2329,7 +2327,7 @@ fn copy(
 
 /*
  * runs a Kanade verb of the table (`commands`) through the shell's own socket, as the CLI and a
- * gesture do (ADR 0107, 0112), so its Module gate and parse apply; the Launcher never calls a
+ * gesture do, so its Module gate and parse apply; the Launcher never calls a
  * source itself. Off the view thread, as the shell answers it there. Told to `done` once answered,
  * with the words its row shows if it was not
  */
@@ -2348,11 +2346,10 @@ fn run(
 }
 
 /*
- * opens `address` in the default browser through `xdg-open`, by argv with no shell (ADR 0130), off
+ * opens `address` in the default browser through `xdg-open`, by argv with no shell, off
  * the view thread as an opener may live as long as the browser it started. Once the row is told it
  * opened, the browser window it went to is brought forward (`browser`), unless the wait is cut
  * short. The row says it is not opened if it is not; the query is never logged, here or anywhere
- * (ADR 0019)
  */
 fn browse(
     visit: u64,
@@ -2386,7 +2383,7 @@ fn browse(
 
 /*
  * runs a quicklink's argv directly, by argv with no shell, off the view thread. The row says it is
- * not run if it is not; the title and argv are never logged (ADR 0019)
+ * not run if it is not; the title and argv are never logged
  */
 fn quicklink(
     argv: Vec<String>,
@@ -2540,7 +2537,7 @@ mod tests {
     /*
      * the ranked search end to end: a query's separators are spacing when the name runs its words
      * together, a real fit always leads a typo, and a typo is an answer, so the web's rows do not
-     * follow it (ADR 0152)
+     * follow it
      */
     #[test]
     fn separated_queries_and_typos_rank_after_real_fits() {
@@ -2677,9 +2674,9 @@ mod tests {
     }
 
     /*
-     * ADR 0127 puts the query that started an answer ahead of the match score inside a Fit: the
+     * ranking puts the query that started an answer ahead of the match score inside a Fit: the
      * score reads the title while `fit` may read an alias, so a class is observed intent where an
-     * in-tier score is positional noise. Fit stays outer, and ADR 0126's score still orders what no
+     * in-tier score is positional noise. Fit stays outer, and the match score still orders what no
      * class lifts
      */
     #[test]
@@ -2964,7 +2961,7 @@ mod tests {
         }
     }
 
-    // the empty query lists the five sections in ADR 0128's order, a heading over each, and a
+    // the empty query lists the five sections in order, a heading over each, and a
     // section that found nothing shows none
     #[test]
     fn sections_list_in_order_under_a_heading_each() {
@@ -3075,7 +3072,7 @@ mod tests {
     }
 
     // the web stands in for the ranking only when the ranking found nothing, so it never outranks
-    // an answer and a provider never offers it (ADR 0130)
+    // an answer and a provider never offers it
     #[test]
     fn the_web_is_offered_only_when_nothing_answers() {
         let files = vec![answer("Files")];
@@ -3110,7 +3107,7 @@ mod tests {
     }
 
     // a filler is offered for any text but fits none of it, so it does not stand in for an answer:
-    // the web's rows still follow it (ADR 0139), while a real fit keeps them away as before
+    // the web's rows still follow it, while a real fit keeps them away as before
     #[test]
     fn a_filler_row_does_not_keep_the_web_away() {
         let quicklinks = [Quicklink {
@@ -3179,7 +3176,7 @@ mod tests {
 
     // only the key that typed a lone prefix hands off, and only while its Module is on: a pasted
     // prefix, or one a deletion leaves as the whole query, stays an ordinary search, and a dmenu's
-    // visit keeps its stdin lines the only provider (ADR 0135)
+    // visit keeps its stdin lines the only provider
     #[test]
     fn only_a_typed_lone_prefix_hands_off() {
         let on = Destinations {
@@ -3233,7 +3230,7 @@ mod tests {
         store(Choosing::default());
     }
 
-    // `?` lists commands from one letter, which an ordinary query never does (ADR 0135)
+    // `?` lists commands from one letter, which an ordinary query never does
     #[test]
     fn question_mark_lists_commands_from_one_letter() {
         let commands = Commands {

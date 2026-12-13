@@ -1,4 +1,4 @@
-//! The finishes' roles (ADRs 0050, 0051): the Island, Dock and Banners' ramp, taken from one hue,
+//! The finishes' roles: the Island, Dock and Banners' ramp, taken from one hue,
 //! the wallpaper's: dark for the tinted solid, light for paper. Built in OKLCH so the steps are
 //! even to the eye whatever the hue, and the contrast of text on them does not depend on it.
 

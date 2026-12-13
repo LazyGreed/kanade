@@ -1,5 +1,5 @@
 //! The live Activities a Surface shows with their action pills: the same pills the Island draws
-//! on Peek (ADR 0042, ADR 0110), under the title instead, so the keyboard ring reaches them one
+//! on Peek, under the title instead, so the keyboard ring reaches them one
 //! by one. A press is only queued for the program that posted the Activity; the shell runs nothing.
 
 use std::collections::hash_map::DefaultHasher;

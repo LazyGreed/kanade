@@ -1,4 +1,4 @@
-//! Notification toasts (ADR 0007): a notification that arrives, or is replaced,
+//! Notification toasts: a notification that arrives, or is replaced,
 //! shows as a Banner on the focused output, never on the island. The Banner goes away; the
 //! notification stays in the daemon's list, the history, until it is dismissed or its sender closes
 //! it, which also takes its Banner down.
@@ -11,7 +11,7 @@
 //!
 //! With `notifications.sound` on, a new notification plays a sound (`sound`), never under DND.
 //!
-//! A notification with a `value` hint under 100 is also a progress Live Activity (`live`, ADR 0059),
+//! A notification with a `value` hint under 100 is also a progress Live Activity (`live`),
 //! while its rule lets a Banner show and, under DND, only a loud one: it ends when the value reaches
 //! 100 and goes when the notification closes or is replaced with no value.
 //!
@@ -152,7 +152,7 @@ fn changes(before: &[Version], now: &[Version]) -> (Vec<Version>, Vec<u32>) {
     (posted, gone)
 }
 
-// what a notification's `value` hint does to its progress Live Activity (ADR 0059)
+// what a notification's `value` hint does to its progress Live Activity
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     // shows it, started when it is not live; `moved` is the live id it had under another app name,
@@ -220,7 +220,7 @@ fn progress(notification: &Notification, allowed: bool, tracked: Option<&str>) -
                 percent,
 
                 // a sender that asked never to expire leaves it to `live.stale`, which is the most
-                // a notification's progress is kept whatever it asks (ADR 0059)
+                // a notification's progress is kept whatever it asks
                 lasts: notification.timeout().filter(|lasts| !lasts.is_zero()),
             })
         }
@@ -370,7 +370,7 @@ pub fn set_dnd(dnd: bool, now: Instant) {
 
 // sets DND, with the end of a timed one already dealt with by the caller, which holds its lock
 fn apply(dnd: bool, now: Instant) {
-    // a hook (ADR 0055) tells of a change, not of a setting that left it as it was
+    // a hook tells of a change, not of a setting that left it as it was
     let changed = IslandService::read().dnd() != dnd;
 
     DND_REVISION.fetch_add(1, Ordering::Relaxed);

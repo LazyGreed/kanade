@@ -1,8 +1,8 @@
-//! The Dock (docs/archived/design.md Later): the pinned apps, then the running apps that are not
+//! The Dock: the pinned apps, then the running apps that are not
 //! pinned, on every monitor where `dock.edge` and `dock.align` put it, each with a dot while it
 //! runs. A click focuses a running app's window, the next one if it has the focus already, or
 //! launches an app that is not running. Right-click pins or unpins an app and opens its declared
-//! Desktop Entry actions. It reads `windows` (ADR 0014), which finds the pinned apps' entries and
+//! Desktop Entry actions. It reads `windows`, which finds the pinned apps' entries and
 //! every icon, so drawing reads no file, and the pointer over it: the icons near the
 //! pointer grow as on macOS (`dock.magnification`) from their `dock.size`, and an autohidden Dock
 //! comes out from its edge. It steps out of the way of the Island where it grows over it, as an
@@ -494,7 +494,7 @@ pub fn status() -> String {
 
 /*
  * the Dock laid out for a monitor, in the coordinates of its own window: that is a window of its
- * own beside the Island, or part of the Island's, once they are merged (ADR 0031)
+ * own beside the Island, or part of the Island's, once they are merged
  */
 pub(crate) struct Laid {
     monitor: String,
@@ -2077,7 +2077,7 @@ fn strip_y(bottom: bool, size: Size, height: f32, shown: f32) -> f32 {
 /*
  * how far a merged Dock's icons and dots stand further from its edge than the strip puts them: the
  * strip has the dot's room against the edge and a whole gap past the icons, so what they make looks
- * low on the plate by half the difference; moved away from the edge it sits level (ADR 0031)
+ * low on the plate by half the difference; moved away from the edge it sits level
  */
 fn balance(bottom: bool, size: Size) -> f32 {
     let away = (size.inset() - BELOW) / 2.0;

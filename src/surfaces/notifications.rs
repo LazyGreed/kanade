@@ -398,7 +398,7 @@ fn content(cards: &[Shape]) -> f32 {
     heights + CARD_GAP * cards.len().saturating_sub(1) as f32
 }
 
-// how tall the cards ask the body to be, or a state for none; the island caps it (ADR 0030)
+// how tall the cards ask the body to be, or a state for none; the island caps it
 fn asks(cards: &[Shape]) -> f32 {
     let list = if cards.is_empty() {
         STATE

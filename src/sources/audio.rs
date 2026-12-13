@@ -1,4 +1,4 @@
-//! The audio devices and app streams (ADR 0011): what `pulse`'s `Audio` lacks, since it has the
+//! The audio devices and app streams: what `pulse`'s `Audio` lacks, since it has the
 //! default speaker and microphone only. Read from PipeWire's graph through `pw-dump --monitor`, run
 //! apart from `privacy`'s, so this wakes only when the graph does; changed through `wpctl`, one
 //! action each, run in turn off the draw thread. What capture is in use is `privacy`'s, not this.

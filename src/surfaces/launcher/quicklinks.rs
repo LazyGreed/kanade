@@ -1,7 +1,7 @@
 // Quicklinks: user-configured shortcuts that surface in the Launcher as a provider.
 // Each entry has a title and a target: a URL opened with `xdg-open` (no shell) or an argv list
-// spawned directly (no shell). Titles and URLs are never logged (ADR 0019) and are kept out of
-// the frecency state file, so quicklinks list in config order within a Fit (ADR 0127).
+// spawned directly (no shell). Titles and URLs are never logged and are kept out of
+// the frecency state file, so quicklinks list in config order within a Fit.
 
 use std::process::Command;
 

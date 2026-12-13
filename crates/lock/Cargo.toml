@@ -5,7 +5,7 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# The lock screen from outside the runtime (ADR 0025): its own Wayland connection holding
+# The lock screen from outside the runtime: its own Wayland connection holding
 # ext-session-lock, so a lock surface is drawn as soon as niri asks for it, drawn on the CPU
 [dependencies]
 # The runtime already builds these: outputs, the keyboard with its repeat, shared memory
