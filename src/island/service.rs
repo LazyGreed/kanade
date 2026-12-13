@@ -364,6 +364,14 @@ impl IslandService {
         island
     }
 
+    /*
+     * something outside the island brings a window forward on purpose, as the Launcher's browser
+     * does: the focus the island meant to give back would undo it, so it is dropped
+     */
+    pub fn cancels_restore(&mut self) {
+        self.clear_restores();
+    }
+
     // Deadlines run at their own instant, so sampling frequency cannot change a replay.
     pub(crate) fn advance_inspection(&mut self, now: Instant) {
         debug_assert!(self.isolated);

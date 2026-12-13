@@ -50,6 +50,7 @@ use super::{capture, controls, store};
 
 mod actions;
 mod apps;
+mod browser;
 mod calculator;
 pub mod choose;
 mod commands;
@@ -2198,7 +2199,7 @@ fn press(monitor: &str, visit: u64, action: Action, query: &str) {
     let started = match &action {
         Action::Copy(text) => copy(text.clone(), done),
         Action::Run(verb) => run(verb, done),
-        Action::Browse(address) => browse(address.clone(), done),
+        Action::Browse(address) => browse(visit, address.clone(), done),
         Action::Quicklink(argv) => quicklink(argv.clone(), done),
         Action::Launch(..)
         | Action::Perform(..)
@@ -2348,23 +2349,33 @@ fn run(
 
 /*
  * opens `address` in the default browser through `xdg-open`, by argv with no shell (ADR 0130), off
- * the view thread as an opener may live as long as the browser it started. The row says it is not
- * opened if it is not; the query is never logged, here or anywhere (ADR 0019)
+ * the view thread as an opener may live as long as the browser it started. Once the row is told it
+ * opened, the browser window it went to is brought forward (`browser`), unless the wait is cut
+ * short. The row says it is not opened if it is not; the query is never logged, here or anywhere
+ * (ADR 0019)
  */
 fn browse(
+    visit: u64,
     address: String,
     done: impl FnOnce(Result<(), String>) + Send + 'static,
 ) -> Result<(), String> {
     thread::Builder::new()
         .name("launcher-browse".into())
         .spawn(move || {
+            // read before the opener runs, so a window it opens is told apart from one there
+            let before = browser::before();
             let browsed = web::browse(&address);
 
             if let Err(why) = &browsed {
                 eprintln!("launcher: opening the browser: {why}");
             }
 
-            done(browsed)
+            let opened = browsed.is_ok();
+            done(browsed);
+
+            if opened {
+                browser::follow(visit, &address, before);
+            }
         })
         .map(drop)
         .map_err(|error| {
@@ -2492,6 +2503,7 @@ mod tests {
             description: None,
             icon: None,
             icon_file: None,
+            wm_class: None,
             launch,
             actions: Vec::new(),
         }
@@ -2519,6 +2531,7 @@ mod tests {
             description: Some(description.into()),
             icon: None,
             icon_file: None,
+            wm_class: None,
             launch,
             actions: Vec::new(),
         }
