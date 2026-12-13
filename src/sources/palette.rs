@@ -1,71 +1,142 @@
-//! Colors taken from an image, the wallpaper or a cover, most common first.
-//! Read once when an image is opened: `open` takes them right away, so a new file at the same path
-//! or a new path is read where it is opened, not polled for.
+//! Sample the accent and a square cover together on the media follower.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use kanade_runtime::Color;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use kanade_lock::Picture;
+use kanade_runtime::MutexExt;
 
-use super::wallpaper;
-
-// the longest side an svg is drawn at to be sampled: its pixels are read, not shown
-const SAMPLE_SIDE: f32 = 256.0;
+use super::{playback, wallpaper};
 
 mod median_cut;
 mod sample;
 
-// colors taken from an image, usually the wallpaper, most common first
-#[derive(Default)]
-pub struct Palette {
-    path: Option<PathBuf>,
-
-    count: usize,
-
-    // when the file was last read, so a rewrite of the same path is noticed
-    modified: Option<SystemTime>,
-
-    colors: Vec<Color>,
+#[derive(Clone, Default)]
+pub(super) struct Artwork {
+    pub accent: Option<(u8, u8, u8)>,
+    pub cover: Option<Arc<Picture>>,
 }
 
-impl Palette {
-    /*
-     * reads the image right away, so the first frame already has its
-     * colors; 16 is enough for a whole shell's theme
-     */
-    pub fn open(&mut self, path: &str, count: usize) {
-        let path = PathBuf::from(path);
+const JPEG: &str = "data:image/jpeg;base64,";
+const MAX_DATA: usize = 4 * 1024 * 1024;
 
-        self.modified = modified_time(&path);
-        self.colors = quantize(&path, count);
-
-        self.path = Some(path);
-        self.count = count;
+// MPV can supply the JPEG itself. Check dimensions before allocating the decoded pixels.
+fn jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = STANDARD.decode(data).ok()?;
+    let mut decoder = zune_jpeg::JpegDecoder::new(std::io::Cursor::new(bytes));
+    decoder.decode_headers().ok()?;
+    let (width, height) = decoder.dimensions()?;
+    if width.checked_mul(height)? > 4096 * 4096 {
+        return None;
     }
-
-    // sorted by how much of the image each one covers
-    pub fn colors(&self) -> &[Color] {
-        &self.colors
+    let rgb = decoder.decode().ok()?;
+    let channels = decoder.output_colorspace()?.num_components();
+    let mut rgba = Vec::with_capacity(width * height * 4);
+    for pixel in rgb.chunks_exact(channels) {
+        rgba.extend_from_slice(&match pixel {
+            &[r, g, b] => [r, g, b, 255],
+            &[y] => [y, y, y, 255],
+            _ => return None,
+        });
     }
+    Some((width as u32, height as u32, rgba))
 }
 
-fn quantize(path: &Path, count: usize) -> Vec<Color> {
-    /*
-     * a wallpaper can be read while it's still being written,
-     * and a half written file must not take the shell down with it
-     */
-    let Some((width, height, rgba)) = wallpaper::decoded(path, SAMPLE_SIDE) else {
-        return Vec::new();
+pub(super) fn artwork(url: &str, path: Option<&str>) -> Artwork {
+    struct Cached {
+        key: String,
+        modified: Option<std::time::SystemTime>,
+        art: Artwork,
+    }
+    static LAST: Mutex<Option<Cached>> = Mutex::new(None);
+    let data = url.strip_prefix(JPEG).filter(|data| data.len() <= MAX_DATA);
+    if path.is_none() && data.is_none() {
+        return Artwork::default();
+    }
+    let modified = path.and_then(|path| std::fs::metadata(path).ok()?.modified().ok());
+    let mut last = LAST.locked();
+    if let Some(cached) = last.as_ref()
+        && cached.key == url
+        && cached.modified == modified
+    {
+        return cached.art.clone();
+    }
+    let decoded = match path {
+        Some(path) if Path::new(path).is_file() => wallpaper::decoded(Path::new(path), 256.0),
+        _ => data.and_then(jpeg),
     };
-
-    let pixels = sample::pixels(width, height, &rgba);
-
-    median_cut::quantize(pixels, count)
+    let Some((width, height, rgba)) = decoded else {
+        // A local cover may still be written. Only cache failures for immutable data URLs.
+        if data.is_some() {
+            *last = Some(Cached {
+                key: url.to_owned(),
+                modified,
+                art: Artwork::default(),
+            });
+        }
+        return Artwork::default();
+    };
+    let colors = median_cut::quantize(sample::pixels(width, height, &rgba), 8);
+    let art = Artwork {
+        accent: playback::accent(&colors).map(|c| (c.red(), c.green(), c.blue())),
+        cover: thumbnail(width, height, &rgba).map(Arc::new),
+    };
+    *last = Some(Cached {
+        key: url.to_owned(),
+        modified,
+        art: art.clone(),
+    });
+    art
 }
 
-fn modified_time(path: &Path) -> Option<SystemTime> {
-    fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
+fn thumbnail(width: u32, height: u32, pixels: &[u8]) -> Option<Picture> {
+    let crop = width.min(height);
+    if crop == 0 || pixels.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    let side = crop.min(160);
+    let mut rgba = Vec::with_capacity((side * side * 4) as usize);
+    let sample = |i: u32, extent: u32| (extent - crop) / 2 + (2 * i + 1) * crop / (2 * side);
+    for y in 0..side {
+        for x in 0..side {
+            let offset = ((sample(y, height) * width + sample(x, width)) * 4) as usize;
+            rgba.extend_from_slice(&pixels[offset..offset + 4]);
+        }
+    }
+    Some(Picture {
+        width: side,
+        height: side,
+        rgba,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_art_decodes_an_embedded_jpeg() {
+        // Two red pixels across and down.
+        let url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCWADpZb//Z";
+        let cover = artwork(url, None).cover.unwrap();
+        assert_eq!((cover.width, cover.height), (2, 2));
+        assert!(cover.rgba[0] > 240 && cover.rgba[1] < 10 && cover.rgba[3] == 255);
+    }
+
+    #[test]
+    fn lock_art_ignores_remote_oversized_and_corrupt_sources() {
+        for url in [
+            "https://example.org/art.jpg",
+            "data:image/jpeg;base64,XXXX",
+            &format!("{JPEG}{}", "A".repeat(MAX_DATA + 1)),
+        ] {
+            assert!(artwork(url, None).cover.is_none());
+        }
+        let cover = thumbnail(400, 200, &vec![255; 400 * 200 * 4]).unwrap();
+        assert_eq!(
+            (cover.width, cover.height, cover.rgba.len()),
+            (160, 160, 160 * 160 * 4)
+        );
+    }
 }

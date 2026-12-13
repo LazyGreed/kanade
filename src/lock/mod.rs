@@ -854,12 +854,13 @@ fn touched(input: Input) {
     }
     drop(requests);
 
-    // the player's own controls, without a word of what it plays; nothing waits on an answer
+    // Nothing on the lock thread waits for the player.
     if let Input::Media(control) = input {
         let transport = match control {
             MediaControl::Previous => Transport::Previous,
             MediaControl::PlayPause => Transport::PlayPause,
             MediaControl::Next => Transport::Next,
+            MediaControl::Seek { at, to } => return media::lock_seek(at, to),
         };
         media::request(transport, Later::detached());
     }

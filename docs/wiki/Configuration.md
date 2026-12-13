@@ -403,6 +403,8 @@ night_light = false
 [lock]
 # what the lock screen shows behind the clock: the wallpaper awww shows on that output "blurred", sharp as "wallpaper", "dimmed", or "solid"; solid also stands in for a wallpaper that is not png, jpeg, webp, gif or svg
 backdrop = "blurred"
+# what anyone can see and use while locked: "controls" for playback buttons, "details" to also show title, artist, artwork and progress with seeking, or "off" to hide the player
+media = "controls"
 # the PAM service that checks the password, a file of that name in /etc/pam.d; unset uses login. Letters, digits, dots, dashes and underscores. Only the first hidden prompt gets the password; an echoed or later one fails the check, and PAM's own messages show under the field. A name with no file refuses every lock
 # pam_service = "login"
 # seconds after the idle Module locks the session in which any key, click, scroll or pointer movement unlocks it without a password; never for `kanade lock`, a lock before sleep or a lock asked again after a failure; 0 is none, s 0-30

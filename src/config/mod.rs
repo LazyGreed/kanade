@@ -46,8 +46,8 @@ use crate::island::motion::{Mode, REDUCED_FADE};
 use crate::island::presentation::LauncherStyle;
 use crate::island::service::Timings;
 use crate::look::{
-    Along, Anchor, Bounce, DockSize, Edge, Entrance, Finish, LockBackdrop, LyricsSource, Magnify,
-    Merge, Placement, SddmBackground, ShellMode, Tone, UiDescribe, Visualizer,
+    Along, Anchor, Bounce, DockSize, Edge, Entrance, Finish, LockBackdrop, LockMedia, LyricsSource,
+    Magnify, Merge, Placement, SddmBackground, ShellMode, Tone, UiDescribe, Visualizer,
 };
 use crate::modules;
 use crate::sources::accessibility;

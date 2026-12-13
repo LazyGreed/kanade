@@ -308,6 +308,7 @@ fn every_key_is_in_the_registry() {
             "focus.night_light",
             "focus.auto",
             "lock.backdrop",
+            "lock.media",
             "lock.pam_service",
             "lock.grace",
             "sddm.theme",
@@ -584,6 +585,21 @@ fn a_restart_key_keeps_its_running_value() {
         next.off,
         ["dictation", "idle", "screen-time", "media", "timer"]
     );
+}
+
+#[test]
+fn lock_media_requires_explicit_details() {
+    for (value, expected) in [
+        ("", LockMedia::Controls),
+        ("controls", LockMedia::Controls),
+        ("details", LockMedia::Details),
+        ("off", LockMedia::Off),
+    ] {
+        let (config, problems) = one(&format!("lock.media = {value:?}"));
+        assert_eq!(problems.is_empty(), !value.is_empty());
+        assert_eq!(config.lock_media, expected);
+    }
+    assert_eq!(Config::default().lock_media, LockMedia::Controls);
 }
 
 #[test]

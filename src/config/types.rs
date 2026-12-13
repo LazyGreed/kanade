@@ -124,6 +124,7 @@ pub struct Config {
 
     // `lock.backdrop`
     pub lock_backdrop: LockBackdrop,
+    pub lock_media: LockMedia,
 
     // `lock.pam_service`, none being the default service (`lock::PAM`)
     pub lock_pam: Option<String>,
@@ -602,6 +603,7 @@ impl Default for Config {
             lyrics: LyricsSource::default(),
             ui_describe: UiDescribe::default(),
             lock_backdrop: LockBackdrop::default(),
+            lock_media: LockMedia::default(),
             lock_pam: None,
             lock_grace: 0,
             sddm_theme: None,

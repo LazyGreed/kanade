@@ -1,6 +1,8 @@
 //! A lock screen drawn, as macOS's: the date over a large time near the top; who is signed in, a
 //! black pill to type the password in and what became of the last one near the bottom.
 
+pub(crate) mod player;
+
 use std::borrow::Cow;
 use std::f32::consts::TAU;
 
@@ -8,7 +10,7 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, S
 
 use crate::picture;
 use crate::text::{Font, Line};
-use crate::{Backdrop, Battery, Color, Media, MediaControl, Palette, Scene};
+use crate::{Backdrop, Battery, Color, MediaControl, Palette, Scene};
 
 // the field, and the status under it, in logical pixels
 const WIDTH: f32 = 240.0;
@@ -49,10 +51,7 @@ const BELL: f32 = 12.0;
 // a media control's glyph box, the square a press may land in, and the space between two
 const GLYPH: f32 = 20.0;
 const BUTTON: f32 = 44.0;
-const MEDIA_GAP: f32 = 20.0;
-
-// how far down the output the media controls sit
-const MEDIA_AT: f32 = 0.6;
+const MEDIA_GAP: f32 = 12.0;
 
 // how far the field shakes either way at first
 pub(crate) const SHAKE: f32 = 12.0;
@@ -99,6 +98,7 @@ struct Body {
 // all a lock surface is drawn from
 pub(crate) struct Look<'a> {
     pub scene: &'a Scene,
+    pub position: Option<std::time::Duration>,
 
     // none when they do not read: the lock screen still takes a password, with no text
     pub faces: Option<&'a Faces>,
@@ -209,19 +209,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         palette.text,
     );
 
-    // the media controls, without a word of the track
-    if let Some(media) = &look.scene.media {
-        for (control, body) in media_layout(look.size, Some(media)) {
-            media_glyph(
-                &mut pixmap,
-                body,
-                control,
-                media.playing,
-                palette.text,
-                scale,
-            );
-        }
-    }
+    player::draw(&mut pixmap, look);
 
     // the column at the bottom, from the status up
     let status_top = logical_height * (1.0 - BELOW) - STATUS;
@@ -470,43 +458,6 @@ fn caps_lock(x: f32, y: f32, size: f32, scale: f32) -> Option<Path> {
     path.finish()
 }
 
-/*
- * the media controls drawn, and where a press on each lands, in logical pixels; empty without a
- * player or with nothing it can do
- */
-pub(crate) fn media_layout(size: (f32, f32), media: Option<&Media>) -> Vec<(MediaControl, Rect)> {
-    let Some(media) = media else {
-        return Vec::new();
-    };
-
-    let mut controls = Vec::with_capacity(3);
-    if media.previous {
-        controls.push(MediaControl::Previous);
-    }
-    if media.play_pause {
-        controls.push(MediaControl::PlayPause);
-    }
-    if media.next {
-        controls.push(MediaControl::Next);
-    }
-    if controls.is_empty() {
-        return Vec::new();
-    }
-
-    let pitch = BUTTON + MEDIA_GAP;
-    let left = size.0 / 2.0 - (controls.len() as f32 * pitch - MEDIA_GAP) / 2.0;
-    let top = size.1 * MEDIA_AT - BUTTON / 2.0;
-
-    controls
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, control)| {
-            let x = left + index as f32 * pitch;
-            Rect::from_xywh(x, top, BUTTON, BUTTON).map(|button| (control, button))
-        })
-        .collect()
-}
-
 // a media control's glyph in the middle of its button, shaped from its box
 fn media_glyph(
     pixmap: &mut Pixmap,
@@ -533,6 +484,7 @@ fn media_glyph(
     let mut path = PathBuilder::new();
 
     match control {
+        MediaControl::Seek { .. } => return,
         // a pause while it plays: two bars
         MediaControl::PlayPause if playing => {
             for u in [0.28, 0.56] {

@@ -51,6 +51,8 @@ Mod+G hotkey-overlay-title="Gesture" { spawn "kanade" "gesture"; }
 
 Run `kanade doctor` before relying on automatic locking. Kanade needs a PAM service (`login` by default) that uses hidden prompts. You can answer up to four, including the password. A prompt that echoes input causes authentication to fail. If the service file is missing, Kanade refuses to lock and the machine can wake unlocked.
 
+In Settings → Lock screen → Media player, choose what anyone at the screen can see and use. The default `controls` shows playback buttons only. Set `lock.media = "details"` to show the title, artist and available cover art on every output. Click the progress bar to seek when the player supports it. Choose `"off"` to hide the player and its buttons. The Media Module must be enabled.
+
 Choose one idle manager.
 
 - To use Kanade, run `kanade module enable idle`, restart Kanade and stop your other idle daemon. Set `idle.dim`, `idle.lock`, `idle.screen_off` and `idle.suspend` in seconds since the last input. Zero disables a stage. Check `kanade idle status` for inhibitors. With `lock.grace` above zero, anyone can dismiss an idle lock without a password during that interval.
