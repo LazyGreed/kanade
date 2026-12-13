@@ -415,6 +415,24 @@ mod tests {
         use kanade_runtime::service;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
+        // Media view tests also write the process-wide Spectrum service.
+        const TEST: &str =
+            "sources::spectrum::tests::losing_the_stream_notifies_once_to_draw_synthetic_bars";
+        const CHILD: &str = "KANADE_SPECTRUM_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
+                "{output:?}"
+            );
+            return;
+        }
+
         static CHANGES: AtomicUsize = AtomicUsize::new(0);
         service::watch::<Spectrum>(|| {
             CHANGES.fetch_add(1, Ordering::SeqCst);
