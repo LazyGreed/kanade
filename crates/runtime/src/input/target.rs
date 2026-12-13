@@ -215,6 +215,8 @@ pub fn clip(targets: &mut [Target], area: Area) {
             ));
         } else if let Some(into_clip) = inverse.invert() {
             target.rotated_clips.push((area, into_clip));
+        } else {
+            target.area = Area::new(0.0, 0.0, 0.0, 0.0);
         }
     }
 }
@@ -223,6 +225,16 @@ pub fn clip(targets: &mut [Target], area: Area) {
 mod tests {
     use super::*;
     use crate::{Rectangle, ScrollArea, Start, Widget};
+
+    #[test]
+    fn a_zero_scale_clip_cannot_receive_hits() {
+        let area = Area::new(0.0, 0.0, 40.0, 40.0);
+        let mut targets = [Target::new(area, Handlers::default())];
+        targets[0].inverse = Transform::from_scale(0.0, 1.0);
+        assert!(targets[0].inverse.invert().is_none());
+        clip(&mut targets, area);
+        assert!(!targets[0].contains(80.0, 20.0));
+    }
 
     #[test]
     fn nested_clips_follow_outer_transforms() {

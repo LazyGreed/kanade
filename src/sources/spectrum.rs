@@ -147,9 +147,13 @@ fn follow() {
             }
         }
 
-        let mut spectrum = Spectrum::write();
+        clear_bars();
+    }
+}
 
-        spectrum.bars = None;
+fn clear_bars() {
+    let mut spectrum = Spectrum::write();
+    if spectrum.bars.take().is_none() {
         spectrum.quiet();
     }
 }
@@ -405,6 +409,28 @@ fn on_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn losing_the_stream_notifies_once_to_draw_synthetic_bars() {
+        use kanade_runtime::service;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static CHANGES: AtomicUsize = AtomicUsize::new(0);
+        service::watch::<Spectrum>(|| {
+            CHANGES.fetch_add(1, Ordering::SeqCst);
+        });
+        Spectrum::write().bars = Some([0; BARS]);
+        service::derive();
+        assert_eq!(CHANGES.load(Ordering::SeqCst), 1);
+
+        clear_bars();
+        service::derive();
+        assert_eq!(bars(), None);
+        assert_eq!(CHANGES.load(Ordering::SeqCst), 2);
+        clear_bars();
+        service::derive();
+        assert_eq!(CHANGES.load(Ordering::SeqCst), 2);
+    }
 
     #[test]
     fn unchanged_or_subpixel_frames_are_skipped_while_silence_settles() {
