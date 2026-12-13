@@ -20,8 +20,8 @@ use crate::settings::login;
 use crate::settings::ring::{self, Stop};
 use crate::settings::rules as rules_edit;
 use crate::settings::{
-    FONT_SEARCH, Origin, Settings, change as super_change, change_all as super_change_all,
-    font_search, hover, input, path, select_font, turn_to_setting,
+    Origin, Settings, change as super_change, change_all as super_change_all, hover, input, path,
+    turn_to_setting,
 };
 use crate::theme::space::TARGET;
 use crate::theme::{self, Palette};
@@ -34,7 +34,6 @@ use super::{
 
 pub(crate) const ENTRY: f32 = 40.0;
 pub(crate) const FIELD: f32 = 36.0;
-pub(crate) const FONT_FIELD: f32 = 320.0;
 pub(crate) const HALO: f32 = 4.0;
 pub(crate) const HEADING: f32 = 6.0;
 pub(crate) const MOST_MEASURE: f32 = 440.0;
@@ -1143,7 +1142,10 @@ pub(crate) fn control(
 
             (stepper(setting, number, steps, settings, roles), true)
         }
-        Kind::Text(_) if key == "appearance.font" => (Box::new(font_picker(settings, roles)), true),
+        Kind::Text(_) if key == "appearance.font" => (
+            super::font_picker::view(settings, roles),
+            settings.font_page.is_none(),
+        ),
         Kind::Path(_) | Kind::Text(_) | Kind::Node(_) | Kind::PamService(_) => (
             Box::new(field_with_hint(
                 input(setting),
@@ -1384,148 +1386,6 @@ pub(crate) fn control(
             unreachable!("desk.place is set in config files and by dragging a face's handle")
         }
     }
-}
-
-pub(crate) fn font_picker(settings: &Settings, roles: &Palette) -> Column {
-    const SUGGESTIONS: usize = 8;
-
-    let families = settings.fonts.clone();
-    let matching = crate::settings::fonts::matching(&families, &settings.font_query, SUGGESTIONS);
-    let chosen = settings.read.appearance.font.as_deref();
-    let query = settings.font_query.clone();
-    let field = outlined(
-        Rectangle::new()
-            .width(FONT_FIELD)
-            .height(FIELD)
-            .fill(roles.paper)
-            .padding(sides(10.0))
-            .align_child(Start, Center)
-            .child(input_hint(
-                TextInput::new(FONT_SEARCH)
-                    .width(Parent)
-                    .size(theme::text::LABEL)
-                    .color(roles.ink)
-                    .on_change(font_search)
-                    .on_submit(move |query| {
-                        if let Some(family) = crate::settings::fonts::matching(&families, &query, 1)
-                            .into_iter()
-                            .next()
-                        {
-                            select_font(Some(family));
-                        }
-                    }),
-                FONT_SEARCH,
-                "Search installed fonts",
-                theme::text::LABEL,
-                roles,
-            )),
-        ring::register(Stop::new("font").input(FONT_SEARCH)),
-        Some(roles.graphite),
-        roles,
-    );
-
-    let mut items = children![field];
-    if let Some(family) = chosen {
-        items.push(Box::new(font_note(&format!("Selected: {family}"), roles)));
-    }
-    if settings.fonts_loading {
-        items.push(Box::new(font_note(
-            "Listing installed font families…",
-            roles,
-        )));
-    } else if let Some(error) = &settings.fonts_error {
-        items.push(Box::new(font_note(error, roles)));
-    } else if settings.fonts_loaded && settings.fonts.is_empty() {
-        items.push(Box::new(font_note(
-            "Fontconfig returned no installed families",
-            roles,
-        )));
-    } else if query.trim().is_empty() {
-        if chosen.is_some() {
-            items.push(font_choice(
-                "Use the default font",
-                false,
-                settings,
-                roles,
-                || select_font(None),
-            ));
-        } else {
-            items.push(Box::new(font_note(
-                &format!("Default: {}", theme::FONT),
-                roles,
-            )));
-        }
-    } else if matching.is_empty() {
-        items.push(Box::new(font_note("No installed family matches", roles)));
-    } else {
-        for family in matching {
-            let selected = chosen.is_some_and(|chosen| chosen.eq_ignore_ascii_case(&family));
-            let choice = family.clone();
-            items.push(font_choice(&family, selected, settings, roles, move || {
-                select_font(Some(choice.clone()))
-            }));
-        }
-        items.push(Box::new(font_note(
-            "Type to narrow the list. Enter chooses the first match.",
-            roles,
-        )));
-    }
-
-    Column::new(items).width(FONT_FIELD).gap(6.0)
-}
-
-pub(crate) fn font_choice(
-    name: &str,
-    selected: bool,
-    settings: &Settings,
-    roles: &Palette,
-    press: impl Fn() + 'static,
-) -> Box<dyn Widget> {
-    let id = format!("font {name}");
-    let hovered = settings.is_hovered(&id);
-    let text = Text::new(name.to_owned())
-        .size(theme::text::LABEL)
-        .color(roles.ink)
-        .weight(if selected {
-            theme::text::SEMIBOLD
-        } else {
-            theme::text::MEDIUM
-        })
-        .elide();
-    let row = Rectangle::new()
-        .width(320.0)
-        .height(34.0)
-        .padding(sides(10.0))
-        .semantics(|| {
-            Semantics::new(Role::Button, "font")
-                .content(name)
-                .selected(selected)
-        })
-        .align_child(Start, Center)
-        .child(text);
-    let row = if selected {
-        if hovered {
-            row.fill(hover_container(roles))
-        } else {
-            row.fill(roles.inset)
-        }
-    } else if hovered {
-        row.fill(hover_wash(roles))
-    } else {
-        row
-    };
-
-    button_styled(row, id, press, None, false, settings, roles)
-}
-
-pub(crate) fn font_note(text: &str, roles: &Palette) -> Rectangle {
-    wrapped(
-        Text::new(text)
-            .size(theme::text::LABEL_SMALL)
-            .color(roles.graphite)
-            .weight(theme::text::MEDIUM),
-        FONT_FIELD,
-    )
 }
 
 // a small screen with the places an edge and a side make, the chosen one filled

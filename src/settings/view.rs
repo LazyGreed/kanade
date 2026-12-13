@@ -22,6 +22,7 @@ pub(crate) use super::{Settings, hover};
 pub(crate) use super::{niri, outputs, place, umbriel};
 
 mod controls;
+mod font_picker;
 mod footer;
 mod modules_page;
 mod niri_page;
