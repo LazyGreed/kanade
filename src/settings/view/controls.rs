@@ -906,8 +906,6 @@ pub(crate) fn labeled(
     let height = fixed(line_content.height()) + 2.0 * inset;
 
     let node = label.node;
-    let hover_id = label.hover_id;
-    let hovered = settings.is_hovered(&hover_id);
 
     let mut row = Rectangle::new()
         .width(content())
@@ -919,11 +917,14 @@ pub(crate) fn labeled(
             left: 0.0,
         })
         .semantics(|| Semantics::new(Role::Region, node))
-        .align_child(Start, Center)
-        .on_hover(move |inside| hover(hover_id.clone(), inside));
+        .align_child(Start, Center);
 
-    if hovered {
-        row = row.fill(hover_wash(roles));
+    if node != "appearance.font" {
+        let hover_id = label.hover_id;
+        if settings.is_hovered(&hover_id) {
+            row = row.fill(hover_wash(roles));
+        }
+        row = row.on_hover(move |inside| hover(hover_id.clone(), inside));
     }
 
     Box::new(row.child(Column::new(vec![line_content]).width(content())))

@@ -28,6 +28,15 @@ fn choose(family: &str) {
     );
 }
 
+fn selected_fill(hovered: bool, roles: &Palette) -> Color {
+    let base = if hovered {
+        hover_container(roles)
+    } else {
+        roles.inset
+    };
+    theme::mix(base, roles.link, 0.12)
+}
+
 fn closed(chosen: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let width = 320.0;
     let chevron = Canvas::new().width(14.0).height(14.0).shapes(vec![Box::new(
@@ -105,20 +114,24 @@ pub(super) fn view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
             let selected = chosen.eq_ignore_ascii_case(name);
             let check =
                 selected.then(|| Box::new(Icon::Check.on(14.0, roles.link)) as Box<dyn Widget>);
-            let mut row = family_row(name, width, check, roles).semantics(|| {
-                Semantics::new(Role::Button, "font family")
-                    .content(name)
-                    .selected(selected)
-            });
+            let id = format!("font {name}");
+            let mut row = family_row(name, width, check, roles)
+                .identity(&id)
+                .semantics(|| {
+                    Semantics::new(Role::Button, "font family")
+                        .content(name)
+                        .selected(selected)
+                });
             if selected {
-                row = row.fill(roles.inset);
+                row = row.fill(selected_fill(settings.is_hovered(&id), roles));
             }
             let family = name.to_owned();
-            rows.push(button(
+            rows.push(button_styled(
                 row,
-                format!("font {name}"),
+                id,
                 move || choose(&family),
                 None,
+                !selected,
                 settings,
                 roles,
             ));
@@ -254,6 +267,18 @@ fn family_row(name: &str, width: f32, icon: Option<Box<dyn Widget>>, roles: &Pal
 mod tests {
     use super::*;
     use crate::look::Tone;
+
+    #[test]
+    fn selected_family_stays_distinct_from_hover() {
+        for tone in [Tone::Light, Tone::Dark] {
+            let roles = Palette::for_tone(tone);
+            let selected = selected_fill(false, &roles);
+            let hovered = selected_fill(true, &roles);
+            assert_ne!(selected, hover_wash(&roles));
+            assert_ne!(hovered, hover_wash(&roles));
+            assert_ne!(selected, hovered);
+        }
+    }
 
     #[test]
     fn submit_requires_a_search_match() {
