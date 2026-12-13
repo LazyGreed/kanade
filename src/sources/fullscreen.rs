@@ -64,7 +64,7 @@ impl Fullscreen {
         };
 
         // niri's sizes are the output's logical pixels, the monitor's are in the UI scale's space
-        let ui = f64::from(kanade_runtime::ui_scale());
+        let ui = f64::from(kanade_runtime::ui_scale_on(&monitor.name));
 
         // a logical size in whole pixels, a tile's rounded
         let fills = shown.tile.0 >= f64::from(monitor.width) * ui - 1.0

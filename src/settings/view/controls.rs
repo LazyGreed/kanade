@@ -19,6 +19,7 @@ use crate::settings::health;
 use crate::settings::layout::{MODULES, Page, Row as Line};
 use crate::settings::login;
 use crate::settings::ring::{self, Stop};
+use crate::settings::rules as rules_edit;
 use crate::settings::{
     FONT_SEARCH, Origin, Settings, change as super_change, change_all as super_change_all,
     font_search, hover, input, path, select_font, turn_to_setting,
@@ -44,6 +45,9 @@ pub(crate) const RING: f32 = 2.0;
 pub(crate) const ROW_INSET: f32 = 10.0;
 pub(crate) const SECTIONS: f32 = 18.0;
 pub(crate) const VERDICT: f32 = 40.0;
+
+// the field that edits the sound of the selected notification rule
+const RULE_SOUND: &str = "notifications rule sound";
 
 // a whole number stepped by `-` and `+` or typed, kept from `least` to `most`
 pub(crate) struct Steps {
@@ -1281,7 +1285,97 @@ pub(crate) fn control(
         }
         Kind::Modules(_) => unreachable!("section_view draws the Modules row itself"),
         Kind::Gestures(_) => unreachable!("gestures are set in config files only"),
-        Kind::Rules(_) => unreachable!("notifications.rules is set in config files only"),
+        Kind::Rules(field) => {
+            let rules = (field.get)(read);
+            let selected = settings.rule.filter(|index| *index < rules.len());
+            let mut rows: Vec<Box<dyn Widget>> = Vec::new();
+
+            if rules.is_empty() {
+                rows.push(Box::new(
+                    Text::new("No rules yet; add one below")
+                        .size(theme::text::LABEL)
+                        .color(roles.on_surface_variant)
+                        .weight(theme::text::MEDIUM),
+                ));
+            }
+
+            for (index, rule) in rules.iter().enumerate() {
+                let label = format!(
+                    "{}  ·  {}",
+                    rules_edit::summary(rule),
+                    rules_edit::sound(rule.sound.as_ref())
+                );
+                let spelling = rules_edit::sound(rule.sound.as_ref());
+                let editing = selected == Some(index);
+
+                rows.push(Box::new(entry_line(
+                    &label,
+                    vec![text_button(
+                        format!("edit rule {index}"),
+                        "edit",
+                        if editing { "editing" } else { "sound" },
+                        settings,
+                        roles,
+                        move || {
+                            Settings::write().rule = Some(index);
+                            TextInput::set_text(RULE_SOUND, &spelling);
+                        },
+                    )],
+                    settings,
+                    roles,
+                )) as Box<dyn Widget>);
+            }
+
+            if let Some(index) = selected {
+                let rules = rules.clone();
+
+                rows.push(text_field(
+                    RULE_SOUND,
+                    inner(),
+                    "Sound for the selected rule: a file, a theme name, off or default; empty follows the urgency",
+                    roles,
+                    move |text| {
+                        let mut next = rules.clone();
+
+                        match rules_edit::set_sound(&mut next, index, &text) {
+                            Ok(()) => change(
+                                path("notifications.rules", None),
+                                Some(rules_edit::value(&next)),
+                            ),
+                            Err(why) => {
+                                Settings::write().refused =
+                                    Some(format!("Not saved: notifications.rules: {why}"))
+                            }
+                        }
+                    },
+                ));
+            }
+
+            let rules = rules.clone();
+
+            rows.push(text_field(
+                input(setting),
+                inner(),
+                "Add or change a rule by app: Slack = off",
+                roles,
+                move |text| {
+                    let mut next = rules.clone();
+
+                    match rules_edit::add(&mut next, &text) {
+                        Ok(()) => change(
+                            path("notifications.rules", None),
+                            Some(rules_edit::value(&next)),
+                        ),
+                        Err(why) => {
+                            Settings::write().refused =
+                                Some(format!("Not saved: notifications.rules: {why}"))
+                        }
+                    }
+                },
+            ));
+
+            (Box::new(Column::new(rows).width(inner()).gap(6.0)), false)
+        }
         Kind::Quicklinks(_) => unreachable!("launcher.quicklinks is set in config files only"),
         Kind::Argv(_) => unreachable!("hooks are set in config files only"),
         Kind::Names(..) => unreachable!("focus.auto is set in config files only"),

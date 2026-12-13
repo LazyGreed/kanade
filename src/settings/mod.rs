@@ -19,6 +19,7 @@ pub(crate) mod niri;
 pub(crate) mod outputs;
 pub(crate) mod place;
 pub(crate) mod ring;
+pub(crate) mod rules;
 pub(crate) mod umbriel;
 mod view;
 
@@ -117,6 +118,9 @@ pub struct Settings {
 
     // interactive elements currently hovered, by identifier
     hovered: HashSet<String>,
+
+    // the notification rule whose sound the Notifications page edits
+    pub(crate) rule: Option<usize>,
 }
 
 impl Service for Settings {

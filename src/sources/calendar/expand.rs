@@ -54,7 +54,7 @@ pub(super) fn expand(
         else {
             continue;
         };
-        let Some(occurrence) = occurrence(component, &start_at, &end_at, local) else {
+        let Some(occurrence) = occurrence(calendar, component, &start_at, &end_at, local) else {
             continue;
         };
 
@@ -96,6 +96,7 @@ pub(super) fn bounds(from: NaiveDate, to: NaiveDate) -> (NaiveDateTime, NaiveDat
 }
 
 pub(super) fn occurrence(
+    calendar: &ICalendar,
     component: &ICalendarComponent,
     start: &DateTime<Tz>,
     end: &DateTime<Tz>,
@@ -139,6 +140,8 @@ pub(super) fn occurrence(
             .as_deref()
             .and_then(add::stem)
             .map(str::to_owned),
+        repeat: rule_of(component).and_then(add::say_rule),
+        alarms: triggers(calendar, component, local),
     })
 }
 

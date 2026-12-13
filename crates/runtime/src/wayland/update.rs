@@ -3,7 +3,7 @@ use wayland_client::{
     protocol::wl_region::{self, WlRegion},
 };
 
-use crate::{InputArea, LayerWindow, ui_scale};
+use crate::{InputArea, LayerWindow};
 
 use super::{
     WaylandState,
@@ -26,7 +26,7 @@ impl OpenWindow {
             Content::Normal(_) => return false,
         };
 
-        let region_changed = self.update_input_region(window);
+        let region_changed = self.update_input_region(window, self.ui_scale);
 
         // a region in the compositor's logical pixels, so a changed UI scale resends it
         if !window.visible {
@@ -34,7 +34,7 @@ impl OpenWindow {
                 .set(&[], self.role.wl_surface(), &self.compositor, &self.qh);
         } else {
             self.blur.set(
-                &compositor_pixels(&window.blur),
+                &compositor_pixels(&window.blur, self.ui_scale),
                 self.role.wl_surface(),
                 &self.compositor,
                 &self.qh,
@@ -50,7 +50,7 @@ impl OpenWindow {
             return false;
         };
 
-        let settings = Settings::new(window, ui_scale::ui_scale());
+        let settings = Settings::new(window, self.ui_scale);
 
         if settings == *current {
             return region_changed;
@@ -74,11 +74,14 @@ impl OpenWindow {
     }
 
     // only a changed region is sent, it takes effect with the next commit like the rest
-    pub fn update_input_region(&mut self, window: &LayerWindow) -> bool {
+    pub fn update_input_region(&mut self, window: &LayerWindow, ui: f32) -> bool {
         let region = if !window.visible {
             Some(Vec::new())
         } else {
-            window.input_region.as_deref().map(compositor_pixels)
+            window
+                .input_region
+                .as_deref()
+                .map(|areas| compositor_pixels(areas, ui))
         };
 
         if region == self.input_region {
@@ -141,9 +144,7 @@ impl OpenWindow {
 }
 
 // areas of the virtual space in the compositor's logical pixels, grown to whole ones
-fn compositor_pixels(areas: &[InputArea]) -> Vec<InputArea> {
-    let ui = ui_scale::ui_scale();
-
+fn compositor_pixels(areas: &[InputArea], ui: f32) -> Vec<InputArea> {
     areas
         .iter()
         .map(|area| {

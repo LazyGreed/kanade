@@ -889,6 +889,7 @@ pub const ISLAND: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("Make the whole shell smaller or larger; 100% is the default"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -1005,6 +1006,36 @@ pub const ISLAND: &[Setting] = &[
         }),
         tail: Tail {
             hint: Some("Show a device connecting or a charger plugged in"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "bar.on",
+        label: "Bar",
+        help: "draw the Island's small forms as a bar along its edge: the time and date leading, the battery and capture dots trailing, instead of a pill around its content; along a left or right edge it stays upright",
+        kind: Kind::Switch(Field {
+            get: |config| config.bar.on,
+            set: |config, on| config.bar.on = on,
+        }),
+        tail: Tail {
+            hint: Some("Draw the Island as a bar along its edge"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "bar.width",
+        label: "Bar length",
+        help: "how much of the output's width the bar spans",
+        kind: Kind::Percent(
+            Bar::WIDTH,
+            Field {
+                get: |config| config.bar.width,
+                set: |config, width| config.bar.width = width,
+            },
+        ),
+        tail: Tail {
+            hint: Some("How far across the screen the bar reaches"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -1185,7 +1216,7 @@ pub const NOTIFICATIONS: &[Setting] = &[
     Setting {
         key: "notifications.sound_low",
         label: "Low urgency sound",
-        help: "the sound of a Low notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file; file only",
+        help: "the sound of a Low notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file",
         kind: Kind::Path(Field {
             get: |config| config.notification_sounds.low.clone(),
             set: |config, sound| config.notification_sounds.low = sound,
@@ -1199,7 +1230,7 @@ pub const NOTIFICATIONS: &[Setting] = &[
     Setting {
         key: "notifications.sound_normal",
         label: "Normal urgency sound",
-        help: "the sound of a Normal notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file; file only",
+        help: "the sound of a Normal notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file",
         kind: Kind::Path(Field {
             get: |config| config.notification_sounds.normal.clone(),
             set: |config, sound| config.notification_sounds.normal = sound,
@@ -1213,7 +1244,7 @@ pub const NOTIFICATIONS: &[Setting] = &[
     Setting {
         key: "notifications.sound_critical",
         label: "Critical urgency sound",
-        help: "the sound of a Critical notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file; never under Do Not Disturb; file only",
+        help: "the sound of a Critical notification whose sender names none: a file, a freedesktop sound name or \"off\"; unset follows sound_file; never under Do Not Disturb",
         kind: Kind::Path(Field {
             get: |config| config.notification_sounds.critical.clone(),
             set: |config, sound| config.notification_sounds.critical = sound,
@@ -1227,7 +1258,7 @@ pub const NOTIFICATIONS: &[Setting] = &[
     Setting {
         key: "notifications.rules",
         label: "Notification rules",
-        help: "per app: the first rule whose app, desktop_entry, category and summary piece all match, ignoring case, sets banner, history, sound (false, a file or a sound name), volume (%), bypass_dnd, timeout (ms) and urgency; file only",
+        help: "per app: the first rule whose app, desktop_entry, category and summary piece all match, ignoring case, sets banner, history, sound (false, a file or a sound name), volume (%), bypass_dnd, timeout (ms) and urgency",
         kind: Kind::Rules(Field {
             get: |config| config.notification_rules.clone(),
             set: |config, rules| config.notification_rules = rules,

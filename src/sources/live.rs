@@ -904,6 +904,48 @@ pub fn request(request: Request) -> Result<String, String> {
     Ok(String::new())
 }
 
+// one live Activity's actions, as a Surface shows them
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    pub id: String,
+
+    // which start of its id it is, as a press names it
+    pub serial: u32,
+
+    pub title: String,
+
+    // the pills, a pressed one saying "..." until its poster answers
+    pub actions: Vec<Action>,
+}
+
+// the live Activities that carry actions, oldest first: what a Surface's keyboard can press
+pub fn shown(now: Instant) -> Vec<Shown> {
+    let board = BOARD.locked();
+
+    let mut shown: Vec<(Instant, Shown)> = board
+        .live
+        .iter()
+        .filter_map(|(id, entry)| {
+            let actions = entry.form(now);
+
+            (!actions.is_empty()).then(|| {
+                (
+                    entry.started,
+                    Shown {
+                        id: id.clone(),
+                        serial: entry.job.serial,
+                        title: entry.job.title.clone(),
+                        actions,
+                    },
+                )
+            })
+        })
+        .collect();
+
+    shown.sort_by_key(|(started, _)| *started);
+    shown.into_iter().map(|(_, shown)| shown).collect()
+}
+
 /*
  * a press of the pill `key` of an Activity's, on the draw thread (ADR 0110): `subject` is the id and
  * the start the pill was drawn for, `<id>#<serial>`. It is queued for the program that posted the

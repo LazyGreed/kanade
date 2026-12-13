@@ -22,3 +22,7 @@ A problem, like access revoked or no network, shows under the agenda and in `kan
 While the consent screen is in Testing, Google ends the sign-in after 7 days and the Surface asks you to sign in again; publishing it to production avoids that.
 
 `kanade google-calendar sign-out` revokes access at Google and deletes the credentials and the synced events.
+
+## Writing back
+
+Kanade only reads Google's calendars. An event that came from Google is read-only on the Calendar Surface: Edit and Remove are offered only on events Kanade added itself. Change or delete a Google event in Google Calendar or another client; it shows within 15 minutes, or at once with `kanade google-calendar sync`. The same holds for the files under `calendar.paths` and for subscribed feeds, which another tool or server owns.

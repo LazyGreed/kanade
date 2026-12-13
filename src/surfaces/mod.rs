@@ -21,6 +21,7 @@ pub mod files;
 mod grid;
 pub mod keys;
 pub mod launcher;
+pub mod live;
 pub mod media;
 pub mod notifications;
 mod pad;
