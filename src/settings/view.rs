@@ -163,9 +163,13 @@ fn column_left() -> f32 {
 // The compositor can tile any window at the top edge. Its absolute position is unknown.
 const HEADER_INSET: f32 = crate::island::geometry::COMPACT.height + 16.0;
 
-fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette) -> Rectangle {
+fn short_window() -> bool {
     let (_, height) = kanade_runtime::window_size();
-    let short = height > 0.0 && height < 540.0;
+    height > 0.0 && height < 540.0
+}
+
+fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette) -> Rectangle {
+    let short = short_window();
     let mut lines = children![space(HEADER_INSET)];
     let compact_search = is_compact() && (ring::is_at("search") || settings.searching());
     if !short && !compact_search {
@@ -256,8 +260,10 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Colum
 
 fn body_column(items: Vec<Box<dyn Widget>>) -> Column {
     Column::new(children![
-        space(16.0),
-        Column::new(items).width(content()).gap(10.0)
+        space(if short_window() { 8.0 } else { 16.0 }),
+        Column::new(items)
+            .width(content())
+            .gap(if short_window() { 6.0 } else { 10.0 })
     ])
     .width(content())
 }
@@ -362,6 +368,33 @@ mod compositor_tests {
             "gap",
             Compositor::Umbriel
         ));
+    }
+
+    #[test]
+    fn module_shortcuts_reveal_the_focused_switch_after_filtering() {
+        use crate::settings::{MODULE_FILTER, module_filter};
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        let original_page = Settings::read().page;
+        for &(label, target, icon) in SUGGESTED_PAGES {
+            if !matches!(target, "network" | "audio") {
+                continue;
+            }
+            module_filter("no matching module".into());
+            TextInput::set_text(MODULE_FILTER, "no matching module");
+            ring::begin();
+            quick_link(label, target, icon, &Settings::read(), &roles);
+            ring::focus_stop(&format!("empty destination {target}"));
+            ring::key(Key::Enter);
+            let settings = Settings::read();
+            assert_eq!(settings.page, "modules");
+            let stop = format!("switch modules.{target}");
+            ring::begin();
+            modules_view(&settings, None, &roles);
+            assert!(ring::is_at(&stop) && ring::has_stop(&stop), "{target}");
+            assert!(settings.module_query.is_empty());
+            assert!(TextInput::text(MODULE_FILTER).is_empty());
+        }
+        Settings::write().page = original_page;
     }
 
     #[test]

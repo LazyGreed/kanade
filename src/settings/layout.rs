@@ -251,7 +251,7 @@ pub const PAGES: &[Page] = &[
         title: "Shell",
         summary: "Show the Island and Dock separately or in one window.",
         group: "Shell",
-        icon: Icon::Island,
+        icon: Icon::Sliders,
         sections: &[
             Section {
                 title: "Arrangement",
@@ -482,7 +482,7 @@ pub const PAGES: &[Page] = &[
         title: "Screen time",
         summary: "Set a daily focus limit and choose whether to save window titles.",
         group: "Experience",
-        icon: Icon::Stopwatch,
+        icon: Icon::Focus,
         sections: &[Section {
             title: "Today",
             rows: &[
@@ -612,7 +612,7 @@ pub const PAGES: &[Page] = &[
         title: "Login screen",
         summary: "Choose a theme and background for the SDDM login screen.",
         group: "System",
-        icon: Icon::Lock,
+        icon: Icon::Keypad,
         sections: &[
             Section {
                 title: "",
@@ -997,6 +997,14 @@ mod tests {
     fn compositor_pages_and_routes_follow_detection() {
         for comp in [Compositor::Niri, Compositor::Umbriel, Compositor::None] {
             let shown = visible_pages(comp);
+            let mut icons = std::collections::HashSet::new();
+            for page in &shown {
+                assert!(
+                    icons.insert(page.icon),
+                    "duplicate rail icon for {}",
+                    page.name
+                );
+            }
             assert_eq!(
                 shown.iter().any(|p| p.name == "niri"),
                 comp == Compositor::Niri
