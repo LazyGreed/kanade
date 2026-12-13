@@ -1182,8 +1182,8 @@ fn row(monitor: &str, event: &Occurrence, day: NaiveDate, ring: bool) -> Rectang
         );
 
     let content: Box<dyn Widget> = match &event.added {
-        Some(stem) => {
-            let (monitor, was, stem) = (monitor.to_owned(), event.clone(), stem.clone());
+        Some(added) => {
+            let (monitor, was, stem) = (monitor.to_owned(), event.clone(), added.stem.clone());
             let quiet = theme::island().outline;
 
             let edit = chip("Edit", "edit", quiet).on_click(super::on_left({
@@ -1462,7 +1462,11 @@ fn settled(visit: u64, id: u64, written: Result<(), String>) {
                     Some(fresh) => {
                         adding.text = Some(add::text(&fresh));
                         adding.replacing = Some(Replacing {
-                            stem: fresh.added.clone().unwrap_or_default(),
+                            stem: fresh
+                                .added
+                                .as_ref()
+                                .map(|added| added.stem.clone())
+                                .unwrap_or_default(),
                             was: fresh,
                         });
                     }
@@ -1544,7 +1548,7 @@ fn added(monitor: &str, key: Key) -> bool {
 
 // opens the field with `event` as typed, to change it; as `e` does, for an event added here
 fn edit(monitor: &str, event: &Occurrence) {
-    let Some(stem) = event.added.clone() else {
+    let Some(added) = event.added.clone() else {
         return;
     };
 
@@ -1552,7 +1556,7 @@ fn edit(monitor: &str, event: &Occurrence) {
         monitor,
         add::text(event),
         Some(Replacing {
-            stem,
+            stem: added.stem,
             was: event.clone(),
         }),
     );
@@ -1560,9 +1564,10 @@ fn edit(monitor: &str, event: &Occurrence) {
 
 // starts holding the removal of `event`, which a release before `HOLD` drops (ADR 0085)
 fn hold(monitor: &str, event: Occurrence) {
-    let Some(stem) = event.added.clone() else {
+    let Some(added) = event.added.clone() else {
         return;
     };
+    let stem = added.stem;
 
     // once kept, the file is removed if it is still the event shown, else the agenda says so
     let visit = IslandService::read().visit();
@@ -1576,7 +1581,11 @@ fn hold(monitor: &str, event: Occurrence) {
 fn removal(event: &Occurrence) -> (&'static str, &str) {
     (
         "calendar remove",
-        event.added.as_deref().unwrap_or_default(),
+        event
+            .added
+            .as_ref()
+            .map(|added| added.stem.as_str())
+            .unwrap_or_default(),
     )
 }
 
@@ -1692,6 +1701,7 @@ mod tests {
     use chrono::{NaiveTime, TimeDelta};
 
     use super::*;
+    use crate::sources::calendar::Added;
 
     const TEST: &str = "test";
 
@@ -1770,7 +1780,10 @@ mod tests {
                     end: start + TimeDelta::hours(1),
                     span: (0, 3600),
                     all_day: false,
-                    added: Some(String::from("elsewhere-1")),
+                    added: Some(Added {
+                        stem: String::from("elsewhere-1"),
+                        zone: None,
+                    }),
                     repeat: None,
                     alarms: Vec::new(),
                 },

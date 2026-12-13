@@ -167,6 +167,14 @@ pub struct Events {
     pub partial: bool,
 }
 
+// an event Kanade itself added: the file it is kept in, and the iCalendar zone its start was
+// written in, none when its times are floating
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Added {
+    pub stem: String,
+    pub zone: Option<String>,
+}
+
 // one time an event happens, in local time
 #[derive(Debug, Clone, PartialEq)]
 pub struct Occurrence {
@@ -185,8 +193,9 @@ pub struct Occurrence {
     pub span: (i64, i64),
     pub all_day: bool,
 
-    // the name of the file in `add::directory` it was typed into, so the Surface can change it
-    pub added: Option<String>,
+    // the file in `add::directory` it was typed into, and the zone it was written in, so the
+    // Surface can change it
+    pub added: Option<Added>,
 
     // its repeat rule, and its alarms that show, so the Surface can say and change them
     pub repeat: Option<&'static str>,

@@ -4,10 +4,11 @@
 //! `2026-10-15` and a time as `14:30`: with no date it is the chosen day, with no time the event
 //! lasts the day, with a start alone it lasts an hour. A date range `2026-10-15..2026-10-17` makes
 //! it last several days: the last day twice over for an all-day event, or the end time on the last
-//! day for a timed one. `@` gives a place, `!15m` (or `!1h`) a reminder before the start, and
-//! `*daily`, `*weekly`, `*weekdays`, `*monthly` or `*yearly` a repeat. Times are floating, so they
-//! keep their wall time. Changing one rewrites its SUMMARY, DTSTART, DTEND, LOCATION, RRULE and
-//! reminder, and keeps what else the file holds (ADR 0113).
+//! day for a timed one. `@` gives a place, `!15m` (or `!1h`) a reminder before the start,
+//! `*daily`, `*weekly`, `*weekdays`, `*monthly` or `*yearly` a repeat, and `~Europe/Berlin` the time
+//! zone of a timed event. With no zone the times are floating and keep their wall time. Changing
+//! one rewrites its SUMMARY, DTSTART, DTEND, LOCATION, RRULE and reminder, and keeps what else the
+//! file holds (ADR 0113); its zone is kept, not changed.
 
 use std::fs;
 use std::io;
@@ -15,8 +16,9 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
+use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 
+use calcard::common::timezone::Tz;
 use calcard::icalendar::{
     ICalendarComponentType, ICalendarFrequency, ICalendarProperty, ICalendarRecurrenceRule,
     ICalendarWeekday,
@@ -58,6 +60,9 @@ pub struct Event {
     // minutes before the start
     reminder: Option<i64>,
     repeat: Option<Repeat>,
+
+    // the iCalendar zone a timed event is in, none to keep its wall time
+    zone: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -174,6 +179,7 @@ pub fn parse(text: &str, day: NaiveDate) -> Result<Event, String> {
         location,
         reminder,
         repeat,
+        zone,
     } = extras(text)?;
 
     if title.is_empty() {
@@ -188,6 +194,9 @@ pub fn parse(text: &str, day: NaiveDate) -> Result<Event, String> {
     {
         return Err(format!("Keep the place under {PLACE} letters"));
     }
+    if zone.is_some() && !matches!(when, When::Span(..)) {
+        return Err(String::from("A time zone needs a time"));
+    }
 
     Ok(Event {
         title,
@@ -195,6 +204,7 @@ pub fn parse(text: &str, day: NaiveDate) -> Result<Event, String> {
         location,
         reminder,
         repeat,
+        zone,
     })
 }
 
@@ -222,6 +232,11 @@ fn extras(text: &str) -> Result<Said, String> {
         Some(word) => Some(minutes(&word)?),
         None => None,
     };
+    // before the place, whose words may hold a tilde: the zone is the last one at a word start
+    let zone = match take(&mut rest, '~', true) {
+        Some(word) => Some(zone_of(&word)?),
+        None => None,
+    };
 
     // `@` with nothing, or a space, after it is no place: a title may hold one
     let location = match token(&rest, '@') {
@@ -236,6 +251,7 @@ fn extras(text: &str) -> Result<Said, String> {
         location,
         reminder,
         repeat,
+        zone,
     })
 }
 
@@ -245,6 +261,7 @@ struct Said {
     location: Option<String>,
     reminder: Option<i64>,
     repeat: Option<Repeat>,
+    zone: Option<String>,
 }
 
 // the word after the last `mark` at the start of a word in `text`, taken off it; none for a
@@ -273,6 +290,58 @@ fn token(text: &str, mark: char) -> Option<(&str, &str)> {
         .map(|(at, _)| at)?;
 
     Some((&text[..at], &text[at + mark.len_utf8()..]))
+}
+
+// a zone calcard knows, by its canonical iCalendar name: no alias, fixed offset or permissive form
+fn zone_of(word: &str) -> Result<String, String> {
+    match word.parse::<Tz>() {
+        Ok(Tz::Tz(zone)) if zone.name() == word && canonical(word) => Ok(word.to_owned()),
+        _ => Err(format!(
+            "{word} is not a canonical time zone, like Europe/Berlin"
+        )),
+    }
+}
+
+/*
+ * whether `word` is shaped like a tzdb name, so calcard's permissive aliases (a leading slash and
+ * a colon, a Windows name) and tzdb links (`US/Eastern`) are not taken for zones: a known root
+ * and one or more plain components, or UTC or GMT alone
+ */
+fn canonical(word: &str) -> bool {
+    let roots = [
+        "Africa",
+        "America",
+        "Antarctica",
+        "Arctic",
+        "Asia",
+        "Atlantic",
+        "Australia",
+        "Etc",
+        "Europe",
+        "Indian",
+        "Pacific",
+    ];
+    let mut parts = word.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+
+    if matches!(first, "UTC" | "GMT") {
+        return parts.next().is_none();
+    }
+    if !roots.contains(&first) {
+        return false;
+    }
+
+    let rest: Vec<_> = parts.collect();
+
+    !rest.is_empty()
+        && rest.iter().all(|part| {
+            !part.is_empty()
+                && part.chars().all(|char| {
+                    char.is_ascii_alphanumeric() || matches!(char, '_' | '-' | '+' | '.')
+                })
+        })
 }
 
 fn repeat_of(word: &str) -> Result<Repeat, String> {
@@ -412,31 +481,33 @@ pub fn uid(stem: &str) -> String {
 
 /*
  * the event as typed again, to change it, its date first so the change can move it, then its place,
- * reminder and repeat as the file writes them. An end an hour after the start is the start alone,
+ * reminder and repeat as the file writes them. A zoned event is said in its own zone, so its wall
+ * time survives the way a floating one's does. An end an hour after the start is the start alone,
  * as typed; an end on another day is said with the dates both ways
  */
 pub fn text(event: &Occurrence) -> String {
-    let hour = event.end == event.start + HOUR;
-    let day = event.start.format("%Y-%m-%d");
-    let last = event.end.date().pred_opt();
+    let (start, end) = event_times(event);
+    let hour = end == start + HOUR;
+    let day = start.format("%Y-%m-%d");
+    let last = end.date().pred_opt();
 
     let mut text = match (event.all_day, event.moment() || hour) {
-        (true, _) => match last.filter(|last| *last > event.start.date()) {
+        (true, _) => match last.filter(|last| *last > start.date()) {
             Some(last) => format!("{day}..{} {}", last.format("%Y-%m-%d"), event.title),
             None => format!("{day} {}", event.title),
         },
-        (false, true) => format!("{day} {} {}", event.start.format("%H:%M"), event.title),
-        (false, false) if event.end.date() == event.start.date() => format!(
+        (false, true) => format!("{day} {} {}", start.format("%H:%M"), event.title),
+        (false, false) if end.date() == start.date() => format!(
             "{day} {}-{} {}",
-            event.start.format("%H:%M"),
-            event.end.format("%H:%M"),
+            start.format("%H:%M"),
+            end.format("%H:%M"),
             event.title
         ),
         (false, false) => format!(
             "{day}..{} {}-{} {}",
-            event.end.format("%Y-%m-%d"),
-            event.start.format("%H:%M"),
-            event.end.format("%H:%M"),
+            end.format("%Y-%m-%d"),
+            start.format("%H:%M"),
+            end.format("%H:%M"),
             event.title
         ),
     };
@@ -449,6 +520,9 @@ pub fn text(event: &Occurrence) -> String {
     }
     if let Some(word) = event.repeat.and_then(Repeat::of) {
         text.push_str(&format!(" *{}", word.word()));
+    }
+    if let Some(zone) = event_zone(event) {
+        text.push_str(&format!(" ~{zone}"));
     }
 
     text
@@ -501,6 +575,8 @@ impl std::error::Error for Refused {}
 pub const CHANGED: &str = "Changed elsewhere";
 const UNSAFE: &str = "Its file holds more than Kanade can change safely";
 const UNSAID: &str = "The field cannot say this event; change its file";
+const ZONE: &str = "Changing the time zone is not supported; change its file";
+const SPAN: &str = "Its time zone does not cover that date; change its file";
 
 fn refuse(why: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, Refused(why))
@@ -569,7 +645,7 @@ fn reread_in(
     let fresh = found
         .occurrences
         .into_iter()
-        .find(|now| now.added.as_deref() == Some(stem))?;
+        .find(|now| now.added.as_ref().is_some_and(|added| added.stem == stem))?;
 
     if !typable(&fresh) {
         return None;
@@ -597,6 +673,11 @@ fn replace_in(
     // the field holds one date and HH:MM times: an event it cannot say would be cut to fit
     if !typable(was) {
         return Err(refuse(UNSAID));
+    }
+
+    // a zone is kept as it is: rewriting its definition is the file's business
+    if event.zone.as_deref() != event_zone(was) {
+        return Err(refuse(ZONE));
     }
 
     let text = rewrite(&text, &uid(stem), event, was)?;
@@ -648,9 +729,10 @@ fn current(path: &Path) -> io::Result<String> {
 }
 
 /*
- * `text` must parse back to the same event: the field cannot preserve multi-day events, missing or
- * later-day timed ends, seconds, or all-day titles that look like times. Missing or overlong titles
- * are left for the field to supply
+ * `text` must parse back to the same event: the field says one date and HH:MM times, so it cannot
+ * preserve seconds, an all-day title that looks like a time, or an end the shape of `text` leaves
+ * out. A zone is said only when the event has one, and must be the same one. Missing or overlong
+ * titles are left for the field to supply
  */
 fn typable(was: &Occurrence) -> bool {
     let title = was.title.trim();
@@ -686,11 +768,36 @@ fn typable(was: &Occurrence) -> bool {
                         .succ_opt()
                         .is_some_and(|next| was.end == next.and_time(NaiveTime::MIN))
             }
-            When::Span(start, end) => !was.all_day && (was.start, was.end) == (start, end),
+            When::Span(start, end) => !was.all_day && event_times(was) == (start, end),
         }
         && typed.location == was.location
         && typed.reminder == reminder
         && typed.repeat == repeat
+        && typed.zone.as_deref() == event_zone(was)
+}
+
+// the iCalendar zone an event added here was written in, none for a floating one
+fn event_zone(event: &Occurrence) -> Option<&str> {
+    event.added.as_ref().and_then(|added| added.zone.as_deref())
+}
+
+// the wall time of `seconds` in `zone`, none for a zone with no rules
+fn wall(seconds: i64, zone: Tz) -> Option<NaiveDateTime> {
+    let at = DateTime::from_timestamp(seconds, 0)?;
+
+    match zone {
+        Tz::Tz(zone) => Some(at.with_timezone(&zone).naive_local()),
+        Tz::Fixed(offset) => Some(at.with_timezone(&offset).naive_local()),
+        Tz::Floating => None,
+    }
+}
+
+// the event's start and end as its own zone reads them, or as the local clock does
+fn event_times(event: &Occurrence) -> (NaiveDateTime, NaiveDateTime) {
+    event_zone(event)
+        .and_then(|zone| zone.parse::<Tz>().ok())
+        .and_then(|zone| Some((wall(event.span.0, zone)?, wall(event.span.1, zone)?)))
+        .unwrap_or((event.start, event.end))
 }
 
 /*
@@ -720,7 +827,7 @@ fn check(
         local,
     );
     let same = found.occurrences.iter().any(|now| {
-        now.added.as_deref() == Some(stem)
+        now.added.as_ref().is_some_and(|added| added.stem == stem)
             && (&now.title, now.start, now.end, now.span, now.all_day)
                 == (&was.title, was.start, was.end, was.span, was.all_day)
     });
@@ -835,7 +942,7 @@ fn rewrite(text: &str, uid: &str, event: &Event, was: &Occurrence) -> io::Result
         return Err(refuse(UNSAFE));
     };
     for at in [Some(start), end].into_iter().flatten() {
-        if !floating(&lines[at]) {
+        if !writable(&lines[at], event_zone(was)) {
             return Err(refuse(UNSAFE));
         }
     }
@@ -888,12 +995,23 @@ fn rewrite(text: &str, uid: &str, event: &Event, was: &Occurrence) -> io::Result
         }
     }
 
+    let timezone = regenerated(&lines, event, was)?;
     let mut out = String::with_capacity(text.len() + 128);
-    let when = when_lines(&event.when);
+    let when = when_lines(&event.when, event.zone.as_deref());
     let insert = alarms.first().map_or(last, |(begin, _)| *begin);
     let mut skipping = None;
 
     for (at, content) in lines.iter().enumerate() {
+        // a definition that no longer covers the event is written again in its place
+        if let Some((begin, end, block)) = &timezone {
+            if at == *begin {
+                block.iter().for_each(|content| line(&mut out, content));
+            }
+            if (*begin..=*end).contains(&at) {
+                continue;
+            }
+        }
+
         // what the file has no line for goes before its reminders, or at the end of the event
         if at == insert {
             if location.is_none()
@@ -960,6 +1078,120 @@ fn rewrite(text: &str, uid: &str, event: &Event, was: &Occurrence) -> io::Result
     Ok(out)
 }
 
+/*
+ * the VTIMEZONE to write when the event moves to another year, as calcard defines it for the new
+ * span, or a refusal when the file's definition is not one Kanade can safely replace: one block of
+ * this event's zone, and no other zone named outside it. None when the years do not change
+ */
+fn regenerated(
+    lines: &[String],
+    event: &Event,
+    was: &Occurrence,
+) -> io::Result<Option<(usize, usize, Vec<String>)>> {
+    let Some(zone) = event_zone(was) else {
+        return Ok(None);
+    };
+    let (was_start, was_end) = event_times(was);
+    let (start, end) = match &event.when {
+        When::Span(start, end) => (*start, *end),
+        _ => return Ok(None),
+    };
+    if was_start.year() == start.year() && was_end.year() == end.year() {
+        return Ok(None);
+    }
+
+    let mut block = None;
+    let (mut open, mut tzid) = (None, None);
+
+    for (at, content) in lines.iter().enumerate() {
+        let upper = content.to_ascii_uppercase();
+
+        match upper.as_str() {
+            "BEGIN:VTIMEZONE" => {
+                if open.replace(at).is_some() {
+                    return Err(refuse(SPAN));
+                }
+                tzid = None;
+            }
+            "END:VTIMEZONE" => {
+                let Some(begin) = open.take() else {
+                    return Err(refuse(SPAN));
+                };
+                if block.replace((begin, at, tzid.take())).is_some() {
+                    return Err(refuse(SPAN));
+                }
+            }
+            _ if open.is_some() && upper.starts_with("TZID:") => {
+                tzid = Some(content[5..].trim().to_owned());
+            }
+            _ if open.is_none() => {
+                for after in upper.split("TZID=").skip(1) {
+                    let name = after.split([':', ';']).next().unwrap_or_default();
+
+                    if !name.eq_ignore_ascii_case(zone) {
+                        return Err(refuse(SPAN));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some((begin, end, Some(defined))) = block else {
+        return Err(refuse(SPAN));
+    };
+    if !defined.eq_ignore_ascii_case(zone) {
+        return Err(refuse(SPAN));
+    }
+
+    // the block must be the one calcard generates for this file as it is, or a hand edit (a
+    // custom property, a changed observance) would be overwritten
+    let without: Vec<String> = lines[..begin]
+        .iter()
+        .chain(&lines[end + 1..])
+        .cloned()
+        .collect();
+    let mut calendars = super::parse(&without.join("\r\n")).map_err(|_| refuse(SPAN))?;
+
+    if calendars.len() != 1 {
+        return Err(refuse(SPAN));
+    }
+    calendars[0].add_missing_timezones();
+
+    if lines[begin..=end] != timezone_block(&unfold(&calendars[0].to_string()))?[..] {
+        return Err(refuse(SPAN));
+    }
+
+    let generated = timezone_block(&unfold(&vcalendar(
+        event,
+        "span@kanade",
+        NaiveDateTime::default(),
+    )))?;
+
+    Ok(Some((begin, end, generated)))
+}
+
+// the one VTIMEZONE block in `lines`, as content lines
+fn timezone_block(lines: &[String]) -> io::Result<Vec<String>> {
+    let begins: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, content)| content.eq_ignore_ascii_case("BEGIN:VTIMEZONE"))
+        .map(|(at, _)| at)
+        .collect();
+    let ends: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, content)| content.eq_ignore_ascii_case("END:VTIMEZONE"))
+        .map(|(at, _)| at)
+        .collect();
+
+    match (begins.as_slice(), ends.as_slice()) {
+        ([begin], [end]) if begin < end => Ok(lines[*begin..=*end].to_vec()),
+        _ => Err(refuse(SPAN)),
+    }
+}
+
 // whether `content`, a DTSTART line, names the start the Surface showed
 fn names_start(content: &str, was: &Occurrence) -> bool {
     let content = content.to_ascii_uppercase();
@@ -967,11 +1199,17 @@ fn names_start(content: &str, was: &Occurrence) -> bool {
         return false;
     };
     let value = value.trim();
+    let moment = event_times(was).0.format("%Y%m%dT%H%M%S").to_string();
 
     match (was.all_day, name) {
         (true, "DTSTART;VALUE=DATE") => value == was.start.format("%Y%m%d").to_string(),
-        (false, "DTSTART") => value == was.start.format("%Y%m%dT%H%M%S").to_string(),
-        _ => false,
+        (false, "DTSTART") => event_zone(was).is_none() && value == moment,
+        (false, name) => {
+            event_zone(was)
+                .is_some_and(|zone| name == format!("DTSTART;TZID={}", zone.to_ascii_uppercase()))
+                && value == moment
+        }
+        (true, _) => false,
     }
 }
 
@@ -1029,23 +1267,32 @@ fn alarm_lines(title: &str, minutes: i64) -> Vec<String> {
     ]
 }
 
-// a DTSTART or DTEND of a date or of a floating moment, as Kanade writes them and no other
-fn floating(content: &str) -> bool {
+/*
+ * a DTSTART or DTEND of a date, or of a moment in `zone`: floating when it is none, and otherwise
+ * with exactly that zone, as Kanade writes them and no other. A zoned start and a floating end are
+ * not one event's
+ */
+fn writable(content: &str, zone: Option<&str>) -> bool {
     let content = content.to_ascii_uppercase();
     let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
 
     let Some((name, value)) = content.split_once(':') else {
         return false;
     };
+    let value = value.trim();
+    let moment = value.len() == 15
+        && value.as_bytes()[8] == b'T'
+        && digits(&value[..8])
+        && digits(&value[9..]);
 
     match name {
-        "DTSTART" | "DTEND" => {
-            value.len() == 15
-                && value.as_bytes()[8] == b'T'
-                && digits(&value[..8])
-                && digits(&value[9..])
-        }
         "DTSTART;VALUE=DATE" | "DTEND;VALUE=DATE" => value.len() == 8 && digits(value),
+        "DTSTART" | "DTEND" => zone.is_none() && moment,
+        name if name.starts_with("DTSTART;TZID=") || name.starts_with("DTEND;TZID=") => {
+            let base = name.split_once(';').map_or(name, |(base, _)| base);
+            zone.is_some_and(|zone| name == format!("{base};TZID={}", zone.to_ascii_uppercase()))
+                && moment
+        }
         _ => false,
     }
 }
@@ -1074,8 +1321,8 @@ fn write(stem: &str, event: &Event) -> io::Result<()> {
     atomic::write(&file(stem)?, text.as_bytes(), Mode::Private)
 }
 
-// the DTSTART and DTEND of `when`
-fn when_lines(when: &When) -> Vec<String> {
+// the DTSTART and DTEND of `when`, in `zone` when it has one
+fn when_lines(when: &When, zone: Option<&str>) -> Vec<String> {
     let date = |date: NaiveDate| date.format("%Y%m%d");
     let moment = |at: NaiveDateTime| at.format("%Y%m%dT%H%M%S");
 
@@ -1096,10 +1343,16 @@ fn when_lines(when: &When) -> Vec<String> {
                 format!("DTEND;VALUE=DATE:{}", date(after)),
             ]
         }
-        When::Span(start, end) => vec![
-            format!("DTSTART:{}", moment(*start)),
-            format!("DTEND:{}", moment(*end)),
-        ],
+        When::Span(start, end) => match zone {
+            Some(zone) => vec![
+                format!("DTSTART;TZID={zone}:{}", moment(*start)),
+                format!("DTEND;TZID={zone}:{}", moment(*end)),
+            ],
+            None => vec![
+                format!("DTSTART:{}", moment(*start)),
+                format!("DTEND:{}", moment(*end)),
+            ],
+        },
     }
 }
 
@@ -1113,7 +1366,9 @@ fn vcalendar(event: &Event, uid: &str, stamp: NaiveDateTime) -> String {
     put(String::from("BEGIN:VEVENT"));
     put(format!("UID:{uid}"));
     put(format!("DTSTAMP:{}Z", stamp.format("%Y%m%dT%H%M%S")));
-    when_lines(&event.when).into_iter().for_each(&mut put);
+    when_lines(&event.when, event.zone.as_deref())
+        .into_iter()
+        .for_each(&mut put);
     put(title_line(&event.title));
     if let Some(repeat) = event.repeat {
         put(rrule_line(repeat));
@@ -1129,7 +1384,31 @@ fn vcalendar(event: &Event, uid: &str, stamp: NaiveDateTime) -> String {
     put(String::from("END:VEVENT"));
     put(String::from("END:VCALENDAR"));
 
-    text
+    match event.zone {
+        Some(_) => with_timezones(text),
+        None => text,
+    }
+}
+
+/*
+ * `text` with a VTIMEZONE for each zone its events name, as calcard defines it from the zone's own
+ * rules: a TZID alone is not a zone other programs can read, and its daylight saving changes with
+ * the years. Falls back to `text` if calcard cannot read what was just written
+ */
+fn with_timezones(text: String) -> String {
+    let Ok(mut calendars) = super::parse(&text) else {
+        return text;
+    };
+    for calendar in &mut calendars {
+        calendar.add_missing_timezones();
+    }
+
+    let mut out = String::with_capacity(text.len() + 512);
+    for calendar in &calendars {
+        out.push_str(&calendar.to_string());
+    }
+
+    out
 }
 
 #[cfg(test)]
@@ -1154,6 +1433,7 @@ mod tests {
                 location: None,
                 reminder: None,
                 repeat: None,
+                zone: None,
             })
         );
         assert_eq!(
@@ -1221,7 +1501,10 @@ mod tests {
 
         assert_eq!(found.title, "Plan; ship, repeat");
         assert_eq!(found.start, at(14, 30));
-        assert_eq!(found.added.as_deref(), Some("a"));
+        assert_eq!(
+            found.added.as_ref().map(|added| added.stem.as_str()),
+            Some("a")
+        );
     }
 
     // what the field shows to change an event types back as the same event
@@ -1430,7 +1713,10 @@ mod tests {
 
         assert_eq!(now.title, "Dentist, moved");
         assert_eq!(now.location.as_deref(), Some("Clinic, 2nd floor"));
-        assert_eq!(now.added.as_deref(), Some("ab-1"));
+        assert_eq!(
+            now.added.as_ref().map(|added| added.stem.as_str()),
+            Some("ab-1")
+        );
         assert!(after.contains(&String::from(
             "DESCRIPTION:A note that folds onto a second line"
         )));
@@ -1745,7 +2031,10 @@ mod tests {
 
         let read = reread_in(&scratch.0, "cd-2", utc).unwrap();
         assert_eq!(read.title, "Dentist");
-        assert_eq!(read.added.as_deref(), Some("cd-2"));
+        assert_eq!(
+            read.added.as_ref().map(|added| added.stem.as_str()),
+            Some("cd-2")
+        );
 
         // modified event with new title
         let modified = original.replace("SUMMARY:Dentist", "SUMMARY:Doctor");
@@ -1899,5 +2188,230 @@ mod tests {
         let error = replace_in(&scratch.0, "ab-1", &event, &later, utc).unwrap_err();
 
         assert_eq!(say(&error, "save"), UNSAID);
+    }
+
+    // a zone is a word at the end of a timed event, and needs a time
+    #[test]
+    fn a_zone_is_typed_on_a_timed_event_only() {
+        let event = parse("2026-10-15 14:30-15:00 Review ~Europe/Berlin", day()).unwrap();
+
+        assert_eq!(event.zone.as_deref(), Some("Europe/Berlin"));
+        assert_eq!(
+            parse("Review ~Europe/Berlin", day()).unwrap_err(),
+            "A time zone needs a time"
+        );
+        assert!(parse("14:30 Review ~Not/AZone", day()).is_err());
+        assert!(parse("14:30 Review ~UTC", day()).is_ok());
+
+        // only a canonical IANA name: no alias, fixed offset or permissive form
+        for zone in [
+            "/a:b/c/Europe/Berlin",
+            "US/Eastern",
+            "europe/berlin",
+            "Europe/Berlin/",
+            "+02:00",
+        ] {
+            assert!(
+                parse(&format!("14:30 Review ~{zone}"), day()).is_err(),
+                "{zone}"
+            );
+        }
+
+        // a tilde inside a word, as a `!` or `*`, is the title's
+        let plain = parse("Re: ~home 14:30 plan", day()).unwrap();
+
+        assert_eq!(plain.title, "Re: ~home 14:30 plan");
+        assert_eq!(plain.zone, None);
+    }
+
+    // a zoned event is written with its zone and read back in it, winter and summer
+    #[test]
+    fn a_zoned_event_keeps_its_wall_time_and_zone() {
+        for (typed, start, end) in [
+            ("2026-01-15 9:00-10:00 Call ~Europe/Berlin", (8, 0), (9, 0)),
+            ("2026-07-15 9:00-10:00 Call ~Europe/Berlin", (7, 0), (8, 0)),
+        ] {
+            let event = parse(typed, day()).unwrap();
+            let file = vcalendar(&event, "a@kanade", at(8, 0));
+
+            assert!(file.contains("DTSTART;TZID=Europe/Berlin:"));
+            assert!(file.contains("BEGIN:VTIMEZONE"));
+            assert!(file.contains("TZID:Europe/Berlin"));
+
+            let on =
+                NaiveDate::parse_from_str(typed.split(' ').next().unwrap(), "%Y-%m-%d").unwrap();
+            let found = loaded_on(&file, on);
+
+            // the local clock here is UTC, so the zone's offset shows
+            assert_eq!(found.start, on.and_hms_opt(start.0, start.1, 0).unwrap());
+            assert_eq!(found.end, on.and_hms_opt(end.0, end.1, 0).unwrap());
+            assert_eq!(
+                found.added.as_ref().and_then(|added| added.zone.as_deref()),
+                Some("Europe/Berlin")
+            );
+            assert_eq!(parse(&text(&found), day()), Ok(event));
+        }
+    }
+
+    // across a daylight saving change the wall times survive, and the length is the real one
+    #[test]
+    fn a_zoned_event_across_a_daylight_saving_change_keeps_its_wall_times() {
+        for (typed, length) in [
+            // the hour Berlin skips: two wall hours are one real one
+            ("2026-03-29 01:30-03:30 Call ~Europe/Berlin", 3600),
+            // the hour Berlin repeats: two wall hours are three real ones
+            ("2026-10-25 01:30-03:30 Call ~Europe/Berlin", 10_800),
+        ] {
+            let event = parse(typed, day()).unwrap();
+            let file = vcalendar(&event, "a@kanade", at(8, 0));
+            let on =
+                NaiveDate::parse_from_str(typed.split(' ').next().unwrap(), "%Y-%m-%d").unwrap();
+            let found = loaded_on(&file, on);
+            let When::Span(start, end) = event.when else {
+                panic!("{typed}");
+            };
+
+            assert_eq!(event_times(&found), (start, end), "{typed}");
+            assert_eq!(found.span.1 - found.span.0, length);
+            assert_eq!(parse(&text(&found), day()), Ok(event));
+        }
+    }
+
+    // a change keeps the zone and its definition, and a zone change is refused
+    #[test]
+    fn a_zoned_event_changes_in_its_zone_but_not_to_another() {
+        let scratch = Scratch::new("zone");
+        let first = parse("2026-01-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+        let file = vcalendar(&first, "ab-1@kanade", at(8, 0));
+        let path = scratch.put("ab-1", &file);
+        let was = loaded_on(&file, on(2026, 1, 15));
+
+        // moved into summer time, same zone
+        let event = parse("2026-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+
+        replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
+
+        let changed = fs::read_to_string(&path).unwrap();
+
+        assert!(changed.contains("DTSTART;TZID=Europe/Berlin:20260715T090000"));
+        assert!(changed.contains("DTEND;TZID=Europe/Berlin:20260715T100000"));
+        assert!(changed.contains("BEGIN:VTIMEZONE"));
+        assert_eq!(changed.matches("BEGIN:VTIMEZONE").count(), 1);
+
+        let now = loaded_on(&changed, on(2026, 7, 15));
+
+        // 09:00 CEST is 07:00 UTC
+        assert_eq!(now.start, on(2026, 7, 15).and_hms_opt(7, 0, 0).unwrap());
+
+        let other = parse("2026-07-15 9:00-10:00 Call ~Europe/Paris", day()).unwrap();
+        let error = replace_in(&scratch.0, "ab-1", &other, &now, utc).unwrap_err();
+
+        assert_eq!(say(&error, "save"), ZONE);
+
+        // nor does a floating event gain one
+        let floating_file = vcalendar(
+            &parse("2026-07-15 9:00-10:00 Call", day()).unwrap(),
+            "cd-2@kanade",
+            at(8, 0),
+        );
+
+        scratch.put("cd-2", &floating_file);
+
+        let floating = loaded_on(&floating_file, on(2026, 7, 15));
+        let zoned = parse("2026-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+
+        assert_eq!(
+            say(
+                &replace_in(&scratch.0, "cd-2", &zoned, &floating, utc).unwrap_err(),
+                "save"
+            ),
+            ZONE
+        );
+    }
+
+    // a start and an end in different zones are not one event's
+    #[test]
+    fn a_zoned_event_with_two_zones_is_not_changed() {
+        let scratch = Scratch::new("two-zones");
+        let file = vcalendar(
+            &parse("2026-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap(),
+            "ab-1@kanade",
+            at(8, 0),
+        )
+        .replace("DTEND;TZID=Europe/Berlin", "DTEND;TZID=Europe/Paris");
+        let path = scratch.put("ab-1", &file);
+        let was = loaded_on(&file, on(2026, 7, 15));
+        let event = parse("2026-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+        let error = replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap_err();
+
+        assert_eq!(say(&error, "save"), UNSAFE);
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
+    }
+
+    // moved to another year, the event's own zone definition is written again for its span
+    #[test]
+    fn a_zoned_event_moved_to_another_year_gets_a_new_definition() {
+        let scratch = Scratch::new("zone-span");
+        let first = parse("2026-01-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+        let file = vcalendar(&first, "ab-1@kanade", at(8, 0));
+        let path = scratch.put("ab-1", &file);
+        let was = loaded_on(&file, on(2026, 1, 15));
+        let event = parse("2035-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+
+        replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
+
+        let changed = fs::read_to_string(&path).unwrap();
+
+        assert!(changed.contains("DTSTART;TZID=Europe/Berlin:20350715T090000"));
+        assert_eq!(changed.matches("BEGIN:VTIMEZONE").count(), 1);
+
+        let now = loaded_on(&changed, on(2035, 7, 15));
+
+        // 09:00 CEST is 07:00 UTC
+        assert_eq!(now.start, on(2035, 7, 15).and_hms_opt(7, 0, 0).unwrap());
+        assert_eq!(now.span.1 - now.span.0, 3600);
+    }
+
+    // a definition Kanade cannot safely replace refuses the year change instead
+    #[test]
+    fn a_year_change_without_one_owned_definition_is_refused() {
+        let scratch = Scratch::new("zone-span-refused");
+        let file = vcalendar(
+            &parse("2026-01-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap(),
+            "ab-1@kanade",
+            at(8, 0),
+        );
+        let begin = file.find("BEGIN:VTIMEZONE").unwrap();
+        let end = file.find("END:VTIMEZONE").unwrap() + "END:VTIMEZONE\r\n".len();
+        let stripped = format!("{}{}", &file[..begin], &file[end..]);
+        let path = scratch.put("ab-1", &stripped);
+        let was = loaded_on(&stripped, on(2026, 1, 15));
+        let event = parse("2035-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+        let error = replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap_err();
+
+        assert_eq!(say(&error, "save"), SPAN);
+        assert_eq!(fs::read_to_string(&path).unwrap(), stripped);
+    }
+
+    // a hand-edited definition is not overwritten: the year change is refused and it stays
+    #[test]
+    fn a_hand_edited_definition_survives_a_refused_year_change() {
+        let scratch = Scratch::new("zone-span-edited");
+        let file = vcalendar(
+            &parse("2026-01-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap(),
+            "ab-1@kanade",
+            at(8, 0),
+        )
+        .replace(
+            "END:VTIMEZONE",
+            "X-GOOGLE-CALENDAR-CONTENT:keep\r\nEND:VTIMEZONE",
+        );
+        let path = scratch.put("ab-1", &file);
+        let was = loaded_on(&file, on(2026, 1, 15));
+        let event = parse("2035-07-15 9:00-10:00 Call ~Europe/Berlin", day()).unwrap();
+        let error = replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap_err();
+
+        assert_eq!(say(&error, "save"), SPAN);
+        assert_eq!(fs::read_to_string(&path).unwrap(), file);
     }
 }
