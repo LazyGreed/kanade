@@ -27,6 +27,7 @@ use std::f64;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Cursor, Read};
+use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, Once, PoisonError};
@@ -39,6 +40,7 @@ use kanade_runtime::{
     WindowSize, Zone,
 };
 use kanade_runtime::{MOST_PIXELS, MutexExt};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use super::niri::Showing;
 use super::wallpaper::Output;
@@ -73,6 +75,10 @@ const FADE_STEPS: u32 = 10;
 const MOST_FPS: f64 = 60.0;
 const SOME_FPS: f64 = 30.0;
 
+// how long a video's probe, or its decoder between two bytes of a frame, may go without an answer
+// before it is stopped
+const ANSWER: Duration = Duration::from_secs(10);
+
 // the programs that read a video, one argument per word, never a shell
 const FFPROBE: &str = "ffprobe";
 const FFMPEG: &str = "ffmpeg";
@@ -95,9 +101,10 @@ pub fn still(path: &Path) -> Result<PathBuf, String> {
 }
 
 // the poster of `path` if one is already cached, none for a still or before one is made: for a
-// preview, which must not wait on a decode. The name says whether to look, so no file is read
+// preview, which must not wait on a decode. The bytes decide, as they do for what draws it, so a
+// video is not missed for an unusual name
 pub fn cached_still(path: &Path) -> Option<PathBuf> {
-    if !is_video_name(path) {
+    if !moving(path) {
         return None;
     }
 
@@ -586,9 +593,10 @@ fn advancing_now(locked: bool, overview: bool, covered: bool) -> bool {
 }
 
 // when the shot after `delay` is due, counted from the last due time so a late one does not push
-// every shot after it later; one already past is due now
+// every shot after it later; one already past is due now. `delay` is already the time the shot
+// shows: a GIF's is paced where its shots are read, a video's is its own rate
 fn due_after(due: Instant, delay: Duration, now: Instant) -> Instant {
-    (due + pace(delay)).max(now)
+    (due + delay).max(now)
 }
 
 // how long a shot with `delay` shows: one of 0, or one under LEAST, shows for UNSET
@@ -937,9 +945,10 @@ fn watched(path: &Path) -> Inspection {
     }
 }
 
-// a video's size and frame rate, as ffprobe says; none when it cannot be read
+// a video's size and frame rate, as ffprobe says; none when it cannot be read, or says nothing in
+// time (the text it writes is a few lines, so waiting before reading it cannot fill the pipe)
 fn probe(path: &Path) -> Option<(u32, u32, f64)> {
-    let output = Command::new(FFPROBE)
+    let mut child = Command::new(FFPROBE)
         .args([
             "-v",
             "error",
@@ -954,15 +963,22 @@ fn probe(path: &Path) -> Option<(u32, u32, f64)> {
         ])
         .arg(local(path))
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
 
-    if !output.status.success() {
+    let status = within(&mut child, ANSWER)?;
+
+    if !status.success() {
         return None;
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
+    let mut output = Vec::new();
+
+    child.stdout.take()?.read_to_end(&mut output).ok()?;
+
+    let text = String::from_utf8_lossy(&output);
 
     let (mut width, mut height, mut fps) = (None, None, 0.0);
 
@@ -977,6 +993,24 @@ fn probe(path: &Path) -> Option<(u32, u32, f64)> {
     }
 
     Some((width?, height?, fps))
+}
+
+// the status of `child` if it ends within `limit`, none after stopping it: a probe that never
+// answers leaves no process behind
+fn within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let until = Instant::now() + limit;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                stop(child);
+
+                return None;
+            }
+        }
+    }
 }
 
 // a frame rate as ffprobe writes it, a numerator over a denominator; none when either says nothing
@@ -1138,9 +1172,16 @@ fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duratio
         let ended = loop {
             let mut pixels = vec![0; bytes];
 
-            match frames.read_exact(&mut pixels) {
-                Ok(()) => {}
-                Err(error) => break error.kind() == std::io::ErrorKind::UnexpectedEof,
+            match fed(&mut frames, &mut pixels, ANSWER) {
+                Fed::Shot => {}
+                Fed::End => break true,
+                Fed::Failed => break false,
+                Fed::Stalled => {
+                    stop(&mut child);
+                    ring.end();
+
+                    return;
+                }
             }
 
             shots += 1;
@@ -1177,6 +1218,70 @@ fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duratio
     }
 
     ring.end();
+}
+
+// what reading one frame came to
+enum Fed {
+    // a whole frame
+    Shot,
+
+    // the decoder's output ended
+    End,
+
+    // it could not be read
+    Failed,
+
+    // it stopped coming, so it is not worth waiting on
+    Stalled,
+}
+
+// one raw frame of `pixels` from `frames`, waiting at most `limit` between its bytes: a decoder
+// that never answers is let go rather than holding the thread for ever
+fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fed {
+    let mut filled = 0;
+    let mut progress = Instant::now();
+
+    while filled < pixels.len() {
+        let left = limit.saturating_sub(progress.elapsed());
+
+        if left.is_zero() {
+            return Fed::Stalled;
+        }
+
+        let timeout = Timespec {
+            tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX),
+            tv_nsec: left.subsec_nanos().into(),
+        };
+
+        let ready = {
+            let mut fds = [PollFd::new(&*frames, PollFlags::IN)];
+
+            poll(&mut fds, Some(&timeout))
+        };
+
+        match ready {
+            Ok(0) => return Fed::Stalled,
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(_) => return Fed::Failed,
+        }
+
+        match frames.read(&mut pixels[filled..]) {
+            Ok(0) => return Fed::End,
+            Ok(read) => {
+                filled += read;
+                progress = Instant::now();
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                ) => {}
+            Err(_) => return Fed::Failed,
+        }
+    }
+
+    Fed::Shot
 }
 
 // ffmpeg reading `path` as raw RGBA frames on its standard output, or none when it cannot start
@@ -1672,6 +1777,52 @@ mod tests {
         assert_eq!(pace(Duration::ZERO), UNSET);
         assert_eq!(pace(Duration::from_millis(10)), UNSET);
         assert_eq!(pace(LEAST), LEAST);
+    }
+
+    // a video's shot is paced at its own rate, however fast it is: 60 fps, and a 240 fps file the
+    // decoder caps, are not taken for a GIF's zero delay and slowed to UNSET
+    #[test]
+    fn a_fast_video_is_not_paced_as_a_gif() {
+        let now = Instant::now();
+
+        for fps in [60.0, 240.0] {
+            let (delay, _) = frame_delay(fps);
+
+            assert_eq!(due_after(now, delay, now), now + delay);
+            assert!(delay < UNSET);
+        }
+    }
+
+    // a frame that stops coming is let go of, and the bytes already read are kept
+    #[test]
+    fn a_stalled_decoder_is_let_go() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+
+        let (mut writer, mut reader) = UnixStream::pair().expect("a pipe");
+        let mut pixels = [0u8; 8];
+
+        writer.write_all(&[1, 2, 3]).expect("three bytes");
+
+        assert!(matches!(
+            fed(&mut reader, &mut pixels, Duration::from_millis(50)),
+            Fed::Stalled
+        ));
+        assert_eq!(&pixels[..3], &[1, 2, 3]);
+
+        writer.write_all(&[4, 5, 6, 7, 8]).expect("the rest");
+
+        assert!(matches!(
+            fed(&mut reader, &mut pixels[3..], Duration::from_millis(50)),
+            Fed::Shot
+        ));
+
+        drop(writer);
+
+        assert!(matches!(
+            fed(&mut reader, &mut [0u8; 4], Duration::from_millis(50)),
+            Fed::End
+        ));
     }
 
     // the delays count from the last due time, so a slow shot does not push every one after it

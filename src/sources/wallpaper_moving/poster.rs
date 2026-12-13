@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::fs::{self, DirBuilder, Metadata, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,7 +88,7 @@ pub(super) fn make_in(
 
     write(&poster, &bytes)?;
     keep(&poster, &path);
-    prune(directory);
+    prune(directory, &poster);
 
     Ok(poster)
 }
@@ -224,7 +224,7 @@ fn stop(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-// the cache directory, made private to the user if it is not there yet
+// the cache directory, private to the user: made if it is not there, and kept so if it is
 fn private(directory: &Path) -> Result<(), String> {
     DirBuilder::new()
         .recursive(true)
@@ -234,7 +234,15 @@ fn private(directory: &Path) -> Result<(), String> {
             std::io::ErrorKind::AlreadyExists => Ok(()),
             _ => Err(error),
         })
-        .map_err(|_| String::from("the poster cache cannot be made"))
+        .map_err(|_| String::from("the poster cache cannot be made"))?;
+
+    // one made before this, or by another program, is not the user's alone until it is
+    if fs::metadata(directory).is_ok_and(|meta| meta.mode() & 0o777 != 0o700) {
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
+            .map_err(|_| String::from("the poster cache cannot be made private"))?;
+    }
+
+    Ok(())
 }
 
 // one file keyed by the path it came from, its size and when it changed
@@ -309,8 +317,9 @@ fn write(poster: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 // the oldest posters go until the cache is under its count and size, each with the sidecar that
-// names its file; a half-written temporary left by a dead process goes too
-fn prune(directory: &Path) {
+// names its file, but never `keep`, the one just made and about to be shown; a half-written
+// temporary left by a dead process goes too
+fn prune(directory: &Path, keep: &Path) {
     let Ok(entries) = fs::read_dir(directory) else {
         return;
     };
@@ -361,6 +370,10 @@ fn prune(directory: &Path) {
     for (poster, len, _) in posters {
         if count <= CACHE_FILES && total <= CACHE_BYTES {
             break;
+        }
+
+        if poster == keep {
+            continue;
         }
 
         if fs::remove_file(&poster).is_ok() {
@@ -444,20 +457,37 @@ mod tests {
         assert!(make_in(&video.path, &cache.path, &|_| Ok(Vec::new())).is_err());
     }
 
-    // the cache keeps only its newest files, under its count
+    // the cache keeps only its newest files, under its count, and never the one just made
     #[test]
     fn the_cache_is_bounded() {
         let cache = Temp::directory();
+        let kept = cache.path.join(format!("{:016x}.png", 0));
 
         for at in 0..CACHE_FILES + 4 {
             fs::write(cache.path.join(format!("{at:016x}.png")), b"png").unwrap();
         }
 
-        prune(&cache.path);
+        prune(&cache.path, &kept);
 
         let left = fs::read_dir(&cache.path).unwrap().count();
 
         assert!(left <= CACHE_FILES);
+        assert!(kept.exists());
+    }
+
+    // the cache is the user's alone even when it was made before, with another mode
+    #[test]
+    fn the_cache_is_private_even_when_it_exists() {
+        let video = Temp::file("mp4", b"pretend");
+        let cache = Temp::directory();
+
+        fs::set_permissions(&cache.path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        make_in(&video.path, &cache.path, &|_| Ok(b"png".to_vec())).expect("a poster");
+
+        let mode = fs::metadata(&cache.path).unwrap().mode() & 0o777;
+
+        assert_eq!(mode, 0o700);
     }
 
     // a poster names the file it came from, even to a later run, and an orphan names nothing
