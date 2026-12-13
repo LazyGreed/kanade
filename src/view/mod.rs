@@ -428,6 +428,11 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         island.settled(&monitor.name, now),
     );
 
+    let visible = !covered || raised;
+    if kanade_runtime::visibility_only() {
+        return LayerWindow::new().width(1.0).height(1.0).visible(visible);
+    }
+
     // the spring is ours, so the view asks for frames until it rests
     if !island.settled(&monitor.name, now) {
         request_frame();
@@ -500,7 +505,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         .as_ref()
         .zip(laid.as_ref())
         .is_some_and(|(shell, laid)| shell.form != Merge::Fold || laid.held > 0.0);
-    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && (!covered || raised);
+    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && visible;
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     // a layer that is not there takes its place all the same, so the targets after keep theirs
@@ -634,7 +639,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         .anchor_vertical(place.anchor.vertical())
         .anchor_horizontal(place.anchor.horizontal())
         .layer(if covered { Layer::Overlay } else { Layer::Top })
-        .visible(!covered || raised)
+        .visible(visible)
         .space(Zone::Ignore)
         .namespace("kanade")
         // the panes' outlines, the body drawn alone or united with the Dock's plate

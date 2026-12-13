@@ -1,4 +1,5 @@
 mod atlas;
+mod bounds;
 mod clip;
 mod convert;
 mod cut;
@@ -81,7 +82,7 @@ pub struct Gpu {
     // custom shaders, compiled once and kept by the path they were read from
     shaders: Rc<RefCell<HashMap<PathBuf, Rc<Shader>>>>,
 
-    // finished window-sized textures waiting to be reused
+    // finished canvas and scratch textures waiting to be reused
     spare: Vec<Texture>,
 
     // last frame's vello results in the order they were painted, and how far this frame got

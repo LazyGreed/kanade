@@ -160,7 +160,7 @@ fn rounded(area: Area) -> kurbo::Rect {
 }
 
 // like css, a shadow's blur reaches twice as far as the spread of the gaussian behind it
-fn deviation(blur: f32) -> f64 {
+pub(super) fn deviation(blur: f32) -> f64 {
     f64::from(blur) / 2.0
 }
 

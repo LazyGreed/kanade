@@ -21,20 +21,17 @@ pub(super) fn release_pool() {
 
 impl Gpu {
     // vello always clears what it draws into, so it draws apart and the result is laid on top
-    pub(super) fn paint(&mut self, scene: &mut Scene, canvas: &Texture) {
-        if scene.encoding().is_empty() {
-            return;
-        }
-
+    pub(super) fn paint(&mut self, scene: &mut Scene, canvas: &Texture, size: (u32, u32)) {
         // the same place in the frame usually gets the same scene as last frame
         let index = self.painting;
 
         self.painting += 1;
 
-        if let Some(kept) = self.unchanged(index, scene, canvas).cloned() {
+        if let Some(kept) = self.unchanged(index, scene, size).cloned() {
             self.lay(&kept, canvas, 1.0, true);
         } else {
-            let scratch = self.render(scene, canvas);
+            let scratch = self.paint_target(index, size);
+            self.render(scene, &scratch);
 
             self.lay(&scratch, canvas, 1.0, true);
 
@@ -44,18 +41,16 @@ impl Gpu {
         scene.reset();
     }
 
-    // the scene alone, on its own texture the size of the canvas, given back by the caller
-    pub(super) fn render(&mut self, scene: &Scene, canvas: &Texture) -> Texture {
-        let scratch = self.take_scratch(canvas.width(), canvas.height());
-
+    // Vello overwrites the entire scratch, including any transparent padding.
+    pub(super) fn render(&mut self, scene: &Scene, scratch: &Texture) {
         let params = RenderParams {
             base_color: peniko::Color::TRANSPARENT,
-            width: canvas.width(),
-            height: canvas.height(),
+            width: scratch.width(),
+            height: scratch.height(),
             antialiasing_method: AaConfig::Area,
         };
 
-        let target = texture::view(&scratch);
+        let target = texture::view(scratch);
 
         // vello submits internally on the queue, so flush earlier recorded passes first
         self.frame.flush(&self.device, &self.queue);
@@ -87,8 +82,6 @@ impl Gpu {
         }
 
         super::drain::intermediate_submission(&self.device, None);
-
-        scratch
     }
 
     pub(super) fn lay(
