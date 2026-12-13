@@ -93,6 +93,7 @@ where
     }
 
     *current = wanted;
+    drop(current);
 
     changes::mark_all();
 }
