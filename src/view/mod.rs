@@ -851,6 +851,14 @@ fn shadows(
 ) -> Vec<Box<dyn Widget>> {
     let mut shadow = Vec::new();
 
+    if !pane::island_shadows() {
+        shadow::none(&mut shadow);
+        if plate.is_some() {
+            shadow::none(&mut shadow);
+        }
+        return shadow;
+    }
+
     if out > 0.0 {
         shadow::draw(&mut shadow, body, radius);
     } else {

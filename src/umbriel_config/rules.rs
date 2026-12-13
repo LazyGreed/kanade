@@ -39,7 +39,7 @@ pub const PRESETS: &[RulePreset] = &[
 match.namespace = "^kanade(-dock(-menu)?|-banners|-launcher)?$"
 blur = true
 blur_optimized = false
-blur_ignore_alpha = 0.08
+blur_ignore_alpha = 0.5
 blur_popups = true
 "#,
     },
@@ -57,9 +57,8 @@ pub fn preset(id: &str) -> Option<&'static RulePreset> {
     PRESETS.iter().find(|p| p.id == id)
 }
 
-/// Checks if a layer_rule table matches a given preset id.
-pub fn matches_preset(table: &Table, id: &str) -> bool {
-    let ns = table
+fn namespace(table: &Table) -> Option<&str> {
+    table
         .get("match")
         .and_then(|m| match m {
             Item::Table(t) => t.get("namespace").and_then(|item| item.as_str()),
@@ -71,8 +70,12 @@ pub fn matches_preset(table: &Table, id: &str) -> bool {
         .or_else(|| {
             // Also check match.namespace dotted
             table.get("match.namespace").and_then(|item| item.as_str())
-        });
+        })
+}
 
+/// Checks if a layer_rule table matches a given preset id.
+pub fn matches_preset(table: &Table, id: &str) -> bool {
+    let ns = namespace(table);
     match id {
         "blur-kanade" => {
             let has_blur = table.get("blur").and_then(|b| b.as_bool()).unwrap_or(false);
@@ -86,25 +89,50 @@ pub fn matches_preset(table: &Table, id: &str) -> bool {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BlurRules {
+    pub active: bool,
+    pub blurs_island_shadow: bool,
+}
+
+pub(crate) fn blur_rules(text: &str) -> BlurRules {
+    let mut rules = BlurRules::default();
+    let Ok(doc) = edit::unbom(text).1.parse::<DocumentMut>() else {
+        return rules;
+    };
+    let mut inspect = |table: &Table| {
+        if !matches_preset(table, "blur-kanade") {
+            return;
+        }
+        rules.active = true;
+        let threshold = table.get("blur_ignore_alpha").and_then(|value| {
+            value
+                .as_float()
+                .or_else(|| value.as_integer().map(|n| n as f64))
+        });
+        rules.blurs_island_shadow |= threshold.is_some_and(|alpha| alpha < 0.5)
+            && namespace(table)
+                .is_some_and(|ns| crate::sources::binds::covers(ns, "kanade") == Some(true));
+    };
+    match doc.get("layer_rule") {
+        Some(Item::ArrayOfTables(tables)) => tables.iter().for_each(inspect),
+        Some(Item::Table(table)) => inspect(table),
+        _ => {}
+    }
+    rules
+}
+
 /// Checks whether a rule preset is active in the given TOML text.
 pub fn is_rule_active(text: &str, id: &str) -> bool {
+    if id == "blur-kanade" {
+        return blur_rules(text).active;
+    }
     let (_, body) = edit::unbom(text);
     let Ok(doc) = body.parse::<DocumentMut>() else {
         return false;
     };
 
     match id {
-        "blur-kanade" => {
-            let Some(layer_rules) = doc.get("layer_rule") else {
-                return false;
-            };
-
-            match layer_rules {
-                Item::ArrayOfTables(aot) => aot.iter().any(|t| matches_preset(t, id)),
-                Item::Table(t) => matches_preset(t, id),
-                _ => false,
-            }
-        }
         "overview-wallpaper" => doc
             .get("overview")
             .and_then(|t| match t {
@@ -294,6 +322,33 @@ blur_optimized = false
 blur_ignore_alpha = 0.5
 blur_popups = true
 "#;
+
+    #[test]
+    fn blur_preset_and_distribution_keep_shadows_below_the_threshold() {
+        for text in [
+            preset("blur-kanade").unwrap().toml_body,
+            include_str!("../../dist/umbriel/config.toml"),
+        ] {
+            let rules = blur_rules(text);
+            assert!(rules.active);
+            assert!(!rules.blurs_island_shadow);
+            assert!(text.contains("blur_ignore_alpha = 0.5"));
+        }
+    }
+
+    #[test]
+    fn only_enabled_low_threshold_island_rules_blur_the_shadow() {
+        let legacy = SAMPLE
+            .replace("0.5", "0.08")
+            .replace("optimized = false", "optimized = true");
+        assert!(blur_rules(&legacy).blurs_island_shadow);
+        assert!(!blur_rules(SAMPLE).blurs_island_shadow);
+        assert!(!blur_rules(&legacy.replace("blur = true", "blur = false")).blurs_island_shadow);
+        assert!(
+            !blur_rules(&legacy.replace("^kanade(-dock|-banners)?$", "^kanade-dock$"))
+                .blurs_island_shadow
+        );
+    }
 
     #[test]
     fn detects_active_rule() {
