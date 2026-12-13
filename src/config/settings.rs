@@ -2172,6 +2172,22 @@ pub const LOCK: &[Setting] = &[
         },
     },
     Setting {
+        key: "lock.media",
+        label: "Media player",
+        help: "what anyone can see and use while locked: \"controls\" for playback buttons, \"details\" to also show title, artist, artwork and progress with seeking, or \"off\" to hide the player",
+        kind: Kind::Choice(
+            Choices::named(LockMedia::NAMES),
+            Field {
+                get: |config| config.lock_media.name(),
+                set: |config, name| config.lock_media = LockMedia::named(name),
+            },
+        ),
+        tail: Tail {
+            hint: Some("Details shows titles, artists and artwork to anyone while locked"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "lock.pam_service",
         label: "PAM service",
         help: "the PAM service that checks the password, a file of that name in /etc/pam.d; unset uses login. Letters, digits, dots, dashes and underscores. Only the first hidden prompt gets the password; an echoed or later one fails the check, and PAM's own messages show under the field. A name with no file refuses every lock",

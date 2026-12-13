@@ -11,10 +11,10 @@ use kanade_runtime::{Color, LayerWindow, Monitor, Monitors, Rectangle};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
-use crate::look::LockBackdrop;
+use crate::look::{LockBackdrop, LockMedia};
 use crate::sources::battery::BatteryLevel;
 use crate::sources::notifications::Notifications;
-use crate::sources::playback::Remote;
+use crate::sources::playback::{Keys, NowPlaying, Remote};
 use crate::sources::wallpaper;
 use crate::{clock, config, theme};
 
@@ -106,13 +106,11 @@ fn scened(monitor: &Monitor) -> Scene {
     };
     let waiting = Notifications::read().list().len();
 
-    // the player's controls, without a word of the track
-    let media = Remote::read().keys.map(|keys| kanade_lock::Media {
-        playing: keys.playing,
-        previous: keys.can_previous,
-        play_pause: keys.can_play_pause,
-        next: keys.can_next,
-    });
+    let media = player(
+        config::get().lock_media,
+        || Remote::read().keys,
+        || NowPlaying::read().0.clone(),
+    );
 
     // the date and status are English, in the face
     let fonts = fonts_for(&who.name);
@@ -149,6 +147,51 @@ fn scened(monitor: &Monitor) -> Scene {
         },
         fonts,
     }
+}
+
+fn player(
+    mode: LockMedia,
+    keys: impl FnOnce() -> Option<Keys>,
+    details: impl FnOnce() -> Option<kanade_lock::Details>,
+) -> Option<kanade_lock::Media> {
+    if mode == LockMedia::Off {
+        return None;
+    }
+    let keys = keys()?;
+    Some(kanade_lock::Media {
+        playing: keys.playing,
+        previous: keys.can_previous,
+        play_pause: keys.can_play_pause,
+        next: keys.can_next,
+        details: (mode == LockMedia::Details).then(details).flatten(),
+    })
+}
+
+#[test]
+fn lock_media_only_reads_track_data_by_request() {
+    let keys = || {
+        Some(Keys {
+            playing: true,
+            can_previous: false,
+            can_play_pause: true,
+            can_next: true,
+        })
+    };
+    let private = || panic!("private metadata read");
+    assert!(player(LockMedia::Off, || panic!(), private).is_none());
+    assert!(player(LockMedia::Details, || None, private).is_none());
+    let controls = player(LockMedia::default(), keys, private).unwrap();
+    assert!(controls.details.is_none() && controls.play_pause && !controls.previous);
+    let details = player(LockMedia::Details, keys, || {
+        Some(kanade_lock::Details {
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            progress: None,
+        })
+    })
+    .unwrap();
+    assert_eq!(details.details.unwrap().title, "Song");
 }
 
 fn color(color: Color) -> kanade_lock::Color {

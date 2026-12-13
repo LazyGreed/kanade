@@ -90,6 +90,7 @@ struct Screen {
 
 struct Base {
     pixmap: Pixmap,
+    second: Option<u64>,
 
     // nothing but the caret changed since it was painted
     fresh: bool,
@@ -843,10 +844,19 @@ impl State {
         let mut under = None;
         let mut prev_caret = None;
         let mut is_kept = false;
+        let mut second = None;
         let pixmap = match self.scenes.get(&name) {
             Some(scene) => {
+                // Blinks already wake this surface. Keep the frame until the displayed second changes.
+                let position = scene
+                    .media
+                    .as_ref()
+                    .and_then(|m| m.details.as_ref()?.progress)
+                    .map(|progress| progress.position(now));
+                second = position.map(|p| p.as_secs());
                 let look = Look {
                     scene,
+                    position,
                     faces: self.fonts.as_ref().and_then(|(_, faces)| faces.as_ref()),
                     prepared: self.prepared.get(&name).map(|(_, prepared)| prepared),
                     face: scene
@@ -866,6 +876,7 @@ impl State {
                 // a blink keeps the last frame, which a shake or a change since has outdated
                 let previous = self.screens[index].base.take().filter(|base| {
                     base.fresh
+                        && base.second == second
                         && shaken.is_none()
                         && (base.pixmap.width(), base.pixmap.height()) == size
                 });
@@ -923,6 +934,7 @@ impl State {
             }
             self.screens[index].base = Some(Base {
                 pixmap,
+                second,
                 fresh: true,
                 caret: next_caret,
             });
@@ -1069,13 +1081,11 @@ impl State {
         let name = info.name.clone().unwrap_or_default();
         let scene = self.scenes.get(&name)?;
 
-        paint::media_layout((width as f32, height as f32), scene.media.as_ref())
-            .into_iter()
-            .find(|(_, button)| {
-                let (x, y) = (position.0 as f32, position.1 as f32);
-                x >= button.left() && x < button.right() && y >= button.top() && y < button.bottom()
-            })
-            .map(|(control, _)| control)
+        paint::player::hit(
+            (width as f32, height as f32),
+            scene.media.as_ref()?,
+            position,
+        )
     }
 
     fn key(&mut self, event: &KeyEvent) {

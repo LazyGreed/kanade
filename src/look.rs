@@ -261,6 +261,14 @@ choice! {
 }
 
 choice! {
+    LockMedia {
+        Controls = "controls",
+        Details = "details",
+        Off = "off",
+    }
+}
+
+choice! {
     // what the login screen shows behind the clock, `sddm.background`
     SddmBackground {
         // the wallpaper awww shows, as `kanade sddm sync` last saw it

@@ -57,6 +57,17 @@ impl Service for Remote {
     fn listen() {}
 }
 
+// Separate from Remote so controls-only scenes never subscribe to track updates.
+#[derive(Default, PartialEq)]
+pub struct NowPlaying(pub Option<kanade_lock::Details>);
+
+impl Service for NowPlaying {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn listen() {}
+}
+
 // the active player's title and artist, for the Desk when `desk.media_titles` is on.
 // Written by `media::follow` when it changes; empty when no player is open. Never logged
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

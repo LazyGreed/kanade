@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use zbus::{MatchRule, message::Type};
 
 use super::lyrics;
-use super::palette::Palette;
+use super::palette;
 use crate::bus::{Argument, Bus, SignalEvent, SignalGuard, Value};
 use kanade_runtime::service::Service;
 use kanade_runtime::{Color, MutexExt};
@@ -64,9 +64,6 @@ const POLL: Duration = Duration::from_secs(1);
  */
 const PAST: Duration = Duration::from_millis(20);
 const GAP: Duration = Duration::from_millis(200);
-
-// colors read from the artwork, enough for its most vivid to be among them
-const COLORS: usize = 8;
 
 // set by the Media Surface when it draws, cleared here once it closed
 static WATCHED: AtomicBool = AtomicBool::new(false);
@@ -247,6 +244,7 @@ struct Seen {
 
     status: Status,
     track: Track,
+    cover: Option<std::sync::Arc<kanade_lock::Picture>>,
 }
 
 impl Seen {
@@ -258,14 +256,16 @@ impl Seen {
         };
 
         let art = file_path(&player.art_url);
+        let artwork = palette::artwork(&player.art_url, art.as_deref());
 
         Seen {
             key: name.to_owned(),
             status: player.status,
+            cover: artwork.cover,
             track: Track {
                 title: title.to_owned(),
                 artist: player.artist.clone(),
-                accent: art.as_deref().and_then(accent),
+                accent: artwork.accent,
                 art,
                 playing: player.status == Status::Playing,
             },
@@ -307,6 +307,7 @@ enum Event {
 
     // a place on the timeline asked for, left in `SEEK`
     Seek,
+    LockSeek(Instant, Duration),
 }
 
 // what `kanade media` asks of the player the island follows
@@ -713,6 +714,10 @@ pub fn seek(name: String, to: Duration) {
     send(Event::Seek);
 }
 
+pub fn lock_seek(at: Instant, to: Duration) {
+    send(Event::LockSeek(at, to));
+}
+
 fn send(event: Event) {
     if let Some(feed) = FEED.get() {
         drop(feed.send.send(event));
@@ -852,6 +857,17 @@ fn follow_players(
             Ok(Event::Transport(transport, later)) => {
                 later.result(transport_call(bus, players, transport));
             }
+            Ok(Event::LockSeek(at, to)) => {
+                // Reject a click from an older scene after a track or player change.
+                if let Some(name) = players.active.clone()
+                    && let Some(player) = players.open.get(&name)
+                    && player.can_seek
+                    && player.timeline.at == at
+                {
+                    set_position(bus, players, &name, to);
+                    refresh(bus, players, &name);
+                }
+            }
             Ok(Event::Seek) => {
                 // only the latest place asked for: a drag asks far faster than a player can seek
                 let asked = SEEK.locked().take();
@@ -891,6 +907,26 @@ fn publish(players: &Players, chosen: Option<&Seen>) {
 
     if Remote::read().keys != keys {
         Remote::write().keys = keys;
+    }
+
+    let details = chosen.and_then(|seen| {
+        let player = players.open.get(&seen.key)?;
+        let timeline = player.timeline;
+        let line = |text: &str| text.chars().filter(|c| !c.is_control()).take(128).collect();
+        Some(kanade_lock::Details {
+            title: line(&seen.track.title),
+            artist: line(&seen.track.artist),
+            cover: seen.cover.clone(),
+            progress: player.can_seek.then_some(kanade_lock::Progress {
+                at: timeline.at,
+                length: timeline.length,
+                position: timeline.position,
+                rate: timeline.rate,
+            }),
+        })
+    });
+    if playback::NowPlaying::read().0 != details {
+        playback::NowPlaying::write().0 = details;
     }
 
     // title and artist, not the player's own name; the Desk reads this only with its switch on
@@ -1131,34 +1167,6 @@ pub(super) fn file_path(url: &str) -> Option<String> {
     let path = path.strip_prefix("localhost").unwrap_or(path);
 
     path.starts_with('/').then(|| unescape(path))?
-}
-
-/*
- * the accent of an artwork, read once per file: the island's visualizer wears it from the first
- * play, not only once the Media Surface has been open. A file not there yet is read again next time
- */
-fn accent(art: &str) -> Option<(u8, u8, u8)> {
-    type Read = Option<(String, Option<(u8, u8, u8)>)>;
-    static READ: Mutex<Read> = Mutex::new(None);
-
-    let mut read = READ.locked();
-
-    if let Some((path, accent)) = read.as_ref()
-        && path == art
-    {
-        return *accent;
-    }
-
-    let mut palette = Palette::default();
-    palette.open(art, COLORS);
-
-    let accent = playback::accent(palette.colors()).map(|c| (c.red(), c.green(), c.blue()));
-
-    if !palette.colors().is_empty() {
-        *read = Some((art.to_owned(), accent));
-    }
-
-    accent
 }
 
 // a link escapes bytes as %XX; one that does not decode to UTF-8 is not a path the runtime can open

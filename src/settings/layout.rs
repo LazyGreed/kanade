@@ -590,7 +590,7 @@ pub const PAGES: &[Page] = &[
         sections: &[
             Section {
                 title: "",
-                rows: &[Row::Key("lock.backdrop")],
+                rows: &[Row::Key("lock.backdrop"), Row::Key("lock.media")],
             },
             Section {
                 title: "Unlocking",

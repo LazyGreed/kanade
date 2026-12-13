@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
 
@@ -123,13 +123,39 @@ pub struct Battery {
     pub charging: bool,
 }
 
-// a player's controls on the lock screen: what it can do, never what it plays
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// Track data only crosses into the lock scene with explicit permission.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Details {
+    pub title: String,
+    pub artist: String,
+    pub cover: Option<Arc<Picture>>,
+    pub progress: Option<Progress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Progress {
+    pub at: Instant,
+    pub position: Duration,
+    pub length: Duration,
+    pub rate: f64,
+}
+
+impl Progress {
+    pub(crate) fn position(self, now: Instant) -> Duration {
+        let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
+        let moved =
+            Duration::try_from_secs_f64(elapsed * self.rate.max(0.0)).unwrap_or(Duration::MAX);
+        self.position.saturating_add(moved).min(self.length)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Media {
     pub playing: bool,
     pub previous: bool,
     pub play_pause: bool,
     pub next: bool,
+    pub details: Option<Details>,
 }
 
 // a media control drawn, and pressed
@@ -138,6 +164,7 @@ pub enum MediaControl {
     Previous,
     PlayPause,
     Next,
+    Seek { at: Instant, to: Duration },
 }
 
 // what a hand did on a lock surface
@@ -177,7 +204,6 @@ pub struct Scene {
     pub battery: Option<Battery>,
     pub waiting: usize,
 
-    // the player's controls, without a word of the track
     pub media: Option<Media>,
 
     pub palette: Palette,
