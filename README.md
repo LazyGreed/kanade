@@ -36,4 +36,4 @@ With Kanade running, start a timer from a terminal. You can bind the same comman
 kanade timer start 25m
 ```
 
-[Apache 2.0](LICENSE) · [Copyright](NOTICE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Apache 2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
