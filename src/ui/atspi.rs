@@ -1661,6 +1661,8 @@ mod tests {
                 .server(zbus::Guid::generate())
                 .unwrap()
                 .p2p()
+                .serve_at(ROOT, MockRegistry)
+                .unwrap()
                 .build()
                 .unwrap();
 
@@ -1668,6 +1670,7 @@ mod tests {
         });
         let client = zbus::blocking::connection::Builder::unix_stream(client_stream)
             .p2p()
+            .method_timeout(Duration::from_secs(5))
             .build()
             .unwrap();
         let server = receiver.recv().unwrap();
@@ -1975,9 +1978,7 @@ mod tests {
     // the Embed call and its answer, the one step that makes an exported application discoverable
     #[test]
     fn embed_hands_the_registry_the_root_and_keeps_its_answer() {
-        let (server, client) = linked();
-
-        server.object_server().at(ROOT, MockRegistry).unwrap();
+        let (_server, client) = linked();
 
         let parent = register(&client, ":test", &path(ROOT)).unwrap();
 
