@@ -1,0 +1,238 @@
+.doc-grid {
+  display: grid;
+  grid-template-columns: minmax(182px, 1fr) minmax(0, 68ch) minmax(170px, 1fr);
+  gap: clamp(24px, 4vw, 72px);
+  padding-block: 48px var(--space);
+  align-items: start;
+}
+.side,
+.on-page {
+  position: sticky;
+  top: 108px;
+  max-height: calc(100dvh - 124px);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.small-side {
+  display: none;
+}
+.guides > div + div {
+  margin-top: 22px;
+}
+.guides .label,
+.contents-list .label {
+  margin-bottom: 8px;
+}
+.guides a,
+.contents-list a {
+  display: block;
+  padding: 5px 8px 5px 12px;
+  border-left: 2px solid transparent;
+  font-size: 1rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  outline-offset: -2px;
+}
+.guides a:hover,
+.contents-list a:hover {
+  color: var(--cobalt-deep);
+}
+.guides [aria-current],
+.contents-list [data-active="true"] {
+  color: var(--cobalt-deep);
+  background: var(--paper-alt);
+  border-color: var(--cobalt);
+  font-weight: 600;
+}
+.contents-list a {
+  font-size: 0.9375rem;
+  color: var(--graphite);
+}
+.contents-list a[data-depth="3"] {
+  padding-left: 22px;
+}
+.doc-grid article > .label {
+  color: var(--cobalt-deep);
+}
+.doc-grid h1 {
+  font-size: clamp(2.5rem, 4.6vw, 4rem);
+  letter-spacing: -0.04em;
+  font-weight: 700;
+  line-height: 1.04;
+  margin: 16px 0 30px;
+  overflow-wrap: anywhere;
+}
+.writing {
+  line-height: 1.78;
+  overflow-wrap: anywhere;
+}
+.writing h2,
+.writing h3 {
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.writing h2 {
+  font-size: clamp(1.5rem, 2.2vw, 1.875rem);
+  margin: 48px 0 16px;
+}
+.writing h3 {
+  font-size: 1.25rem;
+  margin: 32px 0 12px;
+}
+.writing :is(p, ol, ul, blockquote, .table-region, figure) {
+  margin-bottom: 20px;
+}
+.writing :is(ol, ul) {
+  padding-left: 24px;
+  list-style: disc;
+}
+.writing ol {
+  list-style: decimal;
+}
+.writing li + li {
+  margin-top: 10px;
+}
+.writing blockquote {
+  border-left: 2px solid var(--cobalt);
+  padding: 16px;
+  background: var(--paper-alt);
+}
+.writing a,
+.source-link {
+  color: var(--cobalt-deep);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.writing a:hover,
+.source-link:hover {
+  color: var(--ink);
+}
+.writing :not(pre) > code {
+  font: 400 0.9em var(--font-mono);
+  padding: 1px 4px;
+  background: var(--paper-alt);
+  box-decoration-break: clone;
+}
+.table-region {
+  overflow: auto;
+  max-width: 100%;
+}
+.writing table {
+  font-size: 1rem;
+  line-height: 1.5;
+  text-align: left;
+  min-width: 100%;
+  overflow-wrap: normal;
+}
+.writing th,
+.writing td {
+  border-bottom: 1px solid var(--rules);
+  padding: 12px 14px;
+  vertical-align: top;
+  min-width: 12ch;
+}
+.writing th {
+  background: var(--paper-alt);
+}
+.writing td:last-child {
+  min-width: 24ch;
+}
+.source-link {
+  display: inline-block;
+  margin-top: 36px;
+  font-size: 1rem;
+}
+.pager {
+  border-top: 1px solid var(--rules);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 20px;
+  padding-top: 12px;
+}
+.pager a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 1rem;
+  font-weight: 600;
+}
+.pager a:hover {
+  color: var(--cobalt-deep);
+}
+@media (min-width: 1024px) {
+  .writing > p:lang(en):not(:has(code)) {
+    hyphens: auto;
+    text-align: justify;
+    text-align-last: start;
+  }
+}
+.inline-toc {
+  display: none;
+}
+@media (max-width: 1199px) {
+  .inline-toc {
+    display: block;
+    margin-block: -8px 20px;
+    padding: 4px 12px;
+    background: var(--paper-alt);
+    font-size: 1rem;
+  }
+  .inline-toc summary {
+    cursor: pointer;
+    line-height: 44px;
+    font-weight: 600;
+  }
+  .inline-toc a {
+    display: block;
+    min-height: 44px;
+    padding-block: 10px;
+    color: var(--cobalt-deep);
+  }
+  .doc-grid {
+    grid-template-columns: 200px minmax(0, 68ch);
+  }
+  .on-page {
+    display: none;
+  }
+}
+@media (max-width: 849px) {
+  .doc-grid {
+    grid-template-columns: 1fr;
+    padding-top: 12px;
+  }
+  .side {
+    display: none;
+  }
+  .small-side {
+    display: block;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--rules);
+  }
+  .small-side summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  .small-side[open] svg {
+    transform: rotate(180deg);
+  }
+  .small-side .guides {
+    margin: 16px 0;
+  }
+  .small-side .guides a {
+    min-height: 44px;
+    padding-block: 10px;
+  }
+  .doc-grid article {
+    max-width: 68ch;
+    margin-inline: auto;
+    width: 100%;
+  }
+}
