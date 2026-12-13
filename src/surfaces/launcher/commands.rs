@@ -9,11 +9,11 @@ use crate::cli::{self, Call, Reply};
 use crate::clock;
 use crate::icon::Icon;
 use crate::lock;
-use crate::sources::{live, recents, recording};
+use crate::sources::{live, recents, recording, session};
 
 use super::provider::{self, Action, Answer, Fit, LauncherProvider, Mark};
 
-// the best a command fits: a name that is the query's is an app's or a destination's, which a
+// the best an ordinary command fits: a name that is the query's is an app's or a destination's, which a
 // generic alias like `record` must not outrank
 const BEST: Fit = Fit::Prefix;
 
@@ -41,6 +41,7 @@ pub struct Commands {
     pub bluetooth: bool,
     pub power: bool,
     pub capture: bool,
+    pub session: bool,
     pub lock: bool,
     pub wallpaper: bool,
     pub dictation: bool,
@@ -79,6 +80,7 @@ enum Gate {
     Bluetooth,
     Power,
     Capture,
+    Session,
     Lock,
     Wallpaper,
     Dictation,
@@ -238,10 +240,42 @@ const TABLE: &[Command] = &[
         verb: &["capture", "record", "stop"],
     },
     Command {
+        gate: Gate::Session,
+        icon: Icon::Restart,
+        title: "Restart",
+        detail: "Start a 60-second countdown to restart",
+        aliases: &["reboot"],
+        verb: &["session", "reboot"],
+    },
+    Command {
+        gate: Gate::Session,
+        icon: Icon::Power,
+        title: "Power Off",
+        detail: "Start a 60-second countdown to shut down",
+        aliases: &["shutdown", "shut down", "poweroff"],
+        verb: &["session", "poweroff"],
+    },
+    Command {
+        gate: Gate::Session,
+        icon: Icon::LogOut,
+        title: "Log Out",
+        detail: "Start a 60-second countdown to log out",
+        aliases: &["logout", "sign out"],
+        verb: &["session", "logout"],
+    },
+    Command {
+        gate: Gate::Session,
+        icon: Icon::Moon,
+        title: "Sleep",
+        detail: "Suspend immediately",
+        aliases: &["suspend"],
+        verb: &["session", "suspend"],
+    },
+    Command {
         gate: Gate::Lock,
         icon: Icon::Lock,
         title: "Lock Screen",
-        detail: "Lock the session",
+        detail: "Lock the screen immediately",
         aliases: &["lock", "lock session"],
         verb: &["lock"],
     },
@@ -416,6 +450,7 @@ impl Commands {
             Gate::Bluetooth => self.bluetooth,
             Gate::Power => self.power,
             Gate::Capture => self.capture,
+            Gate::Session => self.session,
             Gate::Lock => self.lock,
             Gate::Wallpaper => self.wallpaper,
             Gate::Dictation => self.dictation,
@@ -444,7 +479,7 @@ impl LauncherProvider for Commands {
     /*
      * by name within a fit; nothing for a query of one letter or none. A
      * query that ran a verb before lifts it again while it is remembered, then the higher score.
-     * An empty query lists every command, each as a Prefix
+     * An empty query lists ordinary commands, each as a Prefix
      */
     fn find(&self, query: &str) -> Vec<Answer> {
         self.matching(query, FROM, true)
@@ -464,10 +499,9 @@ impl Commands {
 impl Commands {
     /*
      * the commands whose name fits `query`; nothing below `from` letters, and the empty query
-     * lists every command. `typo` admits a name a typo away, for the ordinary search only
+     * lists ordinary commands. `typo` admits a name a typo away, for the ordinary search only
      */
     fn matching(&self, query: &str, from: usize, typo: bool) -> Vec<Answer> {
-        // an empty query lists every command; a query shorter than `from` lists none
         if !query.is_empty() && query.chars().count() < from {
             return Vec::new();
         }
@@ -481,27 +515,29 @@ impl Commands {
                 .filter(|command| self.offers(command.gate) && self.suits(command.verb))
                 .filter_map(|command| {
                     let title = command.title.to_lowercase();
-                    let fit = command
-                        .aliases
-                        .iter()
-                        .copied()
-                        .chain([title.as_str()])
-                        .filter_map(|name| {
-                            if typo {
-                                provider::fit_or_typo(&query, name)
-                            } else {
-                                provider::fit(&query, name)
-                            }
-                        })
-                        .min()?;
+                    let mut names = command.aliases.iter().copied().chain([title.as_str()]);
+                    // Never let a partial match or a recent pick end or interrupt a session.
+                    let fit = if matches!(command.gate, Gate::Session | Gate::Lock) {
+                        names.any(|name| name == query).then_some(Fit::Answer)?
+                    } else {
+                        names
+                            .filter_map(|name| {
+                                if typo {
+                                    provider::fit_or_typo(&query, name)
+                                } else {
+                                    provider::fit(&query, name)
+                                }
+                            })
+                            .min()?
+                            .max(BEST)
+                    };
                     let key = recents::command(command.verb);
 
                     Some((
                         usage.learned(&key, &query, now),
                         usage.score(&key, now),
                         Answer {
-                            // never over an app or a destination of the name
-                            fit: fit.max(BEST),
+                            fit,
                             filler: false,
                             title: command.title.to_owned(),
                             detail: command.detail.to_owned(),
@@ -592,19 +628,21 @@ pub fn dispatch(verb: &'static [&'static str]) -> Result<(), String> {
 }
 
 /*
- * verbs that type into windows, run programs, end the session, wait for input, or record the mic
- * are excluded; `press` checks again. Microphone recording is only selectable by name.
+ * Exclude verbs that type into windows, run programs, bypass a session countdown, wait for
+ * input or record the mic.
  */
 pub fn denied(words: &[&str]) -> bool {
     let Ok((_, call)) = cli::parse(words) else {
         return true;
     };
 
-    if let Call::Session(req) = call {
-        return req.is_ending();
-    }
     match call {
-        Call::Ui(_)
+        Call::Session(
+            session::Request::Reboot { now: true }
+            | session::Request::PowerOff { now: true }
+            | session::Request::LogOut { now: true },
+        )
+        | Call::Ui(_)
         | Call::Live(live::Request::Run { .. })
         | Call::Dmenu(_)
         | Call::Gesture(_)
@@ -631,6 +669,7 @@ mod tests {
             bluetooth: true,
             power: true,
             capture: true,
+            session: true,
             lock: true,
             wallpaper: true,
             dictation: true,
@@ -662,9 +701,12 @@ mod tests {
         for words in [
             &["ui", "describe"][..],
             &["activity", "run", "b", "Build", "--", "make"],
-            &["session", "logout"],
-            &["session", "reboot"],
-            &["session", "poweroff"],
+            &["session", "logout", "now"],
+            &["session", "logout", "--now"],
+            &["session", "reboot", "now"],
+            &["session", "reboot", "--now"],
+            &["session", "poweroff", "now"],
+            &["session", "poweroff", "--now"],
             &["dmenu"],
             &["gesture"],
             &["capture", "color"],
@@ -731,8 +773,39 @@ mod tests {
         assert!(!titles(Rec::Paused).contains(&String::from("Start Recording")));
     }
 
-    // nothing for a one-letter query or a short one, which the
-    // apps list; an empty query lists every command instead
+    #[test]
+    fn session_actions_require_their_module_and_a_complete_name() {
+        let session = Commands {
+            session: true,
+            ..Default::default()
+        };
+        let lock = Commands {
+            lock: true,
+            ..Default::default()
+        };
+        assert!(session.find("lock").is_empty());
+        for name in ["restart", "shutdown", "logout", "sleep"] {
+            assert!(lock.find(name).is_empty());
+        }
+        for query in [
+            "",
+            "re",
+            "rebot",
+            "reboot now",
+            "reboot --now",
+            "shut",
+            "log",
+            "sle",
+            "loc",
+            "locke",
+        ] {
+            for provider in [session, lock] {
+                assert!(provider.find(query).is_empty(), "{query}");
+                assert!(provider.find_any(query).is_empty(), "?{query}");
+            }
+        }
+    }
+
     #[test]
     fn no_row_for_a_short_query() {
         assert!(all().find("c").is_empty());
@@ -770,8 +843,11 @@ mod tests {
 
     // an exact app or destination name leads, however generic a command's alias
     #[test]
-    fn no_command_fits_better_than_a_prefix() {
+    fn ordinary_commands_fit_at_most_as_a_prefix() {
         for command in TABLE {
+            if matches!(command.gate, Gate::Session | Gate::Lock) {
+                continue;
+            }
             for name in command.aliases.iter().copied().chain([command.title]) {
                 // a recording row shows only in the state it fits
                 let found: Vec<Answer> = [Rec::Idle, Rec::Running { pausable: true }, Rec::Paused]
