@@ -329,6 +329,20 @@ struct State {
     fetched: Option<Instant>,
 }
 
+impl State {
+    // Keep slots stable across unlock, but expose only the application while locked.
+    fn truncate(&mut self) {
+        if self.entries.is_empty() {
+            self.entries = entries(&[]);
+        }
+        self.entries.truncate(1);
+        self.entries[0].children.clear();
+        self.by_slot.clear();
+        self.by_slot.insert(0, 0);
+        self.fetched = None;
+    }
+}
+
 struct Shared {
     connection: Connection,
     name: String,
@@ -406,21 +420,8 @@ impl Shared {
 
     // one fetch, off the executor: the answer is dropped if the session locked while it was made
     fn work(self: &Arc<Self>) {
-        let fresh = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-            state.fetched.is_some_and(|at| at.elapsed() < FRESH)
-        };
-
-        if !fresh {
-            let windows = if (self.source.locked)() {
-                Vec::new()
-            } else {
-                (self.source.describe)()
-            };
+        if !self.fresh_or_locked() {
+            let windows = (self.source.describe)();
 
             if (self.source.locked)() {
                 self.truncate();
@@ -455,13 +456,7 @@ impl Shared {
 
     // the entries as of now, asked again when the last answer is a second old
     fn ensure(self: &Arc<Self>) {
-        // the lock screen's contents never leave it, not even for the second a cached tree lives
-        if (self.source.locked)() {
-            self.truncate();
-            return;
-        }
-
-        if self.fresh() {
+        if self.fresh_or_locked() {
             return;
         }
 
@@ -471,7 +466,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        if self.fresh() {
+        if self.fresh_or_locked() {
             return;
         }
 
@@ -508,33 +503,30 @@ impl Shared {
                 break;
             }
         }
+        drop(done);
+        if (self.source.locked)() {
+            self.truncate();
+        }
     }
 
-    fn fresh(&self) -> bool {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        state.fetched.is_some_and(|at| at.elapsed() < FRESH)
-    }
-
-    // the locked session has the application and nothing under it; slots are kept, so the same
-    // node is the same reference when the session unlocks
-    fn truncate(&self) {
+    fn fresh_or_locked(&self) -> bool {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        if state.entries.len() > 1 {
-            state.entries.truncate(1);
-            state.entries[0].children.clear();
-            state.by_slot.clear();
-            state.by_slot.insert(0, 0);
+        if (self.source.locked)() {
+            state.truncate();
+            return true;
         }
+        state.fetched.is_some_and(|at| at.elapsed() < FRESH)
+    }
 
-        state.fetched = None;
+    fn truncate(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .truncate();
     }
 
     fn rebuild(self: &Arc<Self>, windows: Vec<TreeWindow>) {
@@ -582,6 +574,10 @@ impl Shared {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+        if (self.source.locked)() {
+            state.truncate();
+            return;
+        }
         state.entries = slotted;
         state.by_slot = by_slot;
         state.fetched = Some(Instant::now());
@@ -2042,6 +2038,31 @@ mod tests {
             node("panel", None, Role::Region),
             node("panel/button", Some(0), Role::Button),
         ])]
+    }
+
+    #[test]
+    fn locking_after_describe_discards_the_tree_at_publication() {
+        let (server, _client) = linked();
+        static CHECKS: AtomicUsize = AtomicUsize::new(0);
+        let shared = Shared::new(
+            server,
+            String::from(":test"),
+            path(ROOT),
+            String::new(),
+            Source {
+                describe: || vec![window(vec![node("panel", None, Role::Region)])],
+                // Unlocked before and after describe, locked when registration finishes.
+                locked: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 2,
+            },
+        );
+        shared.work();
+
+        let state = shared.state.lock().unwrap();
+        assert!(state.slots.len() > 1);
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.entries[0].children.is_empty());
+        assert_eq!(state.by_slot, HashMap::from([(0, 0)]));
+        assert!(state.fetched.is_none());
     }
 
     #[test]

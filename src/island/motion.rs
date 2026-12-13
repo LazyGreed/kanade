@@ -388,16 +388,13 @@ impl Body {
              * their targets, so reduced motion snaps now and leaving it starts from what shows
              * rather than resuming from behind it. The next `to` aims from there
              */
+            if let Some(settle) = self.settle.take() {
+                self.axes = settle.axes;
+            }
             for axis in &mut self.axes {
                 axis.arrive();
             }
-            if let Some(settle) = &mut self.settle {
-                for axis in &mut settle.axes {
-                    axis.arrive();
-                }
-            }
             self.phase.arrive();
-            self.settle = None;
         }
 
         self.mode = mode;
@@ -670,6 +667,22 @@ mod tests {
         let elapsed = resting.saturating_duration_since(start).as_secs_f32();
         let (left, speed) = spring.left(0, elapsed);
         assert!(left.abs() <= SETTLE_DISTANCE && speed.abs() <= SETTLE_SPEED);
+    }
+
+    #[test]
+    fn switching_motion_during_collapse_reaches_the_final_shape() {
+        let now = Instant::now();
+        let target = [120.0, 38.0, 19.0];
+        let mut body = Body::new([400.0, 250.0, 32.0], Mode::Spring);
+        body.collapse(target, ms(200), now);
+        let mid = now + ms(60);
+        assert!(mid < body.next_due().unwrap());
+
+        body.configure(0.94, Mode::Reduced);
+        assert_eq!(body.target(), target);
+        assert_eq!(body.at(mid), target);
+        assert!(body.settled(mid));
+        assert!(body.next_due().is_none());
     }
 
     #[test]

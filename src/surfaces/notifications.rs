@@ -1808,6 +1808,7 @@ impl Field {
 // whose text a slot holds: a card of one output, in one visit of the Surface
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Owner {
+    wanted: bool,
     monitor: String,
     id: u32,
     visit: u64,
@@ -1889,7 +1890,7 @@ fn reply_field(monitor: &str, id: u32) -> Option<Field> {
     let mut fields = FIELDS.locked();
 
     fields.begin(monitor, visit);
-    fields.give(monitor, id, visit, &[])
+    fields.give(monitor, id, visit, &[], TextInput::is_focused)
 }
 
 impl Fields {
@@ -1934,16 +1935,17 @@ impl Fields {
         self.keep(monitor, present);
 
         for id in wanted {
-            let _ = self.give(monitor, *id, visit, wanted);
+            let _ = self.give(monitor, *id, visit, wanted, TextInput::is_focused);
         }
 
         let mut fields = HashMap::new();
 
         for slot in 0..SLOTS {
-            if let Some(owner) = &self.owners[slot]
+            if let Some(owner) = &mut self.owners[slot]
                 && owner.monitor == monitor
                 && present.contains(&owner.id)
             {
+                owner.wanted = wanted.contains(&owner.id);
                 fields.insert(owner.id, Field(slot));
             }
         }
@@ -1952,7 +1954,14 @@ impl Fields {
     }
 
     // the slot of this card, giving it a free one, or one of this output's that `protected` does not name
-    fn give(&mut self, monitor: &str, id: u32, visit: u64, protected: &[u32]) -> Option<Field> {
+    fn give(
+        &mut self,
+        monitor: &str,
+        id: u32,
+        visit: u64,
+        protected: &[u32],
+        focused: fn(&'static str) -> bool,
+    ) -> Option<Field> {
         if let Some(slot) = (0..SLOTS).find(|&slot| {
             self.owners[slot]
                 .as_ref()
@@ -1964,15 +1973,24 @@ impl Fields {
         let slot = (0..SLOTS)
             .find(|&slot| self.owners[slot].is_none())
             .or_else(|| {
-                (0..SLOTS).find(|&slot| {
-                    self.owners[slot].as_ref().is_some_and(|owner| {
-                        owner.monitor == monitor && !protected.contains(&owner.id)
+                // A key can arrive before the next draw. Prefer slots outside the last view.
+                self.owners
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(slot, owner)| {
+                        let owner = owner.as_ref()?;
+                        (owner.monitor == monitor
+                            && !protected.contains(&owner.id)
+                            && !focused(SLOT_NAMES[slot]))
+                        .then_some((owner.wanted, slot))
                     })
-                })
+                    .min()
+                    .map(|(_, slot)| slot)
             })?;
 
         self.clear(slot);
         self.owners[slot] = Some(Owner {
+            wanted: true,
             monitor: monitor.to_owned(),
             id,
             visit,
@@ -2152,6 +2170,19 @@ mod tests {
 
         assert_eq!(TextInput::text(Field(0).name()), "");
         assert_eq!(visit.get(&3), Some(&Field(0)));
+    }
+
+    #[test]
+    fn keyboard_allocation_spares_the_focused_draft_and_visible_cards() {
+        let mut fields = Fields::default();
+        let ids: Vec<u32> = (0..=SLOTS as u32).collect();
+        fields.fill("m", 1, &ids, &ids[..SLOTS]);
+        fields.fill("m", 1, &ids, &[1]);
+        TextInput::set_text(Field(0).name(), "draft");
+
+        let field = fields.give("m", SLOTS as u32, 1, &[], |name| name == Field(0).name());
+        assert_eq!(TextInput::text(Field(0).name()), "draft");
+        assert_eq!(field, Some(Field(2)));
     }
 
     #[test]
