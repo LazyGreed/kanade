@@ -7,11 +7,11 @@ use super::*;
 use crate::settings::place::{self, Busy, Said};
 
 // the name field's width, as the other text fields
-const WIDE: f32 = 260.0;
+const WIDE: f32 = 300.0;
 
-pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+pub fn row(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let finder = &settings.place;
-    let body = inner();
+    let body = content();
     let free = finder.busy.is_none();
 
     let find = |typed: String| {
@@ -23,7 +23,7 @@ pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
     let mut items = children![
         Text::new("Find a place")
             .size(theme::text::BODY)
-            .color(roles.on_surface)
+            .color(roles.ink)
             .weight(theme::text::SEMIBOLD),
         Row::new(children![
             text_field(place::INPUT, WIDE, "Phnom Penh, Cambodia", roles, find),
@@ -33,7 +33,12 @@ pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
         ])
         .gap(8.0)
         .align(Center),
-        hairline(inner(), roles),
+        wrapped(
+            Text::new("Use your IP address to estimate your location.")
+                .size(theme::text::LABEL)
+                .color(roles.graphite),
+            body
+        ),
         Row::new(children![action(
             "Use my location",
             "use my location",
@@ -46,8 +51,8 @@ pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
     ];
 
     let (line, ink) = match (&finder.busy, &finder.said) {
-        (Some(Busy::Searching), _) => (Some(String::from("Searching\u{2026}")), roles.on_surface),
-        (Some(Busy::Locating), _) => (Some(String::from("Locating\u{2026}")), roles.on_surface),
+        (Some(Busy::Searching), _) => (Some(String::from("Searching\u{2026}")), roles.ink),
+        (Some(Busy::Locating), _) => (Some(String::from("Locating\u{2026}")), roles.ink),
         (
             None,
             Some(Said::Set {
@@ -60,10 +65,10 @@ pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
             } else {
                 format!("Weather set to {label}")
             }),
-            roles.primary,
+            roles.cobalt,
         ),
-        (None, Some(Said::Failed(why))) => (Some(why.clone()), theme::window_signals().warning),
-        (None, None) => (None, roles.on_surface),
+        (None, Some(Said::Failed(why))) => (Some(why.clone()), roles.warning),
+        (None, None) => (None, roles.ink),
     };
 
     if let Some(line) = line {
@@ -89,27 +94,27 @@ pub fn row(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
                 Rectangle::new()
                     .width(body.min(MOST_MEASURE))
                     .height(32.0)
-                    .radius(radius::ROW - 4.0)
                     .padding(sides(10.0))
                     .align_child(Start, Center)
                     .semantics(move || Semantics::new(Role::Button, "place").label(name.clone()))
                     .child(
                         Text::new(label)
                             .size(theme::text::LABEL)
-                            .color(roles.on_surface)
+                            .color(roles.ink)
                             .weight(theme::text::MEDIUM)
                             .elide(),
                     ),
                 format!("pick place {index}"),
                 move || place::pick(&chosen),
-                Some(roles.edge()),
+                Some(roles.graphite),
                 settings,
                 roles,
             ));
         }
     }
 
-    Box::new(Column::new(items).width(body).gap(8.0))
+    items.push(Box::new(space(8.0)));
+    Box::new(Column::new(items).width(body).gap(10.0))
 }
 
 // a labelled button that does nothing while the finder works
@@ -117,17 +122,13 @@ fn action(
     label: &'static str,
     node: &'static str,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
     enabled: bool,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     let text = Text::new(label)
         .size(theme::text::LABEL)
-        .color(if enabled {
-            roles.on_surface
-        } else {
-            roles.on_surface_variant
-        })
+        .color(if enabled { roles.ink } else { roles.graphite })
         .weight(theme::text::SEMIBOLD);
     let width = fixed(Widget::width(&text)) + 24.0;
 
@@ -135,7 +136,6 @@ fn action(
         Rectangle::new()
             .width(width)
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
             .semantics(move || Semantics::new(Role::Button, node).disabled(!enabled))
             .align_child(Center, Center)
             .child(text),
@@ -145,7 +145,7 @@ fn action(
                 press();
             }
         },
-        Some(roles.edge()),
+        Some(roles.graphite),
         settings,
         roles,
     )

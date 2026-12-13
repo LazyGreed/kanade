@@ -2,7 +2,7 @@
 //! Island's own `island::service::Timings` and `island::motion::REDUCED_FADE`, as `island/` cannot
 //! see this file. No component writes a color literal (`src/boundary.rs`).
 //!
-//! Settings and the app adapters take light or dark roles Matugen derives from the wallpaper awww
+//! App adapters take light or dark roles Matugen derives from the wallpaper awww
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
 //! Dock and Banners take a tinted solid ramp from that wallpaper's hue (`tint`).
 
@@ -71,14 +71,6 @@ fn blur_light() -> bool {
 
 fn finish() -> Finish {
     crate::config::get().appearance.finish
-}
-
-// the same in a shell-owned window's tone: darker hues of the same meaning on a light one
-pub fn window_signals() -> SemanticColors {
-    match crate::config::get().appearance.tone {
-        crate::look::Tone::Dark => SEMANTIC,
-        crate::look::Tone::Light => SIGNALS_LIGHT,
-    }
 }
 
 // M3-like roles a theme changes
@@ -616,7 +608,7 @@ pub mod space {
     pub const TARGET: f32 = 24.0;
 }
 
-// roles used by the Settings window and other shell-owned windows, in the tone `appearance.tone` sets
+// Wallpaper-derived app colors, as shown behind the Island in finish previews.
 pub fn roles() -> ThemeRoles {
     crate::appearance::roles(crate::config::get().appearance.tone)
 }
@@ -771,62 +763,46 @@ pub fn channels(color: Color) -> [f32; 3] {
     [color.red(), color.green(), color.blue()].map(|channel| f32::from(channel) / 255.0)
 }
 
-// crisp white glyph inside a macOS-style colored sidebar icon badge
-pub const BADGE_INK: Color = Color::WHITE;
-
-// opaque macOS System Settings surface tokens: recessed canvas, tinted sidebar, elevated grouped cards
-pub fn settings_canvas(roles: &ThemeRoles) -> Color {
-    if luminance(roles.surface) > 0.5 {
-        mix(roles.surface, roles.on_surface, 0.035)
-    } else {
-        roles.surface
-    }
+/// Settings follows the configured tone independently of wallpaper and shell finish.
+#[derive(Clone, Copy)]
+pub(crate) struct Palette {
+    pub paper: Color,
+    pub inset: Color,
+    pub ink: Color,
+    pub graphite: Color,
+    pub cobalt: Color,
+    pub link: Color,
+    pub rule: Color,
+    pub warning: Color,
+    pub critical: Color,
 }
 
-pub fn settings_sidebar(roles: &ThemeRoles) -> Color {
-    if luminance(roles.surface) > 0.5 {
-        mix(roles.surface, roles.on_surface, 0.07)
-    } else {
-        mix(roles.surface, roles.on_surface, 0.045)
-    }
-}
-
-pub fn settings_card(roles: &ThemeRoles) -> Color {
-    if luminance(roles.surface) > 0.5 {
-        mix(roles.surface, Color::WHITE, 0.85)
-    } else {
-        mix(roles.surface, roles.on_surface, 0.055)
-    }
-}
-
-pub fn settings_card_border(roles: &ThemeRoles) -> Color {
-    if luminance(roles.surface) > 0.5 {
-        faded(roles.outline, 0.36)
-    } else {
-        faded(roles.outline, 0.48)
-    }
-}
-
-// macOS System Settings squircle icon badge color per page
-pub fn settings_badge(page: &str) -> Color {
-    match page {
-        "appearance" => Color::rgb(88, 86, 214),
-        "shell" => Color::rgb(0, 122, 255),
-        "island" => Color::rgb(50, 173, 230),
-        "dock" => Color::rgb(48, 176, 199),
-        "motion" => Color::rgb(255, 149, 0),
-        "notifications" => Color::rgb(255, 59, 48),
-        "timer" => Color::rgb(255, 159, 10),
-        "screen-time" => Color::rgb(175, 82, 222),
-        "modules" => Color::rgb(52, 199, 89),
-        "data" => Color::rgb(10, 132, 255),
-        "power" => Color::rgb(48, 209, 88),
-        "lock" => Color::rgb(99, 99, 102),
-        "login" => Color::rgb(88, 86, 214),
-        "health" => Color::rgb(255, 45, 85),
-        "displays" => Color::rgb(0, 122, 255),
-        "niri" | "umbriel" => Color::rgb(94, 92, 230),
-        _ => Color::rgb(142, 142, 147),
+impl Palette {
+    pub fn for_tone(tone: crate::look::Tone) -> Self {
+        match tone {
+            crate::look::Tone::Light => Self {
+                paper: Color::rgb(247, 247, 242),
+                inset: Color::rgb(239, 239, 232),
+                ink: Color::rgb(23, 25, 27),
+                graphite: Color::rgb(101, 106, 103),
+                cobalt: Color::rgb(72, 91, 255),
+                link: Color::rgb(53, 72, 213),
+                rule: Color::rgb(220, 221, 213),
+                warning: SIGNALS_LIGHT.warning,
+                critical: SIGNALS_LIGHT.critical,
+            },
+            crate::look::Tone::Dark => Self {
+                paper: Color::rgb(23, 25, 27),
+                inset: Color::rgb(34, 37, 40),
+                ink: Color::rgb(247, 247, 242),
+                graphite: Color::rgb(175, 180, 178),
+                cobalt: Color::rgb(130, 150, 255),
+                link: Color::rgb(159, 175, 255),
+                rule: Color::rgb(60, 64, 67),
+                warning: SEMANTIC.warning,
+                critical: Color::rgb(255, 129, 116),
+            },
+        }
     }
 }
 
@@ -880,7 +856,7 @@ mod tests {
             roles(dark, near_black, Color::rgb(60, 50, 90), 20, 36),
             roles(light, near_white, Color::rgb(230, 220, 255), 14, 26),
         ] {
-            assert!(contrast(roles.edge(), settings_card(&roles)) >= 3.0);
+            assert!(contrast(roles.edge(), roles.card()) >= 3.0);
             for fill in [roles.track(), mix(roles.track(), roles.on_surface, 0.12)] {
                 assert!(contrast(roles.on_surface, fill) >= 3.0);
             }
@@ -888,6 +864,22 @@ mod tests {
                 assert!(contrast(roles.edge(), ground) >= 3.0, "edge on {ground:?}");
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");
             }
+        }
+    }
+
+    #[test]
+    fn settings_text_and_controls_keep_contrast_on_both_grounds() {
+        use crate::look::Tone;
+        for tone in [Tone::Light, Tone::Dark] {
+            let p = Palette::for_tone(tone);
+            for ground in [p.paper, p.inset] {
+                for text in [p.ink, p.graphite, p.link, p.warning, p.critical] {
+                    assert!(contrast(text, ground) >= 4.5, "{text:?} on {ground:?}");
+                }
+                assert!(contrast(p.cobalt, ground) >= 3.0);
+                assert!(contrast(p.rule, ground) > 1.0 && contrast(p.rule, ground) < 3.0);
+            }
+            assert!(contrast(p.paper, p.cobalt) >= 4.5);
         }
     }
 
@@ -902,10 +894,6 @@ mod tests {
             let pressed_c = contrast(roles.pressed(), roles.surface);
             assert!(hover_c > 1.0, "hover must differ from surface");
             assert!(pressed_c > hover_c, "pressed must be stronger than hover");
-
-            // Settings card border remains subtle in both light and dark modes.
-            let border = settings_card_border(&roles);
-            assert!(border.alpha() > 0 && border.alpha() < roles.outline.alpha());
         }
 
         // Glass outer hairlines and specular edges stay visible in both light and dark modes.

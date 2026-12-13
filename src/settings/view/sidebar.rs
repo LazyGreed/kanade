@@ -2,39 +2,27 @@ use std::sync::OnceLock;
 
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Image, Padding, Parent, Rectangle, Row, ScrollArea, Stack, Start, Text,
-    TextInput, Widget, children,
+    Center, Column, Cursor, Padding, Parent, Rectangle, Row, ScrollArea, Start, Text, TextInput,
+    Widget, children,
 };
 
 use crate::icon::Icon;
 use crate::settings::layout::{Page, visible_pages};
 use crate::settings::ring::{self, Stop};
 use crate::settings::{SEARCH, Settings, hover, search, turn_to};
-use crate::sources::icons;
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, Palette};
 
-use super::{FIELD, backdrop, fixed, hairline, hover_wash, left, outlined, scroll_id, sides};
+use super::{FIELD, fixed, hairline, hover_wash, left, outlined, scroll_id, sides};
 
 pub(crate) const COMPACT_BREAKPOINT: f32 = 820.0;
 pub(crate) const RAIL: f32 = 64.0;
-const MIN_SIDEBAR: f32 = 236.0;
-const MAX_SIDEBAR: f32 = 280.0;
-pub(crate) const SIDE_INSET: f32 = 12.0;
+const MIN_SIDEBAR: f32 = 208.0;
+const MAX_SIDEBAR: f32 = 274.0;
+pub(crate) const SIDE_INSET: f32 = 14.0;
 const NAV_INSET: f32 = 8.0;
-const BADGE: f32 = 22.0;
-const BADGE_GAP: f32 = 9.0;
+const GLYPH: f32 = 16.0;
+const GAP: f32 = 10.0;
 pub(crate) const RAIL_NAV: f32 = 42.0;
-
-// macOS System Settings colored squircle icon badge
-pub(crate) fn page_badge(page: &'static Page, side: f32, radius: f32, glyph: f32) -> Rectangle {
-    Rectangle::new()
-        .width(side)
-        .height(side)
-        .radius(radius)
-        .fill(theme::settings_badge(page.name))
-        .align_child(Center, Center)
-        .child(page.icon.on(glyph, theme::BADGE_INK))
-}
 
 pub(crate) fn is_compact() -> bool {
     let (width, _) = kanade_runtime::window_size();
@@ -62,7 +50,7 @@ fn expanded_sidebar() -> f32 {
 }
 
 fn nav_label(title: &str, weight: u16) -> Text {
-    Text::new(title).size(theme::text::LABEL).weight(weight)
+    Text::new(title).size(theme::text::BODY).weight(weight)
 }
 
 fn expanded_width(measure: impl Fn(&str, u16) -> f32) -> f32 {
@@ -72,12 +60,11 @@ fn expanded_width(measure: impl Fn(&str, u16) -> f32) -> f32 {
             measure(page.title, theme::text::MEDIUM).max(measure(page.title, theme::text::SEMIBOLD))
         })
         .fold(0.0, f32::max);
-    (2.0 * (SIDE_INSET + NAV_INSET) + BADGE + BADGE_GAP + widest.ceil())
-        .clamp(MIN_SIDEBAR, MAX_SIDEBAR)
+    (2.0 * (SIDE_INSET + NAV_INSET) + GLYPH + GAP + widest.ceil()).clamp(MIN_SIDEBAR, MAX_SIDEBAR)
 }
 
 // the brand, the search field, then the pages under their groups' headings, scrolled in a short window
-pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
+pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
     let search = search_field(settings, roles);
 
     // the pages are one stop: Up and Down turn to the one before or after
@@ -107,54 +94,25 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
             let prev = group;
             group = page.group;
 
-            if compact {
-                if !prev.is_empty() {
-                    items.push(Box::new(
-                        Rectangle::new()
-                            .width(RAIL_NAV)
-                            .height(9.0)
-                            .padding(Padding {
-                                top: 4.0,
-                                right: 6.0,
-                                bottom: 4.0,
-                                left: 6.0,
-                            })
-                            .align_child(Center, Center)
-                            .child(hairline(32.0, roles)),
-                    ));
-                }
-            } else {
-                if !prev.is_empty() {
-                    items.push(Box::new(
-                        Rectangle::new()
-                            .width(nav_width())
-                            .height(11.0)
-                            .padding(Padding {
-                                top: 6.0,
-                                right: 8.0,
-                                bottom: 4.0,
-                                left: 8.0,
-                            })
-                            .align_child(Center, Center)
-                            .child(hairline(nav_width() - 16.0, roles)),
-                    ));
-                }
+            if !prev.is_empty() {
+                items.push(Box::new(super::space(6.0)));
+                items.push(Box::new(hairline(
+                    if compact { RAIL_NAV } else { nav_width() },
+                    roles,
+                )));
+            }
+            if !compact {
                 items.push(Box::new(
                     Rectangle::new()
                         .width(nav_width())
-                        .height(22.0)
-                        .padding(Padding {
-                            top: 2.0,
-                            right: 0.0,
-                            bottom: 2.0,
-                            left: 8.0,
-                        })
+                        .height(30.0)
+                        .padding(sides(NAV_INSET))
                         .align_child(Start, Center)
                         .child(
-                            Text::new(group)
-                                .size(11.0)
-                                .color(roles.on_surface_variant)
-                                .weight(theme::text::SEMIBOLD),
+                            Text::new(group.to_uppercase())
+                                .size(theme::text::LABEL_SMALL)
+                                .weight(theme::text::SEMIBOLD)
+                                .color(roles.graphite),
                         ),
                 ));
             }
@@ -169,7 +127,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
         (expanded_sidebar(), nav_width(), SIDE_INSET)
     };
 
-    let list = Column::new(items).width(nav_w).gap(2.0);
+    let list = Column::new(items).width(nav_w);
     let list_h = fixed(Widget::height(&list));
     let padded_list = Rectangle::new()
         .width(Parent)
@@ -186,7 +144,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
     Rectangle::new()
         .width(sidebar_w)
         .height(Parent)
-        .fill(theme::settings_sidebar(roles))
+        .fill(roles.paper)
         .padding(Padding {
             top: SIDE_INSET,
             right: 0.0,
@@ -195,8 +153,8 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
         })
         .child(
             Column::new(children![
-                search,
                 brand(roles),
+                search,
                 ScrollArea::new(scroll_id("pages"), padded_list)
                     .width(Parent)
                     .height(Parent),
@@ -208,205 +166,156 @@ pub(crate) fn sidebar(settings: &Settings, roles: &ThemeRoles) -> Rectangle {
         )
 }
 
-fn brand(roles: &ThemeRoles) -> Box<dyn Widget> {
-    const MARK: f32 = 34.0;
-
-    // Kanade's icon, else the gradient and Island mark while it is not installed
-    let mark = Rectangle::new().width(MARK).height(MARK).radius(MARK / 2.0);
-    let mark = match icons::own_icon() {
-        Some(path) => mark.fill(Image::contain(path).thumbnail(MARK as u32 * 2, MARK as u32 * 2)),
-        None => mark
-            .fill(backdrop())
-            .align_child(Center, Center)
-            .child(Icon::Island.on(18.0, theme::ON_SCENE)),
-    };
-
+fn brand(roles: &Palette) -> Box<dyn Widget> {
     if is_compact() {
-        Box::new(
-            Rectangle::new()
-                .width(RAIL_NAV)
-                .height(42.0)
-                .align_child(Center, Center)
-                .child(mark),
-        )
-    } else {
-        let subtitle = match crate::sources::compositor::active() {
-            crate::sources::compositor::Compositor::Umbriel => "Umbriel Shell",
-            crate::sources::compositor::Compositor::Niri => "niri Shell",
-            crate::sources::compositor::Compositor::None => "Wayland Shell",
-        };
-        Box::new(
-            Rectangle::new()
-                .width(nav_width())
-                .height(48.0)
-                .radius(8.0)
-                .padding(sides(6.0))
-                .align_child(Start, Center)
-                .child(
-                    Row::new(children![
-                        mark,
-                        Column::new(children![
-                            Text::new("Kanade")
-                                .size(theme::text::BODY)
-                                .color(roles.on_surface)
-                                .weight(theme::text::SEMIBOLD),
-                            Text::new(subtitle)
-                                .size(11.0)
-                                .color(roles.on_surface_variant)
-                                .weight(theme::text::MEDIUM),
-                        ])
-                        .gap(1.0),
-                    ])
-                    .gap(10.0)
-                    .align(Center),
-                ),
-        )
+        return Box::new(Text::new("K").size(26.0).weight(700).color(roles.ink));
     }
+    let name = Text::new("Kanade").size(24.0).weight(700).color(roles.ink);
+    let context = Text::new("Settings")
+        .size(theme::text::LABEL)
+        .color(roles.graphite);
+    Box::new(
+        Rectangle::new()
+            .width(nav_width())
+            .height(40.0)
+            .align_child(Start, Center)
+            .child(Row::new(children![name, context]).gap(10.0).align(Center)),
+    )
 }
 
-pub(crate) fn search_field(settings: &Settings, roles: &ThemeRoles) -> Box<dyn Widget> {
+pub(super) fn search_input(width: f32, roles: &Palette) -> Box<dyn Widget> {
+    let field = Rectangle::new()
+        .width(width)
+        .height(FIELD + 2.0)
+        .fill(roles.paper)
+        .padding(sides(10.0))
+        .align_child(Start, Center)
+        .cursor(Cursor::Text)
+        .on_click(left(ring::focus_search))
+        .child(
+            Row::new(children![
+                Icon::Search.on(15.0, roles.graphite),
+                super::input_hint(
+                    TextInput::new(SEARCH)
+                        .width(Parent)
+                        .size(theme::text::BODY)
+                        .color(roles.ink)
+                        .on_change(search),
+                    SEARCH,
+                    "Search settings",
+                    theme::text::BODY,
+                    roles
+                ),
+            ])
+            .width(Parent)
+            .gap(8.0)
+            .align(Center),
+        );
+    Box::new(if ring::is_at("search") || TextInput::is_focused(SEARCH) {
+        field.border(super::RING, roles.cobalt)
+    } else {
+        field.border(1.0, roles.graphite)
+    })
+}
+
+fn search_field(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let token = ring::register(Stop::new("search").input(SEARCH).press(ring::focus_search));
-
-    if is_compact() {
-        let hovered = settings.is_hovered("search");
-        let fill = if hovered {
-            hover_wash(roles)
-        } else {
-            roles.surface
-        };
-
-        let btn = Rectangle::new()
-            .width(RAIL_NAV)
-            .height(RAIL_NAV)
-            .radius(radius::ROW)
-            .fill(fill)
-            .align_child(Center, Center)
-            .cursor(Cursor::Pointer)
-            .on_hover(|inside| hover("search", inside))
-            .semantics(|| Semantics::new(Role::Button, "Search").label("Find a setting"))
-            .on_click(left(ring::focus_search))
-            .child(
-                Stack::new(children![
-                    Icon::Search.on(16.0, roles.on_surface_variant),
-                    Rectangle::new().width(0.0).height(0.0).child(
-                        TextInput::new(SEARCH)
-                            .width(0.0)
-                            .size(theme::text::LABEL)
-                            .color(roles.surface)
-                            .on_change(search),
-                    ),
-                ])
-                .width(16.0)
-                .height(16.0),
-            );
-
-        outlined(btn, token, Some(roles.edge()), roles)
-    } else {
-        outlined(
-            Rectangle::new()
-                .width(nav_width())
-                .height(FIELD)
-                .radius(7.0)
-                .fill(theme::settings_card(roles))
-                .padding(sides(9.0))
-                .align_child(Start, Center)
-                .cursor(Cursor::Text)
-                .on_click(left(ring::focus_search))
-                .child(
-                    Row::new(children![
-                        Icon::Search.on(13.0, roles.on_surface_variant),
-                        TextInput::new(SEARCH)
-                            .width(Parent)
-                            .size(theme::text::LABEL)
-                            .color(roles.on_surface)
-                            .placeholder("Search")
-                            .on_change(search),
-                    ])
-                    .width(Parent)
-                    .gap(7.0)
-                    .align(Center),
-                ),
-            token,
-            Some(theme::settings_card_border(roles)),
-            roles,
-        )
+    if !is_compact() {
+        return search_input(nav_width(), roles);
     }
+    let field = Rectangle::new()
+        .width(RAIL_NAV)
+        .height(RAIL_NAV)
+        .fill(if settings.is_hovered("search") {
+            roles.inset
+        } else {
+            roles.paper
+        })
+        .align_child(Center, Center)
+        .cursor(Cursor::Pointer)
+        .on_hover(|inside| hover("search", inside))
+        .semantics(|| Semantics::new(Role::Button, "Search").label("Find a setting"))
+        .on_click(left(ring::focus_search))
+        .child(Icon::Search.on(18.0, roles.ink));
+    outlined(field, token, Some(roles.graphite), roles)
 }
 
-// a page down the side, macOS accent-filled pill while it shows; colored squircle badge on every row
-pub(crate) fn nav(
+pub(super) fn leave_search() {
+    if ring::is_at("search") {
+        ring::reset();
+    }
+    TextInput::blur_if_focused(SEARCH);
+}
+
+fn nav(
     page: &'static Page,
     settings: &Settings,
     ring: Option<u64>,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Box<dyn Widget> {
-    let shown = page.name == settings.page;
-    let here = shown && settings.query.trim().is_empty();
     let name = page.name;
+    let shown = name == settings.page;
+    let here = shown && !settings.searching();
     let hovered = settings.is_hovered(name);
-
-    let (text_color, weight) = if here {
-        (roles.on_primary, theme::text::SEMIBOLD)
+    let compact = is_compact();
+    let height = if compact { RAIL_NAV } else { 34.0 };
+    let ink = if here || hovered {
+        roles.ink
     } else {
-        (roles.on_surface, theme::text::MEDIUM)
+        roles.graphite
     };
-
-    let (row, child): (Rectangle, Box<dyn Widget>) = if is_compact() {
-        let row = Rectangle::new()
-            .width(RAIL_NAV)
-            .height(RAIL_NAV)
-            .radius(8.0)
-            .align_child(Center, Center)
-            .cursor(Cursor::Pointer)
-            .on_hover(move |inside| hover(name, inside))
-            .semantics(|| {
-                Semantics::new(Role::Tab, name)
-                    .label(page.title)
-                    .selected(shown)
-            })
-            .on_click(left(move || turn_to(name)));
-        (row, Box::new(page_badge(page, 26.0, 6.0, 14.0)))
-    } else {
-        let row = Rectangle::new()
-            .width(nav_width())
-            .height(32.0)
-            .radius(7.0)
-            .padding(sides(NAV_INSET))
-            .align_child(Start, Center)
-            .cursor(Cursor::Pointer)
-            .on_hover(move |inside| hover(name, inside))
-            .semantics(|| {
-                Semantics::new(Role::Tab, name)
-                    .label(page.title)
-                    .selected(shown)
-            })
-            .on_click(left(move || turn_to(name)));
-        (
-            row,
-            Box::new(
-                Row::new(children![
-                    page_badge(page, BADGE, 6.0, 13.0),
-                    nav_label(page.title, weight).color(text_color).elide(),
-                ])
-                .width(Parent)
-                .gap(BADGE_GAP)
-                .align(Center),
-            ),
-        )
-    };
-
-    let mut row = row.child(child);
-
-    if here {
-        if hovered {
-            row = row.fill(super::hover_primary(roles));
+    let icon = page.icon.on(
+        if compact { 18.0 } else { GLYPH },
+        if here { roles.cobalt } else { ink },
+    );
+    let mut children = children![
+        Rectangle::new().width(3.0).height(height).fill(if here {
+            roles.cobalt
+        } else if hovered {
+            roles.inset
         } else {
-            row = row.fill(roles.primary);
-        }
-    } else if hovered {
-        row = row.fill(hover_wash(roles));
+            roles.paper
+        }),
+        Rectangle::new()
+            .width(if compact { 9.0 } else { NAV_INSET - 3.0 })
+            .height(1.0),
+        icon,
+    ];
+    if !compact {
+        children.push(Box::new(Rectangle::new().width(GAP).height(1.0)));
+        children.push(Box::new(
+            nav_label(
+                page.title,
+                if here {
+                    theme::text::SEMIBOLD
+                } else {
+                    theme::text::MEDIUM
+                },
+            )
+            .color(ink)
+            .elide(),
+        ));
     }
-
+    let row = Rectangle::new()
+        .width(if compact { RAIL_NAV } else { nav_width() })
+        .height(height)
+        .fill(if here || hovered {
+            hover_wash(roles)
+        } else {
+            roles.paper
+        })
+        .cursor(Cursor::Pointer)
+        .on_hover(move |inside| hover(name, inside))
+        .semantics(|| {
+            Semantics::new(Role::Tab, name)
+                .label(page.title)
+                .selected(here)
+        })
+        .on_click(left(move || {
+            leave_search();
+            turn_to(name)
+        }))
+        .child(Row::new(children).width(Parent).align(Center));
     outlined(row, ring.filter(|_| shown), None, roles)
 }
 
@@ -424,7 +333,7 @@ mod tests {
                     150.0
                 }
             });
-            assert_eq!(width, 251.0);
+            assert_eq!(width, 250.0);
         }
         assert_eq!(expanded_width(|_, _| 120.0), MIN_SIDEBAR);
         assert_eq!(expanded_width(|_, _| 400.0), MAX_SIDEBAR);

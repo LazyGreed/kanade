@@ -224,7 +224,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "appearance",
         title: "Appearance",
-        summary: "Choose the color tone of Settings and apps, the shell's finish, and type",
+        summary: "Choose light or dark mode, a shell finish and a font.",
         group: "Shell",
         icon: Icon::Palette,
         sections: &[
@@ -249,7 +249,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "shell",
         title: "Shell",
-        summary: "Choose whether the Island and Dock stand apart or share one window",
+        summary: "Show the Island and Dock separately or in one window.",
         group: "Shell",
         icon: Icon::Island,
         sections: &[
@@ -269,7 +269,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "island",
         title: "Island",
-        summary: "Where the Island sits in Separate mode, how large it grows and what it shows at Rest",
+        summary: "Position the Island in Separate mode and choose what it shows.",
         group: "Shell",
         icon: Icon::Island,
         sections: &[
@@ -341,7 +341,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "dock",
         title: "Dock",
-        summary: "Where the Dock sits in Separate mode, and how its icons move",
+        summary: "Position the Dock in Separate mode and adjust how its icons move.",
         group: "Shell",
         icon: Icon::Dock,
         sections: &[
@@ -373,7 +373,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "motion",
         title: "Motion & timing",
-        summary: "How quickly transitions move and how long the Island waits",
+        summary: "Adjust animation speed and how quickly the Island responds.",
         group: "Experience",
         icon: Icon::Pulse,
         sections: &[
@@ -408,7 +408,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "notifications",
         title: "Notifications & privacy",
-        summary: "How Banners arrive, how capture is marked and how long live Activities wait",
+        summary: "Choose notification sounds, banner styles and privacy indicators.",
         group: "Experience",
         icon: Icon::Bell,
         sections: &[
@@ -464,7 +464,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "timer",
         title: "Timer",
-        summary: "How long a pomodoro's focus and breaks last",
+        summary: "Set how long you work and rest during each Pomodoro cycle.",
         group: "Experience",
         icon: Icon::Stopwatch,
         sections: &[Section {
@@ -480,7 +480,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "screen-time",
         title: "Screen time",
-        summary: "Today's focused time, off unless turned on",
+        summary: "Set a daily focus limit and choose whether to save window titles.",
         group: "Experience",
         icon: Icon::Stopwatch,
         sections: &[Section {
@@ -494,7 +494,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "modules",
         title: "Modules",
-        summary: "What runs in the shell. A change takes a restart; the Island's core always runs",
+        summary: "Choose which modules run when Kanade restarts. The Island core stays on.",
         group: "System",
         icon: Icon::Grid,
         sections: &[Section {
@@ -505,7 +505,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "data",
         title: "Data",
-        summary: "Where wallpapers, calendars and the weather come from, and how a wallpaper changes",
+        summary: "Choose wallpapers, connect calendars and set your weather location.",
         group: "System",
         icon: Icon::Data,
         sections: &[
@@ -542,7 +542,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "power",
         title: "Power & night light",
-        summary: "When the battery warns and what it does when critical; what sets the brightness; how warm the screen turns at night; what Focus turns on; which tiles Controls shows",
+        summary: "Set battery alerts, choose how to control brightness and schedule night light.",
         group: "System",
         icon: Icon::Sunset,
         sections: &[
@@ -584,7 +584,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "lock",
         title: "Lock screen",
-        summary: "What shows behind the lock screen, and when the session locks on its own",
+        summary: "Choose a background and set when the screen locks automatically.",
         group: "System",
         icon: Icon::Lock,
         sections: &[
@@ -610,7 +610,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "login",
         title: "Login screen",
-        summary: "The SDDM login screen's look, written to an overlay SDDM reads (kanade sddm)",
+        summary: "Choose a theme and background for the SDDM login screen.",
         group: "System",
         icon: Icon::Lock,
         sections: &[
@@ -637,7 +637,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "health",
         title: "Health",
-        summary: "What Kanade and its Modules need from the session, as kanade doctor checks it",
+        summary: "Run kanade doctor to check the services Kanade needs.",
         group: "System",
         icon: Icon::Check,
         sections: &[
@@ -654,7 +654,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "displays",
         title: "Displays",
-        summary: "Arrangement, resolution, scale and orientation of connected monitors",
+        summary: "Arrange monitors and adjust resolution, scale and orientation.",
         group: "System",
         icon: Icon::Capture,
         sections: &[Section {
@@ -665,7 +665,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "niri",
         title: "niri",
-        summary: "Edit niri's own config.kdl: its monitors, layout, focus, keyboard, touchpad, mouse and cursor. niri applies a change itself",
+        summary: "Edit layout, focus and input settings in niri’s config.kdl. Save to apply your changes.",
         group: "Compositor",
         icon: Icon::Columns,
         sections: &[
@@ -778,7 +778,7 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "umbriel",
         title: "Umbriel",
-        summary: "Edit Umbriel's config.toml: general, layout, tabs, appearance, blur, title bars, colors, animations, overview and input",
+        summary: "Edit layout, appearance and input settings in Umbriel’s config.toml. Save to apply your changes.",
         group: "Compositor",
         icon: Icon::Columns,
         sections: &[

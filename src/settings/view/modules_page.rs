@@ -11,18 +11,18 @@ use crate::modules::{self, CORE, Module};
 use crate::settings::layout::{MODULE_GROUPS, MODULES};
 use crate::settings::ring::{self, Stop};
 use crate::settings::{MODULE_FILTER, Settings, change, hover, module_filter, path};
-use crate::theme::{self, ThemeRoles, radius};
+use crate::theme::{self, Palette};
 
 use super::{
-    FIELD, HEADING, card_of, content, fixed, hairline, hover_wash, humanized, inner,
-    module_matches, outlined, restart, setting, sides, switch, wrapped,
+    FIELD, HEADING, content, fixed, hover_wash, humanized, module_matches, outlined, restart,
+    ruled, setting, sides, switch, wrapped,
 };
 
 /**
- * the Modules page: each Module under its group's card, with its switch; changing one
+ * the Modules page: each Module under its group heading, with its switch; changing one
  * takes a restart
  */
-pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &ThemeRoles) -> Column {
+pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &Palette) -> Column {
     let off = match setting(MODULES).map(|setting| &setting.kind) {
         Some(Kind::Modules(field)) => (field.get)(&settings.read),
         _ => Vec::new(),
@@ -39,7 +39,7 @@ pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &The
 
     let core = modules::ALL.iter().find(|module| module.name == CORE);
     if let Some(core) = core.filter(|core| query.is_none_or(|query| module_matches(core, query))) {
-        items.push(Box::new(card_of(
+        items.push(Box::new(ruled(
             children![module_line(
                 "Island core",
                 core.about,
@@ -47,7 +47,7 @@ pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &The
                 Box::new(
                     Text::new("Always on")
                         .size(theme::text::LABEL)
-                        .color(roles.on_surface_variant)
+                        .color(roles.graphite)
                         .weight(theme::text::SEMIBOLD),
                 ),
                 Vec::new(),
@@ -94,9 +94,6 @@ pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &The
                 about.push_str(&format!(" \u{00b7} needs {}", requires.join(", ")));
             }
 
-            if !rows.is_empty() {
-                rows.push(Box::new(hairline(inner(), roles)));
-            }
             rows.push(Box::new(module_line(
                 &humanized(name),
                 &about,
@@ -124,25 +121,26 @@ pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &The
         items.push(Box::new(
             Row::new(children![
                 Text::new(*group)
-                    .size(theme::text::BODY)
-                    .color(roles.on_surface)
+                    .size(theme::text::TITLE_LARGE)
+                    .color(roles.ink)
                     .weight(theme::text::SEMIBOLD),
                 Text::new(format!("{running} of {} on", members.len()))
                     .size(theme::text::LABEL_SMALL)
-                    .color(roles.on_surface_variant)
+                    .color(roles.graphite)
                     .weight(theme::text::MEDIUM),
             ])
-            .gap(10.0)
+            .width(content())
+            .justify(SpaceBetween)
             .align(Center),
         ));
-        items.push(Box::new(card_of(rows, roles)));
+        items.push(Box::new(ruled(rows, roles)));
     }
 
     if !shown {
         items.push(Box::new(
             Text::new("No module matches")
                 .size(theme::text::BODY)
-                .color(roles.on_surface_variant)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
         ));
     }
@@ -150,33 +148,37 @@ pub(crate) fn modules_view(settings: &Settings, query: Option<&str>, roles: &The
     Column::new(items).width(content()).gap(HEADING)
 }
 
-pub(crate) fn module_filter_field(roles: &ThemeRoles) -> Box<dyn Widget> {
+pub(crate) fn module_filter_field(roles: &Palette) -> Box<dyn Widget> {
     let token = ring::register(Stop::new("filter").input(MODULE_FILTER));
 
     outlined(
         Rectangle::new()
-            .width(280.0)
+            .width(content())
             .height(FIELD)
-            .radius(radius::ROW - 2.0)
-            .fill(roles.surface)
+            .fill(roles.paper)
             .padding(sides(10.0))
             .align_child(Start, Center)
             .child(
                 Row::new(children![
-                    Icon::Search.on(14.0, roles.on_surface_variant),
-                    TextInput::new(MODULE_FILTER)
-                        .width(Parent)
-                        .size(theme::text::LABEL)
-                        .color(roles.on_surface)
-                        .placeholder("Filter")
-                        .on_change(module_filter),
+                    Icon::Search.on(14.0, roles.graphite),
+                    super::input_hint(
+                        TextInput::new(MODULE_FILTER)
+                            .width(Parent)
+                            .size(theme::text::LABEL)
+                            .color(roles.ink)
+                            .on_change(module_filter),
+                        MODULE_FILTER,
+                        "Filter modules",
+                        theme::text::LABEL,
+                        roles
+                    ),
                 ])
                 .width(Parent)
                 .gap(8.0)
                 .align(Center),
             ),
         token,
-        Some(roles.edge()),
+        Some(roles.graphite),
         roles,
     )
 }
@@ -189,32 +191,27 @@ pub(crate) fn module_line(
     action: Box<dyn Widget>,
     marks: Vec<Box<dyn Widget>>,
     settings: &Settings,
-    roles: &ThemeRoles,
+    roles: &Palette,
 ) -> Rectangle {
-    let width = inner() - fixed(action.width()) - 24.0;
+    let width = content() - fixed(action.width()) - 24.0;
 
     let text = Column::new(children![
-        Row::new(
+        super::flow(
             std::iter::once(Box::new(
                 Text::new(name)
                     .size(theme::text::BODY)
-                    .color(if on {
-                        roles.on_surface
-                    } else {
-                        roles.on_surface_variant
-                    })
+                    .color(if on { roles.ink } else { roles.graphite })
                     .weight(theme::text::SEMIBOLD),
             ) as Box<dyn Widget>)
             .chain(marks)
             .collect(),
-        )
-        .height(20.0)
-        .gap(10.0)
-        .align(Center),
+            width,
+            10.0
+        ),
         wrapped(
             Text::new(about)
-                .size(theme::text::LABEL)
-                .color(roles.on_surface_variant)
+                .size(theme::text::BODY)
+                .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
             width,
         ),
@@ -222,14 +219,13 @@ pub(crate) fn module_line(
     .width(width)
     .gap(2.0);
 
-    let height = fixed(Widget::height(&text)).max(fixed(action.height())) + 2.0 * 10.0;
+    let height = fixed(Widget::height(&text)).max(fixed(action.height())) + 2.0 * 14.0;
     let hover_id = format!("module {name}");
     let hovered = settings.is_hovered(&hover_id);
 
     let mut row = Rectangle::new()
-        .width(inner())
+        .width(content())
         .height(height)
-        .radius(radius::ROW)
         .semantics(|| Semantics::new(Role::Region, "module").label(name))
         .align_child(Start, Center)
         .on_hover(move |inside| hover(hover_id.clone(), inside));
@@ -240,7 +236,7 @@ pub(crate) fn module_line(
 
     row.child(
         Row::new(vec![Box::new(text), action])
-            .width(inner())
+            .width(content())
             .justify(SpaceBetween)
             .align(Center),
     )
