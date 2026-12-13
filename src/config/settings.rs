@@ -811,7 +811,7 @@ pub const ISLAND: &[Setting] = &[
             set: |config, sync| config.appearance.sync = sync,
         }),
         tail: Tail {
-            hint: Some("Match GTK, Qt, KDE, niri and kitty to the wallpaper"),
+            hint: Some("Match GTK, Qt, KDE, niri, Umbriel and kitty to the wallpaper"),
             ..Tail::DEFAULT
         },
     },
