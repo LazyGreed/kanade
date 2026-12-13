@@ -23,26 +23,22 @@ pub fn installed() -> Result<Vec<String>, String> {
     Ok(families)
 }
 
-pub fn matching(families: &[String], query: &str, limit: usize) -> Vec<String> {
+pub fn matching<'a>(families: &'a [String], query: &str) -> Vec<&'a str> {
     let query = query.trim();
-    if query.is_empty() || limit == 0 {
-        return Vec::new();
+    if query.is_empty() {
+        return families.iter().map(String::as_str).collect();
     }
 
-    let mut ranked: Vec<(u32, String)> = families
+    let mut ranked: Vec<(u32, &str)> = families
         .iter()
-        .filter_map(|family| score(query, family).map(|score| (score, family.clone())))
+        .filter_map(|family| score(query, family).map(|score| (score, family.as_str())))
         .collect();
     ranked.sort_by(|(left_score, left_name), (right_score, right_name)| {
         left_score
             .cmp(right_score)
             .then_with(|| left_name.to_lowercase().cmp(&right_name.to_lowercase()))
     });
-    ranked
-        .into_iter()
-        .take(limit)
-        .map(|(_, family)| family)
-        .collect()
+    ranked.into_iter().map(|(_, family)| family).collect()
 }
 
 // Lower scores favor a match at a word boundary and consecutive letters.
@@ -90,14 +86,14 @@ mod tests {
         ];
 
         assert_eq!(
-            matching(&families, "ns", 3),
+            matching(&families, "ns"),
             ["Noto Sans", "Noto Sans Display", "Nimbus Sans"]
         );
-        assert_eq!(matching(&families, "itr", 2), ["Inter"]);
+        assert_eq!(matching(&families, "itr"), ["Inter"]);
     }
 
     #[test]
-    fn an_empty_query_has_no_suggestions() {
-        assert!(matching(&[String::from("Inter")], "  ", 8).is_empty());
+    fn an_empty_query_browses_installed_families() {
+        assert_eq!(matching(&[String::from("Inter")], "  "), ["Inter"]);
     }
 }

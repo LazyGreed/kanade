@@ -63,7 +63,7 @@ pub struct Settings {
     fonts_loaded: bool,
     fonts_loading: bool,
     fonts_error: Option<String>,
-    font_query: String,
+    font_page: Option<usize>,
 
     // the Health page's checks, run off the draw thread when it shows (`health`)
     health: Vec<Check>,
@@ -452,7 +452,7 @@ pub(crate) fn release_closed() {
     settings.fonts_loaded = false;
     settings.fonts_loading = false;
     settings.fonts_error = None;
-    settings.font_query = String::new();
+    settings.font_page = None;
     settings.health = Vec::new();
     settings.health_loaded = false;
     settings.health_loading = false;
@@ -587,6 +587,7 @@ pub fn set_pinned_order(ids: Vec<String>) -> Result<(), String> {
 
 // turns to a page, leaving any search
 pub(crate) fn turn_to(page: &'static str) {
+    close_font_picker();
     let page = layout::route_page(page, crate::sources::compositor::active());
     {
         let mut settings = Settings::write();
@@ -629,6 +630,7 @@ pub fn turn_to_setting(page: &'static str, stop_id: &str) {
 }
 
 pub(crate) fn search(query: String) {
+    close_font_picker();
     ring::set_at("search");
     Settings::write().query = query;
 }
@@ -637,12 +639,20 @@ pub(crate) fn module_filter(query: String) {
     Settings::write().module_query = query;
 }
 
-pub(crate) fn font_search(query: String) {
-    Settings::write().font_query = query;
+fn close_font_picker() {
+    if Settings::read().font_page.is_some() {
+        Settings::write().font_page = None;
+        TextInput::blur_if_focused(FONT_SEARCH);
+        if ring::is_at(FONT_SEARCH) {
+            ring::set_at("font");
+        }
+    }
+    TextInput::set_text(FONT_SEARCH, "");
 }
 
-pub(crate) fn select_font(family: Option<String>) {
-    change(path("appearance.font", None), family.map(Value::String));
+fn cancel_font_picker() {
+    close_font_picker();
+    ring::focus_stop("font");
 }
 
 fn load_fonts() {
@@ -757,11 +767,8 @@ fn reset_inputs(changed: Option<&[Vec<String>]>) {
         TextInput::set_text(input(setting), &text);
     }
 
-    // the font search is its own input, and its key is the only one it follows
     if touched("appearance.font") {
-        let font = read.appearance.font.clone().unwrap_or_default();
-        TextInput::set_text(FONT_SEARCH, &font);
-        Settings::write().font_query = font;
+        close_font_picker();
     }
 }
 

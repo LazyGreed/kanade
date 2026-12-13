@@ -108,6 +108,7 @@ pub fn focus_stop(id: &str) {
 
 // focuses the search field and places the ring on it
 pub fn focus_search() {
+    super::close_font_picker();
     TextInput::focus(super::SEARCH);
     focus_stop("search");
 }
@@ -186,6 +187,10 @@ fn travel(direction: i32) {
 
 // in search, Escape clears the query or blurs the field; elsewhere it turns the ring off
 fn escape() {
+    if super::Settings::read().font_page.is_some() {
+        super::cancel_font_picker();
+        return;
+    }
     let in_search = is_at("search");
     if in_search && !super::Settings::read().query.is_empty() {
         TextInput::set_text(super::SEARCH, "");
