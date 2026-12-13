@@ -16,6 +16,27 @@ struct Layout<'a> {
     buttons: Vec<(MediaControl, Rect)>,
 }
 
+// Reserve the clock column and avatar through status, including room for font metrics.
+fn bounds(height: f32) -> (f32, f32) {
+    let top = height * ABOVE + DATE * 1.5 + GAP + TIME;
+    let bottom = height * (1.0 - BELOW) - STATUS - HEIGHT - GAP * 3.0 - AVATAR - NAME * 1.6;
+    (top, bottom - top)
+}
+
+fn visible_details((width, height): (f32, f32), media: &Media) -> Option<&Details> {
+    media
+        .details
+        .as_ref()
+        .filter(|_| width >= 312.0 && bounds(height).1 >= 144.0)
+}
+
+// A blink checks the timestamp without building the buttons or their hit rectangles.
+pub(crate) fn progress(size: (f32, f32), media: &Media) -> Option<Progress> {
+    visible_details(size, media)?
+        .progress
+        .filter(|p| !p.length.is_zero())
+}
+
 fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
     let mut controls = Vec::with_capacity(3);
     if media.previous {
@@ -28,22 +49,14 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
         controls.push(MediaControl::Next);
     }
 
-    // Reserve the clock column and avatar through status, including room for font metrics.
-    let top = height * ABOVE + DATE * 1.5 + GAP + TIME;
-    let bottom = height * (1.0 - BELOW) - STATUS - HEIGHT - GAP * 3.0 - AVATAR - NAME * 1.6;
-    let room = bottom - top;
-    let details = media
-        .details
-        .as_ref()
-        .filter(|_| width >= 312.0 && room >= 144.0);
+    let (top, room) = bounds(height);
+    let details = visible_details((width, height), media);
     if controls.is_empty() && details.is_none() {
         return None;
     }
     let pitch = BUTTON + MEDIA_GAP;
     let span = (controls.len() as f32 * pitch - MEDIA_GAP).max(0.0);
-    let progress = details
-        .and_then(|d| d.progress)
-        .filter(|p| !p.length.is_zero());
+    let progress = progress((width, height), media);
     let w = if details.is_some() {
         (width - 32.0).min(352.0)
     } else {
@@ -352,6 +365,33 @@ mod tests {
         assert_eq!(hit(size, &media, (f64::from(bar.left()), point.1)), None);
         media.previous = false;
         assert_eq!(layout(size, &media).unwrap().buttons.len(), 2);
+    }
+
+    #[test]
+    fn lock_media_only_ticks_for_a_visible_bar() {
+        let mut media = player();
+        for size in [
+            (1280.0, 720.0),
+            (800.0, 600.0),
+            (260.0, 900.0),
+            (640.0, 480.0),
+        ] {
+            let bar = layout(size, &media).and_then(|layout| layout.bar);
+            assert_eq!(progress(size, &media), bar.map(|(_, p)| p));
+        }
+        let size = (1280.0, 720.0);
+        assert!(progress(size, &media).is_some());
+        media
+            .details
+            .as_mut()
+            .unwrap()
+            .progress
+            .as_mut()
+            .unwrap()
+            .length = Duration::ZERO;
+        assert!(progress(size, &media).is_none());
+        media.details = None;
+        assert!(progress(size, &media).is_none());
     }
 
     #[test]

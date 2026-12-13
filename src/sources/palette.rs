@@ -43,51 +43,68 @@ fn jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
     Some((width as u32, height as u32, rgba))
 }
 
-pub(super) fn artwork(url: &str, path: Option<&str>) -> Artwork {
-    struct Cached {
-        key: String,
-        modified: Option<std::time::SystemTime>,
-        art: Artwork,
-    }
-    static LAST: Mutex<Option<Cached>> = Mutex::new(None);
-    let data = url.strip_prefix(JPEG).filter(|data| data.len() <= MAX_DATA);
-    if path.is_none() && data.is_none() {
-        return Artwork::default();
-    }
-    let modified = path.and_then(|path| std::fs::metadata(path).ok()?.modified().ok());
-    let mut last = LAST.locked();
-    if let Some(cached) = last.as_ref()
-        && cached.key == url
-        && cached.modified == modified
-    {
-        return cached.art.clone();
-    }
-    let decoded = match path {
-        Some(path) if Path::new(path).is_file() => wallpaper::decoded(Path::new(path), 256.0),
-        _ => data.and_then(jpeg),
-    };
-    let Some((width, height, rgba)) = decoded else {
-        // A local cover may still be written. Only cache failures for immutable data URLs.
-        if data.is_some() {
-            *last = Some(Cached {
-                key: url.to_owned(),
-                modified,
-                art: Artwork::default(),
-            });
+struct Cached {
+    key: String,
+    modified: Option<std::time::SystemTime>,
+    art: Artwork,
+}
+
+// The active player and the one selected on the Media Surface can alternate on every poll.
+#[derive(Default)]
+struct Covers([Option<Cached>; 2]);
+
+impl Covers {
+    fn artwork(&mut self, url: &str, path: Option<&str>) -> Artwork {
+        let data = url.strip_prefix(JPEG).filter(|data| data.len() <= MAX_DATA);
+        if path.is_none() && data.is_none() {
+            return Artwork::default();
         }
-        return Artwork::default();
-    };
-    let colors = median_cut::quantize(sample::pixels(width, height, &rgba), 8);
-    let art = Artwork {
-        accent: playback::accent(&colors).map(|c| (c.red(), c.green(), c.blue())),
-        cover: thumbnail(width, height, &rgba).map(Arc::new),
-    };
-    *last = Some(Cached {
-        key: url.to_owned(),
-        modified,
-        art: art.clone(),
-    });
-    art
+        let modified = path.and_then(|path| std::fs::metadata(path).ok()?.modified().ok());
+        // Compare borrowed keys, copying even a large data URL only on a miss.
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|entry| entry.as_ref().is_some_and(|cached| cached.key == url))
+        {
+            self.0.swap(0, i);
+            if let Some(cached) = &self.0[0]
+                && cached.modified == modified
+            {
+                return cached.art.clone();
+            }
+            self.0[0] = None;
+        }
+        let decoded = match path {
+            Some(path) if Path::new(path).is_file() => wallpaper::decoded(Path::new(path), 256.0),
+            _ => data.and_then(jpeg),
+        };
+        let art = match decoded {
+            Some((width, height, rgba)) => {
+                let colors = median_cut::quantize(sample::pixels(width, height, &rgba), 8);
+                Artwork {
+                    accent: playback::accent(&colors).map(|c| (c.red(), c.green(), c.blue())),
+                    cover: thumbnail(width, height, &rgba).map(Arc::new),
+                }
+            }
+            // A local cover may still be written. Only cache failures for immutable data URLs.
+            None if data.is_some() => Artwork::default(),
+            None => return Artwork::default(),
+        };
+        if self.0[0].is_some() {
+            self.0.swap(0, 1);
+        }
+        self.0[0] = Some(Cached {
+            key: url.to_owned(),
+            modified,
+            art: art.clone(),
+        });
+        art
+    }
+}
+
+pub(super) fn artwork(url: &str, path: Option<&str>) -> Artwork {
+    static COVERS: Mutex<Covers> = Mutex::new(Covers([None, None]));
+    COVERS.locked().artwork(url, path)
 }
 
 fn thumbnail(width: u32, height: u32, pixels: &[u8]) -> Option<Picture> {
@@ -115,13 +132,32 @@ fn thumbnail(width: u32, height: u32, pixels: &[u8]) -> Option<Picture> {
 mod tests {
     use super::*;
 
+    // Two red pixels across and down.
+    const RED: &str = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCWADpZb//Z";
+
     #[test]
     fn lock_art_decodes_an_embedded_jpeg() {
-        // Two red pixels across and down.
-        let url = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAUDBAQEAwUEBAQFBQUGBwwIBwcHBw8LCwkMEQ8SEhEPERETFhwXExQaFRERGCEYGh0dHx8fExciJCIeJBweHx7/2wBDAQUFBQcGBw4ICA4eFBEUHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh7/wAARCAACAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAf/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABwj/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCWADpZb//Z";
-        let cover = artwork(url, None).cover.unwrap();
+        let cover = artwork(RED, None).cover.unwrap();
         assert_eq!((cover.width, cover.height), (2, 2));
         assert!(cover.rgba[0] > 240 && cover.rgba[1] < 10 && cover.rgba[3] == 255);
+    }
+
+    #[test]
+    fn lock_art_keeps_both_players_and_evicts_the_least_recent_cover() {
+        let mut cache = Covers::default();
+        // Distinct JPEG URLs with trailing bytes after the end marker.
+        let second = format!("{RED}AAAA");
+        let third = format!("{RED}BBBB");
+        let mut read = |url| cache.artwork(url, None).cover.unwrap();
+        let a = read(RED);
+        let b = read(&second);
+        for _ in 0..3 {
+            assert!(Arc::ptr_eq(&a, &read(RED)));
+            assert!(Arc::ptr_eq(&b, &read(&second)));
+        }
+        read(&third);
+        assert!(Arc::ptr_eq(&b, &read(&second)));
+        assert!(!Arc::ptr_eq(&a, &read(RED)));
     }
 
     #[test]

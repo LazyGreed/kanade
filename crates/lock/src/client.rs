@@ -848,10 +848,11 @@ impl State {
         let pixmap = match self.scenes.get(&name) {
             Some(scene) => {
                 // Blinks already wake this surface. Keep the frame until the displayed second changes.
+                let logical = (width as f32, height as f32);
                 let position = scene
                     .media
                     .as_ref()
-                    .and_then(|m| m.details.as_ref()?.progress)
+                    .and_then(|media| paint::player::progress(logical, media))
                     .map(|progress| progress.position(now));
                 second = position.map(|p| p.as_secs());
                 let look = Look {
@@ -869,7 +870,7 @@ impl State {
                         caps_lock: self.caps_lock,
                     },
                     shaken: shaken.unwrap_or(0.0),
-                    size: (width as f32, height as f32),
+                    size: logical,
                     scale,
                 };
 
