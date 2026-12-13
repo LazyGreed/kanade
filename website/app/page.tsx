@@ -90,7 +90,7 @@ export default function Overview() {
           <div>
             <p>
               With Kanade running, open a terminal and run this command. The Island shows a
-              25-minute countdown. Hover over it to pause.
+              25-minute countdown. Hover over the Island and select Pause.
             </p>
             <CodeBlock title="Shell">
               <Pre>
