@@ -7,7 +7,6 @@ use crate::clock;
 use crate::frame;
 use crate::graphics::{Gpu, Renderer};
 use crate::timing::{self, Timing};
-use crate::ui_scale;
 
 use super::surface::{Content, OpenWindow, View};
 
@@ -32,7 +31,7 @@ impl OpenWindow {
         let started = Instant::now();
 
         // views and drawing work in the virtual space, the compositor's pixels over the UI scale
-        let ui = ui_scale::ui_scale();
+        let ui = self.ui_scale;
 
         // keep view layout stable while awaiting configure; the live dimensions below gate drawing
         let (w, h) = if self.width == 0 {
@@ -203,7 +202,7 @@ impl OpenWindow {
          * a window that wants to hide should do so promptly rather than waiting
          * for a frame callback on a surface that is about to hide.
          */
-        let ui = ui_scale::ui_scale();
+        let ui = self.ui_scale;
         clock::set(self.frame_clock.probe_now(Instant::now()));
 
         let (content, _) = frame::run_view(

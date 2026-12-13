@@ -1,0 +1,447 @@
+//! The audio-reactive visualizer (`media.visualizer = "audio"`, ADR next-spectrum): the bars of what
+//! the default sink plays, captured in process from PipeWire. The stream asks to capture the sink's
+//! monitor (`stream.capture.sink`), never a source, so it is no microphone: the privacy indicator,
+//! which counts a stream linked from a microphone or camera, never lights for it (`privacy.rs`).
+//!
+//! The capture lives only on demand. The visualizer asks for it (`want`) each time it draws; the
+//! first ask starts the thread, and a run connects a stream while the asks keep coming. A run that
+//! finds the last ask older than `LAPSE` ends its stream and its loop, so a paused track, a
+//! collapsed island, a covered one or another setting stops it, a still island draws no frame and
+//! no stream wakes. Without a first ask there is no thread, and the thread waits with no wakeup
+//! between runs. A run that gives no audio for `STALL` is ended too, and one that could not run is
+//! not tried again for `RETRY`. Without a stream the view draws the synthetic bars.
+//!
+//! The samples are the sink's own, converted to f32 by PipeWire; `analyzer` turns them into bars.
+
+mod analyzer;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Condvar, Mutex, Once};
+use std::time::{Duration, Instant};
+
+use kanade_runtime::MutexExt;
+use kanade_runtime::service::Service;
+use pipewire as pw;
+use pw::properties::properties;
+use pw::spa;
+
+use analyzer::Analyzer;
+pub use analyzer::{BARS, PEAK};
+
+use crate::supervise;
+
+// how often a running stream looks at the asks
+const WATCH: Duration = Duration::from_millis(500);
+
+// how long without an ask before the stream ends: a frame draws every 33 ms while it runs
+const LAPSE: Duration = Duration::from_millis(1500);
+
+// how long a connected stream that gives no audio is kept, as when the sink is idle, suspended or
+// gone: then nothing would come until it moves, so it is let go and tried again later
+const STALL: Duration = Duration::from_secs(15);
+
+// how long a capture that could not run is left alone before the next ask tries again
+const RETRY: Duration = Duration::from_secs(30);
+
+// a bar that moves by less than this, out of `PEAK`, does not redraw
+const DELTA: u8 = 2;
+
+// the latest bars, as far as the stream gave them
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Spectrum {
+    // none while the stream gives nothing, so the view draws the synthetic bars
+    pub bars: Option<[u8; BARS]>,
+}
+
+impl Service for Spectrum {
+    fn new() -> Self {
+        Spectrum::default()
+    }
+
+    fn listen() {}
+}
+
+#[derive(Default)]
+struct Demand {
+    // when the visualizer last drew and asked for a stream
+    asked: Option<Instant>,
+
+    // the worker has a stream running, so an ask need not wake it
+    running: bool,
+
+    // the capture could not run, until then asks are not tried
+    unavailable: Option<Instant>,
+}
+
+static DEMAND: Mutex<Demand> = Mutex::new(Demand {
+    asked: None,
+    running: false,
+    unavailable: None,
+});
+static ASKED: Condvar = Condvar::new();
+static STARTED: Once = Once::new();
+
+/*
+ * The visualizer draws and wants a stream running: starts its thread the first time, then wakes it
+ * if no stream runs. Call it from the view; it never waits on the capture
+ */
+pub fn want() {
+    STARTED.call_once(|| supervise::spawn("spectrum", follow));
+
+    let now = Instant::now();
+    let mut demand = DEMAND.locked();
+
+    demand.asked = Some(now);
+
+    if !demand.running && !holds_off(&demand, now) {
+        ASKED.notify_one();
+    }
+}
+
+// capture could not run lately, so asks leave it be until `RETRY` has passed
+fn holds_off(demand: &Demand, now: Instant) -> bool {
+    demand.unavailable.is_some_and(|until| now < until)
+}
+
+// the bars to draw, none while the stream gives none
+pub fn bars() -> Option<[u8; BARS]> {
+    Spectrum::read().bars
+}
+
+// whether the last ask is recent
+fn wanted(demand: &Demand) -> bool {
+    demand.asked.is_some_and(|asked| asked.elapsed() < LAPSE)
+}
+
+// whether a stream should run now and does not
+fn startable(demand: &Demand) -> bool {
+    wanted(demand) && !demand.running && !holds_off(demand, Instant::now())
+}
+
+/*
+ * The worker's body, for good: waits for an ask, captures while they keep coming, then waits
+ * again. It lives as long as Kanade, as the program dies with its thread (`supervise`)
+ */
+fn follow() {
+    loop {
+        {
+            let mut demand = ASKED
+                .wait_while(DEMAND.locked(), |demand| !startable(demand))
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+            demand.running = true;
+        }
+
+        let outcome = run();
+
+        {
+            let mut demand = DEMAND.locked();
+
+            demand.running = false;
+
+            if let Err(why) = &outcome {
+                // said once per try, which is once per `RETRY` at most
+                eprintln!("kanade: spectrum: {why}, drawing the synthetic bars");
+                demand.unavailable = Some(Instant::now() + RETRY);
+            }
+        }
+
+        let mut spectrum = Spectrum::write();
+
+        spectrum.bars = None;
+        spectrum.quiet();
+    }
+}
+
+// what the stream shares with its callbacks
+#[derive(Default)]
+struct Feed {
+    // built when the format is known, then keeps its buffers
+    analyzer: Option<Analyzer>,
+
+    // the bars the view already has, so a frame that changes nothing draws nothing
+    published: Option<[u8; BARS]>,
+
+    // when the stream last gave a buffer
+    last: Option<Instant>,
+
+    // why the stream ended, as PipeWire said
+    error: Option<String>,
+}
+
+/*
+ * Connects the monitor capture, runs it while the visualizer asks, and says why it ended. Every
+ * object is this run's: dropping them disconnects the stream and quits the loop, so no stream
+ * outlives an ask by more than `WATCH` past `LAPSE`
+ */
+fn run() -> Result<(), String> {
+    pw::init();
+
+    let mainloop = pw::main_loop::MainLoopRc::new(None)
+        .map_err(|error| format!("cannot make a PipeWire loop ({error})"))?;
+    let context = pw::context::ContextRc::new(&mainloop, None)
+        .map_err(|error| format!("cannot make a PipeWire context ({error})"))?;
+    let core = context
+        .connect_rc(None)
+        .map_err(|error| format!("cannot connect to PipeWire ({error})"))?;
+
+    let stream = pw::stream::StreamRc::new(core, "kanade spectrum", properties())
+        .map_err(|error| format!("cannot make a PipeWire stream ({error})"))?;
+
+    let feed = Rc::new(RefCell::new(Feed {
+        last: Some(Instant::now()),
+        ..Feed::default()
+    }));
+
+    let listener = stream
+        .add_local_listener_with_user_data(Rc::clone(&feed))
+        .param_changed(on_param)
+        .process(on_process)
+        .state_changed(on_state)
+        .register()
+        .map_err(|error| format!("cannot watch the PipeWire stream ({error})"))?;
+
+    let values = audio_format();
+    let mut params = [spa::pod::Pod::from_bytes(&values).expect("the format is a pod")];
+    stream
+        .connect(
+            spa::utils::Direction::Input,
+            None,
+            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+            &mut params,
+        )
+        .map_err(|error| format!("cannot connect the PipeWire stream ({error})"))?;
+
+    let mut failure = None;
+    loop {
+        if !wanted(&DEMAND.locked()) {
+            break;
+        }
+
+        let feed = feed.borrow();
+
+        if let Some(error) = feed.error.clone() {
+            failure = Some(error);
+            break;
+        }
+
+        if feed.last.is_some_and(|last| last.elapsed() > STALL) {
+            failure = Some(format!(
+                "no audio from the default sink for {} s",
+                STALL.as_secs()
+            ));
+            break;
+        }
+
+        drop(feed);
+
+        let dispatched = mainloop.loop_().iterate(pw::loop_::Timeout::Finite(WATCH));
+        if dispatched < 0 {
+            failure = Some(format!("the PipeWire loop failed ({dispatched})"));
+            break;
+        }
+    }
+
+    let _ = stream.disconnect();
+    drop(listener);
+    drop(stream);
+
+    match failure {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+// the stream that captures the default sink's monitor: a capture of Audio, asking for the sink,
+// and naming no source, so no microphone is ever its target
+fn properties() -> pw::properties::PropertiesBox {
+    properties! {
+        *pw::keys::MEDIA_TYPE => "Audio",
+        *pw::keys::MEDIA_CATEGORY => "Capture",
+        *pw::keys::STREAM_CAPTURE_SINK => "true",
+        *pw::keys::NODE_NAME => "kanade-spectrum",
+        *pw::keys::APP_NAME => "kanade",
+    }
+}
+
+// the one format it takes: f32 samples, the sink's own rate and channels, read by the analyzer
+fn audio_format() -> Vec<u8> {
+    let mut info = spa::param::audio::AudioInfoRaw::new();
+    info.set_format(spa::param::audio::AudioFormat::F32LE);
+
+    let object = spa::pod::Object {
+        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
+        id: spa::param::ParamType::EnumFormat.as_raw(),
+        properties: info.into(),
+    };
+
+    spa::pod::serialize::PodSerializer::serialize(
+        std::io::Cursor::new(Vec::new()),
+        &spa::pod::Value::Object(object),
+    )
+    .expect("the format serializes")
+    .0
+    .into_inner()
+}
+
+// the negotiated format: the analyzer is built for its rate and channels, and a format this cannot
+// read ends the stream rather than guessing at the samples
+fn on_param(
+    _stream: &pw::stream::Stream,
+    feed: &mut Rc<RefCell<Feed>>,
+    id: u32,
+    param: Option<&spa::pod::Pod>,
+) {
+    let Some(param) = param else {
+        return;
+    };
+
+    if id != spa::param::ParamType::Format.as_raw() {
+        return;
+    }
+
+    let Ok((media_type, media_subtype)) = spa::param::format_utils::parse_format(param) else {
+        return;
+    };
+
+    if media_type != spa::param::format::MediaType::Audio
+        || media_subtype != spa::param::format::MediaSubtype::Raw
+    {
+        return;
+    }
+
+    let mut info = spa::param::audio::AudioInfoRaw::new();
+
+    if info.parse(param).is_err() {
+        feed.borrow_mut().error =
+            Some(String::from("PipeWire gave an audio format it cannot read"));
+        return;
+    }
+
+    let format = info.format();
+    if format != spa::param::audio::AudioFormat::F32LE {
+        feed.borrow_mut().error = Some(format!("PipeWire gave {format:?} samples, not f32"));
+        return;
+    }
+
+    feed.borrow_mut().analyzer = Some(Analyzer::new(info.rate(), info.channels()));
+}
+
+// a buffer of the monitor's samples: each completed frame's bars are posted when they changed
+fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
+    let Some(mut buffer) = stream.dequeue_buffer() else {
+        return;
+    };
+    let Some(data) = buffer.datas_mut().first_mut() else {
+        return;
+    };
+
+    let (offset, size) = {
+        let chunk = data.chunk();
+        (chunk.offset() as usize, chunk.size() as usize)
+    };
+
+    let Some(bytes) = data.data() else {
+        return;
+    };
+
+    let end = offset.saturating_add(size).min(bytes.len());
+    let samples = &bytes[offset.min(end)..end];
+
+    let publish = {
+        let mut feed = feed.borrow_mut();
+
+        feed.last = Some(Instant::now());
+
+        let mut latest = None;
+
+        if let Some(analyzer) = feed.analyzer.as_mut() {
+            for sample in samples.as_chunks::<4>().0 {
+                let sample = f32::from_le_bytes(*sample);
+
+                if let Some(bars) = analyzer.push_sample(sample) {
+                    latest = Some(bars);
+                }
+            }
+        }
+
+        latest
+            .filter(|bars| should_publish(feed.published, *bars))
+            .inspect(|bars| feed.published = Some(*bars))
+    };
+
+    if let Some(bars) = publish {
+        Spectrum::write().bars = Some(bars);
+    }
+}
+
+// whether `next` differs visibly from `previous` (always settles cleanly to silence)
+fn should_publish(previous: Option<[u8; BARS]>, next: [u8; BARS]) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    if next == [0; BARS] {
+        return previous != [0; BARS];
+    }
+    previous
+        .iter()
+        .zip(next)
+        .any(|(&a, b)| a.abs_diff(b) >= DELTA)
+}
+
+fn on_state(
+    _stream: &pw::stream::Stream,
+    feed: &mut Rc<RefCell<Feed>>,
+    _old: pw::stream::StreamState,
+    new: pw::stream::StreamState,
+) {
+    // a stream that closes without an error is caught by the stall check; an error says why
+    if let pw::stream::StreamState::Error(why) = new {
+        feed.borrow_mut().error = Some(why);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_or_subpixel_frames_are_skipped_while_silence_settles() {
+        assert!(should_publish(None, [0, 0, 0, 0]));
+        assert!(!should_publish(Some([0, 0, 0, 0]), [0, 0, 0, 0]));
+        assert!(!should_publish(Some([10, 20, 30, 40]), [10, 21, 29, 40]));
+        assert!(should_publish(Some([10, 20, 30, 40]), [10, 22, 30, 40]));
+        assert!(should_publish(Some([1, 0, 0, 0]), [0, 0, 0, 0]));
+    }
+
+    // the stream is a capture of the default sink, never of a source
+    #[test]
+    fn the_stream_asks_for_the_sink_and_no_source() {
+        let props = properties();
+
+        assert_eq!(props.get("stream.capture.sink"), Some("true"));
+        assert_eq!(props.get("stream.capture.source"), None);
+        assert_eq!(props.get("media.type"), Some("Audio"));
+        assert_eq!(props.get("media.category"), Some("Capture"));
+    }
+
+    // the format offered is raw f32 audio, which the analyzer reads
+    #[test]
+    fn the_offered_format_is_f32_audio() {
+        let values = audio_format();
+        let pod = spa::pod::Pod::from_bytes(&values).expect("a pod");
+
+        assert_eq!(
+            spa::param::format_utils::parse_format(pod).ok(),
+            Some((
+                spa::param::format::MediaType::Audio,
+                spa::param::format::MediaSubtype::Raw
+            ))
+        );
+
+        let mut info = spa::param::audio::AudioInfoRaw::new();
+        assert!(info.parse(pod).is_ok());
+        assert_eq!(info.format(), spa::param::audio::AudioFormat::F32LE);
+    }
+}

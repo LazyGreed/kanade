@@ -12,6 +12,9 @@ use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
 use crate::look::LockBackdrop;
+use crate::sources::battery::BatteryLevel;
+use crate::sources::notifications::Notifications;
+use crate::sources::playback::Remote;
 use crate::sources::wallpaper;
 use crate::{clock, config, theme};
 
@@ -74,11 +77,14 @@ fn scened(monitor: &Monitor) -> Scene {
     let said = Said::read().clone();
     let who = Who::read().clone();
 
-    // what PAM said, ahead of the status: a prompt to touch a reader, or why it refused
-    let (status, critical) = match &said.note {
-        Some(Note::Info(text)) => (text.as_str(), false),
-        Some(Note::Error(text)) => (text.as_str(), true),
-        None => match said.status {
+    // what PAM said, ahead of the status: a prompt for the next secret, a prompt to touch a
+    // reader, or why it refused
+    let (status, critical) = match (&said.prompt, &said.note) {
+        (Some(prompt), _) if !prompt.is_empty() => (prompt.as_str(), false),
+        (Some(_), _) => ("Enter your password", false),
+        (None, Some(Note::Info(text))) => (text.as_str(), false),
+        (None, Some(Note::Error(text))) => (text.as_str(), true),
+        (None, None) => match said.status {
             Status::None => ("", false),
             Status::Checking => ("Checking…", false),
             Status::Sleeping => ("Locked for sleep", false),
@@ -89,6 +95,24 @@ fn scened(monitor: &Monitor) -> Scene {
 
     // reading subscribes the scene to the layout in use
     let layout = Keyboard::read().label.clone();
+
+    // the battery, and how many notifications wait: numbers only, never a notification's words
+    let battery = {
+        let level = BatteryLevel::read();
+        level.percent.map(|percent| kanade_lock::Battery {
+            percent,
+            charging: level.charging,
+        })
+    };
+    let waiting = Notifications::read().list().len();
+
+    // the player's controls, without a word of the track
+    let media = Remote::read().keys.map(|keys| kanade_lock::Media {
+        playing: keys.playing,
+        previous: keys.can_previous,
+        play_pause: keys.can_play_pause,
+        next: keys.can_next,
+    });
 
     // the date and status are English, in the face
     let fonts = fonts_for(&who.name);
@@ -113,6 +137,9 @@ fn scened(monitor: &Monitor) -> Scene {
         critical,
         refused: said.wrong,
         layout,
+        battery,
+        waiting,
+        media,
         palette: Palette {
             text: color(roles.on_surface),
             muted: color(roles.on_surface_variant),

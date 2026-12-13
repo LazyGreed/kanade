@@ -55,7 +55,9 @@ use crate::picture;
 use crate::stage::{Stage, Step};
 use crate::text::Font;
 use crate::wake::{Pointer, Wake};
-use crate::{Ask, Backdrop, Decode, Fonts, Image, News, Report, Scene, Submit, Touch};
+use crate::{
+    Ask, Backdrop, Decode, Fonts, Image, Input, MediaControl, News, Report, Scene, Submit, Touch,
+};
 
 // how long the caret shows, then hides
 const BLINK: Duration = Duration::from_millis(530);
@@ -1034,7 +1036,7 @@ impl State {
         }
 
         if press {
-            (self.touch)();
+            (self.touch)(Input::Touch);
         }
 
         if !self.wake.key(event.raw_code, Instant::now()) {
@@ -1043,13 +1045,37 @@ impl State {
     }
 
     // the pointer did something a hand does on a lock surface
-    fn handled(&mut self) {
+    fn handled(&mut self, input: Input) {
         if self.lock.is_none() {
             return;
         }
 
         self.wake.pointer();
-        (self.touch)();
+        (self.touch)(input);
+    }
+
+    // the lock surface `surface` is, by index
+    fn screen_of(&self, surface: &WlSurface) -> Option<usize> {
+        self.screens
+            .iter()
+            .position(|screen| screen.surface.wl_surface() == surface)
+    }
+
+    // the media control at `position` on the lock surface `index`, if one is drawn there
+    fn media_targets(&self, index: usize, position: (f64, f64)) -> Option<MediaControl> {
+        let screen = self.screens.get(index)?;
+        let (width, height) = screen.size?;
+        let info = self.outputs.info(&screen.output)?;
+        let name = info.name.clone().unwrap_or_default();
+        let scene = self.scenes.get(&name)?;
+
+        paint::media_layout((width as f32, height as f32), scene.media.as_ref())
+            .into_iter()
+            .find(|(_, button)| {
+                let (x, y) = (position.0 as f32, position.1 as f32);
+                x >= button.left() && x < button.right() && y >= button.top() && y < button.bottom()
+            })
+            .map(|(control, _)| control)
     }
 
     fn key(&mut self, event: &KeyEvent) {
@@ -1448,10 +1474,17 @@ impl PointerHandler for State {
                 PointerEventKind::Leave { .. } => self.hand.left(),
                 PointerEventKind::Motion { .. } => {
                     if self.hand.moved(event.position) {
-                        self.handled();
+                        self.handled(Input::Touch);
                     }
                 }
-                PointerEventKind::Press { .. } => self.handled(),
+                PointerEventKind::Press { .. } => {
+                    let pressed = self.screen_of(&event.surface).and_then(|control| {
+                        self.media_targets(control, event.position)
+                            .map(Input::Media)
+                    });
+
+                    self.handled(pressed.unwrap_or(Input::Touch));
+                }
                 PointerEventKind::Axis {
                     horizontal,
                     vertical,
@@ -1462,7 +1495,7 @@ impl PointerHandler for State {
                     };
 
                     if turned(horizontal) || turned(vertical) {
-                        self.handled();
+                        self.handled(Input::Touch);
                     }
                 }
                 PointerEventKind::Release { .. } => {}

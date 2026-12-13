@@ -336,7 +336,7 @@ pub(super) fn pause(later: &Later) -> Result<(), String> {
 
     // niri sends the first frame only once the screen changes, and a segment without one is empty
     let framed = match runtime.machine.phase() {
-        Phase::Running { segment, .. } => take.segment(segment).exists(),
+        Phase::Running { segment, .. } => framed(&take.segment(segment)),
         _ => false,
     };
 
@@ -426,7 +426,7 @@ pub fn status() -> Status {
         (Phase::Running { stopping: true, .. }, Some(take)) => Status::Finishing {
             path: take.path.clone(),
         },
-        (Phase::Running { segment, .. }, Some(take)) if take.segment(segment).exists() => {
+        (Phase::Running { segment, .. }, Some(take)) if framed(&take.segment(segment)) => {
             Status::Recording {
                 what: what(take),
                 path: take.path.clone(),

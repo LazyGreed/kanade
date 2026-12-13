@@ -110,6 +110,9 @@ pub struct Config {
     // `rest.*`: what an idle Island shows
     pub rest: Rest,
 
+    // `bar.*`: the Island's small forms drawn as a bar along its edge
+    pub bar: Bar,
+
     // `media.visualizer`
     pub visualizer: Visualizer,
 
@@ -377,6 +380,34 @@ impl Rest {
     }
 }
 
+/*
+ * `bar.*`: whether the Island's small forms draw as a bar along the edge instead of a pill around
+ * their content, and how much of the output that bar spans. Off, the Island is as it was
+ */
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    pub on: bool,
+
+    // the share of the output's width the bar spans, whole percent
+    pub width: u32,
+}
+
+impl Bar {
+    pub const WIDTH: Range = Range {
+        least: 30,
+        most: 100,
+    };
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Bar {
+            on: false,
+            width: 100,
+        }
+    }
+}
+
 impl Config {
     pub fn island_placement(&self) -> Placement {
         let mut place = self.island_place;
@@ -566,6 +597,7 @@ impl Default for Config {
             merge: Merge::default(),
             shell: ShellConfig::default(),
             rest: Rest::default(),
+            bar: Bar::default(),
             visualizer: Visualizer::default(),
             lyrics: LyricsSource::default(),
             ui_describe: UiDescribe::default(),

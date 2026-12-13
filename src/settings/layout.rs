@@ -197,10 +197,6 @@ pub const EXTERNAL_KEYS: &[&str] = &[
     // set in a config file, or by dragging a face's handle, not by a click
     "desk.place",
     "gestures",
-    "notifications.sound_low",
-    "notifications.sound_normal",
-    "notifications.sound_critical",
-    "notifications.rules",
     "launcher.quicklinks",
     "focus.auto",
     // what an agent may read of the windows: set in a config file or `kanade config set`, not by a click
@@ -295,6 +291,10 @@ pub const PAGES: &[Page] = &[
             Section {
                 title: "Pointer",
                 rows: &[Row::Key("island.wheel"), Row::Key("island.device_events")],
+            },
+            Section {
+                title: "Bar",
+                rows: &[Row::Key("bar.on"), Row::Key("bar.width")],
             },
             Section {
                 title: "At Rest",
@@ -420,10 +420,20 @@ pub const PAGES: &[Page] = &[
                 title: "Sound",
                 rows: &[
                     Row::Key("notifications.sound"),
-                    Row::Key("notifications.fullscreen_silence"),
                     Row::Key("notifications.sound_file"),
                     Row::Key("notifications.sound_volume"),
+                    Row::Key("notifications.sound_low"),
+                    Row::Key("notifications.sound_normal"),
+                    Row::Key("notifications.sound_critical"),
                 ],
+            },
+            Section {
+                title: "Rules",
+                rows: &[Row::Key("notifications.rules")],
+            },
+            Section {
+                title: "Quiet",
+                rows: &[Row::Key("notifications.fullscreen_silence")],
             },
             Section {
                 title: "Privacy",

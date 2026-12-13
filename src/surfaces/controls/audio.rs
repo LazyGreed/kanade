@@ -7,7 +7,7 @@
 
 use kanade_runtime::service::Service as _;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Cursor, End, Parent, Rectangle, Row, Text, Widget, children};
+use kanade_runtime::{Center, Column, Cursor, Parent, Rectangle, Row, Text, Widget, children};
 
 use crate::sources::pulse::Audio;
 
@@ -18,13 +18,9 @@ use crate::icon::Icon;
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
 use crate::surfaces::slider::Slider;
 use crate::theme;
-use crate::theme::space::TARGET;
-
-// room for "100"
-const NUMBER: f32 = 30.0;
 
 // a level's bar, between its badge and its number
-const BAR: f32 = WIDTH - 2.0 * ROW_INSET - BADGE - NUMBER - 2.0 * ICON_GAP;
+const BAR: f32 = WIDTH - 2.0 * ROW_INSET - BADGE - super::NUMBER - 2.0 * ICON_GAP;
 
 // one row, as they show
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -319,17 +315,7 @@ fn level(
     ])
     .width(BAR);
 
-    let number = Rectangle::new()
-        .width(NUMBER)
-        .height(TARGET)
-        .align_child(End, Center)
-        .child(
-            Text::new(volume.to_string())
-                .tabular()
-                .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
-                .weight(theme::text::SEMIBOLD),
-        );
+    let number = super::numerals(Some(volume), theme::island().on_surface_variant);
 
     list::ROOMY
         .frame(

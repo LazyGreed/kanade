@@ -8,7 +8,7 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, S
 
 use crate::picture;
 use crate::text::{Font, Line};
-use crate::{Backdrop, Color, Scene};
+use crate::{Backdrop, Battery, Color, Media, MediaControl, Palette, Scene};
 
 // the field, and the status under it, in logical pixels
 const WIDTH: f32 = 240.0;
@@ -39,6 +39,20 @@ const PITCH: f32 = 11.0;
 const SHADOW_BLUR: f32 = 12.0;
 const SHADOW_DROP: f32 = 4.0;
 const SHADOW: u8 = 56;
+
+// the corner's margin, the battery's size and the small text beside it
+const CORNER: f32 = 24.0;
+const SMALL: f32 = 13.0;
+const BATTERY: (f32, f32) = (20.0, 10.0);
+const BELL: f32 = 12.0;
+
+// a media control's glyph box, the square a press may land in, and the space between two
+const GLYPH: f32 = 20.0;
+const BUTTON: f32 = 44.0;
+const MEDIA_GAP: f32 = 20.0;
+
+// how far down the output the media controls sit
+const MEDIA_AT: f32 = 0.6;
 
 // how far the field shakes either way at first
 pub(crate) const SHAKE: f32 = 12.0;
@@ -195,6 +209,20 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         palette.text,
     );
 
+    // the media controls, without a word of the track
+    if let Some(media) = &look.scene.media {
+        for (control, body) in media_layout(look.size, Some(media)) {
+            media_glyph(
+                &mut pixmap,
+                body,
+                control,
+                media.playing,
+                palette.text,
+                scale,
+            );
+        }
+    }
+
     // the column at the bottom, from the status up
     let status_top = logical_height * (1.0 - BELOW) - STATUS;
     let field_top = field_top(look);
@@ -280,6 +308,9 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             color,
         );
     }
+
+    // the battery and how many notifications wait, in the corner
+    corner(&mut pixmap, look.faces, look.scene, logical_width, scale);
 
     Some(pixmap)
 }
@@ -435,6 +466,276 @@ fn caps_lock(x: f32, y: f32, size: f32, scale: f32) -> Option<Path> {
     let (left, top) = at(0.28, 0.84);
     let (right, bottom) = at(0.72, 0.98);
     path.push_rect(Rect::from_ltrb(left, top, right, bottom)?);
+
+    path.finish()
+}
+
+/*
+ * the media controls drawn, and where a press on each lands, in logical pixels; empty without a
+ * player or with nothing it can do
+ */
+pub(crate) fn media_layout(size: (f32, f32), media: Option<&Media>) -> Vec<(MediaControl, Rect)> {
+    let Some(media) = media else {
+        return Vec::new();
+    };
+
+    let mut controls = Vec::with_capacity(3);
+    if media.previous {
+        controls.push(MediaControl::Previous);
+    }
+    if media.play_pause {
+        controls.push(MediaControl::PlayPause);
+    }
+    if media.next {
+        controls.push(MediaControl::Next);
+    }
+    if controls.is_empty() {
+        return Vec::new();
+    }
+
+    let pitch = BUTTON + MEDIA_GAP;
+    let left = size.0 / 2.0 - (controls.len() as f32 * pitch - MEDIA_GAP) / 2.0;
+    let top = size.1 * MEDIA_AT - BUTTON / 2.0;
+
+    controls
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, control)| {
+            let x = left + index as f32 * pitch;
+            Rect::from_xywh(x, top, BUTTON, BUTTON).map(|button| (control, button))
+        })
+        .collect()
+}
+
+// a media control's glyph in the middle of its button, shaped from its box
+fn media_glyph(
+    pixmap: &mut Pixmap,
+    button: Rect,
+    control: MediaControl,
+    playing: bool,
+    color: Color,
+    scale: f32,
+) {
+    let Some(glyph) = Rect::from_xywh(
+        (button.x() + (BUTTON - GLYPH) / 2.0) * scale,
+        (button.y() + (BUTTON - GLYPH) / 2.0) * scale,
+        GLYPH * scale,
+        GLYPH * scale,
+    ) else {
+        return;
+    };
+    let at = |u: f32, v: f32| {
+        (
+            glyph.x() + u * glyph.width(),
+            glyph.y() + v * glyph.height(),
+        )
+    };
+    let mut path = PathBuilder::new();
+
+    match control {
+        // a pause while it plays: two bars
+        MediaControl::PlayPause if playing => {
+            for u in [0.28, 0.56] {
+                let (left, top) = at(u, 0.16);
+                let (right, bottom) = at(u + 0.16, 0.84);
+                if let Some(bar) = Rect::from_ltrb(left, top, right, bottom) {
+                    path.push_rect(bar);
+                }
+            }
+        }
+        MediaControl::PlayPause => {
+            let (x, y) = at(0.3, 0.14);
+            path.move_to(x, y);
+            let (x, y) = at(0.88, 0.5);
+            path.line_to(x, y);
+            let (x, y) = at(0.3, 0.86);
+            path.line_to(x, y);
+            path.close();
+        }
+        MediaControl::Previous | MediaControl::Next => {
+            let next = control == MediaControl::Next;
+            let (base, tip, bar) = if next {
+                (0.2, 0.66, 0.76)
+            } else {
+                (0.8, 0.34, 0.14)
+            };
+
+            let (x, y) = at(tip, 0.5);
+            path.move_to(x, y);
+            let (x, y) = at(base, 0.14);
+            path.line_to(x, y);
+            let (x, y) = at(base, 0.86);
+            path.line_to(x, y);
+            path.close();
+
+            let (left, top) = at(bar, 0.14);
+            let (right, bottom) = at(bar + 0.1, 0.86);
+            if let Some(stop) = Rect::from_ltrb(left, top, right, bottom) {
+                path.push_rect(stop);
+            }
+        }
+    }
+
+    if let Some(path) = path.finish() {
+        fill(pixmap, &path, color);
+    }
+}
+
+// the battery, and how many notifications wait, at the top right; numbers only, never what they say
+fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32, scale: f32) {
+    let palette = scene.palette;
+    let middle = CORNER + SMALL * 0.5;
+    let mut right = width - CORNER;
+
+    // the label right of `right`, which moves left of it; nothing without text
+    let label = |pixmap: &mut Pixmap, right: &mut f32, text: &str| {
+        let Some(faces) = faces else {
+            return;
+        };
+
+        let font = faces.covering(&faces.medium, text);
+        let line = font.shape(text, SMALL * scale, true);
+        let x = *right - line.width / scale;
+        font.draw(
+            pixmap,
+            &line,
+            (x * scale, (middle + line.cap / scale / 2.0) * scale),
+            palette.muted,
+            1.0,
+        );
+        *right = x - 5.0;
+    };
+
+    if let Some(battery) = scene.battery {
+        label(pixmap, &mut right, &format!("{}%", battery.percent));
+
+        battery_glyph(
+            pixmap,
+            right - BATTERY.0,
+            middle - BATTERY.1 / 2.0,
+            battery,
+            palette,
+            scale,
+        );
+        right -= BATTERY.0 + 18.0;
+    }
+
+    if scene.waiting > 0 {
+        let count = if scene.waiting > 99 {
+            String::from("99+")
+        } else {
+            scene.waiting.to_string()
+        };
+        label(pixmap, &mut right, &count);
+
+        if let Some(path) = bell(right - BELL, middle - BELL / 2.0, BELL, scale) {
+            fill(pixmap, &path, palette.muted);
+        }
+    }
+}
+
+// the battery's outline and charge at `x`, `y`, with a bolt over it while charging
+fn battery_glyph(
+    pixmap: &mut Pixmap,
+    x: f32,
+    y: f32,
+    battery: Battery,
+    palette: Palette,
+    scale: f32,
+) {
+    let outline = Body {
+        x,
+        y,
+        width: BATTERY.0,
+        height: BATTERY.1,
+        radius: 3.0,
+    };
+    if let Some(shape) = rounded(outline, scale) {
+        let mut paint = Paint::default();
+        paint.set_color(palette.muted.skia());
+        paint.anti_alias = true;
+        pixmap.stroke_path(
+            &shape,
+            &paint,
+            &Stroke {
+                width: scale,
+                ..Stroke::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+
+    // the charge inside, at least a sliver, so an empty battery still reads as one
+    let inner = 2.0;
+    let filled = (BATTERY.0 - inner * 2.0) * (f32::from(battery.percent) / 100.0).clamp(0.08, 1.0);
+    let charge = Body {
+        x: x + inner,
+        y: y + inner,
+        width: filled,
+        height: BATTERY.1 - inner * 2.0,
+        radius: 1.0,
+    };
+    if let Some(shape) = rounded(charge, scale) {
+        fill(pixmap, &shape, palette.muted);
+    }
+
+    let mut paint = Paint::default();
+    paint.set_color(palette.muted.skia());
+    if let Some(nub) = Rect::from_xywh(
+        (x + BATTERY.0) * scale,
+        (y + BATTERY.1 * 0.28) * scale,
+        2.0 * scale,
+        BATTERY.1 * 0.44 * scale,
+    ) {
+        pixmap.fill_rect(nub, &paint, Transform::identity(), None);
+    }
+
+    if battery.charging {
+        let at = |u: f32, v: f32| ((x + u * BATTERY.0) * scale, (y + v * BATTERY.1) * scale);
+        let points = [
+            (0.58, 0.02),
+            (0.28, 0.56),
+            (0.48, 0.56),
+            (0.4, 0.98),
+            (0.72, 0.42),
+            (0.52, 0.42),
+        ];
+        let mut path = PathBuilder::new();
+        let (u, v) = at(points[0].0, points[0].1);
+        path.move_to(u, v);
+        for (u, v) in points[1..].iter().map(|&(u, v)| at(u, v)) {
+            path.line_to(u, v);
+        }
+        path.close();
+
+        if let Some(path) = path.finish() {
+            fill(pixmap, &path, palette.text);
+        }
+    }
+}
+
+// a bell, `size` across from `x`, `y`
+fn bell(x: f32, y: f32, size: f32, scale: f32) -> Option<Path> {
+    let at = |u: f32, v: f32| ((x + u * size) * scale, (y + v * size) * scale);
+    let mut path = PathBuilder::new();
+
+    let (u, v) = at(0.14, 0.82);
+    path.move_to(u, v);
+    let (u, v) = at(0.22, 0.3);
+    let (top, v_top) = at(0.5, 0.08);
+    path.quad_to(u, v, top, v_top);
+    let (u, v) = at(0.78, 0.3);
+    let (foot, v_foot) = at(0.86, 0.82);
+    path.quad_to(u, v, foot, v_foot);
+    let (u, v) = at(0.96, 0.86);
+    path.line_to(u, v);
+    let (u, v) = at(0.04, 0.86);
+    path.line_to(u, v);
+    path.close();
+
+    let (u, v) = at(0.5, 0.95);
+    path.push_circle(u, v, 0.07 * size * scale);
 
     path.finish()
 }

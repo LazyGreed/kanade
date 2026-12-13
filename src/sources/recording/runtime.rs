@@ -409,7 +409,7 @@ impl Runtime {
             .name(String::from("capture-record frame"))
             .spawn(move || {
                 while watching.open() {
-                    if frame.exists() {
+                    if framed(&frame) {
                         watching.done(path);
                         return;
                     }

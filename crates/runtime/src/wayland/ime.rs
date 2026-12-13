@@ -11,7 +11,6 @@ use wayland_client::{
 use crate::TextInput;
 use crate::input::focus;
 use crate::input::ime::{Batch, Context};
-use crate::ui_scale;
 
 use super::WaylandState;
 
@@ -220,10 +219,11 @@ impl WaylandState {
 
         let (id, editor) = focus::editor()?;
 
-        let (x, y, width, height) = self.window(surface)?.pointer.caret(id)?;
+        let window = self.window(surface)?;
+        let ui = window.ui_scale;
+        let (x, y, width, height) = window.pointer.caret(id)?;
 
         // the box is in the virtual space, the compositor wants its logical pixels
-        let ui = ui_scale::ui_scale();
 
         Some(Sent {
             id,

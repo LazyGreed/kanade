@@ -20,12 +20,12 @@ use crate::bus::{Argument, Bus};
 use crate::cli::{self, Reply};
 use crate::config::{self, Config, Preference};
 use crate::lock;
-use crate::look::{Finish, Visualizer};
+use crate::look::Finish;
 use crate::modules::{self, Module, Provider};
 use crate::sddm;
 use crate::sources::json::Json;
 use crate::sources::{
-    binds, bus, cava, compositor, keys, niri, pipewire, radios, recording, sound,
+    binds, bus, compositor, keys, niri, pipewire, radios, recording, sound,
     umbriel as umbriel_source, wake, wallpaper,
 };
 
@@ -771,14 +771,6 @@ fn modules(config: &Config, running: bool) -> Vec<Check> {
         if module.name == "capture" {
             checks.extend(capture_limits());
         }
-    }
-
-    // cava only matters to the visualizer that asks for it; without it the synthetic bars draw
-    if resolved.on("media") && config.visualizer == Visualizer::Audio {
-        checks.push(
-            program_found(cava::CAVA, env::var_os("PATH"))
-                .check("media", "the audio visualizer draws the synthetic bars"),
-        );
     }
 
     // two idle daemons would each lock, dim and suspend on their own timers

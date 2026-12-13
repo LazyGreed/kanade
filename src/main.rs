@@ -79,7 +79,9 @@ fn main() -> ExitCode {
     kanade_runtime::limit_allocator();
 
     // the first window opens at it; a reload changes it live
-    kanade_runtime::set_ui_scale(config::get().appearance.ui_scale());
+    let config = config::get();
+    let (scale, outputs) = config::ui_scales(&config);
+    kanade_runtime::set_ui_scales(scale, outputs);
 
     supervise::follow_services();
     settings::recover_outputs();

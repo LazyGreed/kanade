@@ -47,6 +47,20 @@ pub fn apart() -> f32 {
 }
 
 fn chosen(config: &config::Config, dock: Placement) -> Option<Merge> {
+    /*
+     * a bar spans its edge, so the Dock keeps its whole row under it rather than parting around
+     * it: a Crown, or a Fold while the Dock autohides, as one always merges then
+     */
+    if config.bar.on {
+        let joined = config.shell.mode == ShellMode::Combined || config.merge != Merge::Off;
+
+        return joined.then_some(if dock.autohide {
+            Merge::Fold
+        } else {
+            Merge::Crown
+        });
+    }
+
     if config.shell.mode == ShellMode::Combined {
         Some(if dock.autohide {
             Merge::Fold
@@ -450,6 +464,24 @@ mod tests {
                     Merge::Off => None,
                     _ => Some(Merge::Fold),
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn a_bar_keeps_the_docks_whole_row_under_it() {
+        let mut config = config::Config::default();
+        config.bar.on = true;
+
+        for form in [Merge::Crown, Merge::Keystone, Merge::Fold, Merge::Off] {
+            config.merge = form;
+            assert_eq!(
+                chosen(&config, dock(false)),
+                (form != Merge::Off).then_some(Merge::Crown)
+            );
+            assert_eq!(
+                chosen(&config, dock(true)),
+                (form != Merge::Off).then_some(Merge::Fold)
             );
         }
     }
