@@ -41,9 +41,7 @@ impl Gpu {
             self.painted.resize_with(index + 1, || None);
         }
 
-        let resources = &scene.encoding().resources;
-
-        let painted = if resources.patches.is_empty() && resources.glyph_runs.is_empty() {
+        let painted = if cacheable(scene) {
             Some(Painted {
                 scene: scene.clone(),
                 result,
@@ -54,20 +52,10 @@ impl Gpu {
             None
         };
 
-        self.painted[index] = painted;
-    }
-
-    // Repaint in place when the animation stays in the same size bucket.
-    pub(super) fn paint_target(&mut self, index: usize, size: (u32, u32)) -> Texture {
-        let Some(old) = self.painted.get_mut(index).and_then(Option::take) else {
-            return self.take_scratch(size.0, size.1);
-        };
-        if (old.result.width(), old.result.height()) == size {
-            return old.result;
+        // Retire the previous texture only after its replacement has been rendered and laid.
+        if let Some(old) = std::mem::replace(&mut self.painted[index], painted) {
+            self.give_back(old.result);
         }
-        let target = self.take_scratch(size.0, size.1);
-        self.give_back(old.result);
-        target
     }
 
     // places this frame didn't reach are gone, like a closed popup
@@ -82,7 +70,15 @@ impl Gpu {
     }
 }
 
+fn cacheable(scene: &Scene) -> bool {
+    let resources = &scene.encoding().resources;
+    resources.patches.is_empty() && resources.glyph_runs.is_empty()
+}
+
 fn same(kept: &Scene, scene: &Scene) -> bool {
+    if !cacheable(scene) {
+        return false;
+    }
     let kept = kept.encoding();
     let scene = scene.encoding();
 
