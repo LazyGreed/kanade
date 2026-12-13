@@ -29,28 +29,40 @@ a dependency, so the bridge below needs no new crate.
   root at `/org/a11y/atspi/accessible/root` with the `Accessible` and
   `Application` interfaces, a `Cache` at `/org/a11y/atspi/cache`, and calls
   `Embed` on the registry's root, keeping the returned reference as its parent.
-  Any failure leaves the feature quietly unavailable; the shell runs as before.
+  The bus or the registry may still be starting, so a failed bring-up is
+  retried a few times; after that any failure leaves the feature quietly
+  unavailable, and `kanade status` says so. The shell runs as before.
 - **The tree is not copied.** A D-Bus request asks `kanade ui describe` over
   Kanade's own IPC socket, so the AT-SPI tree is the tree `kanade ui` reads:
   `ui.describe` decides what may be said, a redacted label or value is redacted
   in both, and a password's text was never in it. The answer is reused for one
-  second, so walking a window costs one call and not one per property.
+  second, so walking a window costs one call and not one per property. The
+  fetch runs on its own thread, never on zbus's executor, and exporting a new
+  node happens there too: an interface method only waits for the answer, so the
+  object server is never asked to run from inside its own dispatch, and a slow
+  shell delays the connection's requests instead of deadlocking it.
 - **Lock.** While the session is locked the application answers with no
   children, checked before the one-second cache, not after: a tree read before
-  the lock cannot be served during it. The lock screen's own contents are never
-  in the runtime's tree in the first place.
+  the lock cannot be served during it. The lock is checked again after the fetch
+  returns, and an answer made before the lock is dropped rather than published.
+  The lock screen's own contents are never in the runtime's tree in the first
+  place.
 - **Objects and paths.** Every window is a `frame` under the application root,
   and each node is a child of its semantic parent. Object paths are slots that
   are never reused for another node: a client holding a reference either finds
   the same node or a defunct one (invalid role, no children), never a different
   one. The `Cache` interface gives the whole tree in bulk with the parent,
-  child count, interfaces, name, role, description and state word of each.
+  child count, interfaces, name, role, description and state word of each. The
+  `AccessibleId` of an entry is window-qualified (`window/node`), since a node
+  id is only unique inside its window.
 - **Interfaces served.** `Accessible` and `Component` on every node, `Action`
   on a node that takes a click, `Application` on the root, and `Cache`. An
   action is the same `kanade ui press` the CLI makes, so it goes through the
   runtime's own pointer path; `GrabFocus` is that press for a text input. Not
   served: `Text`, `EditableText`, `Value`, `Selection`, `Table`, and no object
-  events.
+  events. The `Cache` says version 1: version 2 adds only the `Ready` signal,
+  and this bridge emits no signals, so a client calls `GetItems` directly
+  instead of waiting for one.
 - **Names.** A node's AT-SPI name is its public label (an app name, "Wi-Fi"),
   else the end of its id, which is source text. A redacted label is never
   spoken as `<redacted>`, and content never becomes a name.
