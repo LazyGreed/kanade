@@ -1019,7 +1019,11 @@ fn pam(
     }
 }
 
-// answers the first hidden prompt of the check with the password, shows PAM's notes, fails the rest
+/*
+ * Answers each hidden prompt of the check in order: the first with the password, later ones with a
+ * secret asked for from the lock screen, up to `SECRETS` (`decide`). Shows PAM's notes, and fails
+ * an echoed or unknown prompt, or any after the authentication
+ */
 extern "C" fn converse(
     count: c_int,
     messages: *mut *const PamMessage,
