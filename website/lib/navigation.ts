@@ -1,6 +1,6 @@
 export const repo = "https://github.com/LazyGreed/kanade";
 export const groups = [
-  { name: "Start here", files: ["Home", "Installation", "Umbriel"] },
+  { name: "Start here", files: ["Home", "Installation", "Niri", "Umbriel"] },
   {
     name: "Your desktop",
     files: ["Settings", "Keyboard", "Gestures", "Accessibility", "Wallpapers", "Desk", "SDDM"],
@@ -13,7 +13,7 @@ export function page(file: string) {
   return {
     file,
     slug,
-    title: file === "Home" ? "Introduction" : file.replaceAll("-", " "),
+    title: file === "Home" ? "Introduction" : file === "Niri" ? "niri" : file.replaceAll("-", " "),
     href: slug ? "/docs/" + slug + "/" : "/docs/",
   };
 }

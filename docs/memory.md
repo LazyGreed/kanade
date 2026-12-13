@@ -4,23 +4,29 @@ Run [scripts/memory](../scripts/memory) from the repository root. It reads Linux
 
 ## Take one sample
 
-For the [installed niri service](wiki/Installation.md), wait for the Island to return to Rest, then run the following command. The last word labels the row.
+For the [niri user service](wiki/Niri.md#startup), wait until the Island shows the clock. Take a baseline, open Controls, then sample again while Controls is still visible. The last word labels each row.
 
 ```sh
 UNIT=kanade.service scripts/memory sample rest
+kanade controls open
+UNIT=kanade.service scripts/memory sample controls
 ```
 
-Open a Surface and repeat with a different label. A single sample leaves the session alone. If the script says the unit runs no shell, check `systemctl --user status kanade.service`. Set `UNIT` to the unit that actually runs Kanade. The default is `kanade-memory`.
+`sample` only reads counters. If it reports that the unit runs no shell, check `systemctl --user status kanade.service`. Set `UNIT` to the unit running the build you want to measure. The default is `kanade-memory`.
 
 ## Compare a full session
 
-**This run locks your session.** Be ready to unlock it with your password. Start at Rest with the relevant Modules enabled. The script opens Controls, Media, Notifications, Launcher, Tray, Clipboard, Calendar and Weather in turn. It then collapses the Island, opens and closes Settings, locks the session and waits for you to unlock it.
+**This run locks your session.** Make sure you can unlock it with your password. Close any open panels first and enable the modules you want to measure.
+
+The script opens Controls, Media, Notifications, Launcher, Tray, Clipboard, Calendar and Weather in turn. It then collapses the Island, opens and closes Settings, locks the session and waits for you to unlock it.
 
 ```sh
 UNIT=kanade.service KANADE="$HOME/.cargo/bin/kanade" scripts/memory
 ```
 
-`KANADE` selects the CLI that drives the running shell. Changing it alone leaves the measured process unchanged. For a before-and-after comparison, run each build under the same conditions. Record the revision, monitor layout, GPU driver, enabled Modules and visible content. Repeat each run and compare matching rows.
+`UNIT` picks the process to measure. `KANADE` picks the CLI that drives it (default `target/debug/kanade`). Changing only the CLI still measures the same running build.
+
+When comparing builds, record the revision, monitor layout, GPU driver, enabled modules and visible content. Repeat each run under the same conditions and compare matching rows.
 
 ## Read the columns
 

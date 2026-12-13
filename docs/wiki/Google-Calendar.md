@@ -1,6 +1,6 @@
 # Google Calendar
 
-Kanade reads the calendars you have selected in Google Calendar. Make changes in Google Calendar. Events you add in [Calendar](Calendar.md) stay on this computer.
+Kanade shows the calendars you select in Google Calendar. To change a synced event, edit it in Google Calendar. Events you add in [Kanade’s calendar](Calendar.md) stay on this computer.
 
 ## Connect an account
 
@@ -15,9 +15,11 @@ Kanade stores the OAuth client and refresh token in the keyring. You can delete 
 
 ## Find a missing event
 
-Run `kanade calendar open`. If an event is missing, check that the calendar is selected and visible in Google Calendar. Kanade syncs roughly one year back and two years ahead, at startup and every 15 minutes.
+Run `kanade calendar open` and check the message under the agenda. Then work through these checks.
 
-Run `kanade google-calendar sync` to request an update. Check `kanade google-calendar status` or the message under the agenda. A network failure leaves the last synced events in a private cache under `$XDG_CACHE_HOME/kanade/google-calendar`. If access expired or was revoked, sign in again.
+1. Make sure you selected the calendar in Google Calendar and left it visible. Check the date too. Kanade fetches roughly one year back and two years ahead.
+2. Kanade syncs at startup and every 15 minutes. Run `kanade google-calendar sync` to refresh now, then `kanade google-calendar status`.
+3. If access expired or you revoked it, sign in again. If the network failed, the events you see come from the last successful sync. Kanade keeps that private cache in `$XDG_CACHE_HOME/kanade/google-calendar`.
 
 ## Disconnect
 

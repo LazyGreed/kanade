@@ -2,7 +2,7 @@
 
 ## Pause a player on lock
 
-Install `playerctl` and make sure `setpriv` from util-linux is on Kanade's `PATH`. Add the following to a TOML file under `~/.config/kanade/`. Only config files can define hook commands. Settings and `kanade config set` refuse them.
+To pause playback when the screen locks, install `playerctl` and make sure Kanade can find `setpriv` from util-linux on `PATH`. Save this as `~/.config/kanade/hooks.toml`. Settings and `kanade config set` refuse hook commands.
 
 ```toml
 [hooks]
@@ -10,7 +10,9 @@ lock = ["playerctl", "pause"]
 timeout = 10
 ```
 
-Run `kanade status` to check the configured hook count. Each event takes one command, run as your user with no standard input. Kanade passes the program and arguments literally. For variable expansion, invoke a shell explicitly. For example, add this line under `[hooks]` if you use Matugen.
+Run `kanade status` to check the hook count. The example runs `playerctl pause` as your user when the lock takes effect. Each event takes one command with no standard input.
+
+Kanade passes arguments literally. If you need a variable such as `$KANADE_WALLPAPER`, invoke a shell explicitly. For example, add this line under `[hooks]` to run Matugen when the wallpaper changes.
 
 ```toml
 wallpaper = ["sh", "-c", 'exec matugen image "$KANADE_WALLPAPER"']
@@ -18,7 +20,7 @@ wallpaper = ["sh", "-c", 'exec matugen image "$KANADE_WALLPAPER"']
 
 ## Choose an event
 
-Every command receives `KANADE_HOOK` with the event name and `KANADE_HOOK_VALUE` with the value below, empty for events without one. The named variables hold the same values.
+Read `KANADE_HOOK` for the event name and `KANADE_HOOK_VALUE` for its value. For example, a charger hook receives `charger` and either `plugged` or `unplugged`. The named variables below carry the same values. Events with no value pass an empty string.
 
 | Event | When it runs | Value |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 </p>
 
 <h1 align="center">Kanade</h1>
-<p align="center">A desktop shell for niri and Umbriel, written in Rust.</p>
+<p align="center">A desktop shell for <a href="docs/wiki/Niri.md">niri</a> and <a href="docs/wiki/Umbriel.md">Umbriel</a>, written in Rust.</p>
 <p align="center">
   <a href="docs/wiki/Installation.md">Installation</a> ·
   <a href="docs/wiki/Keyboard.md">Keybindings</a> ·
@@ -26,13 +26,16 @@ Already running niri or Umbriel? Stop any other notification daemon, then instal
 curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --shell-only
 ```
 
-For a fresh niri desktop, omit `-s -- --shell-only`. See [Installation](docs/wiki/Installation.md) for dependencies, manual builds and session startup.
+Starting from a TTY? Follow [Installation](docs/wiki/Installation.md#fresh-niri-desktop) to install niri and a terminal too.
+
+If you already have a compositor config, keep it. Follow the [niri](docs/wiki/Niri.md) or [Umbriel](docs/wiki/Umbriel.md) guide to start Kanade at login and add the shortcuts you want.
 
 ## Try it
 
-With Kanade running, start a timer from a terminal. You can bind the same command to a key.
+Run these in your session. Check `doctor` for missing helpers, then watch the clock as you start the timer.
 
 ```sh
+kanade doctor
 kanade timer start 25m
 ```
 

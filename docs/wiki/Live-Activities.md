@@ -2,17 +2,23 @@
 
 ## Show a command on the Island
 
+Run this from a Rust project to put the build on the Island.
+
 ```sh
 kanade activity run build "Building Kanade" --action cancel=Abort -- cargo build
 ```
 
 The Activity stays live while the command runs. Kanade reports success for exit code 0 and failure otherwise, then returns the command's exit status. If the `live` module is off, the command still runs.
 
-Choose Abort on the Island's Peek, or run `kanade notifications open`. Activities with buttons appear above notification history, oldest first. Use Up and Down to choose a row, Left and Right to choose a button, or Tab to move through the controls. Press Enter or Space to activate it. Open Notifications if a narrow Peek hides a button.
+Hover over the Island and choose Abort. If the button doesn’t fit, run `kanade notifications open`. Activities with buttons sit above notification history, oldest first.
+
+Use Up and Down to choose a row, Left and Right to choose a button, or Tab to move through the controls. Press Enter or Space to activate it.
 
 `activity run` handles the `cancel` key by sending SIGTERM to the command. Its children may keep running. Use `cancel` alone with `run`. For custom actions, read the presses yourself.
 
 ## Report progress from a script
+
+These commands simulate a photo export. They update the Island only. In your script, send `progress` and `detail` as the export runs.
 
 ```sh
 kanade activity start export "Exporting photos"
@@ -22,7 +28,11 @@ kanade activity actions export pause=Pause skip=Skip
 kanade activity wait export --timeout 30
 ```
 
-The last command prints `pause` or `skip` when you press a button, or exits 1 on timeout. Your script decides what to do with that key. To poll instead, use `kanade activity pressed export`. It returns the oldest waiting key or exits 1 if none is waiting. The queue holds four presses and drops the oldest when full.
+Press Pause or Skip within 30 seconds. `wait` prints `pause` or `skip`, or exits 1 on timeout. Your script must handle that choice.
+
+To poll instead, use `kanade activity pressed export`. It returns the oldest waiting key or exits 1 if none is waiting. The queue holds four presses and drops the oldest when full.
+
+When the export finishes, clear the buttons and report the result.
 
 ```sh
 kanade activity actions export

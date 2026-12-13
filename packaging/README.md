@@ -6,7 +6,7 @@ Build both binaries from the repository root with the [system dependencies](../d
 cargo build --release --locked --workspace --bins
 ```
 
-`target/release/kanade` runs the shell. `target/release/kanade-install` runs the interactive installer. To try the installer from a checkout, point it at the script explicitly.
+`target/release/kanade` runs the desktop shell. `target/release/kanade-install` launches the interactive installer. In a checkout the script sits outside the packaged layout, so pass its absolute path.
 
 ```sh
 target/release/kanade-install --script "$PWD/scripts/install"
@@ -19,7 +19,11 @@ Keep `bin/kanade-install` and [`share/kanade/install.sh`](../scripts/install) un
 - The [Arch recipe](aur/PKGBUILD) builds the Git tag matching `pkgver` and installs both binaries under `/usr/bin`.
 - The [Nix package](nix/kanade.nix) builds the checkout. Run `nix build` from the repository root using the [flake](../flake.nix).
 
-Both packages include the [systemd user unit](../dist/kanade.service). Its `ExecStart` points to `%h/.cargo/bin/kanade`. For a system package, set `ExecStart` to the packaged binary in a user override. Clear the old command first. For Arch, run `systemctl --user edit kanade.service` and enter the following lines.
+## Run the packaged shell on niri
+
+Both packages include the [systemd user unit](../dist/kanade.service) for [niri](../docs/wiki/Niri.md#startup). It starts `%h/.cargo/bin/kanade` by default. If you previously used Cargo, that can start an older copy even after a package upgrade.
+
+Run `systemctl --user edit kanade.service`. Clear the inherited `ExecStart` first, then give the absolute path to the packaged binary. On Arch, use the following override.
 
 ```ini
 [Service]
@@ -27,6 +31,11 @@ ExecStart=
 ExecStart=/usr/bin/kanade
 ```
 
+Check the effective command with `systemctl --user cat kanade.service`.
+
 ## Release archives
 
-On a `v*` tag, the [release workflow](../.github/workflows/release.yml) checks the tag against `Cargo.toml`, builds on Arch and publishes two x86_64 Linux archives plus `SHA256SUMS`. The shell archive contains the unit, icon and license files. The installer archive contains the installer and its script. Extract the whole installer archive to preserve the layout.
+For a `v*` tag, the [release workflow](../.github/workflows/release.yml) checks the version against `Cargo.toml`, builds on Arch and publishes `SHA256SUMS` and two x86_64 Linux archives.
+
+- The shell archive includes the unit, icon and license files.
+- Extract the entire installer archive. Moving just the binary breaks its relative path to the script.

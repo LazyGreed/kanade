@@ -1,6 +1,8 @@
 # Installation
 
-Kanade runs on niri or Umbriel with a Vulkan driver. On Arch Linux and derivatives, run the [installer](../../scripts/install) as your regular user. It looks for `paru` first, then `yay`. If neither is installed, it tries `sudo pacman -S --needed --noconfirm paru`. If your repositories lack `paru`, install a helper first or [build manually](#manual-build).
+Kanade needs [niri](Niri.md) or [Umbriel](Umbriel.md) and a Vulkan driver. If you already use either compositor, choose `--shell-only`. For a new Arch desktop, start with [Fresh niri desktop](#fresh-niri-desktop).
+
+On Arch and derivatives, run the [installer](../../scripts/install) as your regular user. It tries `paru`, then `yay`, then `sudo pacman -S --needed --noconfirm paru`. If your repositories lack `paru`, install a helper first or [build manually](#manual-build).
 
 Stop any other notification daemon and remove its autostart entry before starting Kanade. If mako runs as a user service, for example, run `systemctl --user disable --now mako.service`. Only one daemon can receive desktop notifications.
 
@@ -14,7 +16,7 @@ This installs Kanade and its dependencies, skips the desktop packages and leaves
 
 The installer builds `main` in `~/.local/share/kanade/src` by default. It installs `~/.cargo/bin/kanade`, shell completions, the icon and a systemd user unit. It enables the unit and restarts it immediately if `niri.service` is active. Keep `~/.cargo/bin` on your session's `PATH` so keybindings can run `kanade`.
 
-- **niri** starts Kanade through `niri.service`. Remove any duplicate `spawn-at-startup "kanade"` entry.
+- With [niri-session](Niri.md#startup), `niri.service` starts Kanade. Remove any duplicate `spawn-at-startup "kanade"` entry. If you start niri directly, see [direct startup](Niri.md#direct-startup).
 - **Umbriel** starts Kanade through `autostart` under `[general]`. Add `"kanade"` once to that list if you keep your own config, then start a new session. Install [Umbriel](Umbriel.md) separately.
 
 ## Fresh niri desktop
@@ -25,7 +27,9 @@ Run this from a TTY to install niri, the desktop portal, PipeWire audio, fonts, 
 curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh
 ```
 
-The installer copies the [default bindings and layer rules](../../dist/niri/config.kdl) only if `~/.config/niri/config.kdl` is missing. It selects a Vulkan driver for Intel and AMD. For NVIDIA install `nvidia-utils` or `vulkan-nouveau` yourself. Run `niri-session` and press **Mod+T** to open kitty with the supplied bindings.
+The installer selects a Vulkan driver for Intel and AMD. For NVIDIA, install `nvidia-utils` or `vulkan-nouveau` yourself.
+
+Run `niri-session`. Press **Mod+T** to open kitty and **Mod+Space** for the Launcher. These are [Kanade’s defaults](../../dist/niri/config.kdl). If `~/.config/niri/config.kdl` already exists, the installer leaves it alone. [Add the bindings by hand](Niri.md#key-bindings).
 
 ## Installer options
 
@@ -70,13 +74,7 @@ kanade settings
 
 `kanade doctor` checks the renderer, notification server, helper programs and layer rules. For [wallpapers](Wallpapers.md), install `awww` and add `matugen` for wallpaper colors. Clipboard restore needs `wl-clipboard`. See [Capture](Capture.md) for recording tools and encoders.
 
-On niri, apply only the rules you want. Each command edits your niri config.
-
-| Command | Effect |
-| --- | --- |
-| `kanade niri-config rules apply overview-backdrop` | Keep the wallpaper visible in the overview. |
-| `kanade niri-config rules apply blur-xray` | Blur the windows behind Kanade when using the Blur finish. |
-| `kanade niri-config rules apply screencast-banners` | Cover notification banners with black rectangles in screencasts. Privacy dots stay visible. |
+On niri, check [layer rules](Niri.md#layer-rules) if the wallpaper disappears in the overview, windows look sharp through blur or you want to hide banners in a screencast.
 
 ## Recover a failed niri service
 
