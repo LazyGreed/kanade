@@ -24,14 +24,15 @@ jobs:
       - name: Arch build dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git rust cargo pkgconf \
-            wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pam \
+            git rust cargo pkgconf clang \
+            wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pipewire pam \
             systemd dbus util-linux
           # the same packages scripts/install asks for; a missing one fails here, not mid-build
-          for module in wayland-client xkbcommon fontconfig freetype2 expat libpulse; do
+          for module in wayland-client xkbcommon fontconfig freetype2 expat libpulse libpipewire-0.3; do
             pkg-config --exists "$module" || { echo "missing $module headers" >&2; exit 1; }
           done
           ldconfig -p | grep -q 'libpam\.so ' || { echo "missing libpam" >&2; exit 1; }
+          ldconfig -p | grep -q 'libclang\.so' || { echo "missing libclang" >&2; exit 1; }
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       # the tag is the version this workflow is allowed to release, checked before the build

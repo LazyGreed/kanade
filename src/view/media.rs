@@ -16,7 +16,7 @@ use crate::island::fade::{Dissolve, InPlace, swap};
 use crate::island::motion::Mode;
 use crate::island::presentation::Presentation;
 use crate::look::Visualizer;
-use crate::sources::{cava, playback};
+use crate::sources::{playback, spectrum};
 use crate::theme::{self, ThemeRoles};
 
 use super::forms::sized;
@@ -307,9 +307,9 @@ pub(crate) fn accent(track: &Track) -> Color {
 const TALL: f32 = 14.0;
 
 /*
- * `media.visualizer` selects bars, wave, or dots in the artwork accent. Cava data drives them when
- * available; initializing or silent cava falls back to synthetic motion. Off draws still bars; paused
- * draws the pause mark.
+ * `media.visualizer` selects bars, wave, or dots in the artwork accent. The captured spectrum drives
+ * them when available; a stream that has not answered falls back to synthetic motion. Off draws
+ * still bars; paused draws the pause mark.
  */
 pub(super) fn compact_state_width(playing: bool) -> f32 {
     if !playing {
@@ -355,9 +355,9 @@ pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
         return Row::new(bars).height(TALL).gap(2.5).align(Center);
     }
 
-    cava::want();
+    spectrum::want();
 
-    if let Some(bars) = cava::bars() {
+    if let Some(bars) = spectrum::bars() {
         return match style {
             Visualizer::Bars | Visualizer::Audio => audio_bars(bars, ink),
             Visualizer::Wave => audio_wave(bars, ink),
@@ -430,14 +430,14 @@ pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
     Row::new(marks).height(TALL).gap(gap).align(Center)
 }
 
-// the 4 frequency bars cava gave, each up to `TALL`
-fn audio_bars(bars: [u8; cava::BARS], ink: Color) -> Row {
+// the 4 frequency bars the spectrum gave, each up to `TALL`
+fn audio_bars(bars: [u8; spectrum::BARS], ink: Color) -> Row {
     let total = bars.len();
     let marks: Vec<Box<dyn Widget>> = bars
         .into_iter()
         .enumerate()
         .map(|(index, bar)| {
-            let level = waveform_curve(f32::from(bar) / f32::from(cava::PEAK));
+            let level = waveform_curve(f32::from(bar) / f32::from(spectrum::PEAK));
             let height = 3.5 + (TALL - 3.5) * level;
 
             Box::new(mark(3.0, height, ink, bar_opacity(index, total))) as Box<dyn Widget>
@@ -447,9 +447,9 @@ fn audio_bars(bars: [u8; cava::BARS], ink: Color) -> Row {
     Row::new(marks).height(TALL).gap(2.0).align(Center)
 }
 
-// 7 wave bars interpolated from cava's frequency bins
-fn audio_wave(bars: [u8; cava::BARS], ink: Color) -> Row {
-    let norm = |b: u8| waveform_curve(f32::from(b) / f32::from(cava::PEAK));
+// 7 wave bars interpolated from the spectrum's frequency bins
+fn audio_wave(bars: [u8; spectrum::BARS], ink: Color) -> Row {
+    let norm = |b: u8| waveform_curve(f32::from(b) / f32::from(spectrum::PEAK));
     let marks: Vec<Box<dyn Widget>> = (0..7)
         .map(|at| {
             let pos = at as f32 * 0.5;
@@ -470,8 +470,8 @@ fn audio_wave(bars: [u8; cava::BARS], ink: Color) -> Row {
 }
 
 // 3 dots scaled and faded by bass, mids, and treble
-fn audio_dots(bars: [u8; cava::BARS], ink: Color) -> Row {
-    let norm = |b: u8| f32::from(b) / f32::from(cava::PEAK);
+fn audio_dots(bars: [u8; spectrum::BARS], ink: Color) -> Row {
+    let norm = |b: u8| f32::from(b) / f32::from(spectrum::PEAK);
     let bass = norm(bars[0]);
     let mids = 0.5 * (norm(bars[1]) + norm(bars[2]));
     let treble = norm(bars[3]);
@@ -534,18 +534,18 @@ mod tests {
     }
 
     #[test]
-    fn state_fallback_synthetic_when_cava_silent() {
-        cava::Spectrum::write().bars = None;
+    fn state_fallback_synthetic_when_the_spectrum_is_silent() {
+        spectrum::Spectrum::write().bars = None;
         let row = state(true, Color::rgb(255, 255, 255), Instant::now());
         assert_eq!(Widget::height(&row), Size::Fixed(TALL));
     }
 
     #[test]
-    fn state_audio_reactive_when_cava_provides_spectrum() {
-        cava::Spectrum::write().bars = Some([10, 40, 70, 100]);
+    fn state_audio_reactive_when_the_spectrum_provides_bars() {
+        spectrum::Spectrum::write().bars = Some([10, 40, 70, 100]);
         let row = state(true, Color::rgb(255, 255, 255), Instant::now());
         assert_eq!(Widget::height(&row), Size::Fixed(TALL));
-        cava::Spectrum::write().bars = None;
+        spectrum::Spectrum::write().bars = None;
     }
 
     /*

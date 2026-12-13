@@ -57,9 +57,10 @@ ensure_helper() {
 
 # Kanade's packages, including build dependencies.
 install_packages() {
-    packages="wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pam systemd dbus util-linux"
+    packages="wayland libxkbcommon fontconfig freetype2 expat vulkan-icd-loader libpulse pipewire pam systemd dbus util-linux"
     if [ "$compile" = 1 ]; then
-        packages="$packages git base-devel pkgconf"
+        # clang for bindgen, which the PipeWire bindings build with
+        packages="$packages git base-devel pkgconf clang"
         if ! command -v cargo > /dev/null; then
             packages="$packages rust"
         fi

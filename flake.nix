@@ -25,6 +25,7 @@
             cargo
             clippy
             rustc
+            pkgs.rustPlatform.bindgenHook
             rustfmt
           ];
         };
