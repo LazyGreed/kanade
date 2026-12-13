@@ -340,8 +340,7 @@ fn rank(
         let provider = commands(true, recording);
         let mut ranked = provider::ordered(provider.find_any(rest), rest);
 
-        // Learned queries order commands that fit alike without distorting the list:
-        // all commands remain listed on `?`, with previously chosen commands prioritized within their fit tier.
+        // Learned queries order commands that fit alike.
         sources::recents::with(|usage| learned_first(&mut ranked, query, key.now, usage));
 
         return Found::ranked(ranked);

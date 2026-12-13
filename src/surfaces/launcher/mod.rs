@@ -954,6 +954,7 @@ fn commands(offered: bool, recording: Rec) -> Commands {
         bluetooth: radios.bluetooth,
         power: modules::on("power"),
         capture: modules::on("capture"),
+        session: modules::on("session"),
         lock: modules::on("lock"),
         wallpaper: modules::on("wallpaper"),
         dictation: modules::on("dictation"),
@@ -3173,6 +3174,59 @@ mod tests {
         store(Choosing::showing(u64::MAX, &["one"]));
         assert_eq!(hands_off(u64::MAX, Key::Character('@'), "@", &on), None);
         store(Choosing::default());
+    }
+
+    #[test]
+    fn exact_session_actions_lead_apps_and_the_menu() {
+        use crate::cli::{self, Call};
+        use crate::sources::session::Request;
+
+        let menu = Destinations {
+            session: true,
+            ..Default::default()
+        };
+        let actions = Commands {
+            session: true,
+            lock: true,
+            ..Default::default()
+        };
+        for (names, expected) in [
+            (
+                &["reboot", "restart", "REBOOT"][..],
+                Call::Session(Request::Reboot { now: false }),
+            ),
+            (
+                &["shutdown", "poweroff", "power off", "shut down"],
+                Call::Session(Request::PowerOff { now: false }),
+            ),
+            (
+                &["logout", "log out", "sign out"],
+                Call::Session(Request::LogOut { now: false }),
+            ),
+            (&["sleep", "suspend"], Call::Session(Request::Sleep)),
+            (&["lock"], Call::Lock),
+        ] {
+            for &name in names {
+                let apps = [named(name, "")];
+                let ranked = provider::ranked(&[&AppsProvider(&apps), &menu, &actions], name);
+                let Action::Run(verb) = ranked[0].action else {
+                    panic!("{name}: {ranked:?}")
+                };
+                assert!(
+                    ranked
+                        .iter()
+                        .any(|row| matches!(row.action, Action::Launch(..)))
+                );
+                assert_eq!(actions.find_any(name)[0].action, Action::Run(verb));
+                assert!(!commands::denied(verb));
+                assert_eq!(cli::parse(verb).unwrap().1, expected, "{name}");
+            }
+        }
+        for query in ["session", "power"] {
+            let ranked = provider::ranked(&[&menu, &actions], query);
+            assert_eq!(ranked[0].action, Action::Open(Destination::Session));
+        }
+        assert!(commands(false, Rec::Idle).find("reboot").is_empty());
     }
 
     // `?` lists commands from one letter, which an ordinary query never does
