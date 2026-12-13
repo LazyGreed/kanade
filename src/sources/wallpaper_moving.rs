@@ -1,41 +1,52 @@
-//! A moving wallpaper (ADR 0144): an animated GIF or APNG the shell draws itself, on a window of its
-//! own on each output. awww stays the renderer of every still: it is asked for the same file as
-//! before, Kanade paints over it, and a file that is not drawn leaves awww's picture where it was.
-//! So the palette, the hooks and the lock screen's backdrop (ADR 0024) all read the one file awww
-//! was given, whichever draws it.
+//! A moving wallpaper (ADR 0144): an animated GIF or APNG, or a video, the shell draws itself, on a
+//! window of its own on each output. awww stays the renderer of every still: it is asked for the same
+//! file as before, Kanade paints over it, and a file that is not drawn leaves awww's picture where it
+//! was. So the palette, the hooks and the lock screen's backdrop (ADR 0024) all read the one file
+//! awww was given, whichever draws it.
 //!
 //! What a file is comes from its bytes, never its name, and only with `wallpaper.moving` on. A file
 //! past the caps, one that is not moving, or one that fails to decode shows as awww drew it; the
-//! last says so once, and never names the path.
+//! last says so once, and never names the path. A video is decoded by the local ffmpeg from the file
+//! alone into raw RGBA frames on a pipe: one argument per word, never a shell, and no picture
+//! encoded.
 //!
 //! The file is read once, bounded, to tell its size and how many shots it has. Its shots are then
 //! decoded one at a time by a thread of its own, into a ring of at most `RING`, and paced by the
 //! thread that hands each to the runtime's image path as plain RGBA: the decode is never on a draw
-//! thread, nothing is encoded, and a long animation costs no more memory than a short one.
+//! thread, nothing is encoded, and a long animation costs no more memory than a short one. A change
+//! of file fades from the shot that was there to the new one, or swaps them at once under reduced
+//! motion.
 //!
-//! Pacing pauses, without losing the shot on screen, while the session is locked, while the compositor's
-//! overview is open, and over an output a fullscreen window covers. Each of those is a Service the
-//! shell already follows, so nothing here polls, and a paused wallpaper draws no frame at all.
+//! Pacing pauses, without losing the shot on screen, while the session is locked, while the
+//! compositor's overview is open, and over an output a fullscreen or maximized window covers. Each
+//! of those is a Service the shell already follows, so nothing here polls, and a paused wallpaper
+//! draws no frame at all.
 
 use std::collections::{HashMap, VecDeque};
 use std::f64;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::{
-    Bitmap, Image, Keyboard, Layer, LayerWindow, Monitor, Monitors, Rectangle, Size, WindowSize,
-    Zone,
+    Bitmap, Image, Keyboard, Layer, LayerWindow, Monitor, Monitors, Rectangle, Size, Stack, Widget,
+    WindowSize, Zone,
 };
 use kanade_runtime::{MOST_PIXELS, MutexExt};
 
+use super::niri::Showing;
 use super::wallpaper::Output;
-use super::{compositor, fullscreen};
+use super::{compositor, fullscreen, niri, umbriel};
+use crate::island::motion::Mode;
 use crate::lock;
+
+mod poster;
 
 // the most a moving wallpaper's file may be
 const MOST_BYTES: u64 = 64 << 20;
@@ -52,13 +63,94 @@ const RING: usize = 3;
 const LEAST: Duration = Duration::from_millis(20);
 const UNSET: Duration = Duration::from_millis(100);
 
+// how long a wallpaper change fades from the shot that was there to the new one, and how many
+// steps it takes: under reduced motion there is one step, so it swaps at once
+const FADE: Duration = Duration::from_millis(180);
+const FADE_STEPS: u32 = 10;
+
+// the fastest a video's shots are shown, whatever its own rate says, and the rate a video with
+// none is given
+const MOST_FPS: f64 = 60.0;
+const SOME_FPS: f64 = 30.0;
+
+// the programs that read a video, one argument per word, never a shell
+const FFPROBE: &str = "ffprobe";
+const FFMPEG: &str = "ffmpeg";
+
+// the extensions a video usually has, so a listing offers it; what draws it is still its bytes
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "webm", "mkv", "avi", "ogv", "mpg", "mpeg", "flv",
+];
+
+/*
+ * the still awww should show for `path`: the file itself, or a video's poster frame, made once and
+ * cached; a failure says why in a few words, and the wallpaper that was there stays
+ */
+pub fn still(path: &Path) -> Result<PathBuf, String> {
+    if !moving(path) {
+        return Ok(path.to_owned());
+    }
+
+    poster::make(path)
+}
+
+// the poster of `path` if one is already cached, none for a still or before one is made: for a
+// preview, which must not wait on a decode. The name says whether to look, so no file is read
+pub fn cached_still(path: &Path) -> Option<PathBuf> {
+    if !is_video_name(path) {
+        return None;
+    }
+
+    poster::cached(path)
+}
+
+// the file a poster stands for, so awww's showing of it can be read as the video that was chosen
+pub fn original(poster: &Path) -> Option<PathBuf> {
+    poster::original(poster)
+}
+
+// whether a file's first bytes are a video's, by the container it starts with
+fn moving(path: &Path) -> bool {
+    let mut head = Vec::with_capacity(16);
+
+    fs::File::open(path)
+        .and_then(|file| file.take(16).read_to_end(&mut head))
+        .is_ok_and(|_| container(&head))
+}
+
+// `still` in `directory`, for a test that keeps its posters out of the user's cache
+#[cfg(test)]
+pub(crate) fn still_in(path: &Path, directory: &Path) -> Result<PathBuf, String> {
+    if !moving(path) {
+        return Ok(path.to_owned());
+    }
+
+    poster::make_in(path, directory, &poster::decode)
+}
+
+// whether a file's name says it is a video, for a listing to offer it
+pub fn is_video_name(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|extension| VIDEO_EXTENSIONS.contains(&extension.to_lowercase().as_str()))
+}
+
 /*
  * what each output's window draws now, by the output's name, none while only awww's still shows:
- * one part per output, so a shot advances that output's window alone
+ * one part per output, so a shot advances that output's window alone. A change of file fades from
+ * the shot that was there to the new one, and under reduced motion swaps them at once
  */
 #[derive(Default)]
 pub struct Moving {
-    shots: HashMap<String, Arc<Bitmap>>,
+    layers: HashMap<String, Part>,
+}
+
+// one output's window: the shot it draws, the shot it fades from, and how far the fade has gone
+#[derive(Clone)]
+struct Part {
+    shot: Arc<Bitmap>,
+    from: Option<Arc<Bitmap>>,
+    fade: f32,
 }
 
 impl Service for Moving {
@@ -70,9 +162,50 @@ impl Service for Moving {
 }
 
 impl Moving {
-    // the shot `output` draws now, none while awww's still is all there is
-    pub fn shot(&self, output: &str) -> Option<Arc<Bitmap>> {
-        self.shots.get(output).cloned()
+    // the part `output` draws now, none while awww's still is all there is
+    fn part(&self, output: &str) -> Option<Part> {
+        self.layers.get(output).cloned()
+    }
+
+    // fades `output` to `shot`: from the one it showed, or from awww's still if it showed none
+    fn fade_to(&mut self, output: &str, shot: Arc<Bitmap>, fade: f32) {
+        match self.layers.get_mut(output) {
+            Some(part) => {
+                if part.from.is_none() {
+                    part.from = Some(Arc::clone(&part.shot));
+                }
+
+                part.shot = shot;
+                part.fade = fade;
+            }
+            None => {
+                self.layers.insert(
+                    output.to_owned(),
+                    Part {
+                        shot,
+                        from: None,
+                        fade,
+                    },
+                );
+            }
+        }
+    }
+
+    // fades every layer of `outputs` out to awww's still, without keeping the shot it came from
+    fn leave(&mut self, outputs: &[String], fade: f32) {
+        for output in outputs {
+            if let Some(part) = self.layers.get_mut(output) {
+                part.from = None;
+                part.fade = fade;
+            }
+        }
+    }
+
+    // whether any of `outputs` draws a shot
+    fn any(&self, outputs: &[String]) -> bool {
+        outputs
+            .iter()
+            .any(|output| self.layers.contains_key(output))
     }
 }
 
@@ -104,7 +237,7 @@ pub fn follow() {
     let covered: Vec<String> = Monitors::read()
         .all()
         .iter()
-        .filter(|monitor| fullscreen::covers(monitor))
+        .filter(|monitor| fullscreen::covers(monitor) || fills(monitor))
         .map(|monitor| monitor.name.clone())
         .collect();
 
@@ -119,26 +252,69 @@ pub fn follow() {
     }
 }
 
+// whether the window an output shows fills it, so the wallpaper is hidden behind it: a window
+// maximized to the edges covers it as a fullscreen one does, and niri's own tile says so
+fn fills(monitor: &Monitor) -> bool {
+    let Some(shown) = showing(&monitor.name) else {
+        return false;
+    };
+
+    fills_tile(
+        shown.tile,
+        monitor.width,
+        monitor.height,
+        f64::from(kanade_runtime::ui_scale()),
+    )
+}
+
+// whether `tile`, in the compositor's logical pixels, covers an output of `width` by `height` in
+// the UI scale's space
+fn fills_tile(tile: (f64, f64), width: u32, height: u32, ui: f64) -> bool {
+    tile.0 >= f64::from(width) * ui - 1.0 && tile.1 >= f64::from(height) * ui - 1.0
+}
+
+// the window an output shows, as the selected compositor last said
+fn showing(name: &str) -> Option<Showing> {
+    match compositor::active() {
+        compositor::Compositor::Umbriel => umbriel::Umbriel::read().seen.shown.get(name).cloned(),
+        compositor::Compositor::Niri => niri::Niri::read().seen.shown.get(name).cloned(),
+        compositor::Compositor::None => None,
+    }
+}
+
 /*
  * the window of one output: the shot its part holds, filling the output, on the Background layer over
  * the still awww drew, which stays there for a pause, a failure or an output with nothing to draw;
  * hidden while no shot is set there, so the wallpaper is awww's alone again
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
-    let shot = Moving::read_part(&monitor.name).shot(&monitor.name);
+    let part = Moving::read_part(&monitor.name).part(&monitor.name);
 
-    let Some(shot) = shot else {
+    let Some(part) = part else {
         return shell()
             .visible(false)
             .child(Rectangle::new().width(0.0).height(0.0));
     };
 
-    shell().visible(true).child(
-        Rectangle::new()
-            .width(Size::Parent)
-            .height(Size::Parent)
-            .fill(Image::bitmap(shot)),
-    )
+    let shot = |bitmap: &Arc<Bitmap>, opacity: f32| {
+        Box::new(
+            Rectangle::new()
+                .width(Size::Parent)
+                .height(Size::Parent)
+                .fill(Image::bitmap(Arc::clone(bitmap)))
+                .opacity(opacity),
+        ) as Box<dyn Widget>
+    };
+
+    let child: Box<dyn Widget> = match &part.from {
+        Some(from) if part.fade < 1.0 => Box::new(Stack::new(vec![
+            shot(from, 1.0 - part.fade),
+            shot(&part.shot, part.fade),
+        ])),
+        _ => shot(&part.shot, part.fade),
+    };
+
+    shell().visible(true).child(child)
 }
 
 fn shell() -> LayerWindow {
@@ -206,13 +382,19 @@ pub fn run() {
 
             due = None;
 
-            // every output goes back to awww's own still until this file's first shot comes
-            hide();
+            // the outputs the request names, whether or not the new file is a moving one
+            let targets = named(&output);
 
             playing = Playing::start(path, output);
+
+            // a still, a refused file or one that cannot be decoded leaves awww's picture, so the
+            // shots of the file before it fade out instead of vanishing
+            if playing.is_none() {
+                leave(&targets);
+            }
         }
 
-        let Some(current) = &playing else {
+        let Some(current) = &mut playing else {
             wait(None);
 
             continue;
@@ -236,7 +418,9 @@ pub fn run() {
         }
 
         let Some(shot) = current.ring.next() else {
-            hide();
+            let targets = named(&current.output);
+
+            leave(&targets);
             failed(&current.path);
 
             playing = None;
@@ -244,11 +428,19 @@ pub fn run() {
             continue;
         };
 
-        let now = Instant::now();
+        let base = due.unwrap_or_else(Instant::now);
+        let delay = shot.delay;
 
-        due = Some(due_after(due.unwrap_or(now), shot.delay, now));
+        // the first shot of a file arrives over the one that was there, the rest just advance
+        if current.first {
+            current.first = false;
 
-        show(&live, shot);
+            arrive(&live, shot);
+        } else {
+            show(&live, shot);
+        }
+
+        due = Some(due_after(base, delay, Instant::now()));
     }
 }
 
@@ -272,6 +464,9 @@ struct Playing {
     path: PathBuf,
     output: Output,
     ring: Arc<Ring>,
+
+    // no shot of it has been shown yet, so the first arrives over what was there
+    first: bool,
 }
 
 impl Playing {
@@ -293,20 +488,27 @@ impl Playing {
                 kind,
                 width,
                 height,
-                bytes,
+                source,
             } => {
-                let Some(canvas) = Canvas::new(width, height) else {
-                    failed(&path);
-
-                    return None;
-                };
-
                 let ring = Arc::new(Ring::default());
                 let decoding = Arc::clone(&ring);
 
-                let spawned = thread::Builder::new()
-                    .name(String::from("wallpaper-frames"))
-                    .spawn(move || read(decoding, bytes, kind, canvas));
+                let spawned = match source {
+                    Source::Bytes(bytes) => {
+                        let Some(canvas) = Canvas::new(width, height) else {
+                            failed(&path);
+
+                            return None;
+                        };
+
+                        spawn(move || read(decoding, bytes, kind, canvas))
+                    }
+                    Source::Video {
+                        path,
+                        delay,
+                        capped,
+                    } => spawn(move || watch(decoding, path, width, height, delay, capped)),
+                };
 
                 if let Err(error) = spawned {
                     eprintln!("kanade: cannot start decoding the moving wallpaper: {error}");
@@ -315,9 +517,34 @@ impl Playing {
                     return None;
                 }
 
-                Some(Playing { path, output, ring })
+                Some(Playing {
+                    path,
+                    output,
+                    ring,
+                    first: true,
+                })
             }
         }
+    }
+}
+
+// the thread that decodes a file's shots, named so a look at the threads says what it is
+fn spawn(work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name(String::from("wallpaper-frames"))
+        .spawn(work)
+        .map(drop)
+}
+
+// the outputs `output` names, whether or not they advance now
+fn named(output: &Output) -> Vec<String> {
+    match output {
+        Output::All => Monitors::read()
+            .all()
+            .iter()
+            .map(|monitor| monitor.name.clone())
+            .collect(),
+        Output::Named(name) => vec![name.clone()],
     }
 }
 
@@ -378,27 +605,143 @@ fn show(outputs: &[String], shot: Shot) {
     for output in outputs {
         let bitmap = Arc::new(Bitmap::shared(shot.width, shot.height, Arc::clone(&pixels)));
 
-        moving.shots.insert(output.clone(), bitmap);
+        moving.layers.insert(
+            output.clone(),
+            Part {
+                shot: bitmap,
+                from: None,
+                fade: 1.0,
+            },
+        );
         moving.part(output);
     }
 }
 
-// no output draws a shot of its own any more, so awww's still shows everywhere again
-fn hide() {
-    let mut moving = Moving::write();
+/*
+ * the first shot of a file arrives over the one that was there: a short fade, or a swap under
+ * reduced motion; a part each step, so only those windows draw again
+ */
+fn arrive(outputs: &[String], shot: Shot) {
+    let steps = steps();
 
-    if moving.shots.is_empty() {
-        moving.quiet();
+    if steps <= 1 {
+        show(outputs, shot);
 
         return;
     }
 
-    let outputs: Vec<String> = moving.shots.keys().cloned().collect();
+    let pixels = Arc::new(shot.pixels);
 
-    for output in outputs {
-        moving.shots.remove(&output);
+    // one picture per output for the whole fade, so its texture is handed over once, not each step
+    let bitmaps: Vec<(String, Arc<Bitmap>)> = outputs
+        .iter()
+        .map(|output| {
+            let bitmap = Arc::new(Bitmap::shared(shot.width, shot.height, Arc::clone(&pixels)));
+
+            (output.clone(), bitmap)
+        })
+        .collect();
+
+    for step in 0..=steps {
+        if step > 0 && ASKED.locked().newest.is_some() {
+            return;
+        }
+
+        let fade = ease(step as f32 / steps as f32);
+
+        let mut moving = Moving::write();
+
+        for (output, bitmap) in &bitmaps {
+            moving.fade_to(output, Arc::clone(bitmap), fade);
+            moving.part(output);
+        }
+
+        drop(moving);
+
+        if step < steps {
+            thread::sleep(FADE / steps);
+        }
+    }
+
+    let mut moving = Moving::write();
+
+    for (output, bitmap) in bitmaps {
+        moving.layers.insert(
+            output.clone(),
+            Part {
+                shot: bitmap,
+                from: None,
+                fade: 1.0,
+            },
+        );
         moving.part(&output);
     }
+}
+
+// fades what `outputs` draw out to awww's still, then hides their windows
+fn leave(outputs: &[String]) {
+    let steps = steps();
+
+    if steps <= 1 || !Moving::read().any(outputs) {
+        hide(outputs);
+
+        return;
+    }
+
+    for step in 1..=steps {
+        if ASKED.locked().newest.is_some() {
+            return;
+        }
+
+        let fade = 1.0 - ease(step as f32 / steps as f32);
+
+        let mut moving = Moving::write();
+
+        moving.leave(outputs, fade);
+
+        for output in outputs {
+            moving.part(output);
+        }
+
+        drop(moving);
+
+        thread::sleep(FADE / steps);
+    }
+
+    hide(outputs);
+}
+
+// `outputs` draw no shot of their own any more, so awww's still shows there again
+fn hide(outputs: &[String]) {
+    let mut moving = Moving::write();
+    let mut changed = false;
+
+    for output in outputs {
+        if moving.layers.remove(output).is_some() {
+            moving.part(output);
+            changed = true;
+        }
+    }
+
+    if !changed {
+        moving.quiet();
+    }
+}
+
+// how many steps a change takes: one under reduced motion, so it swaps at once
+fn steps() -> u32 {
+    if crate::config::get().island.motion == Mode::Reduced {
+        1
+    } else {
+        FADE_STEPS
+    }
+}
+
+// how far a fade has gone at `t`, eased so it leaves and lands softly
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+
+    t * t * (3.0 - 2.0 * t)
 }
 
 // one notice per file, and never the path: it stays as awww showed it
@@ -429,7 +772,19 @@ enum Inspection {
         kind: Kind,
         width: u32,
         height: u32,
-        bytes: Arc<Vec<u8>>,
+        source: Source,
+    },
+}
+
+// where a moving file's shots come from: its own bytes, or a video decoded from the file
+enum Source {
+    Bytes(Arc<Vec<u8>>),
+    Video {
+        path: PathBuf,
+        delay: Duration,
+
+        // the file asks for more than MOST_FPS, so the decoder is asked for that many
+        capped: bool,
     },
 }
 
@@ -437,12 +792,29 @@ enum Inspection {
 enum Kind {
     Gif,
     Apng,
+    Video,
 }
 
 fn inspect(path: &Path) -> Inspection {
     let Ok(meta) = fs::metadata(path) else {
         return Inspection::Refused("it cannot be read");
     };
+
+    if !meta.is_file() {
+        return Inspection::Refused("it cannot be read");
+    }
+
+    // enough of the file to tell a video's container from a GIF, a PNG or a still
+    let mut head = Vec::with_capacity(16);
+    let read = fs::File::open(path).and_then(|file| file.take(16).read_to_end(&mut head));
+
+    if read.is_err() {
+        return Inspection::Refused("it cannot be read");
+    }
+
+    if container(&head) {
+        return watched(path);
+    }
 
     if let Some(why) = size_refused(meta.len()) {
         return Inspection::Refused(why);
@@ -468,6 +840,19 @@ fn inspect(path: &Path) -> Inspection {
 // why a file of `len` bytes is too large to draw, none while it fits
 fn size_refused(len: u64) -> Option<&'static str> {
     (len > MOST_BYTES).then_some("it is larger than 64 MiB")
+}
+
+// whether a picture of `width` by `height` fits what the runtime draws, without allocating it
+fn fits(width: u32, height: u32) -> bool {
+    usize::try_from(width)
+        .ok()
+        .and_then(|width| {
+            usize::try_from(height)
+                .ok()
+                .and_then(|height| width.checked_mul(height))
+        })
+        .and_then(|pixels| pixels.checked_mul(4))
+        .is_some_and(|bytes| bytes > 0 && bytes <= MOST_PIXELS * 4)
 }
 
 // what a file's own bytes say: a GIF or APNG of two shots or more, else a still
@@ -506,8 +891,122 @@ fn looked(bytes: Arc<Vec<u8>>) -> Inspection {
         kind,
         width,
         height,
-        bytes,
+        source: Source::Bytes(bytes),
     }
+}
+
+// whether a file's first bytes are a video's container: an MP4 or MOV, a Matroska or WebM, an
+// AVI, an Ogg, a Flash video or an MPEG program stream
+fn container(bytes: &[u8]) -> bool {
+    bytes.get(4..8) == Some(b"ftyp")
+        || bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3])
+        || bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"AVI ")
+        || bytes.starts_with(b"OggS")
+        || bytes.starts_with(b"FLV")
+        || bytes.starts_with(&[0x00, 0x00, 0x01, 0xba])
+}
+
+/*
+ * a video: its size and rate from ffprobe, decoded later by ffmpeg; the path is the local file it
+ * names, resolved once, and nothing else may be read
+ */
+fn watched(path: &Path) -> Inspection {
+    let Ok(path) = fs::canonicalize(path) else {
+        return Inspection::Refused("it cannot be read");
+    };
+
+    let Some((width, height, fps)) = probe(&path) else {
+        return Inspection::Refused("it cannot be read as a video");
+    };
+
+    if !fits(width, height) {
+        return Inspection::Refused("it is larger than the screen");
+    }
+
+    let (delay, capped) = frame_delay(fps);
+
+    Inspection::Moving {
+        kind: Kind::Video,
+        width,
+        height,
+        source: Source::Video {
+            path,
+            delay,
+            capped,
+        },
+    }
+}
+
+// a video's size and frame rate, as ffprobe says; none when it cannot be read
+fn probe(path: &Path) -> Option<(u32, u32, f64)> {
+    let output = Command::new(FFPROBE)
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,avg_frame_rate",
+            "-of",
+            "default=noprint_wrappers=1",
+        ])
+        .arg(local(path))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+
+    let (mut width, mut height, mut fps) = (None, None, 0.0);
+
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("width=") {
+            width = value.parse().ok();
+        } else if let Some(value) = line.strip_prefix("height=") {
+            height = value.parse().ok();
+        } else if let Some(value) = line.strip_prefix("avg_frame_rate=") {
+            fps = rate(value).unwrap_or(0.0);
+        }
+    }
+
+    Some((width?, height?, fps))
+}
+
+// a frame rate as ffprobe writes it, a numerator over a denominator; none when either says nothing
+fn rate(text: &str) -> Option<f64> {
+    let (numerator, denominator) = text.split_once('/')?;
+
+    let numerator: f64 = numerator.parse().ok()?;
+    let denominator: f64 = denominator.parse().ok()?;
+
+    (numerator > 0.0 && denominator > 0.0).then(|| numerator / denominator)
+}
+
+// how long a video's shot stays: its own rate, bounded so a file cannot ask for endless frames
+// or for a picture every minute; and whether the file asks for more than MOST_FPS
+fn frame_delay(fps: f64) -> (Duration, bool) {
+    let fps = if fps > 0.0 { fps } else { SOME_FPS };
+
+    let capped = fps > MOST_FPS;
+    let fps = fps.clamp(1.0, MOST_FPS);
+
+    (Duration::from_secs_f64(1.0 / fps), capped)
+}
+
+// the local file `path` names, as the one URL ffmpeg and ffprobe may read: no other protocol
+fn local(path: &Path) -> OsString {
+    let mut url = OsString::from("file:");
+
+    url.push(path);
+
+    url
 }
 
 // a GIF's picture size, from its screen descriptor
@@ -614,14 +1113,132 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32, Option<usize>)> {
 }
 
 /*
- * the shots of `bytes`, decoded by a thread of its own into `ring`: the file's end draws it again
- * from its first shot, as a wallpaper loops
+ * a video's shots, decoded by ffmpeg from the local file into raw RGBA on a pipe: one argument per
+ * word and never a shell, the file the only protocol it may read, and no picture encoded or
+ * written anywhere. The file's end starts it again, as a wallpaper loops, and a pass that drew
+ * nothing ends it
  */
+fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duration, capped: bool) {
+    // `watched` checked the picture fits, so this product does
+    let bytes = width as usize * height as usize * 4;
+
+    loop {
+        let Some(mut child) = decoder(&path, capped) else {
+            break;
+        };
+
+        let Some(mut frames) = child.stdout.take() else {
+            stop(&mut child);
+
+            break;
+        };
+
+        let mut shots = 0;
+
+        let ended = loop {
+            let mut pixels = vec![0; bytes];
+
+            match frames.read_exact(&mut pixels) {
+                Ok(()) => {}
+                Err(error) => break error.kind() == std::io::ErrorKind::UnexpectedEof,
+            }
+
+            shots += 1;
+
+            if !ring.push(Shot {
+                width,
+                height,
+                pixels,
+                delay,
+            }) {
+                stop(&mut child);
+
+                return;
+            }
+        };
+
+        if ring.stopped() {
+            stop(&mut child);
+
+            return;
+        }
+
+        // the file ended whole: the next pass draws it again; a pass that drew nothing or stopped
+        // short cannot be decoded further, so no reason to ask it again
+        let whole = ended && child.wait().is_ok_and(|status| status.success());
+
+        if !whole {
+            stop(&mut child);
+        }
+
+        if shots == 0 || !whole {
+            break;
+        }
+    }
+
+    ring.end();
+}
+
+// ffmpeg reading `path` as raw RGBA frames on its standard output, or none when it cannot start
+fn decoder(path: &Path, capped: bool) -> Option<Child> {
+    let mut command = Command::new(FFMPEG);
+
+    command.args(ffmpeg_args(path, capped));
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+// ffmpeg's arguments to decode `path`, in order: no shell, no other protocol than the file, one
+// video stream, raw frames, and the rate capped when the file asks for more than MOST_FPS
+fn ffmpeg_args(path: &Path, capped: bool) -> Vec<OsString> {
+    let mut args: Vec<OsString> = [
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-noautorotate",
+        "-i",
+    ]
+    .into_iter()
+    .map(OsString::from)
+    .collect();
+
+    args.push(local(path));
+
+    for word in ["-map", "0:v:0", "-an", "-sn", "-dn", "-threads", "1"] {
+        args.push(OsString::from(word));
+    }
+
+    if capped {
+        args.push(OsString::from("-r"));
+        args.push(OsString::from("60"));
+    }
+
+    for word in ["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"] {
+        args.push(OsString::from(word));
+    }
+
+    args
+}
+
+// ends a decoder and waits for it, so no process outlives the file it read
+fn stop(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
 fn read(ring: Arc<Ring>, bytes: Arc<Vec<u8>>, kind: Kind, mut canvas: Canvas) {
     loop {
         let ended = match kind {
             Kind::Gif => gif_pass(&bytes, &mut canvas, &mut |shot| ring.push(shot)),
             Kind::Apng => apng_pass(&bytes, &mut canvas, &mut |shot| ring.push(shot)),
+            Kind::Video => false,
         };
 
         if !ended {
@@ -790,14 +1407,17 @@ struct Canvas {
 
 impl Canvas {
     fn new(width: u32, height: u32) -> Option<Canvas> {
+        if !fits(width, height) {
+            return None;
+        }
+
         let width = usize::try_from(width).ok()?;
         let height = usize::try_from(height).ok()?;
-        let pixels = width.checked_mul(height)?.checked_mul(4)?;
 
-        (pixels > 0 && pixels <= MOST_PIXELS * 4).then(|| Canvas {
+        Some(Canvas {
             width,
             height,
-            pixels: vec![0; pixels],
+            pixels: vec![0; width * height * 4],
         })
     }
 
@@ -975,6 +1595,11 @@ impl Ring {
         drop(state);
         self.space.notify_all();
         self.ready.notify_all();
+    }
+
+    // whether the pacing moved on to another file
+    fn stopped(&self) -> bool {
+        self.state.locked().stop
     }
 }
 
@@ -1172,6 +1797,106 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    // a video is told by its container, whichever name the file has
+    #[test]
+    fn a_video_is_told_by_its_container() {
+        assert!(container(b"\0\0\0\x18ftypmp42"));
+        assert!(container(&[0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x02]));
+        assert!(container(b"RIFF\0\0\0\0AVI "));
+        assert!(container(b"OggS\0\x02"));
+        assert!(container(b"FLV\x01\x05"));
+        assert!(container(&[0x00, 0x00, 0x01, 0xba, 0x44]));
+
+        // a GIF, a PNG and a still are not videos
+        assert!(!container(&gif(2)));
+        assert!(!container(&apng(2)));
+        assert!(!container(b"not a picture"));
+    }
+
+    // a video's shot stays for its own rate, bounded at both ends so no file asks for endless
+    // frames or for one picture a minute
+    #[test]
+    fn a_videos_delay_is_its_rate_bounded() {
+        assert_eq!(
+            frame_delay(30.0),
+            (Duration::from_secs_f64(1.0 / 30.0), false)
+        );
+        assert_eq!(
+            frame_delay(240.0),
+            (Duration::from_secs_f64(1.0 / MOST_FPS), true)
+        );
+        assert_eq!(frame_delay(0.5), (Duration::from_secs(1), false));
+
+        // a rate that says nothing is SOME_FPS
+        assert_eq!(
+            frame_delay(0.0),
+            (Duration::from_secs_f64(1.0 / SOME_FPS), false)
+        );
+        assert_eq!(rate("0/0"), None);
+        assert_eq!(rate("30000/1001"), Some(30000.0 / 1001.0));
+    }
+
+    // ffmpeg reads only the local file: no shell, one argument per word, and the file's protocol
+    #[test]
+    fn a_videos_arguments_read_only_its_local_file() {
+        let args = ffmpeg_args(Path::new("/tmp/clip.mp4"), false);
+
+        let input = args.iter().position(|arg| arg == "-i").expect("an input");
+
+        assert_eq!(
+            args.get(input + 1),
+            Some(&OsString::from("file:/tmp/clip.mp4"))
+        );
+
+        let protocol = args
+            .iter()
+            .position(|arg| arg == "-protocol_whitelist")
+            .expect("a protocol list");
+
+        assert_eq!(args.get(protocol + 1), Some(&OsString::from("file")));
+        assert!(!args.iter().any(|arg| arg == "-r"));
+
+        // a file asking for more than MOST_FPS is capped rather than decoded faster
+        let fast = ffmpeg_args(Path::new("/tmp/clip.mp4"), true);
+
+        assert!(fast.iter().any(|arg| arg == "-r"));
+    }
+
+    // a fade leaves and lands softly, from none to all of the new shot
+    #[test]
+    fn a_fade_eases_to_its_end() {
+        assert_eq!(ease(0.0), 0.0);
+        assert_eq!(ease(0.5), 0.5);
+        assert_eq!(ease(1.0), 1.0);
+
+        let mut last = 0.0;
+
+        for step in 0..=10 {
+            let now = ease(step as f32 / 10.0);
+
+            assert!(now >= last);
+
+            last = now;
+        }
+    }
+
+    // a window pauses the wallpaper only when its tile covers the whole output
+    #[test]
+    fn a_window_fills_an_output_only_when_its_tile_does() {
+        assert!(fills_tile((1920.0, 1080.0), 1920, 1080, 1.0));
+        assert!(fills_tile((1920.0, 1080.0), 1920, 1080, 0.5));
+        assert!(!fills_tile((1280.0, 1080.0), 1920, 1080, 1.0));
+        assert!(!fills_tile((1920.0, 720.0), 1920, 1080, 1.0));
+    }
+
+    // a picture fits only when it is under the runtime's cap, and an empty one never does
+    #[test]
+    fn a_picture_fits_only_under_the_cap() {
+        assert!(fits(4, 4));
+        assert!(!fits(0, 4));
+        assert!(!fits(u32::MAX, u32::MAX));
     }
 
     // a file written for a test, removed when it is dropped

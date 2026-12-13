@@ -29,6 +29,7 @@ use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::lock;
 use crate::sources::wallpaper::{self, From, Output, Unset};
+use crate::sources::wallpaper_moving;
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, radius};
 use crate::view;
@@ -469,6 +470,12 @@ pub(super) fn clear_cache() {
     SHOWN.locked().clear();
 }
 
+// a video's cached poster frame when there is one, else the file itself: a preview must not wait
+// on a decode, so an uncached video shows as one that cannot be decoded
+fn still_of(path: &Path) -> PathBuf {
+    wallpaper_moving::cached_still(path).unwrap_or_else(|| path.to_owned())
+}
+
 fn resolve_preview(
     previous: Option<Shown>,
     focused: Option<(u64, PathBuf)>,
@@ -537,7 +544,7 @@ fn sync_preview() {
                 && !view::covered(monitor, || false)
                 && let Some(path) = focused(&monitor.name, visit)
             {
-                next.insert(monitor.name.clone(), (visit, path));
+                next.insert(monitor.name.clone(), (visit, still_of(&path)));
             }
         }
     }
@@ -778,7 +785,8 @@ fn tile(
     current: bool,
 ) -> Rectangle {
     let (width, height) = (tile_width(), tile_height());
-    let picture = Image::cover(path).thumbnail(
+    let still = still_of(path);
+    let picture = Image::cover(&still).thumbnail(
         (width * SCALE).round() as u32,
         (height * SCALE).round() as u32,
     );
