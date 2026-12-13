@@ -139,7 +139,17 @@ pub(super) fn occurrence(
         added: text(component, &ICalendarProperty::Uid)
             .as_deref()
             .and_then(add::stem)
-            .map(str::to_owned),
+            .map(|stem| Added {
+                stem: stem.to_owned(),
+                zone: if timed {
+                    component
+                        .property(&ICalendarProperty::Dtstart)
+                        .and_then(ICalendarEntry::tz_id)
+                        .map(str::to_owned)
+                } else {
+                    None
+                },
+            }),
         repeat: rule_of(component).and_then(add::say_rule),
         alarms: triggers(calendar, component, local),
     })
