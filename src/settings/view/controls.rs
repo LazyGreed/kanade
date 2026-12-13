@@ -39,7 +39,6 @@ pub(crate) const HALO: f32 = 4.0;
 pub(crate) const HEADING: f32 = 6.0;
 pub(crate) const MOST_MEASURE: f32 = 440.0;
 pub(crate) const RING: f32 = 2.0;
-pub(crate) const ROW_INSET: f32 = 16.0;
 pub(crate) const SECTIONS: f32 = 20.0;
 pub(crate) const VERDICT: f32 = 52.0;
 
@@ -885,6 +884,7 @@ pub(crate) fn labeled(
     }
     let text = Column::new(lines).width(text_width).gap(4.0);
 
+    let short = super::short_window();
     let line_content: Box<dyn Widget> = if beside {
         let height = fixed(Widget::height(&text)).max(fixed(control.height()));
 
@@ -899,11 +899,12 @@ pub(crate) fn labeled(
         Box::new(
             Column::new(vec![Box::new(text), control])
                 .width(content())
-                .gap(12.0),
+                .gap(if short { 6.0 } else { 12.0 }),
         )
     };
 
-    let height = fixed(line_content.height()) + 2.0 * ROW_INSET;
+    let inset = if short { 8.0 } else { 16.0 };
+    let height = fixed(line_content.height()) + 2.0 * inset;
 
     let node = label.node;
     let hover_id = label.hover_id;
@@ -913,9 +914,9 @@ pub(crate) fn labeled(
         .width(content())
         .height(height)
         .padding(Padding {
-            top: ROW_INSET,
+            top: inset,
             right: 0.0,
-            bottom: ROW_INSET,
+            bottom: inset,
             left: 0.0,
         })
         .semantics(|| Semantics::new(Role::Region, node))
@@ -1970,9 +1971,11 @@ pub(crate) fn cards(
             if here {
                 labels.push(Box::new(Icon::Check.on(13.0, roles.link)));
             }
+            let diagram = preview(option);
+            let diagram_height = (fixed(diagram.height()) + 12.0).min(66.0);
             let frame = Rectangle::new()
                 .width(width)
-                .height(100.0)
+                .height(diagram_height + 31.0 + 3.0)
                 .semantics(|| Semantics::new(Role::Tab, option).selected(here))
                 .cursor(Cursor::Pointer)
                 .on_hover(move |inside| hover(key.clone(), inside))
@@ -1980,10 +1983,10 @@ pub(crate) fn cards(
                 .child(Column::new(children![
                     Rectangle::new()
                         .width(width)
-                        .height(66.0)
+                        .height(diagram_height)
                         .fill(roles.inset)
                         .align_child(Center, Center)
-                        .child(preview(option)),
+                        .child(diagram),
                     Rectangle::new()
                         .width(width)
                         .height(31.0)
@@ -2024,9 +2027,12 @@ pub(crate) fn cards(
 // a spring settling on its target: the curve of its position over time, the target a guide line
 pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
     const WIDTH: f32 = 96.0;
-    const HEIGHT: f32 = 56.0;
+    let (height, pad_y) = if super::short_window() {
+        (30.0, 4.0)
+    } else {
+        (56.0, 8.0)
+    };
     const PAD_X: f32 = 10.0;
-    const PAD_Y: f32 = 8.0;
     const SPAN: f32 = 1.25;
     const STEPS: usize = 40;
 
@@ -2048,7 +2054,7 @@ pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
     let at = |t: f32, value: f32| {
         (
             PAD_X + t / SECONDS * (WIDTH - 2.0 * PAD_X),
-            HEIGHT - PAD_Y - value / SPAN * (HEIGHT - 2.0 * PAD_Y),
+            height - pad_y - value / SPAN * (height - 2.0 * pad_y),
         )
     };
 
@@ -2066,7 +2072,7 @@ pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
         .line_to(target.0, target.1)
         .stroke(1.0, roles.graphite);
 
-    Box::new(Canvas::new().width(WIDTH).height(HEIGHT).shapes(vec![
+    Box::new(Canvas::new().width(WIDTH).height(height).shapes(vec![
         Box::new(guide),
         Box::new(curve.stroke(2.0, roles.cobalt)),
     ]))

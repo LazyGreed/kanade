@@ -618,6 +618,10 @@ pub(crate) fn turn_to(page: &'static str) {
 }
 
 pub fn turn_to_setting(page: &'static str, stop_id: &str) {
+    if page == "modules" && stop_id.starts_with("switch modules.") {
+        module_filter(String::new());
+        TextInput::set_text(MODULE_FILTER, "");
+    }
     turn_to(page);
     if !stop_id.is_empty() {
         ring::focus_stop(stop_id);
