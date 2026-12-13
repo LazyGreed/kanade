@@ -26,7 +26,7 @@ use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, End, Image, Key, Padding, Parent, Rectangle, Row, Scroll, Size,
-    SpaceBetween, Stack, Start, Text, Widget, children, paste, single_line,
+    SpaceBetween, Stack, Start, Text, TextLine, Widget, children, paste, single_line,
 };
 
 use crate::config;
@@ -146,8 +146,7 @@ const DOT_PITCH: f32 = 3.5;
 const DOT_RADIUS: f32 = 1.4;
 const KEYCAP: f32 = 24.0;
 
-// the air the selection keeps around the letters it covers
-const SELECTION_INSET: f32 = 4.0;
+const QUERY_START: f32 = FIELD_INSET + TARGET + ICON_GAP;
 
 // pixels per wheel line
 const WHEEL: f32 = 40.0;
@@ -161,7 +160,9 @@ pub struct Search {
     visit: u64,
     query: String,
     caret: usize,
-    select_all: bool,
+    anchor: Option<usize>,
+    dragging: bool,
+    query_scroll: f32,
 
     // in the answers the query finds
     selected: usize,
@@ -235,6 +236,29 @@ impl Visited for Search {
 }
 
 impl Search {
+    fn selection(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.anchor?;
+        (anchor != self.caret).then_some(anchor.min(self.caret)..anchor.max(self.caret))
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let selection = self.selection();
+        self.anchor = None;
+        let Some(range) = selection else { return false };
+        self.caret = range.start;
+        self.query.drain(range);
+        true
+    }
+
+    fn drag_query(&mut self, at: usize, scroll: f32) {
+        if !self.dragging {
+            self.anchor = Some(at);
+            self.dragging = true;
+        }
+        self.caret = at;
+        self.query_scroll = scroll;
+    }
+
     // what its row says when pressing `action` failed, none when it did not
     fn failed(&self, action: &Action) -> Option<String> {
         let Pressing::Failed(failed, why) = &self.pressing else {
@@ -297,41 +321,16 @@ impl Search {
         let last = layout.answers.len().saturating_sub(1);
 
         match key {
-            Key::Character(letter) => {
-                if self.select_all {
-                    self.query.clear();
-                    self.query.push(letter);
-                    self.caret = self.query.len();
-                    self.select_all = false;
-                } else {
-                    self.query.insert(self.caret, letter);
-                    self.caret += letter.len_utf8();
-                }
-                self.selected = 0;
-                self.offset = 0.0;
-                Some((self, Intent::Idle))
-            }
-            Key::Space => {
-                if self.select_all {
-                    self.query.clear();
-                    self.query.push(' ');
-                    self.caret = self.query.len();
-                    self.select_all = false;
-                } else {
-                    self.query.insert(self.caret, ' ');
-                    self.caret += 1;
-                }
-                self.selected = 0;
-                self.offset = 0.0;
-                Some((self, Intent::Idle))
-            }
+            Key::Character(letter) => self
+                .pasted(&letter.to_string())
+                .map(|next| (next, Intent::Idle)),
+            Key::Space => self.pasted(" ").map(|next| (next, Intent::Idle)),
             Key::Shortcut('k') => self.opened(layout),
 
             // the clipboard's text comes later, on the event loop, and goes in at the caret
             Key::Shortcut('v') => Some((self, Intent::Paste)),
 
-            // nothing is selected in the query, so there is nothing of it to copy
-            Key::Shortcut('c') => self.select_all.then_some((self, Intent::Copy)),
+            Key::Shortcut('c') => self.selection().is_some().then_some((self, Intent::Copy)),
 
             /*
              * the nth answer, which nothing presses on a list shorter than n; any other letter
@@ -348,10 +347,7 @@ impl Search {
                 Some((self, Intent::At(at)))
             }
             Key::Backspace => {
-                if self.select_all {
-                    self.query.clear();
-                    self.caret = 0;
-                    self.select_all = false;
+                if self.delete_selection() {
                     self.selected = 0;
                     self.offset = 0.0;
                 } else if self.caret > 0 {
@@ -368,10 +364,7 @@ impl Search {
                 Some((self, Intent::Idle))
             }
             Key::Delete => {
-                if self.select_all {
-                    self.query.clear();
-                    self.caret = 0;
-                    self.select_all = false;
+                if self.delete_selection() {
                     self.selected = 0;
                     self.offset = 0.0;
                 } else if self.caret < self.query.len() {
@@ -387,9 +380,9 @@ impl Search {
                 Some((self, Intent::Idle))
             }
             Key::Left => {
-                if self.select_all {
-                    self.select_all = false;
-                    self.caret = 0;
+                if let Some(range) = self.selection() {
+                    self.anchor = None;
+                    self.caret = range.start;
                 } else if self.caret > 0 {
                     let prev = self.query[..self.caret]
                         .char_indices()
@@ -401,9 +394,9 @@ impl Search {
                 Some((self, Intent::Idle))
             }
             Key::Right => {
-                if self.select_all {
-                    self.select_all = false;
-                    self.caret = self.query.len();
+                if let Some(range) = self.selection() {
+                    self.anchor = None;
+                    self.caret = range.end;
                 } else if self.caret < self.query.len() {
                     let next = self.query[self.caret..]
                         .chars()
@@ -415,18 +408,18 @@ impl Search {
                 Some((self, Intent::Idle))
             }
             Key::Home => {
-                self.select_all = false;
+                self.anchor = None;
                 self.caret = 0;
                 Some((self, Intent::Idle))
             }
             Key::End => {
-                self.select_all = false;
+                self.anchor = None;
                 self.caret = self.query.len();
                 Some((self, Intent::Idle))
             }
             Key::SelectAll => {
                 if !self.query.is_empty() {
-                    self.select_all = true;
+                    self.anchor = Some(0);
                     self.caret = self.query.len();
                 }
                 Some((self, Intent::Idle))
@@ -440,13 +433,13 @@ impl Search {
                 },
             )),
             Key::Up => {
-                self.select_all = false;
+                self.anchor = None;
                 self.selected = self.selected.saturating_sub(1);
                 self.offset = layout.reveal(self.offset, self.selected);
                 Some((self, Intent::Idle))
             }
             Key::Down => {
-                self.select_all = false;
+                self.anchor = None;
                 self.selected = (self.selected + 1).min(last);
                 self.offset = layout.reveal(self.offset, self.selected);
                 Some((self, Intent::Idle))
@@ -488,7 +481,7 @@ impl Search {
                 Some((self, Intent::Paste))
             }
             Key::Shortcut('c') => {
-                let copy = self.select_all;
+                let copy = self.selection().is_some();
 
                 self.closed();
 
@@ -524,7 +517,7 @@ impl Search {
         }
     }
 
-    // `Ctrl+V`: `text` goes in where the caret is, over the selection a `Ctrl+A` made
+    // `Ctrl+V`: `text` goes in where the caret is, over the selection in the query
     fn pasted(mut self, text: &str) -> Option<Search> {
         let line = single_line(text);
 
@@ -532,11 +525,7 @@ impl Search {
             return None;
         }
 
-        if self.select_all {
-            self.query.clear();
-            self.caret = 0;
-            self.select_all = false;
-        }
+        self.delete_selection();
 
         self.query.insert_str(self.caret, &line);
         self.caret += line.len();
@@ -620,8 +609,11 @@ impl Search {
         while !self.query.is_char_boundary(self.caret) {
             self.caret = self.caret.saturating_sub(1);
         }
-        if self.query.is_empty() {
-            self.select_all = false;
+        if self
+            .anchor
+            .is_some_and(|at| !self.query.is_char_boundary(at))
+        {
+            self.anchor = None;
         }
 
         // the panel follows the answers: a query that finds nothing leaves no answer to act on
@@ -1055,9 +1047,8 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
                 Box::new(view::rise(
                     0,
                     field(
-                        &search.query,
-                        search.caret,
-                        search.select_all,
+                        monitor,
+                        &search,
                         match &choosing {
                             Some((Some(prompt), _)) => prompt,
                             Some((None, _)) => "Search choices",
@@ -1080,16 +1071,24 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
  * and a quiet right-aligned shortcut keycap (`^K` / `Esc`)
  */
 fn field(
-    query: &str,
-    caret: usize,
-    select_all: bool,
+    monitor: &str,
+    search: &Search,
     placeholder: &str,
     hint: Option<&'static str>,
     roles: &ThemeRoles,
 ) -> Rectangle {
+    let query = search.query.as_str();
+    let visit = search.visit;
+    let monitor = monitor.to_owned();
     let right_reserve = if hint.is_some() { HINT_SPACE } else { 0.0 };
     let room = (width() - 2.0 * FIELD_INSET - TARGET - ICON_GAP - CARET - right_reserve).max(40.0);
 
+    let line = TextLine::weighted(query, QUERY, theme::text::MEDIUM);
+    let caret = line.caret(search.caret);
+    let scroll = search
+        .query_scroll
+        .clamp((caret - room).max(0.0), caret)
+        .min((line.width() - room).max(0.0));
     let caret_widget = Rectangle::new()
         .width(CARET)
         .height(QUERY + 4.0)
@@ -1115,48 +1114,41 @@ fn field(
             ])
             .align(Center),
         )
-    } else if select_all {
-        // measured on the whole query: one wider than the field shows its end instead
-        let whole = Text::new(query)
-            .size(QUERY)
-            .color(roles.on_surface)
-            .weight(theme::text::MEDIUM);
-
-        /*
-         * the selection is as wide as the letters it covers, with a little air around them, so
-         * the caret follows the text; a query wider than the field fills it
-         */
-        let (selected, selected_width, inset): (Box<dyn Widget>, f32, f32) = match whole.width() {
-            Size::Fixed(natural) if natural <= room => {
-                // the air gives way rather than push the caret out of the field
-                let inset = SELECTION_INSET.min((room - natural) / 2.0);
-
-                (Box::new(whole), natural + 2.0 * inset, inset)
-            }
-            _ => (Box::new(super::search::tail(query, room)), room, 0.0),
-        };
-
-        Box::new(
-            Row::new(children![
-                Rectangle::new()
-                    .width(selected_width)
-                    .height(QUERY + 4.0)
-                    .fill(theme::faded(roles.primary, 0.22))
-                    .radius(radius::ART_COMPACT)
-                    .padding(Padding {
-                        top: 0.0,
-                        right: inset,
-                        bottom: 0.0,
-                        left: inset,
-                    })
-                    .align_child(Start, Center)
-                    .child(selected),
-                caret_widget,
-            ])
-            .align(Center),
-        )
     } else {
-        cursor_text(query, caret, room, caret_widget, roles)
+        let height = QUERY + 4.0;
+        let mut layers: Vec<Box<dyn Widget>> = Vec::new();
+        if let Some(range) = search.selection() {
+            for (left, right) in line.selection(range.start, range.end) {
+                layers.push(Box::new(
+                    Rectangle::new()
+                        .width(right - left)
+                        .height(height)
+                        .translate(left - scroll, 0.0)
+                        .fill(theme::faded(roles.primary, 0.30)),
+                ));
+            }
+        }
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(line.width())
+                .height(height)
+                .translate(-scroll, 0.0)
+                .align_child(Start, Center)
+                .child(
+                    Text::new(query)
+                        .size(QUERY)
+                        .color(roles.on_surface)
+                        .weight(theme::text::MEDIUM),
+                ),
+        ));
+        layers.push(Box::new(caret_widget.translate(caret - scroll, 0.0)));
+        Box::new(
+            Rectangle::new()
+                .width(room + CARET)
+                .height(height)
+                .clip()
+                .child(Stack::new(layers).width(room + CARET).height(height)),
+        )
     };
 
     let lead = Row::new(vec![
@@ -1193,6 +1185,29 @@ fn field(
                 .text(query)
                 .focused(true)
         })
+        .cursor(Cursor::Text)
+        .on_drag(move |point| {
+            if !showing(&monitor, visit) {
+                return;
+            }
+            let mut search = Search::read().of(visit);
+            let at = line.hit(point.x - QUERY_START + scroll);
+            if search.query.is_char_boundary(at) {
+                search.drag_query(at, scroll);
+                store(search);
+                IslandService::write().attend(&monitor, Instant::now());
+            }
+        })
+        .on_drag_end(move |_| {
+            let mut search = Search::read().clone();
+            if search.visit == visit && search.dragging {
+                search.dragging = false;
+                if search.anchor == Some(search.caret) {
+                    search.anchor = None;
+                }
+                store(search);
+            }
+        })
         .child(
             Row::new(bar_items)
                 .width(Parent)
@@ -1203,111 +1218,6 @@ fn field(
 
 fn placeholder() -> &'static str {
     "Search apps, settings, or calculate\u{2026}"
-}
-
-fn cursor_text(
-    query: &str,
-    caret: usize,
-    room: f32,
-    caret_widget: Rectangle,
-    roles: &ThemeRoles,
-) -> Box<dyn Widget> {
-    let text = |shown: &str| {
-        Text::new(shown)
-            .size(QUERY)
-            .color(roles.on_surface)
-            .weight(theme::text::MEDIUM)
-    };
-    let fits = |text: &Text| matches!(text.width(), Size::Fixed(natural) if natural <= room);
-
-    let whole = text(query);
-    if fits(&whole) {
-        let caret = caret.min(query.len());
-        if caret == query.len() {
-            return Box::new(Row::new(children![whole, caret_widget]).align(Center));
-        }
-
-        let before = &query[..caret];
-        let after = &query[caret..];
-        let mut elements: Vec<Box<dyn Widget>> = Vec::with_capacity(3);
-        if !before.is_empty() {
-            elements.push(Box::new(text(before)));
-        }
-        elements.push(Box::new(caret_widget));
-        if !after.is_empty() {
-            elements.push(Box::new(text(after)));
-        }
-        return Box::new(Row::new(elements).align(Center));
-    }
-
-    if caret >= query.len() {
-        return Box::new(
-            Row::new(children![super::search::tail(query, room), caret_widget]).align(Center),
-        );
-    }
-
-    let letters: Vec<(usize, char)> = query.char_indices().collect();
-    let caret_char_idx = letters
-        .iter()
-        .position(|&(idx, _)| idx == caret)
-        .unwrap_or(letters.len());
-
-    let mut left = caret_char_idx;
-    let mut right = caret_char_idx;
-    let mut candidate = String::with_capacity(query.len() + 6);
-    while left > 0 || right < letters.len() {
-        let try_left = left.saturating_sub(1);
-        let try_right = (right + 1).min(letters.len());
-
-        let start_byte = letters[try_left].0;
-        let end_byte = if try_right < letters.len() {
-            letters[try_right].0
-        } else {
-            query.len()
-        };
-        candidate.clear();
-        if try_left > 0 {
-            candidate.push('\u{2026}');
-        }
-        candidate.push_str(&query[start_byte..end_byte]);
-        if try_right < letters.len() {
-            candidate.push('\u{2026}');
-        }
-        if !fits(&text(&candidate)) {
-            break;
-        }
-        left = try_left;
-        right = try_right;
-    }
-
-    let start_byte = if left < letters.len() {
-        letters[left].0
-    } else {
-        0
-    };
-    let end_byte = if right < letters.len() {
-        letters[right].0
-    } else {
-        query.len()
-    };
-    let prefix = if left > 0 { "\u{2026}" } else { "" };
-    let suffix = if right < letters.len() {
-        "\u{2026}"
-    } else {
-        ""
-    };
-    let before_str = format!("{prefix}{}", &query[start_byte..caret]);
-    let after_str = format!("{}{suffix}", &query[caret..end_byte]);
-
-    let mut elements: Vec<Box<dyn Widget>> = Vec::with_capacity(3);
-    if !before_str.is_empty() {
-        elements.push(Box::new(text(&before_str)));
-    }
-    elements.push(Box::new(caret_widget));
-    if !after_str.is_empty() {
-        elements.push(Box::new(text(&after_str)));
-    }
-    Box::new(Row::new(elements).align(Center))
 }
 
 // quiet macOS-style keyboard shortcut keycap pill (`↵`, `^K`, `Esc`, `^1`..`^9`)
@@ -1837,7 +1747,9 @@ fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     let query = search.query.clone();
 
     // what `Ctrl+C` copies, read before the search is stored, which moves it
-    let selected_query = search.select_all.then(|| search.query.clone());
+    let selected_query = search
+        .selection()
+        .map(|range| search.query[range].to_owned());
 
     // a failed press is said until the next key
     if matches!(search.pressing, Pressing::Failed(..)) {
@@ -2844,6 +2756,39 @@ mod tests {
     }
 
     #[test]
+    fn dragged_query_copies_and_replaces_just_the_highlight() {
+        let query = "abéfg";
+        let line = TextLine::weighted(query, QUERY, theme::text::MEDIUM);
+        for (from, to) in [(1, 5), (5, 1)] {
+            let mut search = Search::default().pasted(query).unwrap();
+            search.drag_query(line.hit(line.caret(from)), 0.0);
+            assert!(search.selection().is_none());
+            search.drag_query(line.hit(line.caret(to)), 0.0);
+            let (search, intent) = search.step(Key::Shortcut('c'), &one()).unwrap();
+            assert_eq!(intent, Intent::Copy);
+            let range = search.selection().unwrap();
+            assert_eq!(&search.query[range.clone()], "béf");
+            assert_eq!(
+                line.selection(range.start, range.end),
+                vec![(line.caret(1), line.caret(5))]
+            );
+            assert_eq!(search.clone().pasted("xy").unwrap().query, "axyg");
+            for (key, result) in [
+                (Key::Character('ç'), "açg"),
+                (Key::Space, "a g"),
+                (Key::Backspace, "ag"),
+                (Key::Delete, "ag"),
+            ] {
+                let edited = search.clone().step(key, &one()).unwrap().0;
+                assert_eq!(edited.query, result);
+                assert!(edited.selection().is_none());
+            }
+            assert_eq!(search.clone().step(Key::Left, &one()).unwrap().0.caret, 1);
+            assert_eq!(search.step(Key::Right, &one()).unwrap().0.caret, 5);
+        }
+    }
+
+    #[test]
     fn search_select_all_and_replacement() {
         let mut search = Search::default();
         for c in "abc".chars() {
@@ -2853,20 +2798,20 @@ mod tests {
 
         // Select all
         search = search.step(Key::SelectAll, &one()).unwrap().0;
-        assert!(search.select_all);
+        assert!(search.selection().is_some());
 
         // Typing replacement character replaces entire query
         search = search.step(Key::Character('z'), &one()).unwrap().0;
         assert_eq!(search.query, "z");
         assert_eq!(search.caret, 1);
-        assert!(!search.select_all);
+        assert!(search.selection().is_none());
 
         // Select all then Backspace clears
         search = search.step(Key::SelectAll, &one()).unwrap().0;
         search = search.step(Key::Backspace, &one()).unwrap().0;
         assert_eq!(search.query, "");
         assert_eq!(search.caret, 0);
-        assert!(!search.select_all);
+        assert!(search.selection().is_none());
 
         // Select all then Delete clears
         for c in "test".chars() {
@@ -2876,7 +2821,7 @@ mod tests {
         search = search.step(Key::Delete, &one()).unwrap().0;
         assert_eq!(search.query, "");
         assert_eq!(search.caret, 0);
-        assert!(!search.select_all);
+        assert!(search.selection().is_none());
 
         // Select all then Left arrow cancels selection, caret at 0
         for c in "word".chars() {
@@ -2884,13 +2829,13 @@ mod tests {
         }
         search = search.step(Key::SelectAll, &one()).unwrap().0;
         search = search.step(Key::Left, &one()).unwrap().0;
-        assert!(!search.select_all);
+        assert!(search.selection().is_none());
         assert_eq!(search.caret, 0);
 
         // Select all then Right arrow cancels selection, caret at end
         search = search.step(Key::SelectAll, &one()).unwrap().0;
         search = search.step(Key::Right, &one()).unwrap().0;
-        assert!(!search.select_all);
+        assert!(search.selection().is_none());
         assert_eq!(search.caret, 4);
     }
 

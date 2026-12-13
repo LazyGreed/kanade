@@ -71,7 +71,7 @@ pub use unpoisoned::{MutexExt, RwLockExt};
 pub use wayland::data_control::on_selection as on_clipboard;
 pub use widgets::{
     Arc, Canvas, Circle, Column, Line, Path, Rectangle, Reveal, Rise, Row, ScrollArea, Shape,
-    Stack, Text, TextInput, Widget, single_line,
+    Stack, Text, TextInput, TextLine, Widget, single_line,
 };
 
 pub use placement::Justify::{SpaceAround, SpaceBetween, SpaceEvenly};

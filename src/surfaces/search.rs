@@ -19,12 +19,16 @@ const ICON_GLYPH: f32 = 16.0;
 const QUERY: f32 = theme::text::TITLE;
 const CARET: f32 = 1.5;
 
+pub(super) fn text_room(width: f32) -> f32 {
+    width - 2.0 * FIELD_INSET - TARGET - ICON_GAP - CARET
+}
+
 /*
  * `width` across: `icon`, what is typed with the caret after it, or `placeholder` faded; a
  * query wider than the field shows its end, where the typing is
  */
 pub fn field(icon: Icon, query: &str, placeholder: &str, width: f32) -> Rectangle {
-    let room = width - 2.0 * FIELD_INSET - TARGET - ICON_GAP - CARET;
+    let room = text_room(width);
 
     let caret = Rectangle::new()
         .width(CARET)
