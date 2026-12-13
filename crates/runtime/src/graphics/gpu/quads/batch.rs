@@ -176,7 +176,9 @@ impl Quads {
         ];
         let flags = u8::from(radius.continuous)
             | (u8::from(outer.radius.continuous) << 1)
-            | (u8::from(inner.radius.continuous) << 2);
+            | (u8::from(inner.radius.continuous) << 2)
+            | (u8::from(clips.outer.is_some()) << 3)
+            | (u8::from(clips.inner.is_some()) << 4);
         let shape_row = [thickness, f32::from(flags), 0.0, kind];
         let radius_row = radius.to_array();
         let clip_radius_row = outer.radius.to_array();

@@ -1,8 +1,5 @@
 // Continuous shell corners; islandcn MIT attribution in THIRD_PARTY_NOTICES.md.
-fn continuous_edge(r: f32, room: f32) -> vec4<f32> {
-    let s = clamp(room / r - 1.0, 0.0, 0.72);
-    let a = 0.7853981634 * s;
-    let p = (1.0 + s) * r;
+fn continuous_edge(r: f32, p: f32, a: f32) -> vec4<f32> {
     let along = r * (1.0 - sin(a));
     let across = r * (1.0 - cos(a));
     let c = r * tan(a / 2.0) * cos(a);
@@ -40,11 +37,15 @@ fn continuous_distance(point: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     let q = half - abs(point);
     if radius <= 0.001 { return -min(q.x, q.y); }
     let r = min(radius, min(half.x, half.y));
-    let x = continuous_edge(r, half.x);
-    let y = continuous_edge(r, half.y);
-    if q.x >= x.x || q.y >= y.x { return -min(q.x, q.y); }
-    let ax = 0.7853981634 * clamp(half.x/r - 1.0, 0.0, 0.72);
-    let ay = 0.7853981634 * clamp(half.y/r - 1.0, 0.0, 0.72);
+    let sx = clamp(half.x / r - 1.0, 0.0, 0.72);
+    let sy = clamp(half.y / r - 1.0, 0.0, 0.72);
+    let px = (1.0 + sx) * r;
+    let py = (1.0 + sy) * r;
+    if q.x >= px || q.y >= py { return -min(q.x, q.y); }
+    let ax = 0.7853981634 * sx;
+    let ay = 0.7853981634 * sy;
+    let x = continuous_edge(r, px, ax);
+    let y = continuous_edge(r, py, ay);
     let h = (4.0/3.0) * tan((1.5707963268 - ax - ay)/4.0) * r;
     let first = array<vec2<f32>, 4>(vec2<f32>(x.x, 0.0), vec2<f32>(x.x-2.0*x.y, 0.0), vec2<f32>(x.x-3.0*x.y, 0.0), x.zw);
     let middle = array<vec2<f32>, 4>(x.zw, x.zw + h*vec2<f32>(-cos(ax), sin(ax)), y.wz + h*vec2<f32>(sin(ay), -cos(ay)), y.wz);
