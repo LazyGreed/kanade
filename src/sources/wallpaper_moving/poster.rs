@@ -236,13 +236,62 @@ fn private(directory: &Path) -> Result<(), String> {
         })
         .map_err(|_| String::from("the poster cache cannot be made"))?;
 
+    // a link would put what is written here, and what pruning removes, outside the cache
+    let meta = fs::symlink_metadata(directory)
+        .map_err(|_| String::from("the poster cache cannot be made"))?;
+
+    if !meta.is_dir() {
+        return Err(String::from(
+            "the poster cache is not a directory of its own",
+        ));
+    }
+
     // one made before this, or by another program, is not the user's alone until it is
-    if fs::metadata(directory).is_ok_and(|meta| meta.mode() & 0o777 != 0o700) {
+    if meta.mode() & 0o777 != 0o700 {
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))
             .map_err(|_| String::from("the poster cache cannot be made private"))?;
     }
 
     Ok(())
+}
+
+// whether `name` is a file Kanade's cache gives: a poster `KEY.png`, its sidecar `KEY.path`, or
+// the temporary `.{pid}-{n}-{KEY}.tmp` a write lands by. Anything else in the folder is someone
+// else's, and is never counted or removed
+fn own(name: &str) -> bool {
+    if let Some(stem) = name
+        .strip_suffix(".png")
+        .or_else(|| name.strip_suffix(".path"))
+    {
+        return is_key(stem);
+    }
+
+    let Some(temp) = name
+        .strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+    else {
+        return false;
+    };
+
+    let mut parts = temp.split('-');
+
+    let (Some(pid), Some(turn), Some(stem), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+
+    digits(pid) && digits(turn) && is_key(stem)
+}
+
+// a poster's key: sixteen lowercase hex digits
+fn is_key(stem: &str) -> bool {
+    stem.len() == 16
+        && stem
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 // one file keyed by the path it came from, its size and when it changed
@@ -336,17 +385,22 @@ fn prune(directory: &Path, keep: &Path) {
             continue;
         }
 
+        // a file of someone else's in the cache is left as it is, never counted or removed
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+
+        if !own(name) {
+            continue;
+        }
+
         let Ok(modified) = meta.modified() else {
             continue;
         };
 
         // a temporary file of a writer long gone holds no poster
-        if entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "tmp")
-            && modified.elapsed().is_ok_and(|age| age > STALE)
-        {
+        if name.ends_with(".tmp") && modified.elapsed().is_ok_and(|age| age > STALE) {
             let _ = fs::remove_file(entry.path());
 
             continue;
@@ -354,11 +408,7 @@ fn prune(directory: &Path, keep: &Path) {
 
         total += meta.len();
 
-        if entry
-            .path()
-            .extension()
-            .is_some_and(|extension| extension == "png")
-        {
+        if name.ends_with(".png") {
             posters.push((entry.path(), meta.len(), modified));
         }
     }
@@ -475,6 +525,44 @@ mod tests {
         assert!(kept.exists());
     }
 
+    // pruning touches only Kanade's own files: another's stay, however full the cache is, while a
+    // stale temporary of Kanade's own goes
+    #[test]
+    fn pruning_leaves_anothers_files() {
+        let cache = Temp::directory();
+        let kept = cache.path.join(format!("{:016x}.png", 0));
+
+        for at in 0..CACHE_FILES + 4 {
+            fs::write(cache.path.join(format!("{at:016x}.png")), b"png").unwrap();
+        }
+
+        let theirs = [
+            cache.path.join("notes.txt"),
+            cache.path.join("screenshot.png"),
+            cache.path.join(".123-0-dead.tmp"),
+            cache.path.join("0123456789abcdef.txt"),
+        ];
+        let stale = cache.path.join(".123-1-0123456789abcdef.tmp");
+
+        let old = std::time::SystemTime::now() - STALE * 2;
+
+        for path in theirs.iter().chain([&stale]) {
+            fs::write(path, b"theirs").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+
+        prune(&cache.path, &kept);
+
+        assert!(theirs.iter().all(|path| path.exists()));
+        assert!(!stale.exists());
+        assert!(kept.exists());
+    }
+
     // the cache is the user's alone even when it was made before, with another mode
     #[test]
     fn the_cache_is_private_even_when_it_exists() {
@@ -488,6 +576,20 @@ mod tests {
         let mode = fs::metadata(&cache.path).unwrap().mode() & 0o777;
 
         assert_eq!(mode, 0o700);
+    }
+
+    // a cache reached through a link is refused before anything is written or pruned
+    #[test]
+    fn a_linked_cache_is_refused() {
+        let video = Temp::file("mp4", b"pretend");
+        let cache = Temp::directory();
+        let target = Temp::directory();
+        let link = cache.path.join("link");
+
+        std::os::unix::fs::symlink(&target.path, &link).unwrap();
+
+        assert!(make_in(&video.path, &link, &|_| Ok(b"png".to_vec())).is_err());
+        assert_eq!(fs::read_dir(&target.path).unwrap().count(), 0);
     }
 
     // a poster names the file it came from, even to a later run, and an orphan names nothing

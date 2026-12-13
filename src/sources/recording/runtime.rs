@@ -454,7 +454,8 @@ pub(super) fn refit() {
  * someone else's — the name is taken, the footage is in the folder alone
  */
 pub(super) fn kept(path: &Path, parts: &Path, why: String) -> String {
-    let named = fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0);
+    let named =
+        fs::metadata(path).is_ok_and(|file| file.is_file()) && media(path) != Media::Unframed;
     let taken = named && parts.join(plan::segment(1)).exists();
     let mut places = Vec::new();
 
@@ -482,8 +483,8 @@ pub(super) fn kept(path: &Path, parts: &Path, why: String) -> String {
 
 /*
  * whether the parts folder holds anything but the empty files Kanade made: those it deletes, and
- * the folder with them once nothing is left. A folder that cannot be read, or has a file of someone
- * else's, is left alone
+ * the folder with them once nothing is left. A file it cannot judge is kept, as a header alone is
+ * no recording. A folder that cannot be read, or has a file of someone else's, is left alone
  */
 pub(super) fn holds_footage(parts: &Path) -> bool {
     let Ok(entries) = fs::read_dir(parts) else {
@@ -493,9 +494,8 @@ pub(super) fn holds_footage(parts: &Path) -> bool {
     let mut footage = false;
 
     for entry in entries.filter_map(Result::ok) {
-        let empty = entry
-            .metadata()
-            .is_ok_and(|file| file.is_file() && file.len() == 0);
+        let empty = entry.metadata().is_ok_and(|file| file.is_file())
+            && media(&entry.path()) == Media::Unframed;
         let made = entry.file_name().to_str().is_some_and(plan::made);
 
         if empty && made {

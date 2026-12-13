@@ -75,8 +75,7 @@ const FADE_STEPS: u32 = 10;
 const MOST_FPS: f64 = 60.0;
 const SOME_FPS: f64 = 30.0;
 
-// how long a video's probe, or its decoder between two bytes of a frame, may go without an answer
-// before it is stopped
+// how long a video's probe may take, or its decoder to fill one whole frame, before it is stopped
 const ANSWER: Duration = Duration::from_secs(10);
 
 // the programs that read a video, one argument per word, never a shell
@@ -1205,8 +1204,9 @@ fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duratio
         }
 
         // the file ended whole: the next pass draws it again; a pass that drew nothing or stopped
-        // short cannot be decoded further, so no reason to ask it again
-        let whole = ended && child.wait().is_ok_and(|status| status.success());
+        // short cannot be decoded further, so no reason to ask it again. A decoder that holds the
+        // pipe open past its end is stopped as a stalled one is
+        let whole = ended && within(&mut child, ANSWER).is_some_and(|status| status.success());
 
         if !whole {
             stop(&mut child);
@@ -1235,14 +1235,14 @@ enum Fed {
     Stalled,
 }
 
-// one raw frame of `pixels` from `frames`, waiting at most `limit` between its bytes: a decoder
-// that never answers is let go rather than holding the thread for ever
+// one raw frame of `pixels` from `frames`, the whole of it within `limit`: a decoder that never
+// fills it is let go rather than holding the thread for ever, however slowly its bytes trickle
 fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fed {
     let mut filled = 0;
-    let mut progress = Instant::now();
+    let started = Instant::now();
 
     while filled < pixels.len() {
-        let left = limit.saturating_sub(progress.elapsed());
+        let left = limit.saturating_sub(started.elapsed());
 
         if left.is_zero() {
             return Fed::Stalled;
@@ -1268,10 +1268,7 @@ fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fe
 
         match frames.read(&mut pixels[filled..]) {
             Ok(0) => return Fed::End,
-            Ok(read) => {
-                filled += read;
-                progress = Instant::now();
-            }
+            Ok(read) => filled += read,
             Err(error)
                 if matches!(
                     error.kind(),
