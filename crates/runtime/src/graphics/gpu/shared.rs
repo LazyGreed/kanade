@@ -118,10 +118,12 @@ fn open(surface: &Surface) -> Shared {
         info.name, info.backend, info.device_type
     );
 
-    // cap Vulkan suballocation blocks (4–16 MiB device, 8 MiB host) instead of 256 MiB defaults
+    // cap Vulkan suballocation blocks at the allocator's 4 MiB minimum instead of its 256 MiB
+    // defaults: it grows later blocks toward the maximum, and a block with any live allocation
+    // in it is never released, so the cap bounds the slack each kept block holds
     let (device, queue) = wait(adapter.request_device(&DeviceDescriptor {
         memory_hints: MemoryHints::Manual {
-            suballocated_device_memory_block_size: 4 * 1024 * 1024..16 * 1024 * 1024,
+            suballocated_device_memory_block_size: 4 * 1024 * 1024..4 * 1024 * 1024,
         },
         ..DeviceDescriptor::default()
     }))
