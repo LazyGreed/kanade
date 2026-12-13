@@ -1,4 +1,4 @@
-//! Screenshots and the screen recording's actions (`docs/archived/design.md` Capture, ADR 0162).
+//! Screenshots and the screen recording's actions.
 //! An area is Kanade's own frozen picker when the runtime can copy an output, under either
 //! compositor: every output is captured once, the drag picks a part of that copy, and only the crop
 //! is written under `~/Pictures/Screenshots`, named as niri names its own. Niri's own picker, and
@@ -544,7 +544,7 @@ pub fn request(mode: Mode, reply: IpcReply) {
  * lets the user pick a pixel of the screen with niri's own picker, which this waits on, so never
  * on the draw thread. The color goes on the clipboard as `#rrggbb` and is shown by a Transient
  * Activity; none when the user leaves the picker. Plain text, unlike a password manager's copy, so
- * ADR 0019's sensitive hint is not set and the clipboard history may keep it
+ * the sensitive hint is not set and the clipboard history may keep it
  */
 pub fn color() -> Result<Option<String>, String> {
     if PICKING.swap(true, Ordering::AcqRel) {

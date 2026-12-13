@@ -47,7 +47,7 @@ fn drawn(monitors: &Monitors) -> Option<&Monitor> {
 
 /*
  * the largest body, as `island.width` and `island.height` ask, made smaller where an output has no
- * room for it: the size the bodies, lists and canvas of that output follow (ADR 0030). The output
+ * room for it: the size the bodies, lists and canvas of that output follow. The output
  * is the one whose Island is drawn, else where a Surface is open, else the least of them
  */
 pub(crate) fn largest() -> Shape {
@@ -165,7 +165,7 @@ fn compact_clamp(natural: f32, privacy: f32) -> u16 {
 
 /*
  * the Island's canvas on `monitor`: around the largest body, no larger than the output, so it
- * resizes only with them (ADR 0030)
+ * resizes only with them
  */
 pub(crate) fn canvas(monitor: &Monitor) -> Canvas {
     let canvas = super::bar::canvas(monitor, Canvas::around(largest_on(monitor), hang()));

@@ -1,4 +1,4 @@
-//! The niri page's Outputs section (ADR 0119, slice 2): each connected monitor's mode, scale,
+//! The niri page's Outputs section: each connected monitor's mode, scale,
 //! transform, variable refresh rate, position and whether it is on, tried live and then kept or
 //! reverted. This file is the logic and has no thread, window or clock of its own: what niri says
 //! (`Output`, read from the `Outputs` IPC request), what a change comes to (`Edit`), and the

@@ -1,9 +1,9 @@
-//! Banners (ADRs 0007, 0023): each notification as it arrives, on the focused output, hanging from
+//! Banners: each notification as it arrives, on the focused output, hanging from
 //! the Island on its edge and side: each comes out of the Island's body, as its twin stretching
 //! into a card, and goes back into it. UI over `notifications`, which keeps the bus, the history
 //! and DND; closing a Banner leaves the notification in the history. Plain text only, and an
 //! action runs only on a click, never from the keyboard. The one place a Banner takes the keyboard
-//! is its reply field (ADR 0079), when the sender asked for one: a click on the field gives the
+//! is its reply field, when the sender asked for one: a click on the field gives the
 //! window the keyboard, Enter sends.
 
 mod motion;
@@ -132,7 +132,7 @@ impl Service for Banners {
         let receiver = NUDGE.receiver();
 
         loop {
-            // away, every time waits for the user to come back (ADR 0157)
+            // away, every time waits for the user to come back
             let present = Idle::read().idled(PRESENCE).is_none();
 
             if Self::read().stack.present() != present {

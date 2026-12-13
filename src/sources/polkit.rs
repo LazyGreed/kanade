@@ -2,10 +2,10 @@
 //!
 //! polkit's own helpers run as root, so they are where the password ends up: Kanade's part is
 //! only where it is typed, on the Island, in a Surface that holds the keyboard and that nothing
-//! but its own answer or the session lock closes (ADR 0146). The password goes to polkit's stock
+//! but its own answer or the session lock closes. The password goes to polkit's stock
 //! helper (`/usr/lib/polkit-1/polkit-agent-helper-1`, socket-activated at
 //! `/run/polkit/agent-helper.socket`), which runs PAM as root and answers polkit itself. Kanade
-//! never holds a privilege and registers no action (ADR 0120): `AuthenticationAgentResponse{,2,3}`
+//! never holds a privilege and registers no action: `AuthenticationAgentResponse{,2,3}`
 //! is refused to anything but uid 0, and no polkit-1 of ours is registered.
 //!
 //! The helper's words on the socket are its protocol, not Kanade's: `<user>` then `<cookie>`, a

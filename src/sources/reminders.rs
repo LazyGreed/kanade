@@ -1,4 +1,4 @@
-//! Calendar reminders (ADR 0043): an event's own alarms, DISPLAY and AUDIO alike, or for a timed
+//! Calendar reminders: an event's own alarms, DISPLAY and AUDIO alike, or for a timed
 //! event with none `calendar.reminder` minutes before it, each go off as a Reminder Activity that
 //! counts down to the event, with Open, which opens the Calendar Surface, and Dismiss, and Join
 //! while the event links to a video meeting (`meeting`), which opens the link with `xdg-open`.

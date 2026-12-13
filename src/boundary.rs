@@ -2,7 +2,7 @@
 //! must not name the runtime, the service module, or anything in Kanade outside `island/`.
 //! Parsed with syn, so aliases (`use kanade_runtime as ui`), nesting, and test code are all covered.
 //! And `wayland_client` stays where a Wayland connection lives: `doctor/` inspects the compositor,
-//! `crates/runtime` owns Kanade's, and `crates/lock` has its own for the lock screen (ADR 0025).
+//! `crates/runtime` owns Kanade's, and `crates/lock` has its own for the lock screen.
 //! No other workspace crate, and no other part of `src/`, may name it.
 //! And no color literal outside `theme.rs`: components draw theme tokens. Test code may.
 //! And every `modules::on(..)` names a Module in the catalog, also when its argument is dynamic:
@@ -531,7 +531,7 @@ fn package_names(root: &Path, package: &str) -> HashSet<String> {
 const WAYLAND: &str = "wayland_client";
 
 // where a Wayland connection lives: doctor inspects the compositor, and the runtime and the lock
-// screen each own one (ADR 0025, ADR 0028)
+// screen each own one
 const WAYLAND_HOMES: [&str; 3] = ["crates/lock", "crates/runtime", "src/doctor"];
 
 #[test]

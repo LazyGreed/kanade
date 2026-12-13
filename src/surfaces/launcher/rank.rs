@@ -152,7 +152,7 @@ fn kept(answer: &Answer) -> Option<String> {
 }
 
 /*
- * ADR 0127 ranks by Fit, then launch class, keeping ADR 0126's score order within a class. Score
+ * rank by Fit, then launch class, keeping the match score order within a class. Score
  * alone must not decide across classes: `fit` may read an alias while the score reads the title.
  */
 pub(super) fn learned_first(
@@ -287,8 +287,8 @@ fn found_with_layout_at(
 
     let config = config::get();
 
-    // the Launcher holds no frecency key for a quicklink, so they list in config order within a Fit
-    // (ADR 0127); compared by borrow, so a frame that changes nothing copies none of them
+    // the Launcher holds no frecency key for a quicklink, so they list in config order within a Fit;
+    // compared by borrow, so a frame that changes nothing copies none of them
     let quicklinks = &config.quicklinks;
 
     let mut memo = MEMO.locked();
@@ -340,7 +340,7 @@ fn rank(
         let provider = commands(true, recording);
         let mut ranked = provider::ordered(provider.find_any(rest), rest);
 
-        // Learned queries order commands that fit alike (ADR 0127) without distorting the list:
+        // Learned queries order commands that fit alike without distorting the list:
         // all commands remain listed on `?`, with previously chosen commands prioritized within their fit tier.
         sources::recents::with(|usage| learned_first(&mut ranked, query, key.now, usage));
 
@@ -378,9 +378,9 @@ fn rank(
 /*
  * what a typed query lists: what the providers found, or, when none of them actually fits it, the
  * web's two rows after any filler. The fallback lives here, off the providers' own list, so a
- * provider can never answer it and the web can never outrank an answer (ADR 0130). A filler is a
+ * provider can never answer it and the web can never outrank an answer. A filler is a
  * row offered for any text, like a passing quicklink its title does not fit, so it is no answer and
- * does not keep the web away (ADR 0139). `openable` is asked only when the web is offered, so a
+ * does not keep the web away. `openable` is asked only when the web is offered, so a
  * query the providers answer reads no PATH
  */
 pub(super) fn offered(

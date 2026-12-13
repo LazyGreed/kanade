@@ -224,7 +224,7 @@ pub enum Failed {
 }
 
 /*
- * runs `program` to do one thing and waits for it to exit (ADR 0011: an action), dying with Kanade
+ * runs `program` to do one thing and waits for it to exit, dying with Kanade
  * as `spawn` says; never runs it again. Killed once it runs longer than `limit`, so one that hangs
  * holds up nothing that waits on it
  */
@@ -400,7 +400,7 @@ fn acted(program: &str, command: &str, output: &std::process::Output) -> Result<
 }
 
 /*
- * starts `program` as a holder (ADR 0011): it stands for some state, so it runs until the caller
+ * starts `program` as a holder: it stands for some state, so it runs until the caller
  * kills it or it exits on its own, dying with the calling thread as `spawn` says. Its stdin is
  * piped, for what it holds
  */
@@ -475,7 +475,7 @@ pub fn hold_stream(program: &str, args: &[&str]) -> io::Result<Child> {
 
 /*
  * starts `program` as a holder of something the compositor gives back once it dies, like the
- * screen's gamma (ADR 0046). Only through setpriv, never without: it would hold it for good with no
+ * screen's gamma. Only through setpriv, never without: it would hold it for good with no
  * Kanade left to stop it. Its stderr is piped, for why it ended; what it says on stdout is dropped
  */
 pub fn hold_quiet(program: &str, args: &[&str]) -> io::Result<Child> {

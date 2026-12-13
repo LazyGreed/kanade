@@ -1,5 +1,5 @@
 //! The iCalendar text Kanade writes, for the files it keeps for the `calendar` Module: Google's
-//! mirror (ADR 0016) and the events added in the Calendar Surface (ADR 0045).
+//! mirror and the events added in the Calendar Surface.
 
 // a content line's longest, in octets, before it folds (RFC 5545 3.1)
 pub const LINE: usize = 75;

@@ -105,7 +105,7 @@ mod tests {
             assert!(source.contains("fn main("));
             assert!(source.contains("fn ign("));
             assert!(!source.contains("tpdf_dither"));
-            // ADR 0121: panes and shadows never read the clock, so idle bodies draw zero frames.
+            // panes and shadows never read the clock, so idle bodies draw zero frames.
             assert!(
                 source
                     .lines()

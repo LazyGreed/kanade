@@ -1,7 +1,7 @@
-//! Local calendars (ADR 0015, docs/archived/design.md Calendar): the events of the iCalendar (`.ics`)
+//! Local calendars: the events of the iCalendar (`.ics`)
 //! files under `calendar.paths`, else `$XDG_DATA_HOME/calendars`, which is where vdirsyncer and
 //! khal keep theirs, a directory of `.ics` files for each calendar, and of the files
-//! `google-calendar` and `caldav` sync (ADR 0016, ADR 0044). Kanade only reads them; nothing here
+//! `google-calendar` and `caldav` sync. Kanade only reads them; nothing here
 //! talks to a network or holds an account.
 //!
 //! The files are read on this source's thread, parsed whole into `Calendars`, and read again
@@ -100,7 +100,7 @@ pub struct Calendars {
     // today's events, for the time's Peek
     pub upcoming: Upcoming,
 
-    // the events Kanade keeps in files of its own (ADR 0045) first, `own` of them, then the rest
+    // the events Kanade keeps in files of its own first, `own` of them, then the rest
     calendars: Arc<[ICalendar]>,
     own: usize,
 }
@@ -1154,7 +1154,7 @@ mod tests {
         assert!(midnight.moment());
     }
 
-    // the alarms that show, of plain and recurring events alike, as their triggers say (ADR 0043)
+    // the alarms that show, of plain and recurring events alike, as their triggers say
     #[test]
     fn an_event_keeps_the_alarms_that_show() {
         let calendars = calendar(

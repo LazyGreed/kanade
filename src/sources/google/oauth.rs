@@ -1,4 +1,4 @@
-//! Signing in to Google (ADR 0016): OAuth 2.0 for an installed app, with the user's own client.
+//! Signing in to Google: OAuth 2.0 for an installed app, with the user's own client.
 //! The browser asks the user, then sends the code to a listener of Kanade's on the loopback
 //! address; PKCE (S256) and a random state tie that code to this sign-in. The code becomes a
 //! refresh token, which the Secret Service keeps, and each sync trades it for an access token

@@ -1,5 +1,5 @@
 //! Kanade's secrets in the Secret Service (`org.freedesktop.secrets`: GNOME Keyring, KWallet,
-//! KeePassXC), never in a file Kanade writes: the Google account's credentials (ADR 0016). An item is
+//! KeePassXC), never in a file Kanade writes: the Google account's credentials. An item is
 //! found by its attributes. A locked keyring asks the user through the keyring's own prompt, on
 //! the calling thread, which waits for it.
 //!

@@ -1,4 +1,4 @@
-//! The runtime's one-shot `wlr-screencopy` client (ADR 0162): each output asked for is copied once
+//! The runtime's one-shot `wlr-screencopy` client: each output asked for is copied once
 //! into shared memory and handed back as RGBA. The copy and its conversion run here, on the
 //! runtime's loop, which `capture::request` wakes; only the caller's wait is elsewhere. No damage
 //! tracking, pacing, pause or dmabuf path.

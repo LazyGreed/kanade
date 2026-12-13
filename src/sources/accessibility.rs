@@ -1,4 +1,4 @@
-//! The desktop's accessibility preferences, from the settings portal (ADR 0080): reduced motion
+//! The desktop's accessibility preferences, from the settings portal: reduced motion
 //! and higher contrast, `org.freedesktop.appearance` `reduced-motion` and `contrast`. `config`
 //! reads them when it layers the files, so a preference the desktop states reaches the shell as
 //! the setting it stands for, without a file being written.

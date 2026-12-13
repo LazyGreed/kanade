@@ -1,6 +1,6 @@
 // Single-pass combined ambient + contact signed-distance Gaussian elevation shadow with clean
 // anti-aliased continuous-corner cutout and fast single-IGN anti-banding dither.
-// No clock, images, radius banks or orientation switches (ADR 0121).
+// No clock, images, radius banks or orientation switches.
 //   values[0]: [reach_x, reach_y, body_w, body_h]
 //   values[1]: [radius, ambient_sigma, ambient_drop_y, contact_sigma]
 //   values[2]: [ambient_r, ambient_g, ambient_b, ambient_alpha]

@@ -1,4 +1,4 @@
-//! The Desk's notes card (ADR 0140): the one Desk face that takes a caret. `desk.notes` draws the
+//! The Desk's notes card: the one Desk face that takes a caret. `desk.notes` draws the
 //! notes under the Desk's other lines, the newest last; a click on the card types into its last
 //! note in place, Enter starts one, and Escape leaves and keeps it.
 //!

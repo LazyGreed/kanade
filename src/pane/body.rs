@@ -1,4 +1,4 @@
-//! The Island's body and Dock plate, united into one outline when they meet (ADR 0031).
+//! The Island's body and Dock plate, united into one outline when they meet.
 
 // a body's size and shape in its canvas, in logical pixels from the canvas's top left corner
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -6,7 +6,7 @@
 //! binary, for another a directory of links to the installed theme's files, both with a
 //! `theme.conf.user` of Kanade's). The one mutable file, the backdrop, is deliberately outside the
 //! overlay SDDM loads code from: `/<DATA>/backdrop.png`, a directory owned by the desktop user, which
-//! is the only path the theme loads from outside its own tree (ADR 0120). The prefix is made once,
+//! is the only path the theme loads from outside its own tree. The prefix is made once,
 //! by root; Kanade only prints those commands, never runs sudo and never writes outside what the
 //! user owns.
 //! The picture is a re-encoded, blurred and dimmed copy, so it holds none of the original's
@@ -1983,7 +1983,7 @@ fn ready(w: &Where, prefix: &str) -> Result<(), String> {
 /*
  * writes the picture in the data directory and `theme.conf.user` in the overlay. Security
  * constraint: sync never writes QML, theme code, or executable paths; only data picture and overlay
- * config, mending overlay file modes so the sddm user can read them (ADR 0120)
+ * config, mending overlay file modes so the sddm user can read them
  */
 fn apply(
     w: &Where,

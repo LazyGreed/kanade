@@ -1,4 +1,4 @@
-//! Column and window controls tied to the focused window (ADR 0132).
+//! Column and window controls tied to the focused window.
 //!
 //! Consume or expel, column width presets, maximize, float, and move to workspace.
 

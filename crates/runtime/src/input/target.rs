@@ -59,7 +59,7 @@ pub struct Target {
     // a text input's caret, for its input method; the area above is where it sits
     pub caret: Option<Caret>,
 
-    // what the target is, for `kanade ui` (ADR 0095); none for the targets no view said anything of
+    // what the target is, for `kanade ui`; none for the targets no view said anything of
     pub semantics: Option<Semantics>,
 
     // one past the last target collected inside this one, set where there are semantics, so a node

@@ -1,4 +1,4 @@
-//! Calendar subscriptions (ADR 0062): public iCalendar feeds, `calendar.subscriptions`, mirrored
+//! Calendar subscriptions: public iCalendar feeds, `calendar.subscriptions`, mirrored
 //! into read-only `.ics` files under `$XDG_CACHE_HOME/kanade/calendar-subscriptions`, which the
 //! `calendar` Module reads and follows like a local directory. Nothing is fetched without a feed,
 //! and a feed's address may hold a secret, so no address, host or path is logged, shown in `status`

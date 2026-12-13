@@ -6,7 +6,7 @@ license = "Apache-2.0"
 publish = false
 
 # The install TUI. Ratatui and crossterm stay in this crate; the shell binary does not depend on them.
-# It only calls scripts/install (ADR 0122).
+# It only calls scripts/install.
 
 [[bin]]
 name = "kanade-install"

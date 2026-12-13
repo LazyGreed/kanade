@@ -1,4 +1,4 @@
-//! How Banners come out of the Island and go back into it (ADR 0023), per output: each one grows
+//! How Banners come out of the Island and go back into it, per output: each one grows
 //! out of the Island's body into its card on the Island's own spring, so it bounces as the body
 //! does, and shrinks back into it as it goes. The others slide to make room or close the gap. Time
 //! is an input; this never reads a clock.

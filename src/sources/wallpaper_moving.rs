@@ -1,7 +1,7 @@
-//! A moving wallpaper (ADR 0144): an animated GIF or APNG, or a video, the shell draws itself, on a
+//! A moving wallpaper: an animated GIF or APNG, or a video, the shell draws itself, on a
 //! window of its own on each output. awww stays the renderer of every still: it is asked for the same
 //! file as before, Kanade paints over it, and a file that is not drawn leaves awww's picture where it
-//! was. So the palette, the hooks and the lock screen's backdrop (ADR 0024) all read the one file
+//! was. So the palette, the hooks and the lock screen's backdrop all read the one file
 //! awww was given, whichever draws it.
 //!
 //! What a file is comes from its bytes, never its name, and only with `wallpaper.moving` on. A file
@@ -219,7 +219,7 @@ impl Moving {
  * whether a moving wallpaper advances, as the Services the shell already follows say: paused while
  * the selected compositor's overview is open, and over each output a fullscreen window covers. A watcher keeps it, so a
  * change reaches the pacing at once and a still one wakes nothing; the session's lock is read where
- * it is decided, as no Service carries it (ADR 0144)
+ * it is decided, as no Service carries it
  */
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resting {

@@ -1,4 +1,4 @@
-//! Colors taken from an image, the wallpaper or a cover, most common first (ADR 0027 step 1).
+//! Colors taken from an image, the wallpaper or a cover, most common first.
 //! Read once when an image is opened: `open` takes them right away, so a new file at the same path
 //! or a new path is read where it is opened, not polled for.
 

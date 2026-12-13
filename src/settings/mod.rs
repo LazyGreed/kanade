@@ -1,9 +1,9 @@
-//! The Settings window (docs/archived/design.md Settings): a normal window over the schema
-//! registry, its pages by task (`layout`, ADR 0029), each setting drawn by its Kind. A change
+//! The Settings window: a normal window over the schema
+//! registry, its pages by task (`layout`), each setting drawn by its Kind. A change
 //! writes the settings file (`file`), the top layer, which the reload watch then applies like any
 //! other edit: a live-safe key at once, one that takes a restart as pending. It never writes the
 //! Kanade config directory, so the user's own files and a Nix-managed config stay as they are; niri's
-//! `config.kdl` is the one user file Kanade edits, on request only (`niri_config`, ADR 0119).
+//! `config.kdl` is the one user file Kanade edits, on request only (`niri_config`).
 //!
 //! The window reads only the `Settings` Service, a snapshot of the files taken when it opens,
 //! after each write and after each reload, so a view never reads a file while drawing. The niri

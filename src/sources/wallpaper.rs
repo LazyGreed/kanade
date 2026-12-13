@@ -1,9 +1,9 @@
-//! Wallpaper (docs/archived/design.md Wallpaper): Kanade selects, awww renders. `kanade wallpaper set
+//! Wallpaper: Kanade selects, awww renders. `kanade wallpaper set
 //! <path>` and the Wallpapers Surface both ask `set`, which hands the image to `awww img`. A video
 //! cannot be drawn by awww: `serve` hands it a poster frame instead, cached under
-//! `$XDG_CACHE_HOME/kanade/wallpaper`, while the moving wallpaper draws the video itself (ADR 0144).
+//! `$XDG_CACHE_HOME/kanade/wallpaper`, while the moving wallpaper draws the video itself.
 //!
-//! awww draws through its daemon, which Kanade runs as a holder (ADR 0011) while the Module is on,
+//! awww draws through its daemon, which Kanade runs as a holder while the Module is on,
 //! only through setpriv, so it dies with Kanade even killed; on its next start awww shows the last
 //! image again from its own cache. When a daemon already answers, like one the compositor started,
 //! Kanade sets on that one instead, setpriv or not.
@@ -168,7 +168,7 @@ struct Job {
     path: PathBuf,
     output: Output,
 
-    // the output focused when it was asked, which the palette may follow (ADR 0064)
+    // the output focused when it was asked, which the palette may follow
     driver: Option<String>,
     from: Option<From>,
     done: Option<Done>,
@@ -209,7 +209,7 @@ fn hook(path: &Path, fire: bool) {
 // the sets waiting for `serve`, which outlive a restart of it
 static QUEUE: LazyLock<Queue<Job>> = LazyLock::new(Queue::new);
 
-// the outputs of a pick (ADR 0064)
+// the outputs of a pick
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Output {
     All,
@@ -522,7 +522,7 @@ pub fn showing_now() -> Option<PathBuf> {
 // the output the palette follows: the one focused at the last pick of Kanade's, none before
 static DRIVER: Mutex<Option<String>> = Mutex::new(None);
 
-// whether a pick on `output` changes the palette, as `driver` (ADR 0064) follows it
+// whether a pick on `output` changes the palette, as `driver` follows it
 fn drives(output: &Output, driver: Option<&str>) -> bool {
     match (output, driver) {
         (Output::Named(name), Some(driver)) => name == driver,
@@ -570,7 +570,7 @@ pub fn serve() {
         };
 
         // a video cannot be drawn by awww: it is handed a poster frame instead, made once and
-        // cached, while the moving wallpaper keeps the video's own path (ADR 0144)
+        // cached, while the moving wallpaper keeps the video's own path
         let still = match wallpaper_moving::still(&path) {
             Ok(still) => still,
             Err(why) => {
@@ -618,7 +618,7 @@ pub fn serve() {
         }
 
         // awww's still is what shows until a moving file's first shot, and again if it cannot be
-        // decoded; a still file stops whatever played (ADR 0144)
+        // decoded; a still file stops whatever played
         if shown.is_ok() {
             wallpaper_moving::play(path.clone(), output.clone());
         }
@@ -1047,7 +1047,7 @@ fn look_with(palette: Palette) {
                 return;
             };
             let raw = shown(&said);
-            // the output of the last pick, else the focused one (ADR 0064)
+            // the output of the last pick, else the focused one
             let driver = DRIVER
                 .locked()
                 .clone()

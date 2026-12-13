@@ -1,4 +1,4 @@
-//! When each idle stage fires (ADR 0047): pure, so the rules that keep a session from being left
+//! When each idle stage fires: pure, so the rules that keep a session from being left
 //! unlocked are tested without a compositor or a clock. Time is an input, never read here.
 
 use std::time::{Duration, Instant};

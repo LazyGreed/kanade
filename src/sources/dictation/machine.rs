@@ -1,4 +1,4 @@
-//! Where a dictation stands (ADR 0111), as a pure machine: events in, the new state and effects out.
+//! Where a dictation stands, as a pure machine: events in, the new state and effects out.
 //! It reads no clock and starts no process; the audio heard is its only measure of time, so the 120 s
 //! cap and the seconds shown are the same count. `run.rs` carries the effects out.
 //!

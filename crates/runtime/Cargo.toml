@@ -5,7 +5,7 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# The versions the runtime was ported with, so the lock file stays as it was (ADR 0028)
+# The versions the runtime was ported with, so the lock file stays as it was
 [dependencies]
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop", "xkbcommon"] }
 vello = "0.11.0"

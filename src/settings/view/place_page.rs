@@ -1,4 +1,4 @@
-//! The Weather place finder's row (ADR 0136, `settings::place`): a name field with Find, the
+//! The Weather place finder's row (`settings::place`): a name field with Find, the
 //! matches to pick from, and Use my location, with what each sends and where said beside it.
 //! Nothing here asks the network; a press posts to the worker, and the row shows it is working.
 

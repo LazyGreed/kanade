@@ -1,4 +1,4 @@
-//! `kanade dictate key|consent|forget` (ADR 0111): the setup that handles the Gemini API key and the
+//! `kanade dictate key|consent|forget`: the setup that handles the Gemini API key and the
 //! user's consent. It runs in this process, shell or none, because the key must go from the user's
 //! terminal to the Secret Service without passing through argv, the socket, a log or the shell, and
 //! because the consent is the user's own act, typed at a terminal: nothing a script, a keybind or the

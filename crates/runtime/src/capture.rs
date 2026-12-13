@@ -1,4 +1,4 @@
-//! One-shot full-output frames over the compositor's `wlr-screencopy` (ADR 0162).
+//! One-shot full-output frames over the compositor's `wlr-screencopy`.
 //!
 //! The shell asks for a fresh frame of an output and waits for it off the draw thread, then reads
 //! its RGBA pixels. The copying and the per-frame conversion into RGBA run on the runtime's own

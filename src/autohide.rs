@@ -1,7 +1,7 @@
 //! `island.autohide`: an idle Island slides out past its edge, as macOS's autohidden menu bar, and
 //! back as the pointer touches the edge under it or anything shows on it. Idle is at Rest, with no
 //! Satellite or Banner, nothing pinned, outside niri's overview, and the pointer away a moment. The
-//! Island does not hide while something captures (ADR 0033). The slide is a spring of the Island's
+//! Island does not hide while something captures. The slide is a spring of the Island's
 //! motion, so it bounces as the body does and snaps under reduced motion. The Dock autohides alike,
 //! and shares how long it takes.
 

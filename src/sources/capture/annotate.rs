@@ -1,4 +1,4 @@
-//! The screenshot annotation editor (`capture.annotate`, ADR 0142): after `capture screenshot`
+//! The screenshot annotation editor (`capture.annotate`): after `capture screenshot`
 //! saves a shot, it opens over the focused output with that file, and the pointer draws
 //! rectangles, arrows, highlighter strokes, opaque redactions and text, or crops the picture.
 //! Save writes `<stem>-annotated.png` beside it. Escape closes without writing and Ctrl+Z takes

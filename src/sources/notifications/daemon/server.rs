@@ -21,7 +21,7 @@ const INTERFACE: &str = "org.freedesktop.Notifications";
 // the key of what clicking the notification itself does
 pub const DEFAULT_ACTION: &str = "default";
 
-// the KDE extension for a typed reply (ADR 0079): this action key is a field, not a button
+// the KDE extension for a typed reply: this action key is a field, not a button
 const REPLY_ACTION: &str = "inline-reply";
 
 // the hint with the field's placeholder
@@ -176,7 +176,7 @@ fn notify(method: &Method) {
 
 /*
  * the `value` hint, a progress from 0 to 100 that the spec does not list but senders like
- * `notify-send -h int:value:40` give (ADR 0059); a number of any kind, out of range kept in it,
+ * `notify-send -h int:value:40` give; a number of any kind, out of range kept in it,
  * anything else none
  */
 fn progress(hint: &Value) -> Option<u8> {

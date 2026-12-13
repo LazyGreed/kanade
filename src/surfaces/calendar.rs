@@ -1,11 +1,11 @@
-//! The Calendar Surface (docs/archived/design.md Calendar): a month on the left and the agenda of the
+//! The Calendar Surface: a month on the left and the agenda of the
 //! chosen day on the right, from the local calendars (`sources::calendar`). It opens only from IPC
 //! or a keybind, so it holds the keyboard: the arrow keys move the chosen day, by a day or a week,
 //! `n` and `p` turn to the next and the previous month, Home or `t` goes back to today, and Tab
 //! moves the ring into the agenda, where Up and Down walk its events, and back, and `a` types a new
-//! event for the chosen day into a file of its own (ADR 0045); `e` or an event's Edit changes one
-//! added here, in place and keeping what its file holds, and holding `d` or its Remove removes it
-//! (ADR 0113). Weeks start on Monday (ADR 0015). It says when there are no calendars, when the
+//! event for the chosen day into a file of its own; `e` or an event's Edit changes one
+//! added here, in place and keeping what its file holds, and holding `d` or its Remove removes it.
+//! Weeks start on Monday. It says when there are no calendars, when the
 //! day has no events, and while the month's events are expanded, which is off the draw thread.
 
 use std::mem;
@@ -159,7 +159,7 @@ pub struct Adding {
 
 /*
  * the event being changed: its file, and the event as the Surface showed it, which the file must
- * still hold when the change is written (ADR 0113)
+ * still hold when the change is written
  */
 #[derive(Debug, Clone, PartialEq)]
 struct Replacing {
@@ -1133,7 +1133,7 @@ fn chip(label: &str, node: &'static str, ink: kanade_runtime::Color) -> Rectangl
 
 /*
  * what it is and when on `day`, and where. An event added here also has Edit, as `e`, and Remove,
- * which is held like `d` (ADR 0085): pressed by name or tapped it removes nothing
+ * which is held like `d`: pressed by name or tapped it removes nothing
  */
 fn row(monitor: &str, event: &Occurrence, day: NaiveDate, ring: bool) -> Rectangle {
     let title = if event.title.is_empty() {
@@ -1519,8 +1519,8 @@ fn change(monitor: &str, text: String, replacing: Option<Replacing>) {
 }
 
 /*
- * `e` changes and `d` held removes the event the ring is on, if it was added here (ADR 0045,
- * ADR 0085); false for any other key or event
+ * `e` edits the selected event and holding `d` removes it if it was added here.
+ * Returns false for any other key or event.
  */
 fn added(monitor: &str, key: Key) -> bool {
     let visit = IslandService::read().visit();
@@ -1562,7 +1562,7 @@ fn edit(monitor: &str, event: &Occurrence) {
     );
 }
 
-// starts holding the removal of `event`, which a release before `HOLD` drops (ADR 0085)
+// starts holding the removal of `event`, which a release before `HOLD` drops
 fn hold(monitor: &str, event: Occurrence) {
     let Some(added) = event.added.clone() else {
         return;

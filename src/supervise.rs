@@ -1,4 +1,4 @@
-//! Restarting a source thread that panicked (docs/archived/design.md Constraints + SLOs). The runtime does
+//! Restarting a source thread that panicked. The runtime does
 //! this for a Service's `listen()`; Kanade's own source threads come back the same way, so one bad
 //! reading costs a pause rather than the source for good. What a source has posted lives outside
 //! what restarts, so a restart neither posts it again nor forgets to withdraw it. A source's thread
@@ -8,8 +8,8 @@
 //! A source that returns is not restarted: some are done once their work is finished (`seed`), and
 //! one that ends because its bus went away must not spin. So a return is recorded like a panic,
 //! which `kanade status` shows, and the source that can go on after one runs its own loop with
-//! `crate::backoff` (as `battery`, `seat` and `wallpaper::watch` do). `niri` is one such: after ADR
-//! 0071 it reconnects its stream in its own loop, so the supervised run stays alive across a lost
+//! `crate::backoff` (as `battery`, `seat` and `wallpaper::watch` do). `niri` is one such. It
+//! reconnects its stream in its own loop, so the supervised run stays alive across a lost
 //! stream and a return there is still final.
 //!
 //! A return is a fault only for a source meant to run for the session. One whose returning is its

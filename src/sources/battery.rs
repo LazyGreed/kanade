@@ -82,7 +82,7 @@ impl Service for BatteryLevel {
 static PLUGGED: Mutex<Option<bool>> = Mutex::new(None);
 
 /*
- * a watcher of `BatteryLevel`: the charger going in or out fires its hook (ADR 0055). What it first
+ * a watcher of `BatteryLevel`: the charger going in or out fires its hook. What it first
  * sees is a baseline, and a machine without a battery has no charger to tell of
  */
 pub fn follow_charger_hook() {

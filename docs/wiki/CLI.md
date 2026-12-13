@@ -32,6 +32,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 | Check your day | `calendar`, `weather`, `timer`, `screen-time` (off by default) |
 
 - `launcher open` and a toggle that opens the Launcher wait for keyboard focus before returning success. You can then type immediately. An unconfirmed opening times out after five seconds.
+- When you open an HTTP or HTTPS link, the Launcher calls `xdg-open` and tries to bring the default browser window forward. If Kanade cannot identify the browser or tell which window received the link, it leaves focus to the desktop.
 - Pair `peek down` with `peek up` on key press and release. This leaves an open Surface alone.
 - `settings open [<page>]` opens [Settings](Settings.md). Omit the page to return to the last one. Use `settings close` to close it.
 - `gesture record <name>` records a stroke three times. `gesture list` shows mappings, `gesture` starts recognition and `gesture forget <name>` removes a recording. See [Gestures](Gestures.md).

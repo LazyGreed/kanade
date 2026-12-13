@@ -39,10 +39,10 @@ pub struct Config {
     // the Modules turned off, each once
     pub off: Vec<&'static str>,
 
-    // `windows.apps`: an app id to the `.desktop` file id its windows belong to (ADR 0014)
+    // `windows.apps`: an app id to the `.desktop` file id its windows belong to
     pub apps: BTreeMap<String, String>,
 
-    // `gestures`: gesture name to the Kanade verb it runs (ADR 0106)
+    // `gestures`: gesture name to the Kanade verb it runs
     pub gestures: BTreeMap<String, String>,
 
     // `dock.pinned`: the `.desktop` file ids the Dock keeps, in its order
@@ -58,25 +58,25 @@ pub struct Config {
     pub wallpaper_per_monitor: bool,
 
     // `wallpaper.moving`: an animated GIF or APNG is drawn by the shell rather than left to awww,
-    // which shows its first picture (ADR 0144)
+    // which shows its first picture
     pub wallpaper_moving: bool,
 
     // `calendar.paths`: the iCalendar files and directories the calendar reads, else the default
-    // directory (ADR 0015)
+    // directory
     pub calendars: Vec<String>,
 
     // `calendar.reminder`: minutes before an event without alarms of its own that it is reminded
-    // of, 0 for none (ADR 0043)
+    // of, 0 for none
     pub reminder: u32,
 
     // `calendar.subscriptions`: the https:// addresses of public iCalendar feeds, `webcal://` read
-    // as `https://` (ADR 0062). One may hold a secret: never logged, nor shown in `status`
+    // as `https://`. One may hold a secret: never logged, nor shown in `status`
     pub subscriptions: Vec<String>,
 
     // `calendar.subscription_interval`: minutes between fetches of each feed
     pub subscription_interval: u32,
 
-    // `weather.location`: where the weather is for; none fetches nothing (ADR 0017)
+    // `weather.location`: where the weather is for; none fetches nothing
     pub location: Option<Location>,
 
     // `weather.place`: the location's name, as the Weather Surface titles it
@@ -85,7 +85,7 @@ pub struct Config {
     // `weather.units`: how the Weather Surface reads temperatures and speeds
     pub units: Units,
 
-    // `brightness.backend`: what sets the screen's brightness (ADR 0082)
+    // `brightness.backend`: what sets the screen's brightness
     pub brightness_backend: Backend,
 
     // `appearance.*`: what the bodies are made of, and how they move
@@ -164,19 +164,19 @@ pub struct Config {
     // `launcher.actions`: the apps' Desktop Actions are rows of the Launcher
     pub launcher_actions: bool,
 
-    // `launcher.commands`: Kanade's own verbs, like Toggle Caffeine, are rows of the Launcher (ADR 0112)
+    // `launcher.commands`: Kanade's own verbs, like Toggle Caffeine, are rows of the Launcher
     pub launcher_commands: bool,
 
-    // `launcher.style`: the Island's own Surface, or a layer window of its own (ADR 0131)
+    // `launcher.style`: the Island's own Surface, or a layer window of its own
     pub launcher_style: LauncherStyle,
 
     // `launcher.quicklinks`: user shortcuts the Launcher lists (a URL or an argv list)
     pub quicklinks: Vec<Quicklink>,
 
-    // `settings.health_notice`: the one-time first-start Peek of checks that need attention (ADR 0088)
+    // `settings.health_notice`: the one-time first-start Peek of checks that need attention
     pub health_notice: bool,
 
-    // `idle.*`: after how long idle each stage fires (ADR 0047)
+    // `idle.*`: after how long idle each stage fires
     pub idle: Stages,
 
     // `banners.entrance`
@@ -197,55 +197,55 @@ pub struct Config {
 
     // `osd.layout`: a keyboard layout switch shows as an OSD
     pub osd_layout: bool,
-    // `desk.clock`: the Desk clock shows on the desktop (ADR 0137)
+    // `desk.clock`: the Desk clock shows on the desktop
     pub desk_clock: bool,
     // `desk.clock_corner`: where on each output the Desk stands, the clock and the media buttons
     pub desk_clock_corner: Corner,
-    // `desk.media`: the player's previous, play-pause and next buttons on the Desk (ADR 0137)
+    // `desk.media`: the player's previous, play-pause and next buttons on the Desk
     pub desk_media: bool,
-    // `desk.weather`: temperature and condition on the Desk, from the weather Service (ADR 0137)
+    // `desk.weather`: temperature and condition on the Desk, from the weather Service
     pub desk_weather: bool,
-    // `desk.agenda`: the next event's time on the Desk (ADR 0137)
+    // `desk.agenda`: the next event's time on the Desk
     pub desk_agenda: bool,
-    // `desk.agenda_titles`: the next event's title, off so the agenda line has no title (ADR 0137)
+    // `desk.agenda_titles`: the next event's title, off so the agenda line has no title
     pub desk_agenda_titles: bool,
-    // `desk.media_titles`: the track's title and artist on the Desk (ADR 0137)
+    // `desk.media_titles`: the track's title and artist on the Desk
     pub desk_media_titles: bool,
-    // `desk.notes`: the notes card under the Desk's lines, typed in place (ADR 0140)
+    // `desk.notes`: the notes card under the Desk's lines, typed in place
     pub desk_notes: bool,
     // `desk.place`: where each face stands on an output, in px from its top left corner; a face
-    // given none stands in the corner `desk_clock_corner` says (ADR 0143)
+    // given none stands in the corner `desk_clock_corner` says
     pub desk_place: BTreeMap<&'static str, Spot>,
-    // `screen-time.limit`: focused minutes before one notice that day; 0 is off (ADR 0138)
+    // `screen-time.limit`: focused minutes before one notice that day; 0 is off
     pub screen_time_limit: Duration,
-    // `screen-time.titles`: keep the focused window's title in the private file; off (ADR 0138)
+    // `screen-time.titles`: keep the focused window's title in the private file; off
     pub screen_time_titles: bool,
-    // `live.stale`: how long a live Activity lasts without a word from its program (ADR 0042)
+    // `live.stale`: how long a live Activity lasts without a word from its program
     pub live_stale: Duration,
     // `battery.*`: when a draining battery shows, and what a critical one does
     pub battery: Battery,
 
-    // `night-light.*`: when and how warm the screen turns (ADR 0046)
+    // `night-light.*`: when and how warm the screen turns
     pub night_light: NightLight,
 
     // `focus.*`: what Focus turns on
     pub focus: Focus,
 
-    // `dictate.*`: where a dictation's text goes (ADR 0111)
+    // `dictate.*`: where a dictation's text goes
     pub dictate: Dictate,
 
-    // `recording.*`: how a screen recording is encoded (ADR 0116)
+    // `recording.*`: how a screen recording is encoded
     pub recording: Recording,
 
     // `capture.annotate`: a screenshot `capture screenshot` saved opens in the editor
     pub capture_annotate: bool,
 
-    // `controls.tiles`: which switches the Controls Surface shows, in order and size (ADR 0067)
+    // `controls.tiles`: which switches the Controls Surface shows, in order and size
     pub tiles: Vec<Placed>,
     // `timer.pomodoro.*`: what `kanade timer pomodoro` runs when not told
     pub pomodoro: Pomodoro,
 
-    // `hooks.*`: the commands run on an event (ADR 0055)
+    // `hooks.*`: the commands run on an event
     pub hooks: Commands,
 
     // `output."<name>"`: each output's overrides of the keys marked per output, by output name
@@ -266,10 +266,10 @@ pub struct Appearance {
     // the family every label is set in, else Open Sauce One
     pub font: Option<String>,
 
-    // follow the desktop's reduced motion and higher contrast (ADR 0080)
+    // follow the desktop's reduced motion and higher contrast
     pub accessibility: bool,
 
-    // the UI scale in percent, on top of each output's own scale (ADR 0091)
+    // the UI scale in percent, on top of each output's own scale
     pub scale: u32,
 }
 
@@ -561,8 +561,8 @@ impl Default for Config {
             osd: OSD_TIME,
             palette: None,
             clock: Hours::default(),
-            // idle locking is hypridle's until this Module is turned on (ADR 0047); dictation sends
-            // audio to Google, so it is the user's choice (ADR 0111)
+            // idle locking is hypridle's until this Module is turned on; dictation sends
+            // audio to Google, so it is the user's choice
             off: vec!["dictation", "idle", "screen-time"],
             apps: BTreeMap::new(),
             gestures: BTreeMap::new(),
@@ -728,7 +728,7 @@ pub struct Focus {
     pub caffeine: bool,
     pub night_light: bool,
 
-    // `focus.auto` has `cast`: a screen cast turns Focus on, and off again when it ends (ADR 0078)
+    // `focus.auto` has `cast`: a screen cast turns Focus on, and off again when it ends
     pub cast: bool,
 }
 

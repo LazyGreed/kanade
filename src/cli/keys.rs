@@ -83,7 +83,7 @@ fn whole(range: Range) -> Json {
     json!({ "type": "integer", "minimum": range.least, "maximum": range.most })
 }
 
-// one Desk face's place: whole pixels from the output's top left corner (ADR 0143)
+// one Desk face's place: whole pixels from the output's top left corner
 fn spot() -> Json {
     json!({
         "type": "object",
@@ -234,7 +234,7 @@ pub fn set(key: &str, raw: &str) -> Result<String, String> {
     }
 
     // a Gesture's verb is config, as a hook's command is: both are set in files, never by a verb
-    // or the Settings window (ADR 0106)
+    // or the Settings window
     if matches!(setting.kind, Kind::Gestures(_)) {
         return Err(format!(
             "{key} maps a Gesture to a verb, so it is set in a file under the config directory, never here"

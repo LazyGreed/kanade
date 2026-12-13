@@ -1,10 +1,10 @@
-//! The Controls Surface's tile layout (ADR 0067): which switches show, in what order and at what
+//! The Controls Surface's tile layout: which switches show, in what order and at what
 //! size, and how they pack into rows. Pure: the config reads and writes it, and the Surface draws
 //! it and edits a draft of it.
 
 use std::fmt;
 
-// the Surface has room for this many rows of switches (ADR 0030)
+// the Surface has room for this many rows of switches
 pub const ROWS: usize = 3;
 
 /*

@@ -1,4 +1,4 @@
-//! Carries out what the machine decides (ADR 0111): `pw-record` for the audio, a thread for the
+//! Carries out what the machine decides: `pw-record` for the audio, a thread for the
 //! request, `wl-copy` or `wtype` for the text, the Activity for what the user sees. The one lock around the
 //! machine and what it works on is held for each step, never for a wait: the key and the consent
 //! are read, the request made and the text inserted on threads of their own, so the draw thread never
@@ -215,7 +215,7 @@ enum Job {
 
 /*
  * `pw-record` must start on the persistent gate thread: `setpriv --pdeathsig` kills it when its
- * starting thread exits, even if Kanade remains alive (ADR 0027).
+ * starting thread exits, even if Kanade remains alive.
  */
 static GATE: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 

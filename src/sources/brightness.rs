@@ -1,10 +1,10 @@
-//! The screen's backlight, 0 to 100 (ADR 0027 step 1). Polled, because the kernel doesn't announce
+//! The screen's backlight, 0 to 100. Polled, because the kernel doesn't announce
 //! a change to the backlight file; half a second keeps brightness keys feeling live. Set through
 //! logind, since the file belongs to root.
 //!
 //! Without a backlight, or with `brightness.backend = "ddcci"` (the accepted values are `auto`,
 //! `backlight` and `ddcci`; anything else is read as `auto`), the level is that of the external
-//! monitor on the focused output, over DDC/CI (ADR 0082). With no external monitor focused there,
+//! monitor on the focused output, over DDC/CI. With no external monitor focused there,
 //! the one chosen before stands, its index clamped to the monitors now present. A monitor's level is
 //! read once, on the `ddc` thread, and kept: the poll never touches the bus, and a change made on
 //! the monitor's own buttons is not seen.

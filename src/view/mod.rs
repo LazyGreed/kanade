@@ -66,7 +66,7 @@ pub(crate) use self::status::bar;
 pub(crate) use self::toast::toast_tile;
 
 /*
- * sizes the Island to the outputs, the settings and today's next event (ADR 0030), redrawing
+ * sizes the Island to the outputs, the settings and today's next event, redrawing
  * nothing when they ask for what it already has. An output that left keeps nothing here either:
  * the Island itself drops its own, and where it was last drawn goes with it
  */
@@ -365,7 +365,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     let hang = place.anchor.hang();
 
     /*
-     * merged with the Dock (ADR 0031), this window draws both: the Island's canvas lies at
+     * merged with the Dock, this window draws both: the Island's canvas lies at
      * `shell.island` in it and the Dock's at `shell.dock`, under one pane
      */
     let shell = merge::shell(monitor);
@@ -411,7 +411,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     /*
      * a fullscreen window covers the Island, which there waits on the Overlay layer, hidden, as niri
      * would send it frames only about once a second under the window: the OSD, or a Surface opened
-     * from a keybind, then shows over the window at once (ADR 0021). The overview draws the Top
+     * from a keybind, then shows over the window at once. The overview draws the Top
      * layer over every window
      */
     let covered = covered(monitor, || island.overview());
@@ -433,7 +433,7 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         request_frame();
     }
 
-    // what captures stays shown, wherever the Island goes, but not over a fullscreen window (ADR 0033)
+    // what captures stays shown, wherever the Island goes, but not over a fullscreen window
     let cluster = cluster::read(&monitor.name, covered, now);
     let capturing = cluster.is_some();
 

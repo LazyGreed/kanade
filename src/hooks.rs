@@ -1,4 +1,4 @@
-//! Hooks (ADR 0055): commands the user lists in the config, run on a closed set of events. The
+//! Hooks: commands the user lists in the config, run on a closed set of events. The
 //! Module that owns an event fires it from its own Service watcher or source, so one that is off
 //! fires nothing, and so does a `hooks` Module that is off. A fire never waits: the command runs on
 //! a thread of its own through the bounded child runner (`appearance::child`), under `setpriv

@@ -2,7 +2,7 @@
 //! errors an answer or a failed call becomes. Pure, so the shapes below can be changed and tested
 //! without a key. None of it holds the key or puts it in a message.
 //!
-//! UNVERIFIED (ADR 0111): no live key has been used against any of this. Every shape here is
+//! UNVERIFIED: no live key has been used against any of this. Every shape here is
 //! written from the documented Interactions API and may need adjusting: that the model takes
 //! inline audio, where `store` goes, and the field that holds the text of an answer.
 

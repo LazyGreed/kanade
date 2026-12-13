@@ -1,4 +1,4 @@
-//! `kanade doctor` (docs/archived/design.md CLI): read-only diagnostics of what Kanade runs on, a line
+//! `kanade doctor`: read-only diagnostics of what Kanade runs on, a line
 //! each: versions, the shell, niri, the Wayland protocols, the buses and PipeWire, the config, the
 //! Modules it turns on and what each needs outside Kanade. Runs without a shell, which may be what
 //! is wrong, so it reads everything itself. A failure means Kanade, or a Module that is on, cannot work; a
@@ -29,7 +29,7 @@ use crate::sources::{
     umbriel as umbriel_source, wake, wallpaper,
 };
 
-// the oldest niri Kanade follows (docs/archived/design.md Constraints)
+// the oldest niri Kanade follows
 const NIRI: (u32, u32) = (26, 4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,7 +103,7 @@ pub fn run() -> ExitCode {
 }
 
 /*
- * the checks of the shell this runs in, for Settings' Health page (ADR 0088): the same as
+ * the checks of the shell this runs in, for Settings' Health page: the same as
  * `kanade doctor`, which would only ask this shell about itself. Slow and blocking, so off the draw
  * thread
  */
@@ -210,7 +210,7 @@ struct Unit {
 }
 
 /*
- * the user unit that restarts a crashed shell, which a locked session needs (ADR 0018), with
+ * the user unit that restarts a crashed shell, which a locked session needs, with
  * `shell` the pid of the shell doctor talked to
  */
 fn unit(shell: Option<u32>) -> Check {
@@ -782,7 +782,7 @@ fn modules(config: &Config, running: bool) -> Vec<Check> {
         }
     }
 
-    // a grace is a window with no password, so it is said where the lock is checked (ADR 0066)
+    // a grace is a window with no password, so it is said where the lock is checked
     if resolved.on("lock")
         && let Some(grace) = lock::grace_of(config)
     {
@@ -1027,7 +1027,7 @@ const BLURRED: [&str; 5] = binds::PANE_NAMESPACES;
 /*
  * whether the compositor blurs the windows behind Kanade's panes, not only the wallpaper: under
  * niri it blurs what a layer asks for xray, the wallpaper alone, unless a layer rule in niri's
- * config (edited by Kanade only on request) sets `background-effect { xray false }` (ADR 0057).
+ * config (edited by Kanade only on request) sets `background-effect { xray false }`.
  * Under Umbriel the pane is translucent only while its `blur-kanade` layer rule blurs the layer
  * surface; neither compositor takes a region from Kanade for this. Asked only while the finish is
  * `blur`
@@ -1072,7 +1072,7 @@ fn blur_check() -> Option<Check> {
  * whether Umbriel's own layer rule blurs behind Kanade's panes: with `blur-kanade` the pane's
  * translucent fill shows Umbriel's blur, without it the pane draws the opaque tinted solid.
  * Umbriel blurs the layer surface where its alpha passes `blur_ignore_alpha`, not a region Kanade
- * sends (ADR 0153)
+ * sends
  */
 fn umbriel_blur_check() -> Check {
     let path = match crate::umbriel_config::target(None) {
@@ -1110,7 +1110,7 @@ fn umbriel_blur_check() -> Check {
 
 /*
  * whether Banners, which show a notification's text, are hidden from screencasts: only by an
- * opt-in layer rule in niri's config (edited by Kanade only on request), never a warning (ADR 0070). Asked only
+ * opt-in layer rule in niri's config (edited by Kanade only on request), never a warning. Asked only
  * while the `banners` Module runs
  */
 fn screencast_check(config: &Config) -> Option<Check> {
@@ -1152,7 +1152,7 @@ fn screencast_check(config: &Config) -> Option<Check> {
 }
 
 /*
- * the encoder a recording would use, which encodes a frame to find out (ADR 0116, Update): ok on a
+ * the encoder a recording would use, which encodes a frame to find out: ok on a
  * GPU's, a warning on the CPU's, which costs processor time, unless `encoder = software` asked
  * for it, and a failure with none. Always tried afresh, not as a recording remembers. Why, and
  * what to install for a GPU that is not used. Asked only while the `capture` Module runs and

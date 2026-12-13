@@ -1,5 +1,5 @@
 //! A Google calendar's events as one iCalendar file, which the `calendar` Module reads like any
-//! other (ADR 0016). Google expands the recurrences itself (`singleEvents`), so each occurrence is
+//! other. Google expands the recurrences itself (`singleEvents`), so each occurrence is
 //! one VEVENT of its own, with no rule: a timed one in UTC, an all-day one by its dates. Only what
 //! the Calendar Surface shows is written: title, place and times.
 

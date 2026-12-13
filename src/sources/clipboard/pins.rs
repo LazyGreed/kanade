@@ -1,6 +1,6 @@
-//! The pinned entries across restarts (ADR 0115): one file, `$XDG_STATE_HOME/kanade/clipboard-pins`,
+//! The pinned entries across restarts: one file, `$XDG_STATE_HOME/kanade/clipboard-pins`,
 //! owner-only (the file 0600, its directory 0700 when Kanade creates it), holding the pins as they were copied, plaintext.
-//! Only entries that passed the sensitive gate (ADR 0019) are ever pinned, so only those are written.
+//! Only entries that passed the sensitive gate are ever pinned, so only those are written.
 //!
 //! The file is outside input and is read defensively: a missing, unreadable, truncated, oversized or
 //! hostile file never stops the shell or loads anything but entries that are valid on their own, and

@@ -1,4 +1,4 @@
-# Kanade, run with niri's graphical session (ADR 0018). A crash while locked leaves niri locked on
+# Kanade, run with niri's graphical session. A crash while locked leaves niri locked on
 # its red screen; the restart locks it again. Install: see docs/wiki/Installation.md.
 
 [Unit]
@@ -7,7 +7,7 @@ Documentation=https://github.com/LazyGreed/kanade
 PartOf=graphical-session.target
 After=graphical-session.target
 Requisite=graphical-session.target
-# a shell that crashes at every start stops here, after 5 starts in 60 s; recovery is in ADR 0018
+# a shell that crashes at every start stops here, after 5 starts in 60 s
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

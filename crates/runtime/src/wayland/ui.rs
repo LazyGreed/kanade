@@ -1,4 +1,4 @@
-//! `kanade ui` on the event loop's thread (ADR 0095): the windows' trees, and acts on their nodes
+//! `kanade ui` on the event loop's thread: the windows' trees, and acts on their nodes
 //! through the windows' own pointer and keyboard paths, as a real pointer and keyboard would.
 
 use wayland_client::protocol::wl_surface::WlSurface;

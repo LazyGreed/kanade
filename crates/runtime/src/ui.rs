@@ -1,4 +1,4 @@
-//! The semantic tree (ADR 0095): the roles, names and states of the widgets that already take input,
+//! The semantic tree: the roles, names and states of the widgets that already take input,
 //! said by the views where they build those, and read from outside as `kanade ui`.
 //!
 //! The tree is the input targets of each window's last frame, so it is complete by construction

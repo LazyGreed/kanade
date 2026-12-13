@@ -1,4 +1,4 @@
-//! How a recording moves from one state to the next (ADR 0116), as a pure function of the state and
+//! How a recording moves from one state to the next, as a pure function of the state and
 //! what happened: no program run, no clock, no file read. The caller does the effects it returns and
 //! feeds back what came of them. Everything that happens carries the serial of the child it is about,
 //! so the end of one that is no longer the recording's is dropped.

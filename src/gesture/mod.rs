@@ -1,4 +1,4 @@
-//! The gesture launcher (ADR 0105 to 0109): `kanade gesture` covers the focused output with a
+//! The gesture launcher: `kanade gesture` covers the focused output with a
 //! layer that takes the pointer, the user draws one stroke with the left button held, and on
 //! release the stroke is matched against the recorded gestures (`recognizer`, `store`); a match
 //! runs the Kanade verb the config maps it to (`gestures.<name>`), nothing else.
@@ -76,7 +76,7 @@ impl Request {
 }
 
 /*
- * the words of a config's verb, if a gesture may run it (ADR 0107): the verbs that act on the
+ * the words of a config's verb, if a gesture may run it: the verbs that act on the
  * shell or the session's state, from an allow-list, so a verb added to the CLI later is refused
  * until named here. Not those that run a program, type or press into a window, sign in, wait on
  * the user or end the session. The gesture is data, so it can only ever name what the CLI does
@@ -590,7 +590,7 @@ fn act(verdict: Verdict) {
     }
 
     /*
-     * through the shell's own socket, the same path as the CLI (ADR 0107): the verb is parsed and
+     * through the shell's own socket, the same path as the CLI: the verb is parsed and
      * its Module checked again there. On a thread, as the draw thread answers it
      */
     let spawned = thread::Builder::new()

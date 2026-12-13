@@ -181,7 +181,7 @@ fn header(
             .elide(),
     ];
 
-    // the synced lyric line, in the artwork's accent, under the artist (ADR 0063)
+    // the synced lyric line, in the artwork's accent, under the artist
     if let Some((lyric, deck)) = deck.and_then(|deck| Some((deck.lyric.as_deref()?, deck))) {
         lines.push(Box::new(
             Text::new(lyric)

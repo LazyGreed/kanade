@@ -1,4 +1,4 @@
-//! Recommended layer rules for niri's config.kdl (ADR 0119 Slice 3, docs/wiki/Installation.md).
+//! Recommended layer rules for niri's config.kdl (docs/wiki/Installation.md).
 
 use std::fs;
 use std::path::PathBuf;

@@ -147,7 +147,7 @@ struct Waiting {
 static WAITING: Mutex<Option<Waiting>> = Mutex::new(None);
 
 // whether the Launcher is open, in either host: expanded from an island, or detached in its own
-// window, which no island's Surface is (ADR 0131)
+// window, which no island's Surface is
 fn launcher_shows(island: &IslandService) -> bool {
     island.open_launcher_on().is_some()
 }
@@ -400,7 +400,7 @@ mod tests {
     }
 
     /*
-     * ADR 0131: detached, the Launcher is a window of its own and no island expands to it, so
+     * detached, the Launcher is a window of its own and no island expands to it, so
      * asking the island's Surface said it never opened and refused the dmenu that opened it
      */
     #[test]

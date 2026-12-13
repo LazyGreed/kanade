@@ -1,4 +1,4 @@
-//! The backups of niri's config (ADR 0119): before Kanade changes the file, its bytes are kept in
+//! The backups of niri's config: before Kanade changes the file, its bytes are kept in
 //! `$XDG_STATE_HOME/kanade/niri-config/` (directory 0700, files 0600) as
 //! `<file>.<key>.<unix-ms>.bak`, the newest 20, and the first bytes Kanade ever saw as
 //! `<file>.<key>.orig`, which is never rotated away. `<file>.<key>.last` records the last change:

@@ -1,4 +1,4 @@
-//! Kanade's own region picker (ADR 0116, ADR 0162).
+//! Kanade's own region picker.
 //!
 //! A layer window over every monitor on `Layer::Overlay`. For a recording it dims the live screen
 //! and feeds the chosen rectangle to the recording runtime; for a screenshot it draws the frozen

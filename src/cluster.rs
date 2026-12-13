@@ -1,4 +1,4 @@
-//! The privacy cluster (ADRs 0005, 0033): a microphone, camera or screen capture in use, as a dot
+//! The privacy cluster: a microphone, camera or screen capture in use, as a dot
 //! of its color and shape each at the trailing end of the Island's body, inside it. Never an Activity: it
 //! shows whatever the island shows, and takes no pointer. Over a fullscreen window it does not
 //! show. `privacy.indicators` turns it off.

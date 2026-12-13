@@ -1,4 +1,4 @@
-//! The keyboard layout in use, as the lock screen shows it beside Caps Lock (ADR 0089): niri says
+//! The keyboard layout in use, as the lock screen shows it beside Caps Lock: niri says
 //! which it is, the shell hands the label in with the scene. A label is only a hint: nothing here
 //! can keep the lock from locking or unlocking, and a layout niri never told leaves it empty.
 

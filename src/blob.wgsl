@@ -1,4 +1,4 @@
-// Kanade's Satellites as one liquid shape with the Island's body (src/pane/blob.rs, ADR 0101): the
+// Kanade's Satellites as one liquid shape with the Island's body (src/pane/blob.rs): the
 // dots beside the body, each smoothly united with it and with the dots before it, so a dot that
 // comes out of the body pulls a neck that thins and snaps as it parts. Drawn under the body, and
 // only outside it, apart from the dots themselves: the body's own fill is the pane's.

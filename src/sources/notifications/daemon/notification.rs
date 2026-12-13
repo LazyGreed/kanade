@@ -31,7 +31,7 @@ pub struct Notification {
     pub(crate) has_default: bool,
 
     // the placeholder of the reply field when the sender asked for an inline reply (the KDE
-    // "inline-reply" action; ADR 0079), empty for the default one
+    // "inline-reply" action), empty for the default one
     pub(crate) reply: Option<String>,
 
     // the sender's unique bus name, who hears the reply; empty when unknown
@@ -43,7 +43,7 @@ pub struct Notification {
     // what its sender asked for as sound
     pub(crate) sound: Hints,
 
-    // the `value` hint: how far along it is, 0 to 100, for a progress Live Activity (ADR 0059)
+    // the `value` hint: how far along it is, 0 to 100, for a progress Live Activity
     pub(crate) value: Option<u8>,
 
     /*

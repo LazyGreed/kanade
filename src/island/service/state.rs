@@ -203,7 +203,7 @@ impl IslandService {
     pub fn resolve(&self, command: Command) -> Result<Option<Effect>, NoFocus> {
         /*
          * the detached Launcher is no island's Surface, but a window of its own on an output, and
-         * an IPC close or toggle reaches it the same way (ADR 0131)
+         * an IPC close or toggle reaches it the same way
          */
         let open = self.presentations.expanded().or_else(|| {
             self.presentations
@@ -332,7 +332,7 @@ impl IslandService {
         /*
          * the detached Launcher is a window of its own: opening it ends what the island showed,
          * with the keyboard it held, so no island stays Expanded behind it and its HOLD expiry
-         * cannot collapse the Launcher instead of itself (ADR 0131)
+         * cannot collapse the Launcher instead of itself
          */
         if surface == Surface::Launcher
             && self.presentations.launcher_style() == LauncherStyle::Detached
@@ -350,7 +350,7 @@ impl IslandService {
         let expanded = self.expanded(monitor);
 
         /*
-         * the first-start tour waits for the user and takes no keyboard (ADR 0123): it opens over a
+         * the first-start tour waits for the user and takes no keyboard: it opens over a
          * start with a window focused, where typing has to reach that window, and it stays until the
          * user closes it rather than for the hold
          */
@@ -371,7 +371,7 @@ impl IslandService {
         }
 
         /*
-         * polkit's prompt waits for an answer nothing else on screen can give (ADR 0146), so it
+         * polkit's prompt waits for an answer nothing else on screen can give, so it
          * holds the keyboard the password is typed with and stays until it is answered, cancelled, or
          * the session locks, rather than for the hold
          */
@@ -449,7 +449,7 @@ impl IslandService {
      * work that ends after its Surface closed never collapses the next one
      */
     pub fn finish(&mut self, monitor: &str, visit: u64, surface: Surface, now: Instant) {
-        // the detached Launcher is no island's Surface, so its own visit ends it (ADR 0131)
+        // the detached Launcher is no island's Surface, so its own visit ends it
         let detached = surface == Surface::Launcher
             && self.presentations.detached_on() == Some((monitor, visit));
 

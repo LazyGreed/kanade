@@ -121,8 +121,8 @@ pub fn roles(tone: Tone) -> ThemeRoles {
 }
 
 /*
- * the ramp of the wallpaper's source color in a finish; slate while there is none (ADRs 0050, 0051).
- * Blur follows `appearance.tone`: the dark ramp, or paper's while it is light (ADR 0057)
+ * the ramp of the wallpaper's source color in a finish; slate while there is none.
+ * Blur follows `appearance.tone`: the dark ramp, or paper's while it is light
  */
 pub fn island_roles(finish: Finish) -> ThemeRoles {
     static SLATE: LazyLock<[ThemeRoles; 2]> =

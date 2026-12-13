@@ -1,4 +1,4 @@
-//! Settings' Health page and the first-start notice (ADR 0088): `kanade doctor`'s checks, run
+//! Settings' Health page and the first-start notice: `kanade doctor`'s checks, run
 //! inside the shell off the draw thread and shown read-only. Nothing here fixes anything; each
 //! check says what is missing and doctor's detail lines say what to run.
 

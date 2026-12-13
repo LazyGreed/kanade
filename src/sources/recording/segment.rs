@@ -386,7 +386,7 @@ pub(super) fn reading(said: ChildStderr) -> io::Result<Arc<Reading>> {
 }
 
 /*
- * starts what records `segment` of a window (ADR 0117), if the recording still waits for it: niri's
+ * starts what records `segment` of a window, if the recording still waits for it: niri's
  * session for it, the encoder reading the session's PipeWire node, and the writer reading the
  * encoder. All of it is told to the machine as one recorder
  */

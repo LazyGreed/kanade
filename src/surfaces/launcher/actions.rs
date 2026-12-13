@@ -1,5 +1,5 @@
 /*
- * The actions Ctrl+K opens over the selected answer (ADR 0129): pressing it, its app's Desktop
+ * The actions Ctrl+K opens over the selected answer: pressing it, its app's Desktop
  * Actions, copying what names it, and the Dock's pin. A row that cannot act says why in its second
  * line and takes no press, rather than doing nothing.
  */

@@ -1,4 +1,4 @@
-//! Finding the Weather location without coordinates (ADR 0136): a place name through Open-Meteo's
+//! Finding the Weather location without coordinates: a place name through Open-Meteo's
 //! geocoding, or the approximate place of the machine's IP address through ipwho.is. Both are
 //! blocking one-shot requests that Settings runs on a worker when the user presses Find or Use my
 //! location, never on a timer and never at start: the IP address leaves the machine only for the

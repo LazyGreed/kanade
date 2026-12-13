@@ -1,4 +1,4 @@
-//! Today's focused time (ADR 0138). The list is the `ScreenTime` Service, which the worker posts.
+//! Today's focused time. The list is the `ScreenTime` Service, which the worker posts.
 //! This view never writes that Service and never writes the state file.
 
 use std::time::Instant;

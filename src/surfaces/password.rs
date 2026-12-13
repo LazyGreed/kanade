@@ -1,5 +1,5 @@
 //! The field a password is typed into, on the Island: a dot per character typed, the caret after
-//! the last one, and the lock that says what it is. Never a character of it (ADR 0146).
+//! the last one, and the lock that says what it is. Never a character of it.
 
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{Center, Padding, Rectangle, Row, Size, Start, Text, Widget, children};

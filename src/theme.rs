@@ -4,7 +4,7 @@
 //!
 //! Settings and the app adapters take light or dark roles Matugen derives from the wallpaper awww
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
-//! Dock and Banners take a tinted solid ramp from that wallpaper's hue (`tint`, ADR 0050).
+//! Dock and Banners take a tinted solid ramp from that wallpaper's hue (`tint`).
 
 use std::ffi::CString;
 
@@ -30,7 +30,7 @@ pub struct SemanticColors {
     // critical, like a battery about to die or a critical notification
     pub critical: Color,
 
-    // the black of the lock screen's pill and disc (ADR 0049); the Island's body is tinted (ADR 0050)
+    // the black of the lock screen's pill and disc; the Island's body is tinted
     pub island_surface: Color,
 
     // text and glyphs on the Island
@@ -64,7 +64,7 @@ pub fn signals() -> SemanticColors {
     }
 }
 
-// whether Blur is paper's ramp: `appearance.tone` is light (ADR 0057)
+// whether Blur is paper's ramp: `appearance.tone` is light
 fn blur_light() -> bool {
     crate::config::get().appearance.tone == crate::look::Tone::Light
 }
@@ -176,7 +176,7 @@ pub const DESK_BACKING: Color = Color::rgba(0, 0, 0, 132);
 pub const SHADOW_AMBIENT: Color = Color::rgba(0, 0, 0, 72);
 pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 44);
 
-// the ring of a pinned Island on the tinted ramp: white, so it reads on every hue (ADR 0050)
+// the ring of a pinned Island on the tinted ramp: white, so it reads on every hue
 pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 74);
 
 /*
@@ -230,10 +230,10 @@ pub fn pane_outer_border() -> Color {
     }
 }
 
-// what the idle dim grace fades the outputs to before the lock (ADR 0047)
+// what the idle dim grace fades the outputs to before the lock
 pub const IDLE_DIM: Color = Color::rgb(0, 0, 0);
 
-// the gesture overlay (ADR 0109): a light scrim over the output, and a trail of a soft wide line
+// the gesture overlay: a light scrim over the output, and a trail of a soft wide line
 // under a bright narrow one, which read on a light and on a dark desktop alike
 pub const GESTURE_SCRIM: Color = Color::rgba(0, 0, 0, 56);
 pub const GESTURE_GLOW: Color = Color::rgba(110, 170, 255, 70);

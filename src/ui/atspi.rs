@@ -1,9 +1,9 @@
-//! The AT-SPI bridge (ADR next-access): the semantic tree (ADR 0095) served as a real
+//! The AT-SPI bridge: the semantic tree served as a real
 //! `org.a11y.atspi` application on the accessibility bus, so a screen reader can find it.
 //!
 //! The tree is not copied here. Every D-Bus request asks `kanade ui describe` over Kanade's own IPC
 //! socket, so the AT-SPI tree is the same one the `ui` Module serves, under the same
-//! `ui.describe` mode, the same lock gate and the same scrubbing (ADR 0096, ADR 0098): content is
+//! `ui.describe` mode, the same lock gate and the same scrubbing: content is
 //! redacted outside `content` mode, a password's text is never in the tree at all, and while the
 //! session is locked the application has no children. The answer is reused for a second, so a
 //! client enumerating a window makes one call, not one per property, and nothing is read or built

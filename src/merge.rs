@@ -1,4 +1,4 @@
-//! The Island and the Dock where they share an edge and a side (ADR 0031, `dock.merge`): the
+//! The Island and the Dock where they share an edge and a side (`dock.merge`): the
 //! Island's window then draws both, as one shell with one pane. This lays the shell out;
 //! `view::island` draws it and `dock::window` steps out of the way.
 

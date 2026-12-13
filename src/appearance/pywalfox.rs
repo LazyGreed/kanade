@@ -1,4 +1,4 @@
-//! Pywalfox's native messaging host, so Firefox and Zen take the wallpaper colors live (ADR 0041).
+//! Pywalfox's native messaging host, so Firefox and Zen take the wallpaper colors live.
 //!
 //! The browser starts `kanade <manifest> pywalfox@frewacom.org` once per profile. The host answers
 //! the extension from the colors file the appearance worker writes, and pushes it again whenever

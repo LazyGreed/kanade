@@ -40,7 +40,7 @@ impl Service for Playback {
 }
 
 /*
- * what `kanade media` can ask of the player it would ask now, for the Desk's buttons (ADR 0137).
+ * what `kanade media` can ask of the player it would ask now, for the Desk's buttons.
  * Unlike `Playback` it is written at all times, by `media::follow`, and only when it changes; none
  * while no player is open or the Module is off
  */
@@ -57,7 +57,7 @@ impl Service for Remote {
     fn listen() {}
 }
 
-// the active player's title and artist, for the Desk when `desk.media_titles` is on (ADR 0137).
+// the active player's title and artist, for the Desk when `desk.media_titles` is on.
 // Written by `media::follow` when it changes; empty when no player is open. Never logged
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Caption {
@@ -102,7 +102,7 @@ pub struct Deck {
 
     pub timeline: Timeline,
 
-    // the synced lyric line at the player's position, when `media.lyrics` found lyrics (ADR 0063)
+    // the synced lyric line at the player's position, when `media.lyrics` found lyrics
     pub lyric: Option<String>,
 
     // toward the artwork's accent, or the neutral foreground without art or for grey art

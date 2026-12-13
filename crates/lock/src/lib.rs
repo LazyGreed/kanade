@@ -1,4 +1,4 @@
-//! The lock screen from outside the runtime (ADR 0025). niri waits a second for a lock surface on every
+//! The lock screen from outside the runtime. niri waits a second for a lock surface on every
 //! output and shows red where none came. So this crate holds `ext-session-lock` over its own
 //! Wayland connection, and draws each lock surface on the CPU the moment niri sizes it: the
 //! backdrop, worked out ahead from the scene the shell hands it, the clock, who is signed in and a

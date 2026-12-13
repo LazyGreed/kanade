@@ -1,4 +1,4 @@
-//! The dim grace (ADR 0047): a layer over everything on each output, taking no input, that fades
+//! The dim grace: a layer over everything on each output, taking no input, that fades
 //! toward dark from `idle.dim` until the lock, so a user still there sees it coming and moves.
 //! Hidden, it attaches no buffer and draws nothing.
 

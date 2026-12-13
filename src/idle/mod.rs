@@ -1,4 +1,4 @@
-//! Idle in the shell (ADR 0047): after `idle.dim` the outputs fade toward dark, at `idle.lock` the
+//! Idle in the shell: after `idle.dim` the outputs fade toward dark, at `idle.lock` the
 //! session locks as `kanade lock` does, then `idle.screen_off` powers the monitors off through niri
 //! and `idle.suspend` asks logind to suspend. Input at any point takes the dim away at once.
 //!
@@ -169,7 +169,7 @@ fn act(schedule: &mut Schedule, actions: Vec<Action>, now: Instant) {
             }
             Action::Undim => overlay::undim(),
             Action::Lock => {
-                // a lock asked again after one failed has no grace (ADR 0066)
+                // a lock asked again after one failed has no grace
                 let retry = SEEN.locked().failed.is_some();
 
                 if let Err(why) = locked(retry) {

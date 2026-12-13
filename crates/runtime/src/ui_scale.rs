@@ -1,4 +1,4 @@
-//! The UI scale: one multiplier on top of each output's own scale (ADR 0091).
+//! The UI scale: one multiplier on top of each output's own scale.
 //!
 //! Views, layouts and drawing work in a virtual space, the compositor's logical pixels divided
 //! by it. The runtime multiplies back wherever the compositor is spoken to (surface sizes,

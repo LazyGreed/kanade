@@ -1,5 +1,5 @@
 //! Network, Bluetooth and power profiles: `follow` watches the system bus for
-//! all three. None of it shows on the island (ADR 0007), so there is never a permanent Wi-Fi
+//! all three. None of it shows on the island, so there is never a permanent Wi-Fi
 //! indicator: the latest state is kept in `Connectivity`, `Adapter` and `Profiles` for the Controls
 //! Surface. Each daemon belongs to its own Module (`network`, `bluetooth`,
 //! `power`), and the watcher follows only those that are on; the State of one that is off stays at
@@ -473,7 +473,7 @@ fn refresh_all(daemons: Vec<Daemon>) {
 
         refresh(power::read());
 
-        // a hook tells of a change (ADR 0055); the first reading and a daemon coming back are none
+        // a hook tells of a change; the first reading and a daemon coming back are none
         let after = power::Profiles::read().active;
 
         if let (Some(before), Some(after)) = (before, after)

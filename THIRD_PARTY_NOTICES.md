@@ -1,10 +1,10 @@
 # Third-party notices
 
-Kanade's own source is under the [Apache License, Version 2.0](LICENSE). Code ported from Amane, `crates/runtime` (ADR 0028), `src/bus.rs` and the Services in `src/sources/`, stays under Amane's notice below. Continuous shell-corner geometry is adapted from islandcn under the MIT notice below. Other bundled content is `vendor/vello_encoding` (Apache-2.0 OR MIT, see `vendor/README.md`) and Open Sauce One (`assets/fonts/`, SIL Open Font License 1.1); the icons in `src/icons/` are drawn for Kanade. The crates below are fetched by Cargo, each under its own license, and are linked into the `kanade` binary. Anyone distributing that binary must include their copyright and license notices, which each crate ships in its source.
+Kanade's own source is under the [Apache License, Version 2.0](LICENSE). Code ported from Amane, `crates/runtime`, `src/bus.rs` and the Services in `src/sources/`, stays under Amane's notice below. Continuous shell-corner geometry is adapted from islandcn under the MIT notice below. Other bundled content is `vendor/vello_encoding` (Apache-2.0 OR MIT, see `vendor/README.md`) and Open Sauce One (`assets/fonts/`, SIL Open Font License 1.1); the icons in `src/icons/` are drawn for Kanade. The crate list includes both normal dependencies and build dependencies. Cargo uses some crates only at build time. Each crate ships its own license and copyright notices. Include the required notices for the crates you redistribute with `kanade`.
 
 ## Amane
 
-Kanade's runtime is ported from [Amane](https://github.com/MystiaFin/amane) (ADR 0028), and is Kanade's own code since; Kanade no longer depends on it.
+Kanade maintains its own port of the [Amane](https://github.com/MystiaFin/amane) runtime and no longer depends on Amane.
 
 ```
 MIT License
@@ -32,7 +32,7 @@ SOFTWARE.
 
 ## islandcn
 
-The continuous corner construction in `crates/runtime/src/graphics/continuous.rs` and `continuous.wgsl` adapts `lib/island/path.ts` from islandcn. See ADR 0150.
+The continuous corner construction in `crates/runtime/src/graphics/continuous.rs` and `continuous.wgsl` adapts `lib/island/path.ts` from islandcn.
 
 ```
 MIT License

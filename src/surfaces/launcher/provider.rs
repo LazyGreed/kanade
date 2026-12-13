@@ -1,6 +1,6 @@
 //! The Launcher's providers: each answers a query with what it finds, how well each answer
 //! fits, what its row shows and what pressing it does. The seam is Kanade's own; there is no
-//! plugin API (design.md, Launcher).
+//! plugin API.
 
 use std::path::PathBuf;
 
@@ -39,7 +39,7 @@ pub enum Fit {
     // every word of it is somewhere in what the answer says about itself
     Anywhere,
 
-    // the name is a typo or two away; never over a real answer (ADR 0152)
+    // the name is a typo or two away; never over a real answer
     Typo,
 }
 
@@ -77,14 +77,14 @@ pub enum Action {
     // opens another Surface or Settings, as the island does
     Open(Destination),
 
-    // runs this Kanade verb through the shell's own socket, as the CLI does (ADR 0112)
+    // runs this Kanade verb through the shell's own socket, as the CLI does
     Run(&'static [&'static str]),
 
     // answers the dmenu waiting with the place of the line chosen
     Choose(usize),
 
     /*
-     * opens this `https` address with `xdg-open`, by argv with no shell (ADR 0130). The one answer
+     * opens this `https` address with `xdg-open`, by argv with no shell. The one answer
      * the Launcher sends what was typed off the machine, so its row says where it goes
      */
     Browse(String),
@@ -98,7 +98,7 @@ pub struct Answer {
     pub fit: Fit,
 
     // offered for any text though it does not match it: a row waiting at the end, not an answer
-    // to the query, so it does not keep the web's rows away (ADR 0139)
+    // to the query, so it does not keep the web's rows away
     pub filler: bool,
 
     pub title: String,
@@ -130,7 +130,7 @@ pub fn ranked(providers: &[&dyn LauncherProvider], query: &str) -> Vec<Answer> {
 
 // `answers` in Fit order, then each fit's best match of `query`; stable, so a provider's own order
 // breaks score ties. A single provider's answers sorted by itself: `?` lists the command table
-// alone this way (ADR 0135)
+// alone this way
 pub fn ordered(mut answers: Vec<Answer>, query: &str) -> Vec<Answer> {
     let query = query.trim();
 
@@ -207,7 +207,7 @@ fn separator(ch: char) -> bool {
 }
 
 // Medium sensitivity: score >= 1.5 * (query length - 2) + 4, the length counting the query's
-// characters except a separator it skipped (ADR 0152).
+// characters except a separator it skipped.
 fn match_score(query: &str, name: &str) -> Option<i32> {
     let query = normalized(query);
     let name = normalized(name);
@@ -293,7 +293,7 @@ pub fn fit(query: &str, name: &str) -> Option<Fit> {
     let name_lowered = name.to_lowercase();
 
     // a name with no separator of its own runs its words together, so the query's separators are
-    // spacing the score skips: `libre office` reads `libreoffice` for the tiers too (ADR 0152)
+    // spacing the score skips: `libre office` reads `libreoffice` for the tiers too
     let compact = query
         .chars()
         .filter(|ch| !separator(*ch))
@@ -353,7 +353,7 @@ fn compared(text: &str) -> Vec<char> {
  * how well `name` answers a query that is a typo of it, after folding case and diacritics: the
  * first alphanumeric character must be the name's, the query needs four of them, and the optimal
  * string alignment must be within `typo_budget` and above zero, a zero being a real fit. Digits are
- * literal: only the same digit answers one (ADR 0152).
+ * literal: only the same digit answers one.
  */
 pub fn typo(query: &str, name: &str) -> Option<Fit> {
     let query = compared(query);
@@ -480,7 +480,7 @@ mod tests {
     }
 
     // a separator the name does not spell is skipped for the score and the tiers, and the
-    // threshold counts the query without it (ADR 0152)
+    // threshold counts the query without it
     #[test]
     fn a_separator_the_name_runs_together_is_skipped() {
         // the name has no separator, so its words are joined by the spelling alone
@@ -500,7 +500,7 @@ mod tests {
     }
 
     // a typo is one edit from four to seven alphanumeric characters, two from eight, and never a
-    // real fit, another first letter, a literal digit, or a short query (ADR 0152)
+    // real fit, another first letter, a literal digit, or a short query
     #[test]
     fn a_typo_is_admitted_within_its_budget() {
         assert_eq!(typo("fierfox", "Firefox"), Some(Fit::Typo));

@@ -1,9 +1,8 @@
-//! The keys the OSD answers and the lock lights it shows (ADR 0021), read off the keyboards' evdev
+//! The keys the OSD answers and the lock lights it shows, read off the keyboards' evdev
 //! devices beside niri, which keeps them ungrabbed. A keybind changes a level outside Kanade, so a
 //! press at a limit changes nothing Kanade could hear; the press itself can be heard. niri lights a
 //! keyboard's Caps Lock and Num Lock lights as it toggles them, which every reader of the device
-//! hears too. Typing, and a held key repeating, need none of this: the runtime's keyboard does both
-//! (ADR 0034).
+//! hears too. Typing, and a held key repeating, need none of this: the runtime's keyboard does both.
 //!
 //! Each device is masked in the kernel before it is read (`clock::mask_input`): only the level
 //! keys and the two lights ever reach Kanade, never a letter, and a device that cannot be masked is

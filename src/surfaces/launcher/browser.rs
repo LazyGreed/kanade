@@ -1,5 +1,5 @@
 /*
- * Brings forward the browser a web row opened (ADR 0130): `xdg-open` may open a tab in a window
+ * Brings forward the browser a web row opened: `xdg-open` may open a tab in a window
  * that is behind, or start a browser whose window never takes the focus, so the window the address
  * went to is focused once it is there. The browser is the one the desktop names as its default,
  * and its windows are the compositor's own list, so nothing is asked of the browser itself and no
@@ -278,7 +278,7 @@ fn is_browser_id(now: &[Window], id: u64, browser: &[String]) -> bool {
 /*
  * the ids a browser's windows may have as their `app_id`, from the entry the desktop names as the
  * default: the file id, its stem, `StartupWMClass` and the stem's last part, as the Dock matches
- * a window to its entry (ADR 0014). The apps the Launcher already lists give the class; without
+ * a window to its entry. The apps the Launcher already lists give the class; without
  * it, the ids of the file alone still name a browser like LibreWolf
  */
 fn browser_ids() -> Option<Vec<String>> {

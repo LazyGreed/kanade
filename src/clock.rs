@@ -16,7 +16,7 @@
 //! It also holds `interrupt`, which std lacks, for a child that must end cleanly, the one place a
 //! UTC moment becomes local time, which the calendar's events need too, `authenticate`, Linux-PAM's
 //! password check, which the lock screen runs itself so it can drop a result sleep made stale, and
-//! the kernel's input and rfkill ABI the OSD reads keys, lock lights and radios through (ADR 0021),
+//! the kernel's input and rfkill ABI the OSD reads keys, lock lights and radios through,
 //! and `WallTimer`, a wall-clock moment for a thread to wait for, like a calendar reminder.
 
 use std::ffi::{CString, c_char, c_int, c_void};
@@ -209,7 +209,7 @@ pub fn mask_input(device: &File, codes: &[(u16, &[u16])]) -> io::Result<()> {
 const I2C_SLAVE: ioctl::Opcode = opcode::none(0x07, 0x03);
 
 /*
- * an i2c-dev bus opened for reads and writes to the device at `address`, for DDC/CI (ADR 0082).
+ * an i2c-dev bus opened for reads and writes to the device at `address`, for DDC/CI.
  * The caller names a bus its own discovery found; nothing here probes
  */
 pub fn open_i2c(path: &std::path::Path, address: u16) -> io::Result<File> {
@@ -352,7 +352,7 @@ fn wall_timer() -> io::Result<OwnedFd> {
 }
 
 /*
- * a wall-clock moment one thread waits for, like a calendar reminder's (ADR 0043): it fires at the
+ * a wall-clock moment one thread waits for, like a calendar reminder's: it fires at the
  * moment set, at once after a resume that passed it, and early when the clock is set, so the
  * waiter works out again what is due. `set` and `wait` may be on different threads
  */
@@ -803,7 +803,7 @@ pub fn wait_readable(
     }
 }
 
-// what PAM says to the user meanwhile, as the lock screen shows it (ADR 0065)
+// what PAM says to the user meanwhile, as the lock screen shows it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     // PAM_TEXT_INFO, like "Place your finger on the reader"

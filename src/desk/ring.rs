@@ -1,4 +1,4 @@
-//! The Desk's keyboard ring over the media buttons that can act (ADR 0148). It is not an Island
+//! The Desk's keyboard ring over the media buttons that can act. It is not an Island
 //! visit and not a Surface ring: the pointer already has the window's `Keyboard::OnDemand`, asked
 //! for while it is on a button that can act, and the first Left or Right only draws the ring. The
 //! next Enter or Space runs that button's existing `media::request`. Escape clears the ring and

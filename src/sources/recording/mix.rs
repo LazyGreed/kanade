@@ -1,4 +1,4 @@
-//! A simultaneous system and microphone mix for recording (ADR 0116 update).
+//! A simultaneous system and microphone mix for recording.
 //!
 //! PulseAudio / PipeWire is asked for a virtual null sink (`kanade-record-mix`) and two loopback
 //! modules routing the default output monitor and default input source into it. While recording,

@@ -1,4 +1,4 @@
-//! Focus (ADR 0060): one switch for the pieces that quiet the session, Do Not Disturb, caffeine and
+//! Focus: one switch for the pieces that quiet the session, Do Not Disturb, caffeine and
 //! the night light, as `focus.*` chooses. It owns no thread and no state of its own beyond what it
 //! turned on: each piece that was already on is left alone, and `off` turns off only a piece still
 //! as `on` left it, so a Do Not Disturb, caffeine or night light mode the user set meanwhile is
@@ -8,7 +8,7 @@
 //!
 //! A piece whose Module is off is skipped, so Focus works with any of them.
 //!
-//! `focus.auto` may turn Focus on by itself (ADR 0078): a screen cast turns it on and its end turns
+//! `focus.auto` may turn Focus on by itself: a screen cast turns it on and its end turns
 //! it off again, but only the Focus the cast turned on. Any `on`, `off` or `toggle` meanwhile
 //! replaces it, or claims it, so it is the user's and stays.
 

@@ -1,4 +1,4 @@
-//! `pw-dump --monitor`, shared across `audio` and `privacy` (ADR 0003, ADR 0011):
+//! `pw-dump --monitor`, shared across `audio` and `privacy`:
 //! it prints PipeWire's graph, then every object that changes, so a reader blocks on its output and
 //! wakes only when the graph does. What an object means stays with the Module reading it.
 

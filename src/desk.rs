@@ -1,15 +1,15 @@
-//! The Desk (ADR 0137): faces of Services drawn as plain text on the desktop, in a window of its
+//! The Desk: faces of Services drawn as plain text on the desktop, in a window of its
 //! own on each output, under every other window. The Desk is the shell's whatever core is chosen,
 //! so it lives outside `island/`. The clock, weather, agenda and track line take no pointer. The
 //! media buttons, the notes card and each face's handle are the only parts of the window that do:
 //! its input region is those three buttons, the card, the handles, and nothing else, so every other
 //! click goes to what lies below. A face whose switch is off reads no Service. Event titles and the
 //! track's title and artist need their own switches. The notes card is the one face typed into in
-//! place (ADR 0140): it asks for the keyboard only while the pointer is on it or it is being typed
+//! place: it asks for the keyboard only while the pointer is on it or it is being typed
 //! into, never Exclusive. A face stands where `desk.place` puts it, else in the corner stack, and a
-//! handle moves it (ADR 0143). The pointer on a media button that can act asks for that same
+//! handle moves it. The pointer on a media button that can act asks for that same
 //! keyboard, and Left and Right then draw a ring over those buttons; Enter or Space runs the one it
-//! shows (ADR 0148). A note being typed and a face held by its handle take their keys first, and
+//! shows. A note being typed and a face held by its handle take their keys first, and
 //! the ring takes none of them.
 
 pub mod notes;
@@ -349,7 +349,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
 /*
  * where the Island's body stands on `monitor`, while it shows there, which a face being moved is
- * kept out of (ADR 0143). Autohide past its edge, or nothing to show, is no Island on the output
+ * kept out of. Autohide past its edge, or nothing to show, is no Island on the output
  */
 fn island_area(monitor: &Monitor) -> Option<Rect> {
     if view::hides() {
@@ -596,7 +596,7 @@ fn plain(line: String, corner: Corner) -> impl Widget + use<> {
 }
 
 /*
- * the notes card (ADR 0140): the Desk's own notes, the newest last, and the caret after the last
+ * the notes card: the Desk's own notes, the newest last, and the caret after the last
  * one while a click is typing into it. It is the Desk's only text that takes the pointer: a press
  * on it starts typing from the notes the file holds, and the pointer on it asks for the keyboard,
  * which the press then focuses. A note too long for the card is drawn with an ellipsis; the file

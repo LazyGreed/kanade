@@ -1,4 +1,4 @@
-//! The one-time first-start tour of opening the Island and finding its keybinds (ADR 0123).
+//! The one-time first-start tour of opening the Island and finding its keybinds.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -257,7 +257,7 @@ pub fn surface(open: bool, visit: u64) -> Rectangle {
 }
 
 /*
- * a press on the tour dismisses it (ADR 0123). The press is the tour's own content's: the island's
+ * a press on the tour dismisses it. The press is the tour's own content's: the island's
  * own target beneath only claims the Surface it already shows, which would leave the keyboard on the
  * tour with no deadline. Collapsing and disarming as Escape does, since the press gave OnDemand the
  * focus while the pointer rests on the pill

@@ -1,4 +1,4 @@
-//! Airplane mode as the kernel's rfkill has it (ADR 0021): every radio blocked, by a key, a switch
+//! Airplane mode as the kernel's rfkill has it: every radio blocked, by a key, a switch
 //! or a program, on a machine with more than one kind of radio; one with only Wi-Fi has no airplane
 //! mode, only Wi-Fi off. `/dev/rfkill` says each radio's change as it lands, so the OSD shows the mode
 //! turning whoever turned it. Reading needs the rfkill group, or the device's default ACL.
