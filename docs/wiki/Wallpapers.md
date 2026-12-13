@@ -35,7 +35,7 @@ With reduced motion (`reduced_motion = true`, or the desktop's preference when `
 
 ## Limits
 
-Only GIF, APNG and video containers ffmpeg reads move. A video with a rotation flag is drawn as stored, not as a phone would show it. A video's tile and preview show its cached poster; before one is cached they show as a picture that cannot be decoded. A window that fills an output but is transparent pauses the moving wallpaper too, which costs one late picture, not a visible change.
+Only GIF, APNG and video containers ffmpeg reads move. A video plays at its own rate, up to 60 frames a second; a faster file is capped there rather than slowed. A video with a rotation flag is drawn as stored, not as a phone would show it. A video's tile and preview show its cached poster; before one is cached they show as a picture that cannot be decoded. A window that fills an output but is transparent pauses the moving wallpaper too, which costs one late picture, not a visible change.
 
 A file that cannot be decoded leaves the wallpaper that was there, in awww and in the moving window, and is reported once. The path is never printed in the moving wallpaper's notice.
 

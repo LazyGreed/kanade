@@ -51,8 +51,8 @@ the backlog item "Wallpaper owned by the shell: video or GIF wallpaper paused wh
 - **The same bounds as a moving picture.** A video larger than `MOST_PIXELS` is refused before a
   frame is read, and the ring holds at most three frames, so memory stays bounded however long the
   file is. A file past 64 MiB is allowed, because it is streamed rather than read into memory; a
-  stuck or empty pass ends the decode instead of spawning forever. The file loops by starting the
-  decoder again at its end.
+  probe or decoder that gives no answer for ten seconds is stopped, and an empty pass ends the
+  decode instead of spawning forever. The file loops by starting the decoder again at its end.
 - **Occlusion is a filled output, not only a fullscreen one.** `Resting.covered` also takes the
   window an output shows when its tile fills the output, read from the selected compositor's
   `shown` snapshot with the UI scale, the same size comparison `fullscreen::covers` makes. A window
@@ -83,10 +83,13 @@ the backlog item "Wallpaper owned by the shell: video or GIF wallpaper paused wh
 
 ## Verification
 
-Unit-tested: the container sniff, the frame-rate bound and its cap bit, the ffmpeg argument list
-(local `file:` URL, `file` protocol, no `-r` unless capped), the fade's easing, the filled-output
-predicate and the picture cap. The poster cache is tested for its key, a made-once decode, a failed
-decode leaving nothing, the file a poster names, its bound and its arguments. Selection is tested end to end with a synthetic
+Unit-tested: the container sniff, the frame-rate bound and its cap bit, the pace of a video's shot
+at 60 and 240 fps (its own rate, not a GIF's unset one), a stalled frame read being let go, the
+ffmpeg argument list (local `file:` URL, `file` protocol, no `-r` unless capped), the fade's
+easing, the filled-output predicate and the picture cap. The poster cache is tested for its key, a
+made-once decode, a failed decode leaving nothing, the file a poster names, its bound (which keeps
+the poster just made), its privacy on a directory that already existed and its arguments.
+Selection is tested end to end with a synthetic
 MP4 made by the local ffmpeg and a fake awww: the poster is a cached PNG, made once, awww is handed
 it and not the video, a broken video makes no poster, and the listing offers a video. E2E NOT RUN:
 the video window over awww's still, the pause under a maximized window, the fade and its
