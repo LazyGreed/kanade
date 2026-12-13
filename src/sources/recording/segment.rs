@@ -15,11 +15,11 @@ pub(super) fn follow(said: Option<ChildStderr>, serial: u64, file: PathBuf, ran:
             };
 
             let status = child.wait();
-            let written = fs::metadata(&file).is_ok_and(|file| file.len() > 0);
+            let written = framed(&file);
 
-            // an empty file is one Kanade's recorder made, and is no recording
+            // a file with no frame is one Kanade's recorder made, and is no recording
             if !written {
-                discard_empty(&file);
+                discard_unframed(&file);
             }
 
             let segment = classify(status, written, said);
@@ -114,11 +114,138 @@ pub(super) fn abandon(mut held: Held) {
     }
 }
 
-// deletes the file at `path` if it is there and empty
-pub(super) fn discard_empty(path: &Path) {
-    if fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() == 0) {
+/*
+ * deletes the file at `path` only when it is there and is positively empty: a whole file of boxes
+ * Kanade's muxer wrote, holding no media box at all. Anything unreadable, partial or unknown is
+ * kept, as this deletes files a recording may still need
+ */
+pub(super) fn discard_unframed(path: &Path) {
+    if fs::metadata(path).is_ok_and(|file| file.is_file()) && media(path) == Media::Unframed {
         drop(fs::remove_file(path));
     }
+}
+
+/*
+ * whether the MP4 at `path` holds a frame yet: positive media evidence, as a resume waits for.
+ * Unknown counts as none: a file this check cannot read is not one to call recorded
+ */
+pub(super) fn framed(path: &Path) -> bool {
+    media(path) == Media::Framed
+}
+
+// what a walk of an MP4's top-level boxes proves about the file
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Media {
+    // an `mdat` holding samples: a frame is in the file
+    Framed,
+    // a whole file of boxes with no `mdat` payload and no fragment: the header alone
+    Unframed,
+    // not this check's to judge: another format, a box cut short, a file still being written
+    Unknown,
+}
+
+/*
+ * what the MP4 at `path` holds. A muxer writes its header first (`ftyp`, and `moov` with
+ * `empty_moov`), so a file that exists may hold no frame: samples live in an `mdat`, and a `moof`
+ * only names the ones in the `mdat` after it. A file that does not start with `ftyp` or `styp`, a
+ * box that runs past the end of the file, a header still being written, or an unreadable file is
+ * unknown: readiness needs positive evidence, and deletion needs positive proof of emptiness
+ */
+pub(super) fn media(path: &Path) -> Media {
+    use std::io::{Seek, SeekFrom};
+
+    let Ok(mut file) = fs::File::open(path) else {
+        return Media::Unknown;
+    };
+    let Ok(length) = file.metadata().map(|meta| meta.len()) else {
+        return Media::Unknown;
+    };
+
+    // no bytes is no frame, and nothing to lose
+    if length == 0 {
+        return Media::Unframed;
+    }
+
+    let mut offset = 0u64;
+    let mut fragment = false;
+
+    // a file of boxes: each says its size and kind. Bounded, as a file of nonsense must end
+    for _ in 0..64 {
+        if offset + 8 > length {
+            // a box header still being written, or a file too short to judge
+            return Media::Unknown;
+        }
+
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return Media::Unknown;
+        }
+
+        let mut header = [0u8; 8];
+
+        if file.read_exact(&mut header).is_err() {
+            return Media::Unknown;
+        }
+
+        let size = u32::from_be_bytes(header[..4].try_into().expect("four bytes"));
+        let kind = &header[4..8];
+
+        // every MP4 of Kanade's starts with one of these; anything else is not this check's to judge
+        if offset == 0 && !matches!(kind, b"ftyp" | b"styp") {
+            return Media::Unknown;
+        }
+
+        let (payload, end) = match size {
+            // to the end of the file, as a streaming muxer writes it
+            0 => (offset + 8, length),
+            1 => {
+                let mut large = [0u8; 8];
+
+                if file.read_exact(&mut large).is_err() {
+                    return Media::Unknown;
+                }
+
+                let size = u64::from_be_bytes(large);
+
+                (offset + 16, offset.saturating_add(size))
+            }
+            size => (offset + 8, offset.saturating_add(u64::from(size))),
+        };
+
+        if end < payload {
+            return Media::Unknown;
+        }
+
+        if kind == b"moof" {
+            fragment = true;
+        }
+
+        // a box past the end of the file is a file still being written, or cut short
+        if end > length {
+            return match kind {
+                // samples, of what there is of them: a frame, even half-written
+                b"mdat" if payload < length => Media::Framed,
+                _ => Media::Unknown,
+            };
+        }
+
+        // samples with payload: an `mdat` to the end of the file (a streaming muxer) is the same
+        if kind == b"mdat" && end > payload {
+            return Media::Framed;
+        }
+
+        if end == length {
+            // the last box is whole, and no `mdat` held a payload. A `moof` is a fragment begun,
+            // whose samples are not there: no proof of emptiness, so it is kept
+            return match fragment {
+                true => Media::Unknown,
+                false => Media::Unframed,
+            };
+        }
+
+        offset = end;
+    }
+
+    Media::Unknown
 }
 
 // the last `SAID` lines `said` prints until it closes
@@ -450,10 +577,10 @@ pub(super) fn follow_window(
                 cast.stop();
             }
 
-            let written = fs::metadata(&file).is_ok_and(|file| file.len() > 0);
+            let written = framed(&file);
 
             if !written {
-                discard_empty(&file);
+                discard_unframed(&file);
             }
 
             /*
@@ -795,3 +922,215 @@ pub(super) fn classify_window(
  * out, is saved as it is. One that runs finds out itself. Called on the niri thread, so it only
  * looks at a flag unless a recording is on
  */
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("kanade-segment-{name}-{}", std::process::id()));
+
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("a scratch folder");
+        dir
+    }
+
+    fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend(
+            u32::try_from(8 + payload.len())
+                .expect("a small box")
+                .to_be_bytes(),
+        );
+        bytes.extend(kind);
+        bytes.extend(payload);
+        bytes
+    }
+
+    fn file(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        fs::write(&path, bytes).expect("a file");
+        path
+    }
+
+    /*
+     * a muxer with `empty_moov` writes `ftyp` and `moov` before its first frame, so a file that
+     * exists is no frame yet: the wait for a resume's first frame answered at once on one
+     */
+    #[test]
+    fn a_header_is_no_frame() {
+        let dir = scratch("header");
+        let header = file(
+            &dir,
+            "header.mp4",
+            &[boxed(b"ftyp", b"iso5"), boxed(b"moov", &[0; 40])].concat(),
+        );
+
+        assert!(!framed(&header));
+
+        let framed_file = file(
+            &dir,
+            "framed.mp4",
+            &[
+                boxed(b"ftyp", b"iso5"),
+                boxed(b"moov", &[0; 40]),
+                boxed(b"moof", b"fragment"),
+                boxed(b"mdat", b"pixels"),
+            ]
+            .concat(),
+        );
+
+        assert!(framed(&framed_file));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    // a streaming muxer writes `mdat` to the end of the file: its payload is what is after it
+    #[test]
+    fn a_streaming_mdat_is_framed_only_with_payload() {
+        let dir = scratch("mdat");
+        let mut empty = Vec::new();
+        empty.extend(0u32.to_be_bytes());
+        empty.extend(b"mdat");
+
+        let none = file(
+            &dir,
+            "none.mp4",
+            &[boxed(b"ftyp", b"iso5"), empty.clone()].concat(),
+        );
+        assert!(!framed(&none));
+
+        let mut pixels = empty;
+        pixels.extend(b"pixels");
+        let some = file(
+            &dir,
+            "some.mp4",
+            &[boxed(b"ftyp", b"iso5"), pixels].concat(),
+        );
+        assert!(framed(&some));
+
+        // a size still being written past the end of the file is payload all the same
+        let mut growing = Vec::new();
+        growing.extend(4096u32.to_be_bytes());
+        growing.extend(b"mdat");
+        growing.extend(b"pixels");
+        let growing = file(
+            &dir,
+            "growing.mp4",
+            &[boxed(b"ftyp", b"iso5"), growing].concat(),
+        );
+        assert!(framed(&growing));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    // doubt keeps a file: only a whole file of boxes with no media is deleted
+    #[test]
+    fn only_an_unframed_file_is_discarded() {
+        let dir = scratch("discard");
+        let header = file(
+            &dir,
+            "header.mp4",
+            &[boxed(b"ftyp", b"iso5"), boxed(b"moov", b"")].concat(),
+        );
+        let framed_file = file(
+            &dir,
+            "framed.mp4",
+            &[boxed(b"ftyp", b"iso5"), boxed(b"mdat", b"x")].concat(),
+        );
+        let other = file(&dir, "other", b"frames");
+
+        discard_unframed(&header);
+        discard_unframed(&framed_file);
+        discard_unframed(&other);
+        discard_unframed(&dir.join("missing.mp4"));
+
+        assert!(!header.exists());
+        assert!(framed_file.exists());
+        assert!(other.exists());
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    // a moof names the samples of the mdat after it: it is no frame of its own, and no proof of
+    // emptiness either
+    #[test]
+    fn a_moof_alone_is_no_frame() {
+        let dir = scratch("moof");
+        let meta = file(
+            &dir,
+            "moof.mp4",
+            &[
+                boxed(b"ftyp", b"iso5"),
+                boxed(b"moov", &[0; 40]),
+                boxed(b"moof", b"fragment"),
+            ]
+            .concat(),
+        );
+
+        assert!(!framed(&meta));
+        discard_unframed(&meta);
+        assert!(meta.exists());
+
+        let fragment = file(
+            &dir,
+            "fragment.mp4",
+            &[
+                boxed(b"styp", b"iso5"),
+                boxed(b"moof", b"fragment"),
+                boxed(b"mdat", b"pixels"),
+            ]
+            .concat(),
+        );
+
+        assert!(framed(&fragment));
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    // a box that says more than the file holds is a file still being written, or cut short: no
+    // frame to trust, and never deleted
+    #[test]
+    fn a_truncated_box_is_kept() {
+        let dir = scratch("truncated");
+        let mut bytes = boxed(b"ftyp", b"iso5");
+        bytes.extend(20u32.to_be_bytes());
+        bytes.extend(b"moov");
+        bytes.extend([0u8; 4]);
+        let truncated = file(&dir, "truncated.mp4", &bytes);
+
+        assert!(!framed(&truncated));
+        discard_unframed(&truncated);
+        assert!(truncated.exists());
+
+        // an mdat cut short holds samples all the same
+        let mut bytes = boxed(b"ftyp", b"iso5");
+        bytes.extend(4096u32.to_be_bytes());
+        bytes.extend(b"mdat");
+        bytes.extend(b"pixels");
+        let cut = file(&dir, "cut.mp4", &bytes);
+
+        assert!(framed(&cut));
+        discard_unframed(&cut);
+        assert!(cut.exists());
+        drop(fs::remove_dir_all(&dir));
+    }
+
+    // an unreadable file is no frame, and is not one to delete
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_is_kept() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch("unreadable");
+        let path = file(&dir, "unreadable.mp4", &boxed(b"ftyp", b"iso5"));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).expect("no permissions");
+
+        // as root, permissions do not refuse the read, and there is nothing to check
+        if fs::File::open(&path).is_err() {
+            assert!(!framed(&path));
+            discard_unframed(&path);
+            assert!(path.exists());
+        }
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("permissions back");
+        drop(fs::remove_dir_all(&dir));
+    }
+}
