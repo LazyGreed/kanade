@@ -1,70 +1,43 @@
-# Live Activities and Hooks
+# Live Activities
 
-Two ways a program reacts to the shell: a **live Activity** shows what it is doing on the Island, and a **hook** runs a command when something happens.
-
-## Live Activities
-
-A live Activity is a line on every island posted by a program: a title, an optional progress bar and a detail line. They come from `kanade activity`, from notifications' progress, and from an app's launcher entry. The `live` Module is on by default.
-
-- At most 8 are live at once, of which notifications hold at most 3 and launcher entries at most 2 (a newer one takes the oldest's place). Another client Activity past 8 is refused until one ends.
-- An id is 1 to 64 letters, digits, `.`, `_` or `-`, and may not begin with `notification.`. Starting an id again starts it afresh.
-- A live Activity its program stops talking to is withdrawn after `live.stale`, 30 minutes by default (1 to 1440). `activity touch` says it still runs.
-- Titles and details are one line of plain text, control characters becoming spaces, cut to 80 and 160 characters, and never logged. A change within 250 ms of the last is held and shown when it is due; one that changes nothing shows nothing.
+## Show a command on the Island
 
 ```sh
-kanade activity start build "Building kanade"
-kanade activity progress build 40
-kanade activity detail build "compiling view"
-kanade activity end build "done"
+kanade activity run build "Building Kanade" --action cancel=Abort -- cargo build
 ```
 
-| Verb | Does |
-|---|---|
-| `start <id> <title>` | posts the Activity |
-| `progress <id> <amount>` | a percent (`40`, `40%`) or a fraction (`0.4`); draws a bar |
-| `detail <id> [<text>]` | a line under the title; none clears it |
-| `end\|fail <id> [<text>]` | ends it as done or failed, shown for 10 s on the focused output |
-| `touch <id>` | says it still runs |
-| `list` | each live one: id, progress (`-` when none), title, tab-separated |
-| `actions <id> [<key>=<label>]...` | up to 3 buttons, replacing those it had; none clears them |
-| `pressed <id>` | takes the oldest waiting press, prints its key; exit 1 with none |
-| `wait <id> [--timeout <seconds>]` | waits for a press, prints its key; exit 1 on timeout |
-| `run <id> <title> [--action <key>=<label>]... -- <command>...` | runs a command with an Activity for it, ended as done on exit 0 and failed otherwise, and exits as the command did |
+The Activity stays live while the command runs. Kanade reports success for exit code 0 and failure otherwise, then returns the command's exit status. If the `live` module is off, the command still runs.
 
-**Buttons.** A key is 1 to 32 of `a-z`, `0-9`, `_`, `-`; a label is one line cut to 24 characters and never the shell's own words (`Cancel`, `Now`, `Dismiss`, `Stop`, `Confirm`). The buttons show on Peek only. Kanade never runs anything for a press: it queues the key for the poster to read with `pressed` or `wait`. At most 4 presses wait, the oldest dropped, and a pressed button shows `...` until the poster's next `detail`, `progress`, `end`, `fail` or `actions`, or 10 seconds.
+Choose Abort on the Island's Peek, or run `kanade notifications open`. Activities with buttons appear above notification history, oldest first. Use Up and Down to choose a row, Left and Right to choose a button, or Tab to move through the controls. Press Enter or Space to activate it. Open Notifications if a narrow Peek hides a button.
 
-`activity run` reads presses itself: `--action cancel=<label>` sends SIGTERM to the command on a press. It exits 127 when the command cannot start and 128 + the signal when one ended it. The signal goes to the command, not its process group.
+`activity run` handles the `cancel` key by sending SIGTERM to the command. Its children may keep running. Use `cancel` alone with `run`. For custom actions, read the presses yourself.
 
-## Hooks
+## Report progress from a script
 
-A hook is a command the config lists for an event. They are in `[hooks]` ([Configuration](Configuration.md)), each a list of strings: the program and its arguments, run without a shell. At most 32 arguments, each at most 4096 bytes.
-
-```toml
-[hooks]
-lock = ["notify-send", "Kanade", "locked"]
-charger = ["sh", "-c", "echo $KANADE_CHARGER >> ~/power.log"]
-timeout = 10
+```sh
+kanade activity start export "Exporting photos"
+kanade activity progress export 40
+kanade activity detail export "40 of 100 photos"
+kanade activity actions export pause=Pause skip=Skip
+kanade activity wait export --timeout 30
 ```
 
-| Event | Fires | Environment |
-|---|---|---|
-| `lock`, `unlock` | the lock is held, or ended | |
-| `wallpaper` | a wallpaper is set or shown | `KANADE_WALLPAPER` its path |
-| `tone` | `appearance.tone` changes | `KANADE_TONE` `dark` or `light` |
-| `charger` | the charger goes in or out | `KANADE_CHARGER` `plugged` or `unplugged` |
-| `suspend`, `resume` | the machine sleeps (before the lock is asked), wakes, or a sleep failed | |
-| `started` | the shell started, once every Module that is on has | |
-| `dnd` | Do Not Disturb goes on or off | `KANADE_DND` `on` or `off` |
-| `power_profile` | the power profile changes (not the one at start) | `KANADE_POWER_PROFILE` its name |
-| `logout`, `reboot`, `poweroff` | before logind is asked to end, restart or power off | |
+The last command prints `pause` or `skip` when you press a button, or exits 1 on timeout. Your script decides what to do with that key. To poll instead, use `kanade activity pressed export`. It returns the oldest waiting key or exits 1 if none is waiting. The queue holds four presses and drops the oldest when full.
 
-`KANADE_HOOK` names the event in every run.
+```sh
+kanade activity actions export
+kanade activity progress export 100
+kanade activity end export "Photos exported"
+```
 
-- `hooks.timeout` is 1 to 300 seconds, 10 by default. A command still running is killed.
-- One run of an event is in flight at a time; a fire meanwhile is dropped, so a slow command never piles up.
-- A hook runs only under `setpriv --pdeathsig KILL` from util-linux, with an allow-listed environment, so it never outlives Kanade. Without `setpriv` no hook runs, and Kanade says so once.
-- The Module that owns an event must be on, and so must `hooks`. A hook is set in a config file only: `kanade config set` and Settings refuse it.
-- A logout, restart or power off waits for its hook up to `hooks.timeout`, and at most a few seconds. Nothing is prevented or cancelled.
-- `kanade status` reports how many hooks are configured and the last refusal. A background process a hook leaves behind is not held by Kanade.
+- `actions` replaces the buttons. Give no buttons to clear them. Use up to three unique keys of 1 to 32 lowercase ASCII letters, digits, `_` or `-`. Labels are limited to 24 characters. Kanade reserves Cancel, Now, Dismiss, Stop and Confirm.
+- `progress` accepts `40`, `40%` or `0.4` for 40 percent. Use `end` to finish or `kanade activity fail export "Disk full"` on error.
+- `kanade activity list` prints IDs, progress and titles. Use `kanade activity touch export` during long quiet steps. After 30 minutes without an update, Kanade withdraws the Activity. Change `live.stale` in [Configuration](Configuration.md) to adjust that interval.
 
-See [ADR 0042](../adr/0042-live-activities-from-outside.md), [ADR 0055](../adr/0055-hooks-run-user-commands.md) and [ADR 0110](../adr/0110-external-live-activities-carry-actions-and-hear-them-pressed.md).
+IDs accept 1 to 64 ASCII letters, digits, `.`, `_` or `-`. The prefixes `notification.` and `launcher.` are reserved. Starting the same ID again resets the Activity. Titles and details fit one line each, up to 80 and 160 characters respectively.
+
+## Progress from other apps
+
+Kanade can show up to eight live Activities. If all slots are full, end one before starting another. Notifications with a `value` progress hint can use three slots and follow Banner rules, including Do Not Disturb. Unity launcher entries can use two. Any app on the session bus can claim a launcher entry's identity.
+
+To run a command when Kanade locks or changes wallpaper, configure [Hooks](Hooks.md).

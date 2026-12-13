@@ -1,69 +1,39 @@
 # Dictation
 
-The `dictation` Module turns speech into text with the Gemini API (ADR 0111). It is off by default, and it needs a Gemini API key and your consent before it records or sends anything.
+**Dictation sends audio to Google's Gemini API.** Kanade keeps the recording in memory and sends it in one request when you stop. On the free tier, Google may use submissions to improve its products and human reviewers may see them. Keep passwords and confidential material out of dictation. Check the terms for your key before enabling it.
 
-> Status: recording, the request and inserting the text are built. The Gemini request has **not been checked against a live key**, and typing with `wtype` has not been run live. The first real dictation may fail with a refusal or an unreadable answer until the request is adjusted (ADR 0111, Unverified).
+## Set up the microphone and key
 
-## Privacy: read this first
+You'll need PipeWire's `pw-record`, a Secret Service keyring, `wl-copy` from wl-clipboard and a network connection. Install `wtype` for automatic typing or pasting.
 
-Each dictation sends its **audio to Google's servers**. Google's terms for the **free tier** allow it to use what you send to improve its products, and human reviewers may read it (check Google's current terms, which Kanade cannot vouch for). Do not dictate passwords, private or confidential matter, or things about other people while using a free-tier key. Paid usage is under different terms, which you should read; Kanade cannot tell which kind of key you gave it.
+1. Create a key in [Google AI Studio](https://aistudio.google.com/apikey). Run `kanade dictate key` and enter it at the hidden prompt. Kanade also accepts the key on standard input and stores it in the keyring.
+2. Run `kanade dictate consent` in a terminal. Read the disclosure and type `I agree` to accept it.
+3. Set `dictation = true` under `[modules]` in your [configuration](Configuration.md) and restart Kanade. Run `kanade dictate status` and check for `ready`.
 
-Kanade records only after you start a dictation, keeps the audio in memory (never on disk), sends it in one request when you stop, and forgets it. The microphone indicator on the island lights while it records, like for any program using the microphone, but only with the `privacy` Module on and `privacy.indicators = true`. Without them, nothing on screen says the microphone is open besides the Dictation Activity.
+## Record and cancel
 
-## Setup
-
-1. Make a key in [Google AI Studio](https://aistudio.google.com/apikey).
-2. Give it to Kanade: `kanade dictate key`. It reads the key from stdin, typed with no echo at a terminal or piped, like `secret-tool lookup ... | kanade dictate key`. The key is never taken from an argument. It is kept in the Secret Service (GNOME Keyring, KWallet, KeePassXC), never in the config, a log or `kanade ui`.
-3. Accept the disclosure above: `kanade dictate consent` prints it and asks you to type `I agree`. It must be typed at a terminal, so no script or keybind can accept for you. Kanade records the acceptance in `$XDG_STATE_HOME/kanade/dictation-consent`, readable by you only; if the disclosure changes, you are asked again.
-4. Turn the Module on in the config: `[modules]` `dictation = true`. It takes a restart.
-
-`kanade dictate forget` deletes the key and withdraws the consent. Consent is checked again just before the audio is sent, so a dictation recorded before you ran it is dropped, not sent; one already sent cannot be recalled.
-
-Nothing records or sends without both the key and the acceptance. `kanade dictate status` says how a dictation stands and whether the gate is `ready`, has `no key` or has `no consent` (it never shows the key).
-
-## Using it
-
-Bind the toggle in niri:
+Run `kanade dictate toggle` once to start and again to stop and send. For a niri shortcut, add this inside `binds`.
 
 ```kdl
-Mod+Alt+Y hotkey-overlay-title="Island: Dictate" { spawn "kanade" "dictate" "toggle"; }
+Mod+Alt+Y { spawn "kanade" "dictate" "toggle"; }
 ```
 
-`dictate down` / `up` is the same start and stop for a key held down: `down` starts only while idle, `up` stops and sends only that hold, and `up` does not stop a `toggle`. A start is still refused while locked. The first press of `toggle` starts recording, the second stops it and sends it. A recording stops by itself at 120 seconds and is sent as it is.
+For push-to-talk, send `kanade dictate down` on press and `kanade dictate up` on release. A release only stops a recording started with `down`. The Island shows elapsed time. The microphone dot also requires the `privacy` module and `privacy.indicators = true`.
 
-The island shows the recording with the seconds heard (Stop and Cancel on Peek), then that it transcribes (Discard), then what was done with the text or why it failed. Before you stop, `kanade dictate cancel` (or Cancel) drops it and the audio with it. Once you stopped it, the audio is already on its way to Google and cannot be recalled: Discard (and `cancel`) only throws the answer away, and nothing is inserted.
+At 120 seconds, Kanade stops and sends automatically. Run `kanade dictate cancel` before stopping to discard the audio. Locking also cancels an active recording. Once transcription starts, Cancel or Discard drops the result. It can't recall audio already sent. Wait for the result or discard it before starting again.
 
-A start is refused while the session is locked. A recording not yet stopped when the session locks is cancelled ("Cancelled: the session locked"), so the microphone is not left open behind the lock screen. The toggle is also refused for the moment the key and consent are being read.
+## Choose where the text goes
 
-By default the text goes to the clipboard (`wl-copy`, from wl-clipboard), so paste it where you want it. It reaches `wl-copy` on its stdin, not in the arguments other programs can read. Keep in mind that a clipboard history, yours or Kanade's `clipboard` Module, then holds it.
+The default `copy` mode leaves the transcript on the clipboard. Clipboard history may keep a copy. To type into the original window instead, add this configuration.
 
-## Putting the text in the window
+```toml
+[dictate]
+insert = "type"
+never_in = ["org.keepassxc.KeePassXC"]
+```
 
-`[dictate]` `insert` says where the text goes:
+`type` sends one line with control characters replaced by spaces. `paste` copies that line and sends Ctrl+V. For terminals that require Ctrl+Shift+V, choose `type` or paste manually.
 
-- `"copy"` (default): the clipboard.
-- `"paste"`: the clipboard (as the same one line `type` types), then Ctrl+V sent to the focused window with `wtype`. The text stays on the clipboard. Terminals paste with Ctrl+Shift+V, so use `"type"` there.
-- `"type"`: typed into the focused window with `wtype`, as one line. Line breaks, tabs and any other control character such as Escape or Ctrl-C become a space, so a terminal is never told to run what you said.
+Use app IDs from `niri msg windows` for `never_in`. For both automatic modes, a listed app, a changed or unknown window, a locked session or a missing `wtype` causes Kanade to copy the text with a sensitive flag instead. Clipboard managers can ignore that flag. Focus can still move after the final check, so use `copy` if you need to choose the destination yourself.
 
-Kanade types or pastes only into the window you started the dictation in, as far as it can tell: it checks again right before sending the keys. Focus can still move in the instant between that check and the compositor acting on them, so for text you cannot let leak, use `copy` or list the app in `never_in`.
-
-The text falls back to the clipboard, marked sensitive (`wl-copy --sensitive`, so clipboard managers that honor it skip it), and the island says why (`Copied; the window changed`), when:
-
-- the session is locked (the text is copied; nothing is typed at the lock screen);
-- another window has the focus when the text is ready, or the focused window is unknown;
-- the focused window's app id is in `never_in`: ids as in `niri msg windows`, compared without case; empty by default, add your password manager, e.g. `never_in = ["org.keepassxc.KeePassXC"]`;
-- `wtype` is not installed, or fails.
-
-The island always says what was done: `Typed`, `Pasted` or `Copied`, with the reason for a fallback. The text is never written to a log. Both settings are in the Settings app under Notifications & privacy.
-
-## Limits
-
-- Gemini API only; no local model, no streaming. The text appears after you stop.
-- 120 seconds per dictation.
-- Needs a network, `pw-record` (PipeWire) and the Secret Service. It needs `wl-copy` for the clipboard, and `wtype` for `type` and `paste`.
-- A recording under about 0.2 seconds is not sent. A failed or cancelled dictation keeps nothing.
-- One dictation at a time; `toggle` while it transcribes is refused until it ends or you discard it.
-- The free tier's quotas apply; a rate limit shows as such.
-- When Google answers with an error, the island says so with the HTTP status. A server failure reads like "Gemini is unavailable (503); try again"; a refusal reads like "Gemini refused the request (400)". The log (stderr) gets one line with Google's own words: `kanade: dictation: Gemini answered 503: UNAVAILABLE <message>`, the message with your key cut out, on one line and capped. A network failure logs only its kind (timeout, host not found, TLS error), never an address or a header. Nothing is retried.
-- An answer with no text in it shows as "No speech heard". When Google's answer cannot be read as a transcript at all, or has none, Kanade writes one line to its log (stderr) with the shape of the answer: the HTTP status, its top-level field names and its step types, never the text, a header, your audio or the key.
-- A transcript is the model's reading, inserted as it came.
+Run `kanade dictate forget` to delete the key and withdraw consent.

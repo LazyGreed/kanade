@@ -29,7 +29,7 @@ pub fn run() -> ExitCode {
             "install",
             "--locked",
             "--git",
-            "https://github.com/0x1d1e/kanade",
+            "https://github.com/LazyGreed/kanade",
             "--branch",
             "main",
             "--root",

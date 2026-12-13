@@ -3,7 +3,7 @@
 
 [Unit]
 Description=Kanade shell for niri
-Documentation=https://github.com/0x1d1e/kanade
+Documentation=https://github.com/LazyGreed/kanade
 PartOf=graphical-session.target
 After=graphical-session.target
 Requisite=graphical-session.target

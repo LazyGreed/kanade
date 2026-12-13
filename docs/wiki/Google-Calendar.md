@@ -1,28 +1,24 @@
 # Google Calendar
 
-The `google-calendar` Module shows a Google account's calendars on the Calendar Surface beside the local ones (ADR 0016). Kanade signs in with your own OAuth client, so you make one once:
+Kanade reads the calendars you have selected in Google Calendar. Make changes in Google Calendar. Events you add in [Calendar](Calendar.md) stay on this computer.
 
-## Setup
+## Connect an account
 
-1. In [Google Cloud](https://console.cloud.google.com/), create a project and enable the Google Calendar API in it.
-2. Under Google Auth Platform, set up the consent screen as External and add yourself as a test user.
-3. Create an OAuth client of type Desktop app and download its JSON file.
-4. Run `kanade google-calendar sign-in ~/Downloads/client_secret_….json` and allow read access in the browser that opens.
+Install `xdg-open`, keep the `calendar` and `google-calendar` modules enabled and unlock your desktop's Secret Service keyring.
 
-## After signing in
+1. In [Google Cloud](https://console.cloud.google.com/), create a project and enable the Google Calendar API.
+2. In Google Auth Platform, configure an External audience and add your account as a test user.
+3. Create an OAuth client of type **Desktop app**. Download its JSON file and save it as `~/Downloads/calendar-client.json`.
+4. Run `kanade google-calendar sign-in ~/Downloads/calendar-client.json`. Grant read-only access in the browser, then check `kanade google-calendar status`.
 
-The client and the refresh token go to the Secret Service, never to the config or a log, so the downloaded file can be deleted afterwards.
+Kanade stores the OAuth client and refresh token in the keyring. You can delete the downloaded JSON after signing in. With an external app in Testing, expect to sign in again after seven days.
 
-Kanade syncs at start, every 15 minutes and on `kanade google-calendar sync`. It syncs each calendar shown in Google Calendar, from a year back to two years ahead.
+## Find a missing event
 
-The synced calendars are kept in `~/.cache/kanade/google-calendar/`, readable only by you.
+Run `kanade calendar open`. If an event is missing, check that the calendar is selected and visible in Google Calendar. Kanade syncs roughly one year back and two years ahead, at startup and every 15 minutes.
 
-A problem, like access revoked or no network, shows under the agenda and in `kanade google-calendar status`. The events synced before stay, and the local calendars are not affected.
+Run `kanade google-calendar sync` to request an update. Check `kanade google-calendar status` or the message under the agenda. A network failure leaves the last synced events in a private cache under `$XDG_CACHE_HOME/kanade/google-calendar`. If access expired or was revoked, sign in again.
 
-While the consent screen is in Testing, Google ends the sign-in after 7 days and the Surface asks you to sign in again; publishing it to production avoids that.
+## Disconnect
 
-`kanade google-calendar sign-out` revokes access at Google and deletes the credentials and the synced events.
-
-## Writing back
-
-Kanade only reads Google's calendars. An event that came from Google is read-only on the Calendar Surface: Edit and Remove are offered only on events Kanade added itself. Change or delete a Google event in Google Calendar or another client; it shows within 15 minutes, or at once with `kanade google-calendar sync`. The same holds for the files under `calendar.paths` and for subscribed feeds, which another tool or server owns.
+Run `kanade google-calendar sign-out` to remove the saved credentials and synced events. Kanade also asks Google to revoke the grant. If Google was unreachable, remove access in your Google account too.

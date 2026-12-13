@@ -1717,7 +1717,7 @@ pub const WALLPAPER: &[Setting] = &[
     Setting {
         key: "wallpaper.moving",
         label: "Moving wallpapers",
-        help: "on, a moving image picked as the wallpaper is drawn by Kanade, at the speed it was made at, and pauses while the session is locked, niri's overview is open or a fullscreen window covers its monitor; off, awww shows such a file as its first picture",
+        help: "on, a moving image or video picked as the wallpaper is drawn by Kanade, at the speed it was made at, and pauses while the session is locked, the compositor's overview is open or a fullscreen or maximized window covers its monitor; off, awww shows such a file as its first picture",
         kind: Kind::Switch(Field {
             get: |config| config.wallpaper_moving,
             set: |config, on| config.wallpaper_moving = on,
