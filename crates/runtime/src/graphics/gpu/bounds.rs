@@ -10,11 +10,16 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    pub fn include(&mut self, command: &Command) {
+    pub fn include(&mut self, command: &Command, clips: &[BezierPath]) {
         if self.right.is_infinite() {
             return;
         }
-        if self.extend(command).is_none() {
+        // Each pushed layer contributes a path to Vello's tile allocation, even for a tiny fill.
+        if self.extend(command).is_none()
+            || clips
+                .iter()
+                .any(|clip| self.path(clip, Transform::IDENTITY, 0.0).is_none())
+        {
             self.right = f32::INFINITY;
             self.bottom = f32::INFINITY;
         }
@@ -137,11 +142,11 @@ mod tests {
     #[test]
     fn bucket_keeps_origin_and_unions_the_batch_up_to_canvas_edges() {
         let mut bounds = Bounds::default();
-        bounds.include(&fill(Transform::IDENTITY));
+        bounds.include(&fill(Transform::IDENTITY), &[]);
         assert_eq!(bounds.size(692, 572), (64, 64));
-        bounds.include(&fill(Transform::from_translate(42.25, 0.0)));
+        bounds.include(&fill(Transform::from_translate(42.25, 0.0)), &[]);
         assert_eq!(bounds.size(692, 572), (128, 64));
-        bounds.include(&fill(Transform::from_translate(0.0, 568.0)));
+        bounds.include(&fill(Transform::from_translate(0.0, 568.0)), &[]);
         assert_eq!(bounds.size(692, 572), (128, 572));
     }
 
@@ -152,26 +157,32 @@ mod tests {
         path.quad_to(50.0, 0.0, 1.0, 1.0);
         path.cubic_to(1.0, -80.0, 0.0, 1.0, 1.0, 1.0);
         let mut bounds = Bounds::default();
-        bounds.include(&Command::Stroke {
-            path: path.finish().unwrap(),
-            transform: Transform::from_row(0.0, 2.0, -1.0, 0.0, 0.0, 0.0),
-            thickness: 10.0,
-            color: Color::WHITE,
-            cap: Cap::Square,
-        });
+        bounds.include(
+            &Command::Stroke {
+                path: path.finish().unwrap(),
+                transform: Transform::from_row(0.0, 2.0, -1.0, 0.0, 0.0, 0.0),
+                thickness: 10.0,
+                color: Color::WHITE,
+                cap: Cap::Square,
+            },
+            &[],
+        );
         assert_eq!(bounds.size(692, 572), (128, 192));
     }
 
     #[test]
     fn island_shadow_includes_scaled_blur_before_rounding() {
         let mut bounds = Bounds::default();
-        bounds.include(&Command::Shadow {
-            area: Area::new(100.0, 4.0, 200.0, 48.0),
-            radius: Corners::from(12.0),
-            transform: Transform::from_scale(2.0, 2.0),
-            blur: 20.0,
-            color: Color::WHITE,
-        });
+        bounds.include(
+            &Command::Shadow {
+                area: Area::new(100.0, 4.0, 200.0, 48.0),
+                radius: Corners::from(12.0),
+                transform: Transform::from_scale(2.0, 2.0),
+                blur: 20.0,
+                color: Color::WHITE,
+            },
+            &[],
+        );
         assert_eq!(bounds.size(692, 572), (692, 192));
     }
 
@@ -186,8 +197,8 @@ mod tests {
             },
         ] {
             let mut bounds = Bounds::default();
-            bounds.include(&command);
-            bounds.include(&fill(Transform::IDENTITY));
+            bounds.include(&command, &[]);
+            bounds.include(&fill(Transform::IDENTITY), &[]);
             assert_eq!(bounds.size(692, 572), (692, 572));
         }
     }

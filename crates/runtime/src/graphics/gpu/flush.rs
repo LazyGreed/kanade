@@ -30,7 +30,7 @@ impl Gpu {
         if let Some(kept) = self.unchanged(index, scene, size).cloned() {
             self.lay(&kept, canvas, 1.0, true);
         } else {
-            let scratch = self.paint_target(index, size);
+            let scratch = self.take_scratch(size.0, size.1);
             self.render(scene, &scratch);
 
             self.lay(&scratch, canvas, 1.0, true);

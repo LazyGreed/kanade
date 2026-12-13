@@ -18,6 +18,21 @@ struct Batch {
     bounds: Bounds,
 }
 
+// The vendored Vello scales tile and command buffers with target area. Keep dense
+// scenes (including repeated clip paths around dot-matrix text) at canvas size.
+const MAX_CROPPED_PATHS: u32 = 8;
+
+impl Batch {
+    fn take_size(&mut self, width: u32, height: u32) -> (u32, u32) {
+        let bounds = std::mem::take(&mut self.bounds);
+        if self.scene.encoding().n_paths > MAX_CROPPED_PATHS {
+            (width, height)
+        } else {
+            bounds.size(width, height)
+        }
+    }
+}
+
 /*
  * rectangles, borders and letters go to the quads, anything else to vello;
  * whichever was gathering is drawn first when the other takes over, so
@@ -231,13 +246,11 @@ impl Gpu {
 
     // vello's drawing so far goes down first, so the quads land on top of it
     fn paint_pending_vello(&mut self, batch: &mut Batch, canvas: &Texture) {
-        let bounds = std::mem::take(&mut batch.bounds);
         if !batch.scene.encoding().is_empty() {
-            self.paint(
-                &mut batch.scene,
-                canvas,
-                bounds.size(canvas.width(), canvas.height()),
-            );
+            let size = batch.take_size(canvas.width(), canvas.height());
+            self.paint(&mut batch.scene, canvas, size);
+        } else {
+            batch.bounds = Bounds::default();
         }
     }
 
@@ -263,7 +276,9 @@ impl Gpu {
             paths.push(path);
         }
 
-        batch.bounds.include(&command);
+        if batch.scene.encoding().n_paths < MAX_CROPPED_PATHS {
+            batch.bounds.include(&command, &paths);
+        }
         let scene = &mut batch.scene;
         for path in &paths {
             scene.push_layer(
@@ -393,4 +408,71 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
         area: device_area(area, transform),
         radius: radius.map(|corner| corner * scale),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::graphics::{BezierPath, Color, PathBuilder};
+
+    fn dot(batch: &mut Batch, x: f32, clips: &[BezierPath]) {
+        let mut path = PathBuilder::new();
+        path.arc(x, 34.0, 1.0, 0.0, 360.0);
+        path.close();
+        let path = path.finish().unwrap();
+        let command = Command::Fill {
+            path,
+            transform: Transform::IDENTITY,
+            color: Color::WHITE,
+        };
+        batch.bounds.include(&command, clips);
+        for clip in clips {
+            batch.scene.push_layer(
+                Fill::NonZero,
+                Mix::Normal,
+                1.0,
+                Affine::IDENTITY,
+                &bezier(clip),
+            );
+        }
+        let Command::Fill {
+            path,
+            transform,
+            color,
+        } = command
+        else {
+            unreachable!()
+        };
+        super::super::shape::fill(&mut batch.scene, &path, transform, color);
+        for _ in clips {
+            batch.scene.pop_layer();
+        }
+    }
+
+    #[test]
+    fn small_fill_includes_outer_and_inner_clip_paths() {
+        let mut batch = Batch::default();
+        let clips = [
+            Area::new(0.0, 0.0, 410.0, 300.0)
+                .trace(Corners::from(24.0))
+                .unwrap(),
+            Area::new(0.0, 0.0, 110.0, 72.0)
+                .trace(Corners::from(4.0))
+                .unwrap(),
+        ];
+        dot(&mut batch, 32.0, &clips);
+        assert_eq!(batch.take_size(692, 572), (448, 320));
+    }
+
+    #[test]
+    fn dense_dot_readout_uses_full_canvas_then_small_icon_can_crop() {
+        let mut batch = Batch::default();
+        for index in 0..19 {
+            dot(&mut batch, 510.0 + index as f32 * 2.5, &[]);
+        }
+        assert_eq!(batch.take_size(692, 572), (692, 572));
+        batch.scene.reset();
+        dot(&mut batch, 12.0, &[]);
+        assert_eq!(batch.take_size(692, 572), (64, 64));
+    }
 }
