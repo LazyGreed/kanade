@@ -22,7 +22,7 @@ impl LauncherProvider for Calculator {
             filler: false,
             title: value.clone(),
             detail: String::from("Calculator"),
-            mark: Mark::Tile(String::from("=")),
+            mark: Mark::Dots,
             action: Action::Copy(value),
         }]
     }

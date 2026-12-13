@@ -82,8 +82,10 @@ const ICON_GAP: f32 = 10.0;
 const VALUE_GAP: f32 = 6.0;
 const LEVEL_GAP: f32 = 8.0;
 
-// compact room for tabular "100"
-const NUMBER: f32 = 24.0;
+// compact room for tabular "100", the dot matrix's readout
+const DOT_PITCH: f32 = 2.5;
+const DOT_RADIUS: f32 = 1.0;
+const NUMBER: f32 = 17.0 * DOT_PITCH;
 
 // the power profiles' track, their segments a target high inside it
 const TRACK: f32 = 28.0;
@@ -820,13 +822,20 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
 
     let on = item.on;
     let press = item.press;
+    let off = press.is_none();
 
     let knob = match (&press, &opens) {
         (Some(press), Some(_)) => {
             let press = press.clone();
 
             knob.cursor(Cursor::Pointer)
-                .semantics(|| Semantics::new(Role::Toggle, "toggle").checked(on))
+                .semantics(|| {
+                    Semantics::new(Role::Toggle, "toggle")
+                        .label(item.name)
+                        .content(&item.status)
+                        .checked(on)
+                        .disabled(off)
+                })
                 .on_click(super::on_left(move || {
                     click_switch(press.clone());
                 }))
@@ -1037,6 +1046,32 @@ fn level_widths(has_end: bool) -> (f32, f32) {
 }
 
 /*
+ * a level's readout in the shell's dot matrix, right-aligned in `NUMBER`'s room so one, two and
+ * three digits keep their edge lined up; a glyph it has not got keeps the text
+ */
+fn numerals(percent: Option<u8>, ink: Color) -> Rectangle {
+    let shown = percent
+        .map(|percent| percent.to_string())
+        .unwrap_or_default();
+    let readout: Box<dyn Widget> = match theme::dots::text(&shown, DOT_PITCH, DOT_RADIUS, ink) {
+        Some(dots) => Box::new(dots),
+        None => Box::new(
+            Text::new(shown)
+                .tabular()
+                .size(theme::text::LABEL_SMALL)
+                .color(ink)
+                .weight(theme::text::SEMIBOLD),
+        ),
+    };
+
+    Rectangle::new()
+        .width(NUMBER)
+        .height(TARGET)
+        .align_child(End, Center)
+        .child(readout)
+}
+
+/*
  * its icon (pressable to mute on the speaker row), its glass capsule slider, its tabular number,
  * then an optional trailing control (the Audio chevron on volume; none on brightness so it aligns
  * flush with the right edge); the wheel on the row before `end` moves it, as Left and Right do
@@ -1059,17 +1094,7 @@ fn level(
         None => Slider::disabled_capsule(slider_width),
     };
 
-    let number = Rectangle::new()
-        .width(NUMBER)
-        .height(TARGET)
-        .align_child(End, Center)
-        .child(
-            Text::new(percent.map_or_else(String::new, |percent| percent.to_string()))
-                .tabular()
-                .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
-                .weight(theme::text::SEMIBOLD),
-        );
+    let number = numerals(percent, theme::island().on_surface_variant);
 
     let control = Row::new(children![capsule, number])
         .gap(VALUE_GAP)
