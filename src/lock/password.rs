@@ -107,7 +107,10 @@ pub(super) fn submit(password: String) -> bool {
             return true;
         };
 
-        return waiting.send.send(password).is_ok();
+        // a check that ended meanwhile takes nothing: the field empties either way, so what was
+        // typed is never kept to be tried as a password
+        drop(waiting.send.send(password));
+        return true;
     }
 
     let Some(check) = requests.check() else {
@@ -160,13 +163,15 @@ fn waiting(check: u64, prompt: &str) -> Option<Zeroizing<CString>> {
         Err(_) => {
             let mut requests = requests();
             let mut waiting = WAITING.locked();
-            if waiting
+            // only a wait still ours timed out: one a request, a sleep or Enter took meanwhile has
+            // its prompt cleared already, and says nothing
+            let expired = waiting
                 .as_ref()
-                .is_some_and(|waiting| waiting.check == check)
-            {
+                .is_some_and(|waiting| waiting.check == check);
+            if expired {
                 *waiting = None;
             }
-            if requests.answered(check) {
+            if expired && requests.answered(check) {
                 // not a wrong password: nothing was sent
                 requests.note = Some(Note::Error(String::from("Timed out")));
                 say(&requests);
