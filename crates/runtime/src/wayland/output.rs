@@ -115,7 +115,7 @@ pub fn describe(info: &OutputInfo) -> Monitor {
 
     // the views see the output in the virtual space, rounded down so nothing laid out in it can
     // be bigger than the output once the compositor's pixels are put back
-    let ui = ui_scale::ui_scale();
+    let ui = ui_scale::ui_scale_on(&name);
 
     Monitor {
         name,

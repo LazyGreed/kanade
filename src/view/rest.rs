@@ -48,6 +48,11 @@ pub(super) fn rest(monitor: &str, content: &Content) -> Option<Rectangle> {
         return Some(standing::rest(monitor, level));
     }
 
+    // `bar.on`: the time and date leading along a bar, the battery trailing
+    if super::bar::on() {
+        return Some(super::bar::rest(monitor, level));
+    }
+
     let row = |level: Option<Charge>| {
         let mut items: Vec<Box<dyn Widget>> = Vec::new();
         let island = theme::island();
@@ -143,15 +148,24 @@ fn rest_separator(color: kanade_runtime::Color) -> Rectangle {
         .fill(theme::faded(color, 0.35))
 }
 
+// the one accent a charge earns, none while it is ordinary: what a bar's dot rhythm marks
+pub(super) fn charge_accent(charge: Charge) -> Option<kanade_runtime::Color> {
+    match rest_battery_state(charge) {
+        RestBatteryState::Charging => Some(theme::signals().privacy),
+        RestBatteryState::Critical => Some(theme::signals().critical),
+        RestBatteryState::Low => Some(theme::signals().warning),
+        RestBatteryState::Normal => None,
+    }
+}
+
 // the battery's percent and its icon, tinted semantically while charging or low
-fn battery_readout(charge: Charge) -> Row {
+pub(super) fn battery_readout(charge: Charge) -> Row {
     let island = theme::island();
     let signals = theme::signals();
-    let (icon_tone, text_tone) = match rest_battery_state(charge) {
-        RestBatteryState::Charging => (signals.privacy, island.on_surface_variant),
-        RestBatteryState::Critical => (signals.critical, signals.critical),
-        RestBatteryState::Low => (signals.warning, signals.warning),
-        RestBatteryState::Normal => (island.on_surface_variant, island.on_surface_variant),
+    let icon_tone = charge_accent(charge).unwrap_or(island.on_surface_variant);
+    let text_tone = match rest_battery_state(charge) {
+        RestBatteryState::Critical | RestBatteryState::Low => icon_tone,
+        _ => island.on_surface_variant,
     };
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
@@ -441,6 +455,8 @@ mod tests {
             span: (1_000, 1_060),
             all_day: false,
             added: None,
+            repeat: None,
+            alarms: Vec::new(),
         };
 
         let before = agenda_widths(

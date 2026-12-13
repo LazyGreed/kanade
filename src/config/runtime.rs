@@ -103,6 +103,20 @@ pub fn install(config: Config) {
     *CURRENT.writing() = Effect::new(config);
 }
 
+/*
+ * the interface scale in effect and each overridden output's own, as the runtime takes them: the
+ * global scale first, then the outputs whose config overrides it (ADR 0091)
+ */
+pub fn ui_scales(config: &Config) -> (f32, Vec<(String, f32)>) {
+    let outputs = config
+        .outputs
+        .keys()
+        .map(|name| (name.clone(), config.on(name).appearance.ui_scale()))
+        .collect();
+
+    (config.appearance.ui_scale(), outputs)
+}
+
 // draws again every window that read the config, once a reload has applied all of it
 pub fn announce() {
     drop(Reloads::write());

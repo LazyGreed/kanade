@@ -24,6 +24,7 @@ use crate::icon::Icon;
 use crate::island::activity::Toast;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
+use crate::sources::live;
 use crate::sources::notifications::{self, Daemon};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
@@ -156,6 +157,9 @@ enum At {
 enum Item {
     Card(u32),
     Group(u64),
+
+    // a live Activity, by the start it shows
+    Live(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -193,6 +197,9 @@ enum Look {
 
     // the line over an app's notifications while they show
     Head,
+
+    // a live Activity with its action pills
+    Live,
 }
 
 // the parts of each row the ring moves over, newest first; a stack and its head have the body
@@ -208,9 +215,13 @@ struct Shape {
 }
 
 impl Shape {
-    // the body, every action shown, the reply field, silence, then the dismiss
+    // the body, every action shown, the reply field, silence, then the dismiss; a live Activity
+    // has its body and its pills, the keyboard reaching each
     fn columns(&self) -> usize {
-        self.actions + 3 + usize::from(self.reply)
+        match self.look {
+            Look::Live => 1 + self.actions,
+            _ => self.actions + 3 + usize::from(self.reply),
+        }
     }
 
     fn height(&self) -> f32 {
@@ -221,13 +232,19 @@ impl Shape {
                 CARD + if self.actions == 0 { 0.0 } else { ACTIONS }
                     + if self.reply { REPLY } else { 0.0 }
             }
+            (Look::Live, _) => super::live::HEIGHT,
         }
     }
 }
 
-// the footer has Clear all only while there is something to clear
+// the footer has Clear all only while there is a notification to clear; a live Activity alone
+// leaves Do Not Disturb
 fn footer_columns(cards: &[Shape]) -> usize {
-    if cards.is_empty() { 1 } else { 2 }
+    if cards.iter().all(|card| card.look == Look::Live) {
+        1
+    } else {
+        2
+    }
 }
 
 fn columns(cards: &[Shape], row: usize) -> usize {
@@ -257,6 +274,10 @@ impl At {
                 let last = columns(cards, row) - 1;
 
                 let column = match (cards.get(row), part) {
+                    (Some(card), Part::Action(index)) if card.look == Look::Live => {
+                        (index + 1).min(card.columns().saturating_sub(1))
+                    }
+                    (Some(_), _) if cards[row].look == Look::Live => 0,
                     (_, Part::Body) => 0,
                     (Some(card), Part::Reply) if card.reply => last.saturating_sub(2),
                     (_, Part::Silence) => last.saturating_sub(1),
@@ -285,6 +306,15 @@ impl At {
     // what the ring is on at `place`
     fn on(place: Place, cards: &[Shape]) -> At {
         match cards.get(place.row) {
+            Some(card) if card.look == Look::Live => At::Card {
+                item: card.item,
+                row: place.row,
+                part: if place.column == 0 {
+                    Part::Body
+                } else {
+                    Part::Action(place.column - 1)
+                },
+            },
             Some(card) => {
                 let columns = card.columns();
                 At::Card {
@@ -457,15 +487,37 @@ fn reveal(offset: f32, cards: &[Shape], row: usize) -> f32 {
 #[derive(Debug, Clone, PartialEq)]
 enum Press {
     // the notification itself: its default action, or a dismiss without one
-    Open { id: u32, default: bool },
-    Action { id: u32, key: String },
+    Open {
+        id: u32,
+        default: bool,
+    },
+    Action {
+        id: u32,
+        key: String,
+    },
     Dismiss(u32),
 
     // the reply field of the notification, given the keyboard
     Reply(u32),
 
     // no Banner and no sound for this app, including Critical; history stays
-    Silence { app: String, desktop: String },
+    Silence {
+        app: String,
+        desktop: String,
+    },
+
+    // a live Activity's body, which opens Controls
+    LiveOpen,
+
+    // a live Activity's pill, queued for the program that posted it
+    Live {
+        id: String,
+        serial: u32,
+        key: String,
+    },
+
+    // a part with nothing to do, as a live card has no dismiss
+    None,
 
     // a stack: open it or close it, or dismiss all it holds
     Toggle(u64),
@@ -554,8 +606,9 @@ struct Group {
     critical: bool,
 }
 
-// what the list shows: a notification, or an app's stack closed or open
+// what the list shows: a live Activity's actions, a notification, or an app's stack closed or open
 enum Entry {
+    Live(super::live::Live),
     Card(Card),
     Stack(Group),
     Head(Group),
@@ -564,6 +617,12 @@ enum Entry {
 impl Entry {
     fn shape(&self) -> Shape {
         match self {
+            Entry::Live(live) => Shape {
+                item: Item::Live(live.key),
+                look: Look::Live,
+                actions: live.shown.actions.len(),
+                reply: false,
+            },
             Entry::Card(card) => card.shape(),
             Entry::Stack(group) => group.shape(Look::Stack),
             Entry::Head(group) => group.shape(Look::Head),
@@ -572,6 +631,15 @@ impl Entry {
 
     fn press(&self, part: Part) -> Press {
         match self {
+            Entry::Live(live) => match part {
+                Part::Body => Press::LiveOpen,
+                Part::Action(index) => Press::Live {
+                    id: live.shown.id.clone(),
+                    serial: live.shown.serial,
+                    key: live.shown.actions[index].key.clone(),
+                },
+                _ => Press::None,
+            },
             Entry::Card(card) => card.press(part),
             Entry::Stack(group) | Entry::Head(group) => match part {
                 Part::Dismiss => Press::DismissAll(group.ids.clone()),
@@ -610,7 +678,17 @@ fn group(app: &str) -> u64 {
  * newest, or a head and each of them while its key is in `open`; one alone is a card
  */
 fn rows(open: &[u64]) -> Vec<Entry> {
-    rows_of(&cards(), open)
+    let mut rows: Vec<Entry> = if crate::modules::on("live") {
+        super::live::rows(Instant::now())
+            .into_iter()
+            .map(Entry::Live)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    rows.extend(rows_of(&cards(), open));
+    rows
 }
 
 // the rows `cards` make, the stacks in `open` showing their own cards under their head
@@ -732,7 +810,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
                 Box::new(view::rise(1, list)),
                 Box::new(view::rise(
                     2,
-                    footer(monitor, dnd, !cards.is_empty(), footer_ring),
+                    footer(monitor, dnd, count(&cards) > 0, footer_ring),
                 )),
             ])
             .width(width())
@@ -744,6 +822,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
 fn count(rows: &[Entry]) -> usize {
     rows.iter()
         .map(|row| match row {
+            Entry::Live(_) => 0,
             Entry::Card(_) => 1,
             Entry::Stack(group) => group.ids.len(),
             Entry::Head(_) => 0,
@@ -820,6 +899,23 @@ fn list(
                     .map(|place| place.column);
 
                 match card {
+                    Entry::Live(live) => {
+                        let shown = live.clone();
+                        let press_monitor = monitor.to_owned();
+
+                        Box::new(super::live::card(live, width(), ring, move |index| {
+                            let action = &shown.shown.actions[index];
+
+                            click(
+                                &press_monitor,
+                                Press::Live {
+                                    id: shown.shown.id.clone(),
+                                    serial: shown.shown.serial,
+                                    key: action.key.clone(),
+                                },
+                            );
+                        }))
+                    }
                     Entry::Card(card) => Box::new(self::card(
                         monitor,
                         visit,
@@ -1644,6 +1740,9 @@ fn run(monitor: &str, press: Press) {
             Notifications::invoke(id, &key);
             view::collapse(monitor);
         }
+        Press::LiveOpen => view::open(monitor, Surface::Controls, false),
+        Press::Live { id, serial, key } => live::act(&key, &format!("{id}#{serial}")),
+        Press::None => {}
         Press::Dismiss(id) => Notifications::dismiss(id),
         Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
         Press::Reply(id) => {
@@ -1927,7 +2026,77 @@ fn send(monitor: &str, visit: u64, id: u32, field: Field, text: &str) {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{Field, Fields, SLOTS, TextInput, relative_timestamp};
+    use kanade_runtime::Key;
+
+    use super::{
+        At, Field, Fields, Item, Look, Part, Place, SLOTS, Shape, TextInput, footer_columns,
+        relative_timestamp,
+    };
+
+    #[test]
+    fn a_live_activity_rings_its_body_and_pills() {
+        let live = Shape {
+            item: Item::Live(7),
+            look: Look::Live,
+            actions: 3,
+            reply: false,
+        };
+        let card = Shape {
+            item: Item::Card(1),
+            look: Look::Card,
+            actions: 1,
+            reply: false,
+        };
+        let cards = [live, card];
+
+        assert_eq!(cards[0].columns(), 4);
+
+        let place = At::place(
+            Some(At::Card {
+                item: Item::Live(7),
+                row: 0,
+                part: Part::Action(2),
+            }),
+            &cards,
+        );
+
+        assert_eq!(place, Place { row: 0, column: 3 });
+        assert_eq!(
+            At::on(place, &cards),
+            At::Card {
+                item: Item::Live(7),
+                row: 0,
+                part: Part::Action(2)
+            }
+        );
+        assert_eq!(
+            At::on(Place { row: 0, column: 0 }, &cards),
+            At::Card {
+                item: Item::Live(7),
+                row: 0,
+                part: Part::Body
+            }
+        );
+
+        // the body and the pills are the row, so left and right stay on them
+        assert_eq!(place.moved(Key::Right, &cards), Some(place));
+        assert_eq!(
+            place.moved(Key::Left, &cards),
+            Some(Place { row: 0, column: 2 })
+        );
+    }
+
+    #[test]
+    fn a_live_activity_alone_leaves_clear_all_off_the_footer() {
+        let live = Shape {
+            item: Item::Live(7),
+            look: Look::Live,
+            actions: 1,
+            reply: false,
+        };
+
+        assert_eq!(footer_columns(&[live]), 1);
+    }
 
     #[test]
     fn relative_timestamp_formats_macos_intervals() {

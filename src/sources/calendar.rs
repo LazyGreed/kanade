@@ -187,6 +187,10 @@ pub struct Occurrence {
 
     // the name of the file in `add::directory` it was typed into, so the Surface can change it
     pub added: Option<String>,
+
+    // its repeat rule, and its alarms that show, so the Surface can say and change them
+    pub repeat: Option<&'static str>,
+    pub alarms: Vec<Trigger>,
 }
 
 impl Occurrence {
@@ -330,6 +334,8 @@ mod tests {
                 span: (1_791_446_400, 1_791_448_200),
                 all_day: false,
                 added: None,
+                repeat: None,
+                alarms: Vec::new(),
             }]
         );
     }
@@ -1129,6 +1135,8 @@ mod tests {
             end: at(day(2026, 10, 9), 0, 0),
             span: (0, 0),
             all_day: false,
+            repeat: None,
+            alarms: Vec::new(),
             added: None,
         };
 

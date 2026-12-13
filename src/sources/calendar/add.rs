@@ -1,9 +1,13 @@
 //! An event typed into the Calendar Surface (ADR 0045), kept as an iCalendar file of its own in
 //! `$XDG_DATA_HOME/kanade/events`, one file per event, which the `calendar` Module reads like any
-//! other. The text is `[date ][start[-end] ]title`, a date as `2026-10-15` and a time as `14:30`:
-//! with no date it is the chosen day, with no time the event lasts the day, with a start alone it
-//! lasts an hour. Times are floating, so they keep their wall time. Changing one rewrites only its
-//! SUMMARY, DTSTART and DTEND and keeps what else the file holds (ADR 0113).
+//! other. The text is `[dates ][start[-end] ]title[@place][!reminder][*repeat]`, a date as
+//! `2026-10-15` and a time as `14:30`: with no date it is the chosen day, with no time the event
+//! lasts the day, with a start alone it lasts an hour. A date range `2026-10-15..2026-10-17` makes
+//! it last several days: the last day twice over for an all-day event, or the end time on the last
+//! day for a timed one. `@` gives a place, `!15m` (or `!1h`) a reminder before the start, and
+//! `*daily`, `*weekly`, `*weekdays`, `*monthly` or `*yearly` a repeat. Times are floating, so they
+//! keep their wall time. Changing one rewrites its SUMMARY, DTSTART, DTEND, LOCATION, RRULE and
+//! reminder, and keeps what else the file holds (ADR 0113).
 
 use std::fs;
 use std::io;
@@ -13,9 +17,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta};
 
-use calcard::icalendar::{ICalendarComponentType, ICalendarProperty};
+use calcard::icalendar::{
+    ICalendarComponentType, ICalendarFrequency, ICalendarProperty, ICalendarRecurrenceRule,
+    ICalendarWeekday,
+};
 
-use super::{Occurrence, data_home};
+use super::{Occurrence, Trigger, data_home};
 use crate::atomic::{self, Mode};
 use crate::clock;
 use crate::sources::ical::{escape, line};
@@ -31,6 +38,12 @@ const DIRECTORY: &str = "kanade/events";
 // a title longer is no title, and would fold into many lines
 const TITLE: usize = 200;
 
+// a place longer is no place, and would fold into many lines
+const PLACE: usize = 200;
+
+// the most a reminder may be before the start, a week
+const REMIND: i64 = 7 * 24 * 60;
+
 // how long an event with a start and no end lasts
 const HOUR: TimeDelta = TimeDelta::hours(1);
 
@@ -40,12 +53,93 @@ static ADDED: AtomicU64 = AtomicU64::new(0);
 pub struct Event {
     title: String,
     when: When,
+    location: Option<String>,
+
+    // minutes before the start
+    reminder: Option<i64>,
+    repeat: Option<Repeat>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum When {
     Day(NaiveDate),
+
+    // the first and last day, both included
+    Days(NaiveDate, NaiveDate),
     Span(NaiveDateTime, NaiveDateTime),
+}
+
+// a repeat Kanade writes, the only rules the field can say
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Daily,
+    Weekly,
+    Weekdays,
+    Monthly,
+    Yearly,
+}
+
+impl Repeat {
+    fn word(self) -> &'static str {
+        match self {
+            Repeat::Daily => "daily",
+            Repeat::Weekly => "weekly",
+            Repeat::Weekdays => "weekdays",
+            Repeat::Monthly => "monthly",
+            Repeat::Yearly => "yearly",
+        }
+    }
+
+    fn rule(self) -> &'static str {
+        match self {
+            Repeat::Daily => "FREQ=DAILY",
+            Repeat::Weekly => "FREQ=WEEKLY",
+            Repeat::Weekdays => "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+            Repeat::Monthly => "FREQ=MONTHLY",
+            Repeat::Yearly => "FREQ=YEARLY",
+        }
+    }
+
+    // the repeat a word says
+    fn of(word: &str) -> Option<Self> {
+        [
+            Repeat::Daily,
+            Repeat::Weekly,
+            Repeat::Weekdays,
+            Repeat::Monthly,
+            Repeat::Yearly,
+        ]
+        .into_iter()
+        .find(|repeat| repeat.word() == word)
+    }
+}
+
+/*
+ * the word for a rule the field can say, none for one it cannot; other parts (an UNTIL, a COUNT,
+ * the parts a restarted rule writes out) do not hide it, as a repeat is only rewritten when it
+ * changes, and then only from one Kanade wrote whole
+ */
+pub(super) fn say_rule(rule: &ICalendarRecurrenceRule) -> Option<&'static str> {
+    let days = rule.byday.as_slice();
+    let weekdays = days.iter().all(|day| day.ordwk.is_none())
+        && days.iter().map(|day| day.weekday).eq([
+            ICalendarWeekday::Monday,
+            ICalendarWeekday::Tuesday,
+            ICalendarWeekday::Wednesday,
+            ICalendarWeekday::Thursday,
+            ICalendarWeekday::Friday,
+        ]);
+
+    let repeat = match rule.freq {
+        ICalendarFrequency::Daily => Repeat::Daily,
+        ICalendarFrequency::Weekly if weekdays => Repeat::Weekdays,
+        ICalendarFrequency::Weekly => Repeat::Weekly,
+        ICalendarFrequency::Monthly => Repeat::Monthly,
+        ICalendarFrequency::Yearly => Repeat::Yearly,
+        _ => return None,
+    };
+
+    Some(repeat.word())
 }
 
 // where the events added here are, for the calendar to read
@@ -59,21 +153,28 @@ pub fn parse(text: &str, day: NaiveDate) -> Result<Event, String> {
     let (first, rest) = split(text);
 
     // a first word that starts like a date is meant as one, so a typo in it is said, not made a title
-    let (day, text) = if date_like(first) {
-        (date(first)?, rest.trim())
+    let (dates, text) = if date_like(first) {
+        (dates(first)?, rest.trim())
     } else {
-        (day, text)
+        ((day, day), text)
     };
 
     let (first, rest) = split(text);
 
     // the same for a time
-    let (title, when) =
+    let (text, when) =
         if first.starts_with(|char: char| char.is_ascii_digit()) && first.contains(':') {
-            (rest.trim(), span(first, day)?)
+            (rest.trim(), span(first, dates)?)
         } else {
-            (text, When::Day(day))
+            (text, all_day(dates))
         };
+
+    let Said {
+        title,
+        location,
+        reminder,
+        repeat,
+    } = extras(text)?;
 
     if title.is_empty() {
         return Err(String::from("Give it a title"));
@@ -81,11 +182,130 @@ pub fn parse(text: &str, day: NaiveDate) -> Result<Event, String> {
     if title.chars().count() > TITLE {
         return Err(format!("Keep the title under {TITLE} letters"));
     }
+    if location
+        .as_ref()
+        .is_some_and(|place| place.chars().count() > PLACE)
+    {
+        return Err(format!("Keep the place under {PLACE} letters"));
+    }
 
     Ok(Event {
-        title: title.to_owned(),
+        title,
         when,
+        location,
+        reminder,
+        repeat,
     })
+}
+
+// the days an all-day event with no time lasts
+fn all_day((from, to): (NaiveDate, NaiveDate)) -> When {
+    match from == to {
+        true => When::Day(from),
+        false => When::Days(from, to),
+    }
+}
+
+/*
+ * the title, then the place after `@`, the reminder after `!` and the repeat after `*`, each a
+ * token of its own at the end: `Dentist @Clinic !15m *weekly`. A marker not at the start of a word,
+ * or with nothing after it, is part of the title
+ */
+fn extras(text: &str) -> Result<Said, String> {
+    let mut rest = text.trim().to_owned();
+
+    let repeat = match take(&mut rest, '*', true) {
+        Some(word) => Some(repeat_of(&word)?),
+        None => None,
+    };
+    let reminder = match take(&mut rest, '!', true) {
+        Some(word) => Some(minutes(&word)?),
+        None => None,
+    };
+
+    // `@` with nothing, or a space, after it is no place: a title may hold one
+    let location = match token(&rest, '@') {
+        Some((_, after)) if !after.starts_with(char::is_whitespace) && !after.trim().is_empty() => {
+            take(&mut rest, '@', false).map(|place| place.trim().to_owned())
+        }
+        _ => None,
+    };
+
+    Ok(Said {
+        title: rest.trim().to_owned(),
+        location,
+        reminder,
+        repeat,
+    })
+}
+
+// what the text after the times says
+struct Said {
+    title: String,
+    location: Option<String>,
+    reminder: Option<i64>,
+    repeat: Option<Repeat>,
+}
+
+// the word after the last `mark` at the start of a word in `text`, taken off it; none for a
+// marker that is not there, or, for `word`, one whose word has a space in it
+fn take(text: &mut String, mark: char, word: bool) -> Option<String> {
+    let (before, after) = token(text, mark)?;
+
+    if word && after.contains(char::is_whitespace) {
+        return None;
+    }
+
+    let after = after.to_owned();
+    let before = before.trim_end().to_owned();
+    *text = before;
+    Some(after)
+}
+
+// what follows the last `mark` at the start of a word in `text`, and what is before it
+fn token(text: &str, mark: char) -> Option<(&str, &str)> {
+    let at = text
+        .char_indices()
+        .rev()
+        .find(|(at, char)| {
+            *char == mark && (*at == 0 || text[..*at].ends_with(char::is_whitespace))
+        })
+        .map(|(at, _)| at)?;
+
+    Some((&text[..at], &text[at + mark.len_utf8()..]))
+}
+
+fn repeat_of(word: &str) -> Result<Repeat, String> {
+    match word.to_ascii_lowercase().as_str() {
+        "daily" => Ok(Repeat::Daily),
+        "weekly" => Ok(Repeat::Weekly),
+        "weekdays" => Ok(Repeat::Weekdays),
+        "monthly" => Ok(Repeat::Monthly),
+        "yearly" => Ok(Repeat::Yearly),
+        _ => Err(format!(
+            "{word} is not a repeat: *daily, *weekly, *weekdays, *monthly or *yearly"
+        )),
+    }
+}
+
+// `15m` or `1h`, minutes before
+fn minutes(word: &str) -> Result<i64, String> {
+    let (number, unit) = match word.strip_suffix('m') {
+        Some(number) => (number, 1),
+        None => match word.strip_suffix('h') {
+            Some(number) => (number, 60),
+            None => return Err(format!("{word} is not a reminder, like 15m or 1h")),
+        },
+    };
+    let count: i64 = number
+        .parse()
+        .map_err(|_| format!("{word} is not a reminder, like 15m or 1h"))?;
+    let minutes = count.saturating_mul(unit);
+
+    (0..=REMIND)
+        .contains(&minutes)
+        .then_some(minutes)
+        .ok_or_else(|| format!("A reminder is up to {} hours before", REMIND / 60))
 }
 
 fn split(text: &str) -> (&str, &str) {
@@ -95,9 +315,10 @@ fn split(text: &str) -> (&str, &str) {
 /*
  * whether `word` is meant as a date: four digits and a dash start it (so `2026-10`, `2026-1-5`),
  * or it is only digits and two or more dashes or slashes (`10/15/2026`). A word with a colon is
- * a time's, said as one
+ * a time's, said as one. A range is judged by its first date
  */
 fn date_like(word: &str) -> bool {
+    let word = word.split_once("..").map_or(word, |(first, _)| first);
     let bytes = word.as_bytes();
     let year = bytes.len() > 4 && bytes[..4].iter().all(u8::is_ascii_digit) && bytes[4] == b'-';
     let marks = word
@@ -109,6 +330,18 @@ fn date_like(word: &str) -> bool {
         .all(|char| char.is_ascii_digit() || matches!(char, '-' | '/'));
 
     !word.contains(':') && (year || (plain && marks >= 2))
+}
+
+// `2026-10-15`, or `2026-10-15..2026-10-17`, only as written with four, two and two digits
+fn dates(text: &str) -> Result<(NaiveDate, NaiveDate), String> {
+    let (from, to) = match text.split_once("..") {
+        Some((from, to)) => (date(from)?, date(to)?),
+        None => (date(text)?, date(text)?),
+    };
+
+    (from <= to)
+        .then_some((from, to))
+        .ok_or_else(|| String::from("It ends before it starts"))
 }
 
 // `2026-10-15`, only as written with four, two and two digits
@@ -125,25 +358,28 @@ fn date(text: &str) -> Result<NaiveDate, String> {
         .ok_or_else(|| format!("{text} is not a date, like 2026-10-15"))
 }
 
-// `14:30` or `14:30-15:45` on `day`
-fn span(text: &str, day: NaiveDate) -> Result<When, String> {
+// `14:30` or `14:30-15:45` on the days `(from, to)`, the end on the last day
+fn span(text: &str, (from, to): (NaiveDate, NaiveDate)) -> Result<When, String> {
     let time = |text: &str| {
         NaiveTime::parse_from_str(text, "%H:%M")
             .map_err(|_| format!("{text} is not a time, like 14:30"))
     };
-    let (from, to) = match text.split_once('-') {
-        Some((from, to)) => (time(from)?, Some(time(to)?)),
+    let (start, end) = match text.split_once('-') {
+        Some((start, end)) => (time(start)?, Some(time(end)?)),
         None => (time(text)?, None),
     };
 
-    let start = day.and_time(from);
-    let end = match to {
-        Some(to) if to <= from => return Err(String::from("It ends before it starts")),
-        Some(to) => day.and_time(to),
+    let start = from.and_time(start);
+    let end = match end {
+        Some(end) if to > from => to.and_time(end),
+        Some(end) if end <= start.time() => return Err(String::from("It ends before it starts")),
+        Some(end) => from.and_time(end),
         None => start + HOUR,
     };
 
-    Ok(When::Span(start, end))
+    (end > start)
+        .then_some(When::Span(start, end))
+        .ok_or_else(|| String::from("It ends before it starts"))
 }
 
 // the name of the file an event's UID points to, none for a UID not made here; a file elsewhere
@@ -175,24 +411,65 @@ pub fn uid(stem: &str) -> String {
 }
 
 /*
- * the event as typed again, to change it, its date first so the change can move it. An end an hour
- * after the start is the start alone, as typed: the end may be past midnight, which `span` takes
- * for an end before the start
+ * the event as typed again, to change it, its date first so the change can move it, then its place,
+ * reminder and repeat as the file writes them. An end an hour after the start is the start alone,
+ * as typed; an end on another day is said with the dates both ways
  */
 pub fn text(event: &Occurrence) -> String {
     let hour = event.end == event.start + HOUR;
     let day = event.start.format("%Y-%m-%d");
+    let last = event.end.date().pred_opt();
 
-    match (event.all_day, event.moment() || hour) {
-        (true, _) => format!("{day} {}", event.title),
+    let mut text = match (event.all_day, event.moment() || hour) {
+        (true, _) => match last.filter(|last| *last > event.start.date()) {
+            Some(last) => format!("{day}..{} {}", last.format("%Y-%m-%d"), event.title),
+            None => format!("{day} {}", event.title),
+        },
         (false, true) => format!("{day} {} {}", event.start.format("%H:%M"), event.title),
-        (false, false) => format!(
+        (false, false) if event.end.date() == event.start.date() => format!(
             "{day} {}-{} {}",
             event.start.format("%H:%M"),
             event.end.format("%H:%M"),
             event.title
         ),
+        (false, false) => format!(
+            "{day}..{} {}-{} {}",
+            event.end.format("%Y-%m-%d"),
+            event.start.format("%H:%M"),
+            event.end.format("%H:%M"),
+            event.title
+        ),
+    };
+
+    if let Some(location) = &event.location {
+        text.push_str(&format!(" @{location}"));
     }
+    if let Some(alarm) = say_alarm(&event.alarms) {
+        text.push_str(&format!(" !{alarm}"));
+    }
+    if let Some(word) = event.repeat.and_then(Repeat::of) {
+        text.push_str(&format!(" *{}", word.word()));
+    }
+
+    text
+}
+
+// the reminder a set of alarms is, in minutes before the start, none for one the field cannot say
+fn alarm_minutes(alarms: &[Trigger]) -> Option<i64> {
+    match alarms {
+        [Trigger::Start(seconds)] if *seconds <= 0 && seconds % 60 == 0 => Some(-seconds / 60),
+        _ => None,
+    }
+}
+
+fn say_alarm(alarms: &[Trigger]) -> Option<String> {
+    let minutes = alarm_minutes(alarms)?;
+
+    Some(match (minutes, minutes % 60) {
+        (0, _) => String::from("0m"),
+        (minutes, 0) => format!("{}h", minutes / 60),
+        _ => format!("{minutes}m"),
+    })
 }
 
 // the event as a file of its own; the calendar sees it once the watch reads the directory again
@@ -322,7 +599,7 @@ fn replace_in(
         return Err(refuse(UNSAID));
     }
 
-    let text = rewrite(&text, &uid(stem), event)?;
+    let text = rewrite(&text, &uid(stem), event, was)?;
 
     atomic::write(&path, text.as_bytes(), Mode::Private)
 }
@@ -389,6 +666,9 @@ fn typable(was: &Occurrence) -> bool {
     let Ok(typed) = parse(&text(&shape), was.start.date()) else {
         return false;
     };
+    // what the field cannot say is left out of the text, and the file keeps it, unless changed
+    let repeat = was.repeat.and_then(Repeat::of);
+    let reminder = alarm_minutes(&was.alarms);
 
     (!given || typed.title == title)
         && match typed.when {
@@ -399,8 +679,18 @@ fn typable(was: &Occurrence) -> bool {
                         .succ_opt()
                         .is_some_and(|next| was.end == next.and_time(NaiveTime::MIN))
             }
+            When::Days(first, last) => {
+                was.all_day
+                    && was.start == first.and_time(NaiveTime::MIN)
+                    && last
+                        .succ_opt()
+                        .is_some_and(|next| was.end == next.and_time(NaiveTime::MIN))
+            }
             When::Span(start, end) => !was.all_day && (was.start, was.end) == (start, end),
         }
+        && typed.location == was.location
+        && typed.reminder == reminder
+        && typed.repeat == repeat
 }
 
 /*
@@ -443,26 +733,23 @@ fn check(
 }
 
 // the properties a change would break or lose the meaning of
-const NOT_CHANGED: [&str; 6] = [
-    "RRULE",
-    "RDATE",
-    "EXRULE",
-    "EXDATE",
-    "RECURRENCE-ID",
-    "DURATION",
-];
+const NOT_CHANGED: [&str; 5] = ["RDATE", "EXRULE", "EXDATE", "RECURRENCE-ID", "DURATION"];
 
 /*
- * update only SUMMARY, DTSTART and DTEND for `uid`, preserving every other line and its place.
- * Refuse other events, mismatched UIDs, repeats, durations, or zoned times rather than lose or
- * guess at data
+ * update SUMMARY, DTSTART, DTEND, LOCATION, RRULE and the reminder of `uid`, preserving every other
+ * line and its place. A place, repeat or reminder the field did not change is left as the file has
+ * it, so one changed elsewhere is kept. Refuse other events, mismatched UIDs, repeats' exceptions,
+ * durations, or zoned times rather than lose or guess at data
  */
-fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
+fn rewrite(text: &str, uid: &str, event: &Event, was: &Occurrence) -> io::Result<String> {
     let lines = unfold(text);
 
     let mut open: Vec<String> = Vec::new();
     let (mut events, mut uids) = (0, 0);
     let (mut summary, mut start, mut end, mut last) = (None, None, None, None);
+    let (mut location, mut repeat) = (None, None);
+    let mut alarms: Vec<(usize, usize)> = Vec::new();
+    let (mut alarm, mut trigger, mut action) = (None, None, None);
 
     for (at, content) in lines.iter().enumerate() {
         let split = content.find([':', ';']).ok_or(refuse(UNSAFE))?;
@@ -477,6 +764,7 @@ fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
                 let allowed = match kind.as_str() {
                     "VCALENDAR" => open.is_empty(),
                     "VEVENT" => open == ["VCALENDAR"],
+                    "VALARM" => open == ["VCALENDAR", "VEVENT"],
                     _ => !open.is_empty(),
                 };
 
@@ -484,14 +772,22 @@ fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
                     return Err(refuse(UNSAFE));
                 }
                 events += usize::from(kind == "VEVENT");
+                alarm = (kind == "VALARM").then_some(at);
                 open.push(kind);
             }
             ("END", Some(kind)) => {
                 if open.pop() != Some(kind.clone()) {
                     return Err(refuse(UNSAFE));
                 }
-                if kind == "VEVENT" {
-                    last = Some(at);
+                match kind.as_str() {
+                    "VEVENT" => last = Some(at),
+                    "VALARM" => {
+                        let Some(begin) = alarm.take() else {
+                            return Err(refuse(UNSAFE));
+                        };
+                        alarms.push((begin, at));
+                    }
+                    _ => {}
                 }
             }
             ("BEGIN" | "END", None) => return Err(refuse(UNSAFE)),
@@ -500,6 +796,8 @@ fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
                     "SUMMARY" => Some(&mut summary),
                     "DTSTART" => Some(&mut start),
                     "DTEND" => Some(&mut end),
+                    "LOCATION" => Some(&mut location),
+                    "RRULE" => Some(&mut repeat),
                     "UID" => {
                         uids += 1;
                         if after.strip_prefix(':').map(str::trim) != Some(uid) {
@@ -517,6 +815,15 @@ fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
                     return Err(refuse(UNSAFE));
                 }
             }
+            (name, value) if open == ["VCALENDAR", "VEVENT", "VALARM"] => match name {
+                "TRIGGER" => {
+                    if trigger.replace(at).is_some() {
+                        return Err(refuse(UNSAFE));
+                    }
+                }
+                "ACTION" => action = value,
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -533,30 +840,193 @@ fn rewrite(text: &str, uid: &str, event: &Event) -> io::Result<String> {
         }
     }
 
-    let mut out = String::with_capacity(text.len() + 64);
+    let write_location = (event.location != was.location).then_some(event.location.as_deref());
+    let write_repeat = (event.repeat != was.repeat.and_then(Repeat::of)).then_some(event.repeat);
+    let write_alarm = (event.reminder != alarm_minutes(&was.alarms)).then_some(event.reminder);
+
+    // a later occurrence of a repeat is not the event: changing it would move the whole series
+    if repeat.is_some() && !names_start(&lines[start], was) {
+        return Err(refuse(UNSAID));
+    }
+
+    // a rule the field cannot say whole (an UNTIL, a COUNT) is kept unless the repeat changes,
+    // and then only when it is one Kanade wrote
+    if let Some(at) = repeat
+        && matches!(write_repeat, Some(Some(_)))
+    {
+        let value = lines[at]
+            .split_once(':')
+            .map(|(_, value)| value.trim().to_ascii_uppercase())
+            .unwrap_or_default();
+
+        if ![
+            Repeat::Daily,
+            Repeat::Weekly,
+            Repeat::Weekdays,
+            Repeat::Monthly,
+            Repeat::Yearly,
+        ]
+        .into_iter()
+        .any(|repeat| repeat.rule() == value)
+        {
+            return Err(refuse(UNSAFE));
+        }
+    }
+
+    // a reminder changes only a file with one plain alarm, or one with none
+    if write_alarm.is_some() {
+        if alarms.len() > 1 {
+            return Err(refuse(UNSAFE));
+        }
+        if alarms.len() == 1 {
+            let shown = matches!(action.as_deref(), Some("DISPLAY" | "AUDIO"));
+            let plain = trigger.is_some_and(|at| plain_trigger(&lines[at]));
+
+            if !shown || !plain {
+                return Err(refuse(UNSAFE));
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(text.len() + 128);
     let when = when_lines(&event.when);
+    let insert = alarms.first().map_or(last, |(begin, _)| *begin);
+    let mut skipping = None;
 
     for (at, content) in lines.iter().enumerate() {
+        // what the file has no line for goes before its reminders, or at the end of the event
+        if at == insert {
+            if location.is_none()
+                && let Some(Some(place)) = write_location
+            {
+                line(&mut out, &location_line(place));
+            }
+            if repeat.is_none()
+                && let Some(Some(rule)) = write_repeat
+            {
+                line(&mut out, &rrule_line(rule));
+            }
+            if alarms.is_empty()
+                && let Some(Some(minutes)) = write_alarm
+            {
+                alarm_lines(&event.title, minutes)
+                    .into_iter()
+                    .for_each(|content| line(&mut out, &content));
+            }
+        }
+
+        if skipping.is_some_and(|end| at <= end) {
+            continue;
+        }
+        skipping = None;
+
+        // a reminder taken away is its whole alarm
+        if write_alarm == Some(None)
+            && let Some((begin, end)) = alarms.first()
+            && at == *begin
+        {
+            skipping = Some(*end);
+            continue;
+        }
+
+        // a title that was missing goes at the end of the event, after its reminders
+        if at == last && summary.is_none() {
+            line(&mut out, &title_line(&event.title));
+        }
+
         match at {
             // both times where DTSTART was, so a missing DTEND has a place and none stays twice
             _ if at == start => when.iter().for_each(|content| line(&mut out, content)),
             _ if Some(at) == end => {}
             _ if Some(at) == summary => line(&mut out, &title_line(&event.title)),
-            _ => {
-                // a title that was missing goes at the end of the event, after its reminders
-                if at == last && summary.is_none() {
-                    line(&mut out, &title_line(&event.title));
-                }
-                line(&mut out, content);
-            }
+            _ if Some(at) == location => match write_location {
+                Some(Some(place)) => line(&mut out, &location_line(place)),
+                Some(None) => {}
+                None => line(&mut out, content),
+            },
+            _ if Some(at) == repeat => match write_repeat {
+                Some(Some(rule)) => line(&mut out, &rrule_line(rule)),
+                Some(None) => {}
+                None => line(&mut out, content),
+            },
+            _ if Some(at) == trigger => match write_alarm {
+                Some(Some(minutes)) => line(&mut out, &trigger_line(minutes)),
+                _ => line(&mut out, content),
+            },
+            _ => line(&mut out, content),
         }
     }
 
     Ok(out)
 }
 
+// whether `content`, a DTSTART line, names the start the Surface showed
+fn names_start(content: &str, was: &Occurrence) -> bool {
+    let content = content.to_ascii_uppercase();
+    let Some((name, value)) = content.split_once(':') else {
+        return false;
+    };
+    let value = value.trim();
+
+    match (was.all_day, name) {
+        (true, "DTSTART;VALUE=DATE") => value == was.start.format("%Y%m%d").to_string(),
+        (false, "DTSTART") => value == was.start.format("%Y%m%dT%H%M%S").to_string(),
+        _ => false,
+    }
+}
+
+// whether `content`, a TRIGGER line, is a plain duration from the start: no date, no RELATED=END
+fn plain_trigger(content: &str) -> bool {
+    let content = content.to_ascii_uppercase();
+    let Some((name, value)) = content.split_once(':') else {
+        return false;
+    };
+    if name != "TRIGGER" {
+        return false;
+    }
+    let value = value.trim();
+    let value = value
+        .strip_prefix('-')
+        .or_else(|| value.strip_prefix('+'))
+        .unwrap_or(value);
+    let Some(duration) = value.strip_prefix("PT") else {
+        return false;
+    };
+
+    !duration.is_empty()
+        && duration
+            .chars()
+            .all(|char| char.is_ascii_digit() || matches!(char, 'H' | 'M' | 'S'))
+        && duration.chars().any(|char| char.is_ascii_digit())
+}
+
 fn title_line(title: &str) -> String {
     format!("SUMMARY:{}", escape(title))
+}
+
+fn location_line(place: &str) -> String {
+    format!("LOCATION:{}", escape(place))
+}
+
+fn rrule_line(repeat: Repeat) -> String {
+    format!("RRULE:{}", repeat.rule())
+}
+
+fn trigger_line(minutes: i64) -> String {
+    match minutes {
+        0 => String::from("TRIGGER:PT0M"),
+        minutes => format!("TRIGGER:-PT{minutes}M"),
+    }
+}
+
+fn alarm_lines(title: &str, minutes: i64) -> Vec<String> {
+    vec![
+        String::from("BEGIN:VALARM"),
+        String::from("ACTION:DISPLAY"),
+        format!("DESCRIPTION:{}", escape(title)),
+        trigger_line(minutes),
+        String::from("END:VALARM"),
+    ]
 }
 
 // a DTSTART or DTEND of a date or of a floating moment, as Kanade writes them and no other
@@ -618,6 +1088,14 @@ fn when_lines(when: &When) -> Vec<String> {
                 format!("DTEND;VALUE=DATE:{}", date(next)),
             ]
         }
+        When::Days(first, last) => {
+            let after = last.checked_add_days(Days::new(1)).unwrap_or(*last);
+
+            vec![
+                format!("DTSTART;VALUE=DATE:{}", date(*first)),
+                format!("DTEND;VALUE=DATE:{}", date(after)),
+            ]
+        }
         When::Span(start, end) => vec![
             format!("DTSTART:{}", moment(*start)),
             format!("DTEND:{}", moment(*end)),
@@ -637,6 +1115,17 @@ fn vcalendar(event: &Event, uid: &str, stamp: NaiveDateTime) -> String {
     put(format!("DTSTAMP:{}Z", stamp.format("%Y%m%dT%H%M%S")));
     when_lines(&event.when).into_iter().for_each(&mut put);
     put(title_line(&event.title));
+    if let Some(repeat) = event.repeat {
+        put(rrule_line(repeat));
+    }
+    if let Some(location) = &event.location {
+        put(location_line(location));
+    }
+    if let Some(minutes) = event.reminder {
+        alarm_lines(&event.title, minutes)
+            .into_iter()
+            .for_each(&mut put);
+    }
     put(String::from("END:VEVENT"));
     put(String::from("END:VCALENDAR"));
 
@@ -661,7 +1150,10 @@ mod tests {
             parse("  Dentist, 2nd visit ", day()),
             Ok(Event {
                 title: String::from("Dentist, 2nd visit"),
-                when: When::Day(day())
+                when: When::Day(day()),
+                location: None,
+                reminder: None,
+                repeat: None,
             })
         );
         assert_eq!(
@@ -904,7 +1396,11 @@ mod tests {
         let path = scratch.put("ab-1", &original);
         let was = loaded(&original);
 
-        let event = parse("2026-10-14 9:00-9:45 Dentist, moved", day()).unwrap();
+        let event = parse(
+            "2026-10-14 9:00-9:45 Dentist, moved @Clinic, 2nd floor !15m",
+            day(),
+        )
+        .unwrap();
         replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
 
         let changed = fs::read_to_string(&path).unwrap();
@@ -960,7 +1456,7 @@ mod tests {
         let path = scratch.put("ab-1", &original);
         let was = loaded(&original);
 
-        let event = parse("14:30-15:00 Dentist", day()).unwrap();
+        let event = parse("14:30-15:00 Dentist @Clinic, 2nd floor !15m", day()).unwrap();
         replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
 
         let lines = unfold(&fs::read_to_string(&path).unwrap());
@@ -994,7 +1490,7 @@ mod tests {
         let original = rich("Dentist", "ab-1@kanade");
         let path = scratch.put("ab-1", &original);
         let was = loaded(&original);
-        let event = parse("Mine", day()).unwrap();
+        let event = parse("Mine @Clinic, 2nd floor !15m", day()).unwrap();
 
         for elsewhere in [
             original.replace("SUMMARY:Dentist", "SUMMARY:Doctor"),
@@ -1032,7 +1528,7 @@ mod tests {
         let scratch = Scratch::new("owned");
         let original = rich("Dentist", "ab-1@kanade");
         let was = loaded(&original);
-        let event = parse("Mine", day()).unwrap();
+        let event = parse("Mine !15m", day()).unwrap();
 
         for stem in ["../x", "a/b", "", "zz", "ab-1/../ab-1"] {
             let error = replace_in(&scratch.0, stem, &event, &was, utc).unwrap_err();
@@ -1044,7 +1540,6 @@ mod tests {
         let odd = [
             original.replace("UID:ab-1@kanade", "UID:ab-1@example.com"),
             original.replace("UID:ab-1@kanade", "UID:cd-2@kanade"),
-            original.replace("DTSTAMP", "RRULE:FREQ=DAILY\r\nDTSTAMP"),
             original.replace("DTSTART:20261013T143000", "DTSTART:20261013T143000Z"),
             original.replace("DTSTART:", "DTSTART;TZID=Europe/Paris:"),
             original.replace("DTEND:20261013T150000", "DURATION:PT30M"),
@@ -1060,7 +1555,10 @@ mod tests {
         for text in odd {
             let path = scratch.put("ab-1", &text);
             // the rewrite alone refuses it too, whatever the check before it says
-            assert!(rewrite(&text, "ab-1@kanade", &event).is_err(), "{text}");
+            assert!(
+                rewrite(&text, "ab-1@kanade", &event, &was).is_err(),
+                "{text}"
+            );
 
             let error = replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap_err();
 
@@ -1080,13 +1578,9 @@ mod tests {
     #[test]
     fn an_event_the_field_cannot_say_is_not_changed_but_can_be_removed() {
         let scratch = Scratch::new("shrink");
-        let event = parse("Mine", day()).unwrap();
+        let event = parse("Mine !15m", day()).unwrap();
         let original = rich("Dentist", "ab-1@kanade");
         let longer = [
-            original
-                .replace("DTSTART:20261013T143000", "DTSTART;VALUE=DATE:20261013")
-                .replace("DTEND:20261013T150000", "DTEND;VALUE=DATE:20261015"),
-            original.replace("DTEND:20261013T150000", "DTEND:20261014T010000"),
             original.replace("DTEND:20261013T150000\r\n", ""),
             original.replace("T143000", "T143005"),
             // a title that starts like a time would be read as one
@@ -1156,7 +1650,7 @@ mod tests {
     fn the_rewrite_reads_a_file_as_other_programs_write_it() {
         let scratch = Scratch::new("shapes");
         let original = rich("Dentist", "ab-1@kanade");
-        let event = parse("2026-10-14 9:00-9:45 Moved", day()).unwrap();
+        let event = parse("2026-10-14 9:00-9:45 Moved @Clinic, 2nd floor !15m", day()).unwrap();
         let on = NaiveDate::from_ymd_opt(2026, 10, 14).unwrap();
 
         let shapes = [
@@ -1227,7 +1721,7 @@ mod tests {
         replace_in(
             &scratch.0,
             "ab-1",
-            &parse("Mine", day()).unwrap(),
+            &parse("Mine !15m", day()).unwrap(),
             &was,
             utc,
         )
@@ -1263,5 +1757,147 @@ mod tests {
         // deleted file returns None
         let _ = fs::remove_file(scratch.0.join("cd-2.ics"));
         assert_eq!(reread_in(&scratch.0, "cd-2", utc), None);
+    }
+
+    fn on(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    // a place, a reminder and a repeat are words at the end of the title, not inside it
+    #[test]
+    fn a_place_a_reminder_and_a_repeat_are_typed_after_the_title() {
+        let event = parse("2026-10-15 14:30-15:00 Review @Room 4 !1h *weekdays", day()).unwrap();
+
+        assert_eq!(event.title, "Review");
+        assert_eq!(event.location.as_deref(), Some("Room 4"));
+        assert_eq!(event.reminder, Some(60));
+        assert_eq!(event.repeat, Some(Repeat::Weekdays));
+
+        // a marker not at the start of a word, or with nothing after it, is the title's
+        for typed in ["Re: 14:30 plan @ home", "2 * 3 * 4", "Ask ! someone"] {
+            let event = parse(typed, day()).unwrap();
+
+            assert_eq!(event.title, typed);
+            assert_eq!(
+                (event.location, event.reminder, event.repeat),
+                (None, None, None)
+            );
+        }
+        // while one meant as a marker and malformed is said
+        for typed in [
+            "Dentist *often",
+            "Dentist !15x",
+            "Dentist !200h",
+            "Dentist !m",
+        ] {
+            assert!(parse(typed, day()).is_err(), "{typed}");
+        }
+    }
+
+    // a date range lasts several days, all day or from a time on the first to one on the last
+    #[test]
+    fn a_date_range_lasts_several_days() {
+        let trip = parse("2026-10-15..2026-10-17 Trip", day()).unwrap();
+
+        assert_eq!(trip.when, When::Days(on(2026, 10, 15), on(2026, 10, 17)));
+        assert!(parse("2026-10-17..2026-10-15 Trip", day()).is_err());
+        assert!(parse("2026-10-15..2026-13-15 Trip", day()).is_err());
+
+        let file = vcalendar(&trip, "a@kanade", at(8, 0));
+
+        assert!(file.contains("DTSTART;VALUE=DATE:20261015\r\n"));
+        assert!(file.contains("DTEND;VALUE=DATE:20261018\r\n"));
+
+        // read back on a day it spans, it is typed as it was
+        let found = loaded_on(&file, on(2026, 10, 15));
+
+        assert_eq!(parse(&text(&found), day()).unwrap().when, trip.when);
+
+        let conference = parse("2026-10-15..2026-10-17 9:00-18:00 Conf", day()).unwrap();
+
+        assert_eq!(
+            conference.when,
+            When::Span(
+                on(2026, 10, 15).and_hms_opt(9, 0, 0).unwrap(),
+                on(2026, 10, 17).and_hms_opt(18, 0, 0).unwrap()
+            )
+        );
+
+        let file = vcalendar(&conference, "b@kanade", at(8, 0));
+        let found = loaded_on(&file, on(2026, 10, 16));
+
+        assert_eq!(parse(&text(&found), day()).unwrap().when, conference.when);
+    }
+
+    // a new event writes its place, reminder and repeat beside its times
+    #[test]
+    fn a_new_event_writes_its_place_reminder_and_repeat() {
+        let event = parse("14:30 Review @Room 4 !15m *weekly", day()).unwrap();
+        let file = vcalendar(&event, "a@kanade", at(8, 0));
+
+        assert!(file.contains("RRULE:FREQ=WEEKLY\r\n"));
+        assert!(file.contains("LOCATION:Room 4\r\n"));
+        assert!(file.contains(
+            "BEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:Review\r\nTRIGGER:-PT15M\r\nEND:VALARM\r\n"
+        ));
+        assert_eq!(
+            parse(&text(&read_back(&file)), day()).unwrap().repeat,
+            Some(Repeat::Weekly)
+        );
+    }
+
+    // a change sets, keeps or removes each thing the field says, in place
+    #[test]
+    fn a_change_sets_keeps_or_removes_the_place_reminder_and_repeat() {
+        let scratch = Scratch::new("fields");
+        let original =
+            rich("Dentist", "ab-1@kanade").replace("DTSTAMP", "RRULE:FREQ=WEEKLY\r\nDTSTAMP");
+        let path = scratch.put("ab-1", &original);
+        let was = loaded(&original);
+
+        assert_eq!(was.repeat.and_then(Repeat::of), Some(Repeat::Weekly));
+
+        let event = parse("2026-10-14 9:00-9:45 Moved @Annex !30m *monthly", day()).unwrap();
+
+        replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
+
+        let changed = fs::read_to_string(&path).unwrap();
+
+        assert!(changed.contains("LOCATION:Annex\r\n"));
+        assert!(changed.contains("RRULE:FREQ=MONTHLY\r\n"));
+        assert!(changed.contains("TRIGGER:-PT30M\r\n"));
+        assert!(!changed.contains("Clinic"));
+        assert_eq!(changed.matches("BEGIN:VALARM").count(), 1);
+
+        // taken out of the field, they go
+        let was = loaded_on(&changed, on(2026, 10, 14));
+        let event = parse("2026-10-14 9:00-9:45 Moved", day()).unwrap();
+
+        replace_in(&scratch.0, "ab-1", &event, &was, utc).unwrap();
+
+        let bare = fs::read_to_string(&path).unwrap();
+
+        assert!(!bare.contains("LOCATION"));
+        assert!(!bare.contains("RRULE"));
+        assert!(!bare.contains("VALARM"));
+    }
+
+    // a repeat's later occurrence is not the event: changing it is refused, not moved
+    #[test]
+    fn a_later_occurrence_of_a_repeat_is_not_changed() {
+        let scratch = Scratch::new("series");
+        let original =
+            rich("Dentist", "ab-1@kanade").replace("DTSTAMP", "RRULE:FREQ=DAILY\r\nDTSTAMP");
+
+        scratch.put("ab-1", &original);
+
+        let later = loaded_on(&original, on(2026, 10, 15));
+
+        assert!(text(&later).contains("*daily"));
+
+        let event = parse(&text(&later), day()).unwrap();
+        let error = replace_in(&scratch.0, "ab-1", &event, &later, utc).unwrap_err();
+
+        assert_eq!(say(&error, "save"), UNSAID);
     }
 }

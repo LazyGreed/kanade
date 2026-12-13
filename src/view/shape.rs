@@ -168,7 +168,7 @@ fn compact_clamp(natural: f32, privacy: f32) -> u16 {
  * resizes only with them (ADR 0030)
  */
 pub(crate) fn canvas(monitor: &Monitor) -> Canvas {
-    let canvas = Canvas::around(largest_on(monitor), hang());
+    let canvas = super::bar::canvas(monitor, Canvas::around(largest_on(monitor), hang()));
 
     if monitor.width == 0 || monitor.height == 0 {
         return canvas;
@@ -221,12 +221,18 @@ pub(crate) fn tray_slots(slots: u8) -> usize {
  * the form being drawn makes room for it
  */
 pub(crate) fn shape(presentation: Presentation) -> Shape {
-    let shape = geometry::with_compact(
+    let mut shape = geometry::with_compact(
         geometry::shape(presentation, largest(), hang(), peek()),
         presentation,
         hang(),
         compact_width(),
     );
+
+    // `bar.on`: Rest and its Tray strip along a top or bottom edge are a bar, not a pill
+    if let Some(width) = super::bar::widened(presentation) {
+        shape.width = shape.width.max(width);
+    }
+
     let room = if cluster::beside(presentation) {
         Room::taken()
     } else {
@@ -308,6 +314,15 @@ impl Drop for Compact {
 // where the Island hangs, as `island.edge` and `island.align` say
 pub(crate) fn hang() -> Hang {
     config::get().island_placement().anchor.hang()
+}
+
+// the output whose Island is drawn now, and how wide it is, while a view holds it with `On`
+pub(super) fn drawn_output() -> Option<(String, u32)> {
+    let on = ON.with_borrow(Clone::clone)?;
+    let monitors = Monitors::read();
+    let monitor = monitors.all().iter().find(|monitor| monitor.name == on)?;
+
+    Some((monitor.name.clone(), monitor.width))
 }
 
 // along a side edge the small forms stand upright, their content stacked

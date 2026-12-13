@@ -116,6 +116,9 @@ pub fn reload() -> Outcome {
             let next = config::restarted(&running, read);
 
             if next != *running {
+                let scales = config::ui_scales(&next);
+                let scale_changed = scales != config::ui_scales(&running);
+
                 // swapped first, so the windows the island's write wakes draw the new config
                 config::install(next.clone());
 
@@ -126,8 +129,9 @@ pub fn reload() -> Outcome {
 
                 // the runtime draws every window again at it, and republishes the monitors the
                 // views lay out in, which resizes the Island and the Dock
-                if next.appearance.scale != running.appearance.scale {
-                    kanade_runtime::set_ui_scale(next.appearance.ui_scale());
+                if scale_changed {
+                    let (scale, outputs) = config::ui_scales(&next);
+                    kanade_runtime::set_ui_scales(scale, outputs);
                 }
 
                 if next.appearance.sync != running.appearance.sync

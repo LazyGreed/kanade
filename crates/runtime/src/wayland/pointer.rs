@@ -5,7 +5,6 @@ use smithay_client_toolkit::seat::pointer::{
 use wayland_client::{Connection, QueueHandle, protocol::wl_pointer::WlPointer};
 
 use crate::input::PIXELS_PER_LINE;
-use crate::ui_scale;
 use crate::{Button, Cursor, Scroll};
 
 use super::WaylandState;
@@ -48,7 +47,7 @@ impl WaylandState {
         let pointer = &mut window.pointer;
 
         // the surface speaks the compositor's logical pixels, targets the virtual space
-        let ui = ui_scale::ui_scale();
+        let ui = window.ui_scale;
 
         let (x, y) = (event.position.0 as f32 / ui, event.position.1 as f32 / ui);
 

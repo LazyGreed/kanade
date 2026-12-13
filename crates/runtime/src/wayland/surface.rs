@@ -49,6 +49,9 @@ pub struct OpenWindow {
 
     pub scale: f32,
 
+    // the UI scale in effect on this window's output when it last drew
+    pub ui_scale: f32,
+
     pub frame_requested: bool,
 
     // when the last frame started drawing, for KANADE_FRAMES
@@ -167,7 +170,7 @@ impl OpenWindow {
     pub fn resize(&mut self, width: u32, height: u32) {
         let visible = match &self.role {
             Role::Layer { settings, .. } => {
-                let ui = crate::ui_scale::ui_scale();
+                let ui = self.ui_scale;
                 crate::clock::set(self.frame_clock.probe_now(Instant::now()));
                 let (content, reads) =
                     frame::run_view(|| self.view.run(), width as f32 / ui, height as f32 / ui);

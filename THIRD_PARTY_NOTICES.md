@@ -258,6 +258,8 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | libm | v0.2.16 | MIT | https://github.com/rust-lang/compiler-builtins |
 | libpulse-binding | v2.30.1 | MIT OR Apache-2.0 | https://github.com/jnqnfe/pulse-binding-rust |
 | libpulse-sys | v1.23.0 | MIT OR Apache-2.0 | https://github.com/jnqnfe/pulse-binding-rust |
+| libspa-sys | v0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
+| libspa | v0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
 | linebender_resource_handle | v0.1.1 | Apache-2.0 OR MIT | https://github.com/linebender/raw_resource_handle |
 | linux-raw-sys | v0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/linux-raw-sys |
 | litrs | v1.0.0 | MIT OR Apache-2.0 | https://github.com/LukasKalbertodt/litrs |
@@ -288,6 +290,8 @@ cargo tree -e normal --target x86_64-unknown-linux-gnu --prefix none -f '{p}|{l}
 | pico-args | v0.5.0 | MIT | https://github.com/RazrFalcon/pico-args |
 | pin-project-lite | v0.2.17 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | piper | v0.2.5 | MIT OR Apache-2.0 | https://github.com/smol-rs/piper |
+| pipewire-sys | v0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
+| pipewire | v0.10.1 | MIT | https://gitlab.freedesktop.org/pipewire/pipewire-rs |
 | png | v0.18.1 | MIT OR Apache-2.0 | https://github.com/image-rs/image-png |
 | polling | v3.11.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/polling |
 | polycool | v0.4.0 | MIT OR Apache-2.0 | https://github.com/linebender/kurbo |

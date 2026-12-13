@@ -32,6 +32,7 @@ use crate::shadow;
 use crate::surfaces;
 use crate::theme;
 
+mod bar;
 mod covered;
 mod entrance;
 mod forms;
@@ -289,6 +290,7 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
     let name = monitor.name.clone();
 
     let areas = if active {
+        let _on = shape::On::take(monitor);
         let place = config::get().island_placement();
         let canvas = canvas(monitor);
         let hang = place.anchor.hang();
@@ -303,7 +305,14 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         };
         // settled target shape so the hole is exact from frame 0 even before the spring finishes
         let settled_at = clock::now() + Duration::from_secs(10);
-        let pose = stand.pose(island.shape(&monitor.name, settled_at), 1.0);
+        let pose = stand.pose(
+            bar::form(
+                island.shape(&monitor.name, settled_at),
+                island.presentation(&monitor.name),
+                1.0,
+            ),
+            1.0,
+        );
         let body = stand.body(pose);
         let scene = Scene::new(stand, shell);
         let origin = window_origin(
@@ -384,6 +393,22 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     let content = island.content(&monitor.name, now);
 
     /*
+     * the bar, if `bar.on` draws one here, stretches the pose as its content arrives; the spring
+     * stays the Island's own, so the bar grows out of the pill with the morph
+     */
+    let presentation = island.presentation(&monitor.name);
+    let arrived = content
+        .iter()
+        .flatten()
+        .find(|(shown, _)| {
+            matches!(
+                shown.presentation,
+                Presentation::Rest | Presentation::Tray(_)
+            )
+        })
+        .map_or(0.0, |(_, opacity)| *opacity);
+
+    /*
      * a fullscreen window covers the Island, which there waits on the Overlay layer, hidden, as niri
      * would send it frames only about once a second under the window: the OSD, or a Surface opened
      * from a keybind, then shows over the window at once (ADR 0021). The overview draws the Top
@@ -430,7 +455,10 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
         request_frame();
     }
 
-    let pose = stand.pose(island.shape(&monitor.name, now), out);
+    let pose = stand.pose(
+        bar::form(island.shape(&monitor.name, now), presentation, arrived),
+        out,
+    );
     let shape = pose.shape;
     let still = island.under(&monitor.name);
     let scene = Scene::new(stand, shell.clone());
@@ -494,7 +522,6 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
 
     layers.push(Box::new(holder));
 
-    let presentation = island.presentation(&monitor.name);
     let sideways = hang.sideways() && cluster::at_end(presentation);
 
     layers.push(marks(cluster, body_rect, sideways).unwrap_or_else(nothing));

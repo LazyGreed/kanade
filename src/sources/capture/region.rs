@@ -315,7 +315,7 @@ fn drag_finish() {
 
     match pick {
         Pick::Record(serial) => {
-            let ui = kanade_runtime::ui_scale();
+            let ui = kanade_runtime::ui_scale_on(&drag.monitor);
             let (log_x, log_y) = monitor_logical_origin(&drag.monitor);
             let rect = compositor_rect(log_x, log_y, min_x, min_y, w, h, ui);
 
@@ -461,7 +461,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                     (rect.width, rect.height)
                 }
                 None => {
-                    let ui = kanade_runtime::ui_scale();
+                    let ui = kanade_runtime::ui_scale_on(&monitor.name);
                     (
                         ((w * ui).round() as u32) & !1,
                         ((h * ui).round() as u32) & !1,

@@ -58,7 +58,7 @@ accessibility = true
 motion = "bouncy"
 # installed family for shell labels; unset uses Open Sauce One. A family without a static SemiBold face renders regular weights, takes a restart
 # font = "Open Sauce One"
-# the size of everything Kanade draws, on top of each output's own scale: 100% is unchanged, 125% a quarter larger. Windows already open keep their size; the lock screen is not scaled, % 80-200
+# the size of everything Kanade draws, on top of each output's own scale: 100% is unchanged, 125% a quarter larger. Windows already open keep their size; the lock screen is not scaled, % 80-200, per output
 scale = 100
 
 [animation]
@@ -82,6 +82,12 @@ reserve = false
 wheel = true
 # a Bluetooth device connecting or going, the charger plugged in or out, a new sound output and a Wi-Fi network joined show on the Island for a moment, each while its Module is on
 device_events = true
+
+[bar]
+# draw the Island's small forms as a bar along its edge: the time and date leading, the battery and capture dots trailing, instead of a pill around its content; along a left or right edge it stays upright
+on = false
+# how much of the output's width the bar spans, % 30-100, per output
+width = 100
 
 [rest]
 # an idle Island shows the time; with it and the battery off, the Island hides as it does with autohide, per output
@@ -178,13 +184,13 @@ fullscreen_silence = true
 # sound_file = "~/Music/ding.oga"
 # the volume of a notification sound, for that sound alone and never the system volume; 0 plays none, and a rule's volume goes over it, % 0-100
 sound_volume = 100
-# the sound of a Low notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file; file only
+# the sound of a Low notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file
 # sound_low = "off"
-# the sound of a Normal notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file; file only
+# the sound of a Normal notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file
 # sound_normal = "message-new-instant"
-# the sound of a Critical notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file; never under Do Not Disturb; file only
+# the sound of a Critical notification whose sender names none: a file, a freedesktop sound name or "off"; unset follows sound_file; never under Do Not Disturb
 # sound_critical = "~/Music/alarm.oga"
-# per app: the first rule whose app, desktop_entry, category and summary piece all match, ignoring case, sets banner, history, sound (false, a file or a sound name), volume (%), bypass_dnd, timeout (ms) and urgency; file only
+# per app: the first rule whose app, desktop_entry, category and summary piece all match, ignoring case, sets banner, history, sound (false, a file or a sound name), volume (%), bypass_dnd, timeout (ms) and urgency
 # rules = [{ app = "Slack", banner = false }, { bypass_dnd = true, summary = "battery" }]
 
 [desk]
@@ -377,6 +383,8 @@ timeout = 10
 [output."eDP-1"]
 # for the output of this name only, over the keys above from any file
 # clock = "24h"
+# appearance.scale = 100
+# bar.width = 100
 # rest.clock = true
 # rest.battery = false
 # rest.peek.battery = true
@@ -440,10 +448,10 @@ The keys, grouped by what they affect. The block above gives each key's default.
   - Never under Do Not Disturb, a Critical notification included, and not while `notifications.fullscreen_silence` holds and a fullscreen window covers the focused output. A silenced app with no matching rule plays none, Critical included.
 - `notifications.sound_file`: the default sound, used when neither the rule, the sender nor the urgency chooses one: an absolute file path (a leading `~/` is your home) or a freedesktop sound name; unset plays `message-new-instant`. A file is never run, only handed to the player as an argument, and has to exist as a regular file: a missing or unreadable one is noted on stderr (and by `kanade doctor`, which names the key) and the next sound plays, never an error. Settings shows it.
 - `notifications.sound_volume`: how loud notification sounds play, 0 to 100 % (100 default, 0 plays none). It is the volume of the sound's own stream (`pw-play --volume`, linear; `canberra-gtk-play -V`, the same factor in dB), never the system or any other app's volume. A rule's `volume` goes over it. Settings shows it.
-- `notifications.sound_low`, `notifications.sound_normal`, `notifications.sound_critical`: the sound of a notification of that urgency whose sender names none: a file or a freedesktop sound name as for `sound_file`, or `"off"` for none; unset follows `sound_file`. Set in config files only (Settings does not show them). A Critical sound is still silent under Do Not Disturb.
+- `notifications.sound_low`, `notifications.sound_normal`, `notifications.sound_critical`: the sound of a notification of that urgency whose sender names none: a file or a freedesktop sound name as for `sound_file`, or `"off"` for none; unset follows `sound_file`. Settings shows them under Sound on the Notifications & privacy page. A Critical sound is still silent under Do Not Disturb.
 - App silence: a control on the Notifications Surface, and a Silence row on the Dock menu, for one app. It is not a rule and it is not written to your config. Kanade keeps it in `$XDG_STATE_HOME/kanade/notification-silence`.
   - A silenced app gets no Banner and no sound, Critical included; the history keeps it. A matching `notifications.rules` entry still wins. Unsilence restores the normal path for the next notification. See [ADR 0124](../adr/0124-notification-silence.md).
-- `notifications.rules`: what a notification does, by app, as `[[notifications.rules]]` tables, set in config files only (Settings does not show them).
+- `notifications.rules`: what a notification does, by app, as `[[notifications.rules]]` tables. Settings lists them under Rules on the Notifications & privacy page.
   - Each matches by any of `app` (the sender's app name, whole), `desktop_entry` (the `.desktop` it names, the `.desktop` optional), `category` (like `"im.received"`) and `summary` (a piece of the title), ignoring case; every one given must match, at least one is needed, and the first rule that matches wins.
   - Each effect is optional. `banner = false` shows no Banner (nor a progress Activity, below).
     - `history = false` keeps it out of the Notifications Surface and closes it once its Banner is gone, or at once with no Banner.
@@ -465,9 +473,9 @@ The keys, grouped by what they affect. The block above gives each key's default.
 
 ### Media
 
-- `media.visualizer`: `bars`, `wave` and `dots` connect to real audio frequencies through `cava` when available, falling back to synthetic motion when cava is absent or initializing.
-  - `audio` draws four bars that follow what the default sink plays, read through `cava` (install it; `kanade doctor` says when it is missing), which Kanade starts through `setpriv` only while a playing track's visualizer is on screen and stops about 1.5 s after. Cava reads the sink's monitor, never a microphone, so the privacy indicator does not light. Until cava answers, or without it, the synthetic bars draw.
-  - Kanade gives cava its own config, so `~/.config/cava/config` never applies; it needs cava built with PulseAudio support, which PipeWire serves through `pipewire-pulse`. See ADR 0056.
+- `media.visualizer`: `bars`, `wave` and `dots` connect to real audio frequencies while a playing track's visualizer is on screen, falling back to synthetic motion until the first frame or when the capture is unavailable.
+  - `audio` draws four bars from the default sink's monitor, captured in Kanade's own process as a PipeWire stream (`media.type = Audio`, `media.category = Capture`, `stream.capture.sink = true`, never a source). WirePlumber links it to the default sink's monitor, so it never captures a microphone and the privacy indicator does not light. The stream exists only while the visualizer draws and the last ask is under 1.5 s old, and a run with no audio for 15 s is let go; a failed run waits 30 s before another try.
+  - No cava, helper process or cava config is involved, and `~/.config/cava/config` never applies. Building needs `pkg-config` `libpipewire-0.3` and clang's libclang for bindgen; WirePlumber is recommended at runtime for linking. See [the spectrum ADR](../adr/next-spectrum.md).
 - `media.lyrics`: `off` (the default) shows none. `local` reads the `.lrc` file named like a local track and beside it (`song.flac` and `song.lrc`) and sends nothing.
   - `lrclib` does that, then asks [LRCLIB](https://lrclib.net) over https, **sending the playing track's title, artist, album and length** with a `Kanade/<version>` User-Agent and nothing else, only while a track plays and the Media Surface is open.
   - The current line shows under the artist on the Media Surface, in the artwork's accent. Answers are cached under hashed names in `$XDG_CACHE_HOME/kanade/lyrics` (at most 200; a miss is believed for 2 hours); `kanade status` shows how the last look-up ended. See ADR 0063.

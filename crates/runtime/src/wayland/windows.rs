@@ -31,7 +31,8 @@ impl WaylandState {
             unreachable!("only layer views open as layer windows");
         };
 
-        let settings = Settings::new(&window, ui_scale::ui_scale());
+        let ui = self.ui_scale_for(output.as_ref());
+        let settings = Settings::new(&window, ui);
 
         let layer_surface = layer::create(
             &self.layer_shell,
@@ -55,6 +56,7 @@ impl WaylandState {
 
     // everything a window needs besides its surface is the same for every role
     pub fn add(&mut self, view: View, output: Option<WlOutput>, role: Role) {
+        let ui_scale = self.ui_scale_for(output.as_ref());
         let viewport = self.make_viewport(role.wl_surface());
         let fractional = self.make_fractional(role.wl_surface());
 
@@ -72,6 +74,8 @@ impl WaylandState {
             configured: None,
 
             scale: 1.0,
+
+            ui_scale,
 
             frame_requested: false,
             last_frame: None,
@@ -107,6 +111,16 @@ impl WaylandState {
         self.windows.push(window);
     }
 
+    // the UI scale in effect on a window's output, the global one when it is on none or the
+    // compositor has not named it yet
+    pub fn ui_scale_for(&self, output: Option<&WlOutput>) -> f32 {
+        output
+            .and_then(|output| self.output.info(output))
+            .and_then(|info| info.name.clone())
+            .map(|name| ui_scale::ui_scale_on(&name))
+            .unwrap_or_else(ui_scale::ui_scale)
+    }
+
     /*
      * puts a changed UI scale (ADR 0091) into effect: the monitors the views see, every layer
      * window's size, margin and regions, and the backdrop regions follow it as the windows draw
@@ -119,12 +133,16 @@ impl WaylandState {
 
         for window in &mut self.windows {
             let Some(output) = &window.output else {
+                window.ui_scale = ui_scale::ui_scale();
                 continue;
             };
 
             let Some(info) = self.output.info(output) else {
                 continue;
             };
+
+            let name = info.name.clone().unwrap_or_default();
+            window.ui_scale = ui_scale::ui_scale_on(&name);
 
             if let View::Monitor(_, current) = &mut window.view {
                 *current = describe(&info);
