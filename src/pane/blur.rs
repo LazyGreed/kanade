@@ -18,6 +18,7 @@ use super::Body;
 use crate::config;
 use crate::look::Finish;
 use crate::sources::compositor::{self, Compositor};
+use crate::umbriel_config::rules::{BlurRules, blur_rules};
 
 // how opaque a pane's fill is over the blur: frosted glass (~25% live backdrop) opaque enough
 // to hold WCAG contrast (7:1 primary, 4.5:1 secondary) over opposing black and white backdrops
@@ -38,7 +39,7 @@ pub fn translucent() -> bool {
     translucent_with(
         config::get().appearance.finish,
         kanade_runtime::blur_available(),
-        compositor::active() == Compositor::Umbriel && umbriel_rule(),
+        compositor::active() == Compositor::Umbriel && umbriel_rule().active,
     )
 }
 
@@ -56,7 +57,7 @@ const RULE_FRESH: Duration = Duration::from_millis(500);
 struct RuleCache {
     path: Option<PathBuf>,
     modified: Option<(i64, i64, u64)>,
-    active: bool,
+    rules: BlurRules,
     checked: Option<Instant>,
 }
 
@@ -66,9 +67,9 @@ static RULE: LazyLock<Mutex<RuleCache>> = LazyLock::new(Mutex::default);
 
 // whether Umbriel's config has the `blur-kanade` layer rule: none when the config is missing,
 // unreadable or not TOML
-fn umbriel_rule() -> bool {
+fn umbriel_rule() -> BlurRules {
     let Ok(path) = crate::umbriel_config::target(None) else {
-        return false;
+        return BlurRules::default();
     };
 
     let mut cache = RULE.locked();
@@ -79,7 +80,7 @@ fn umbriel_rule() -> bool {
             .checked
             .is_some_and(|checked| now.duration_since(checked) < RULE_FRESH)
     {
-        return cache.active;
+        return cache.rules;
     }
 
     let modified = fs::metadata(&path)
@@ -91,18 +92,32 @@ fn umbriel_rule() -> bool {
         && cache.modified == modified
     {
         cache.checked = Some(now);
-        return cache.active;
+        return cache.rules;
     }
 
-    let active = fs::read_to_string(&path)
-        .is_ok_and(|text| crate::umbriel_config::rules::is_rule_active(&text, "blur-kanade"));
+    let rules = fs::read_to_string(&path)
+        .map(|text| blur_rules(&text))
+        .unwrap_or_default();
 
     cache.path = Some(path);
     cache.modified = modified;
-    cache.active = active;
+    cache.rules = rules;
     cache.checked = Some(now);
 
-    active
+    rules
+}
+
+// Older Umbriel presets blur the translucent shadow itself, leaving a rim around solid panes.
+pub(crate) fn island_shadows() -> bool {
+    shadows_with(
+        config::get().appearance.finish,
+        compositor::active(),
+        umbriel_rule,
+    )
+}
+
+fn shadows_with(finish: Finish, compositor: Compositor, rules: impl FnOnce() -> BlurRules) -> bool {
+    finish == Finish::Blur || compositor != Compositor::Umbriel || !rules().blurs_island_shadow
 }
 
 /*
@@ -309,8 +324,34 @@ fn united(a: f32, b: f32, blend: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{blurs, translucent_with, united};
+    use super::{BlurRules, Compositor, blurs, shadows_with, translucent_with, united};
     use crate::look::Finish;
+
+    #[test]
+    fn only_solid_islands_under_legacy_umbriel_blur_skip_shadows() {
+        let legacy = || BlurRules {
+            active: true,
+            blurs_island_shadow: true,
+        };
+        for finish in [Finish::TintedSolid, Finish::Paper] {
+            assert!(!shadows_with(finish, Compositor::Umbriel, legacy));
+            assert!(shadows_with(finish, Compositor::Niri, || unreachable!()));
+            assert!(shadows_with(
+                finish,
+                Compositor::Umbriel,
+                BlurRules::default
+            ));
+            assert!(shadows_with(finish, Compositor::Umbriel, || BlurRules {
+                active: true,
+                blurs_island_shadow: false
+            }));
+        }
+        assert!(shadows_with(
+            Finish::Blur,
+            Compositor::Umbriel,
+            || unreachable!()
+        ));
+    }
 
     // the join is an exact circular fillet: its deepest point is (sqrt(2) - 1) of the radius, it is
     // symmetric, and it is the nearer contour wherever the two are farther apart than the radius
