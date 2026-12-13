@@ -870,7 +870,7 @@ fn clean(text: &str) -> Option<String> {
 // what one message of PAM's conversation gets
 #[derive(Debug, PartialEq, Eq)]
 enum Turn {
-    // the password, the one hidden prompt of a check
+    // a hidden prompt: the first is the password, the ones after it a stack's next factor
     Answer,
 
     // shown to the user, answered with nothing
@@ -880,39 +880,70 @@ enum Turn {
     Skip,
 }
 
+// the most hidden prompts one PAM transaction is answered for: the password, then the ones a
+// stack asks after it, as a second factor's
+const SECRETS: usize = 4;
+
 /*
- * the password answers the first hidden prompt only: not an echoed name or code, not a second
- * secret, not an unknown prompt style, and any of those fails the conversation (`PAM_CONV_ERR`).
- * `answered` records whether the password was already given
+ * Only hidden prompts are answered: not an echoed name or code, not an unknown prompt style, and
+ * either fails the conversation (`PAM_CONV_ERR`). Up to `SECRETS` hidden prompts are answered in
+ * order, one secret each; `given` counts those answered so far. `closed` ends that: a prompt after
+ * the authentication (an expired password's new one, in `pam_acct_mgmt`) is never answered.
  */
-fn decide(messages: &[(c_int, String)], answered: &mut bool) -> Option<Vec<Turn>> {
-    let mut given = *answered;
+fn decide(messages: &[(c_int, String)], given: &mut usize, closed: bool) -> Option<Vec<Turn>> {
+    let mut answered = *given;
     let mut turns = Vec::with_capacity(messages.len());
 
     for (style, text) in messages {
         turns.push(match *style {
-            PAM_PROMPT_ECHO_OFF if !given => {
-                given = true;
+            PAM_PROMPT_ECHO_OFF if !closed && answered < SECRETS => {
+                answered += 1;
                 Turn::Answer
             }
             PAM_TEXT_INFO => clean(text).map_or(Turn::Skip, |text| Turn::Tell(Note::Info(text))),
             PAM_ERROR_MSG => clean(text).map_or(Turn::Skip, |text| Turn::Tell(Note::Error(text))),
-            // an echoed prompt, or a second hidden one
+            // an echoed prompt, a hidden one past the last, or any after the authentication
             PAM_PROMPT_ECHO_OFF | PAM_PROMPT_ECHO_ON => return None,
             _ => return None,
         });
     }
 
-    *answered = given;
+    *given = answered;
 
     Some(turns)
 }
 
 // what a conversation has to answer with and tell to
 struct Talk<'a> {
+    // the password, the first hidden prompt's answer, and each secret asked for after it
     password: &'a CString,
-    answered: bool,
+    asked: Vec<Zeroizing<CString>>,
+    given: usize,
+
+    // no more secrets are asked for, once the authentication ended
+    closed: bool,
+
     tell: &'a mut dyn FnMut(Note),
+
+    // the next secret PAM asks for, by its prompt text, as the lock screen gets it: none when it is
+    // not given in time, which fails the conversation
+    ask: &'a mut dyn FnMut(&str) -> Option<Zeroizing<CString>>,
+}
+
+impl Talk<'_> {
+    // the answer to the hidden prompt answered `index`th: the password, or one asked for before
+    fn secret(&mut self, index: usize, prompt: &str) -> Option<&CString> {
+        if index == 0 {
+            return Some(self.password);
+        }
+
+        while self.asked.len() < index {
+            let secret = (self.ask)(prompt)?;
+            self.asked.push(secret);
+        }
+
+        self.asked.get(index - 1).map(|secret| &**secret)
+    }
 }
 
 /*
@@ -920,7 +951,13 @@ struct Talk<'a> {
  * for a wrong one. What PAM says meanwhile goes to `tell`, on this thread. The copy it makes is
  * zeroed before it returns; the caller zeroes its own
  */
-pub fn authenticate(service: &str, user: &str, password: &str, tell: &mut dyn FnMut(Note)) -> bool {
+pub fn authenticate(
+    service: &str,
+    user: &str,
+    password: &str,
+    tell: &mut dyn FnMut(Note),
+    ask: &mut dyn FnMut(&str) -> Option<Zeroizing<CString>>,
+) -> bool {
     let (Ok(service), Ok(user)) = (CString::new(service), CString::new(user)) else {
         return false;
     };
@@ -933,15 +970,24 @@ pub fn authenticate(service: &str, user: &str, password: &str, tell: &mut dyn Fn
         }
     };
 
-    pam(&service, &user, &password, tell)
+    pam(&service, &user, &password, tell, ask)
 }
 
 // one PAM transaction answering with `password`, as `authenticate` says
-fn pam(service: &CString, user: &CString, password: &CString, tell: &mut dyn FnMut(Note)) -> bool {
+fn pam(
+    service: &CString,
+    user: &CString,
+    password: &CString,
+    tell: &mut dyn FnMut(Note),
+    ask: &mut dyn FnMut(&str) -> Option<Zeroizing<CString>>,
+) -> bool {
     let mut talk = Talk {
         password,
-        answered: false,
+        asked: Vec::new(),
+        given: 0,
+        closed: false,
         tell,
+        ask,
     };
     let conversation = PamConv {
         converse,
@@ -963,6 +1009,8 @@ fn pam(service: &CString, user: &CString, password: &CString, tell: &mut dyn FnM
 
         let mut status = pam_authenticate(handle, 0);
         if status == PAM_SUCCESS {
+            // an account prompt (an expired password's new one) is never answered from here
+            talk.closed = true;
             status = pam_acct_mgmt(handle, 0);
         }
 
@@ -1008,8 +1056,12 @@ extern "C" fn converse(
         texts.push((message.style, text));
     }
 
+    // which hidden prompt of the transaction comes first here: 0 is the password, and a later
+    // conversation goes on from the ones answered before it
+    let first = talk.given;
+
     // all decided before anything is allocated, so a refusal leaves nothing for PAM to free
-    let Some(turns) = decide(&texts, &mut talk.answered) else {
+    let Some(turns) = decide(&texts, &mut talk.given, talk.closed) else {
         return PAM_CONV_ERR;
     };
 
@@ -1020,13 +1072,26 @@ extern "C" fn converse(
             return PAM_CONV_ERR;
         }
 
+        // which hidden prompt of the transaction this is: 0 is the password
+        let mut answered = first;
         for (index, turn) in turns.into_iter().enumerate() {
             match turn {
                 Turn::Answer => {
-                    let text = libc::strdup(talk.password.as_ptr());
+                    // the prompt's own words name what is asked for, never what was typed
+                    let prompt = clean(&texts[index].1).unwrap_or_default();
+                    let Some(secret) = talk.secret(answered, &prompt) else {
+                        for done in 0..count {
+                            libc::free((*answers.add(done)).text.cast());
+                        }
+                        libc::free(answers.cast());
+
+                        return PAM_CONV_ERR;
+                    };
+                    let text = libc::strdup(secret.as_ptr());
+                    answered += 1;
 
                     if text.is_null() {
-                        for done in 0..index {
+                        for done in 0..count {
                             libc::free((*answers.add(done)).text.cast());
                         }
                         libc::free(answers.cast());
@@ -1190,37 +1255,121 @@ mod tests {
             .collect()
     }
 
-    // the password goes to one hidden prompt of a check, and never to any other
+    // hidden prompts alone are answered, each in order, and only so many
     #[test]
-    fn the_password_answers_only_the_first_hidden_prompt() {
-        let mut answered = false;
-        let turns = decide(&said(&[PAM_TEXT_INFO, PAM_PROMPT_ECHO_OFF]), &mut answered).unwrap();
+    fn only_hidden_prompts_are_answered_and_they_are_finite() {
+        let mut given = 0;
+        let turns = decide(
+            &said(&[PAM_TEXT_INFO, PAM_PROMPT_ECHO_OFF]),
+            &mut given,
+            false,
+        )
+        .unwrap();
 
         assert_eq!(
             turns.iter().filter(|turn| **turn == Turn::Answer).count(),
             1
         );
-        assert!(answered);
+        assert_eq!(given, 1);
 
-        // a second hidden prompt, in this conversation or a later one, is a code or a PIN
-        assert_eq!(decide(&said(&[PAM_PROMPT_ECHO_OFF]), &mut answered), None);
+        // a second hidden prompt is a stack's next factor, answered in order
         assert_eq!(
-            decide(
-                &said(&[PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_OFF]),
-                &mut false
-            ),
+            decide(&said(&[PAM_PROMPT_ECHO_OFF]), &mut given, false),
+            Some(vec![Turn::Answer])
+        );
+        assert_eq!(given, 2);
+
+        // several asks in one list are each answered
+        let mut given = 0;
+        let turns = decide(
+            &said(&[PAM_PROMPT_ECHO_OFF, PAM_PROMPT_ECHO_OFF]),
+            &mut given,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            turns.iter().filter(|turn| **turn == Turn::Answer).count(),
+            2
+        );
+        assert_eq!(given, 2);
+
+        // past the last one, nothing
+        let mut given = SECRETS;
+        assert_eq!(
+            decide(&said(&[PAM_PROMPT_ECHO_OFF]), &mut given, false),
             None
         );
 
         // an echoed prompt asks for a name or a code; styles unknown are not guessed at
-        assert_eq!(decide(&said(&[PAM_PROMPT_ECHO_ON]), &mut false), None);
-        assert_eq!(decide(&said(&[5]), &mut false), None);
+        assert_eq!(decide(&said(&[PAM_PROMPT_ECHO_ON]), &mut 0, false), None);
+        assert_eq!(decide(&said(&[5]), &mut 0, false), None);
 
-        // notes alone give the password to nobody
-        let mut answered = false;
-        let turns = decide(&said(&[PAM_TEXT_INFO, PAM_ERROR_MSG]), &mut answered).unwrap();
-        assert!(!answered);
+        // after the authentication, a prompt, as an expired password's new one, is never answered
+        assert_eq!(decide(&said(&[PAM_PROMPT_ECHO_OFF]), &mut 0, true), None);
+
+        // notes alone give a secret to nobody
+        let mut given = 0;
+        let turns = decide(&said(&[PAM_TEXT_INFO, PAM_ERROR_MSG]), &mut given, false).unwrap();
+        assert_eq!(given, 0);
         assert!(turns.iter().all(|turn| matches!(turn, Turn::Tell(_))));
+    }
+
+    // a stack that asks twice gets the password, then what is asked for, and the conversation
+    // fails when that is not given
+    #[test]
+    fn a_second_hidden_prompt_is_answered_with_what_is_asked_for() {
+        let password = CString::new("secret").unwrap();
+        let first = CString::new("Password: ").unwrap();
+        let second = CString::new("Verification code: ").unwrap();
+
+        let ask = |given: bool| {
+            move |_: &str| given.then(|| Zeroizing::new(CString::new("123456").unwrap()))
+        };
+
+        for (given, expected) in [(true, PAM_SUCCESS), (false, PAM_CONV_ERR)] {
+            let mut tell = |_: Note| {};
+            let mut ask = ask(given);
+            let mut talk = Talk {
+                password: &password,
+                asked: Vec::new(),
+                given: 0,
+                closed: false,
+                tell: &mut tell,
+                ask: &mut ask,
+            };
+
+            // the password, then a second conversation: it asks, and never answers with the
+            // password again
+            for (round, prompt) in [&first, &second].into_iter().enumerate() {
+                let expected = if round == 0 { PAM_SUCCESS } else { expected };
+                let message = PamMessage {
+                    style: PAM_PROMPT_ECHO_OFF,
+                    text: prompt.as_ptr(),
+                };
+                let mut pointer: *const PamMessage = &raw const message;
+                let mut response: *mut PamResponse = std::ptr::null_mut();
+                let data = (&raw mut talk).cast::<c_void>();
+
+                assert_eq!(
+                    converse(1, &raw mut pointer, &raw mut response, data),
+                    expected
+                );
+
+                if expected == PAM_SUCCESS {
+                    // SAFETY: the answer the conversation allocated, freed here as PAM would
+                    unsafe {
+                        assert_eq!(
+                            std::ffi::CStr::from_ptr((*response).text).to_str().unwrap(),
+                            if round == 0 { "secret" } else { "123456" }
+                        );
+                        libc::free((*response).text.cast());
+                        libc::free(response.cast());
+                    }
+                } else {
+                    assert!(response.is_null());
+                }
+            }
+        }
     }
 
     #[test]
@@ -1373,8 +1522,11 @@ mod tests {
         let mut tell = |_: Note| {};
         let mut talk = Talk {
             password: &password,
-            answered: false,
+            asked: Vec::new(),
+            given: 0,
+            closed: false,
             tell: &mut tell,
+            ask: &mut |_| None,
         };
         let prompt = CString::new("Password: ").unwrap();
         let message = PamMessage {

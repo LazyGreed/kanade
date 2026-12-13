@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::bus::{Argument, Bus, Value};
-use kanade_lock::{Locker, News};
+use kanade_lock::{Input, Locker, MediaControl, News};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::cli::Reply;
@@ -30,6 +30,7 @@ use crate::config::{self, Config};
 use crate::hooks::{self, Event};
 use crate::later::{LATER, Later};
 use crate::modules;
+use crate::sources::media::{self, Transport};
 use crate::sources::{dictation, polkit, recording, sleep, wallpaper_moving};
 
 mod keyboard;
@@ -107,6 +108,9 @@ struct Requests {
     // what PAM last said during the check under way, or the error it ended on (ADR 0065)
     note: Option<Note>,
 
+    // a secret PAM asks for after the password, named by its prompt, waited for from the field
+    prompt: Option<String>,
+
     // until when input unlocks without a password (ADR 0066): set only for the lock the idle
     // Module asked for when none held, and gone with any later request, sleep, unlock or the end
     grace: Option<Duration>,
@@ -132,6 +136,7 @@ impl Requests {
             dropped: false,
             asking: None,
             note: None,
+            prompt: None,
             grace: None,
         }
     }
@@ -144,6 +149,7 @@ impl Requests {
         }
 
         self.note = None;
+        self.prompt = None;
         self.grace = None;
 
         if std::mem::take(&mut self.checking) {
@@ -200,7 +206,35 @@ impl Requests {
         self.failed = false;
         self.dropped = false;
         self.note = None;
+        self.prompt = None;
         Some(self.check)
+    }
+
+    /*
+     * whether the check `check` may wait for another secret: one under way, not accepted, not on
+     * its way to sleep. A check a later request or a sleep dropped asks for none
+     */
+    fn asking(&self, check: u64) -> bool {
+        self.checking && self.check == check && !self.unlocking && !self.sleeping
+    }
+
+    // PAM asks the check `check` for another secret, which the field answers
+    fn prompted(&mut self, check: u64, prompt: &str) -> bool {
+        if !self.asking(check) {
+            return false;
+        }
+
+        self.prompt = Some(prompt.to_owned());
+        true
+    }
+
+    // the check `check` asks for another secret no more: answered, dropped or timed out
+    fn answered(&mut self, check: u64) -> bool {
+        if !self.checking || self.check != check || self.prompt.take().is_none() {
+            return false;
+        }
+
+        true
     }
 
     // what PAM said during the check `check`; whether it is shown, which it is not once dropped
@@ -221,6 +255,7 @@ impl Requests {
         }
 
         self.checking = false;
+        self.prompt = None;
         self.failed = !accepted;
 
         // a prompt PAM showed is over; an error it ended on stays to be read
@@ -299,6 +334,7 @@ impl Requests {
         self.dropped |= std::mem::take(&mut self.checking);
         self.confirmed = 0;
         self.note = None;
+        self.prompt = None;
         self.grace = None;
         self.newest
     }
@@ -418,6 +454,8 @@ impl Requests {
 
     // what the lock screen says under the field
     fn said(&self) -> Said {
+        // the secret PAM is waiting for is what to do now, over what it said before
+        let prompt = self.prompt.clone();
         let status = if self.checking {
             Status::Checking
         } else if self.sleeping && self.refused {
@@ -436,6 +474,7 @@ impl Requests {
         Said {
             status,
             note: self.note.clone(),
+            prompt,
             wrong: self.wrong,
             // until niri unlocks: the surface shows the time while it waits for that
             locked: self.locked || matches!(self.holding(), Holding::Held | Holding::Checking),
@@ -703,6 +742,8 @@ fn request_lock(
     // The surviving parent acknowledges intent before anything can ask the compositor to lock.
     // A crash from here through confirmation/unlock therefore always starts a replacement locker.
     crate::recovery::checkpoint(true);
+    // a check waiting for another secret is dropped
+    password::cancel();
     let newest = requests.request();
 
     // only spawns, so nothing waits on it under the requests
@@ -795,22 +836,33 @@ fn boot() -> Duration {
 
 /*
  * input on the lock screen, on its thread: unlocks as an accepted password does if a grace is
- * open (ADR 0066), else nothing. The same steps as `checked`: the unlock is asked under the
- * requests, so no request or sleep falls between the decision and the ask
+ * open (ADR 0066), else a media control pressed asks the player. The same steps as `checked`: the
+ * unlock is asked under the requests, so no request or sleep falls between the decision and the ask
  */
-fn touched() {
+fn touched(input: Input) {
     let mut requests = requests();
+    let unlocked = requests.touch(boot());
 
-    if !requests.touch(boot()) {
+    if unlocked {
+        if let Ok(locker) = locker() {
+            locker.unlock();
+        }
+        say(&requests);
+        drop(requests);
+        HEARD.notify_all();
         return;
     }
-
-    if let Ok(locker) = locker() {
-        locker.unlock();
-    }
-    say(&requests);
     drop(requests);
-    HEARD.notify_all();
+
+    // the player's own controls, without a word of what it plays; nothing waits on an answer
+    if let Input::Media(control) = input {
+        let transport = match control {
+            MediaControl::Previous => Transport::Previous,
+            MediaControl::PlayPause => Transport::PlayPause,
+            MediaControl::Next => Transport::Next,
+        };
+        media::request(transport, Later::detached());
+    }
 }
 
 /*
@@ -993,6 +1045,8 @@ fn held_with(
 pub fn sleeping() {
     let mut requests = requests();
     requests.sleep();
+    // a check waiting for another secret hears nothing more from the field
+    password::cancel();
     say(&requests);
 }
 
@@ -1057,6 +1111,10 @@ pub struct Said {
 
     // what PAM said during the check, which the screen shows in place of the status
     note: Option<Note>,
+
+    // a secret PAM asks for after the password, named by its prompt: the screen shows it in place
+    // of both while it waits
+    prompt: Option<String>,
     wrong: u64,
 
     // whether a lock holds or is on its way: the scenes read the clock only then
@@ -1238,6 +1296,50 @@ mod tests {
         assert!(!requests.clears_recovery(News::Finished(first)));
         assert!(requests.clears_recovery(News::Finished(second)));
         assert!(requests.clears_recovery(News::Unlocked(second)));
+    }
+
+    // a stack's next prompt waits for the field, and a request, a sleep or the check's end drops it
+    #[test]
+    fn a_prompted_check_waits_for_the_field() {
+        let mut requests = Requests::new();
+        let asked = requests.request();
+        requests.heard(News::Locked(asked));
+        let check = requests.check().unwrap();
+
+        assert!(requests.asking(check));
+        assert!(requests.prompted(check, "Verification code"));
+        assert_eq!(requests.said().prompt.as_deref(), Some("Verification code"));
+
+        // one check at a time: what is typed goes to it, not to a new one
+        assert!(requests.check().is_none());
+
+        // an older or dropped check asks for nothing
+        assert!(!requests.asking(check + 1));
+        assert!(!requests.prompted(check + 1, "PIN"));
+
+        // answered, the check goes on
+        assert!(requests.answered(check));
+        assert!(requests.said().prompt.is_none());
+        assert!(requests.prompted(check, "PIN"));
+        assert!(requests.checked(check, false));
+        assert!(requests.prompt.is_none());
+
+        // a new request drops it, and the check under way
+        let check = requests.check().unwrap();
+        assert!(requests.prompted(check, "PIN"));
+        requests.request();
+        assert!(requests.prompt.is_none());
+        assert!(!requests.answered(check));
+
+        // its PAM ends at last
+        assert!(!requests.checked(check, false));
+
+        // and a sleep does too
+        let check = requests.check().unwrap();
+        assert!(requests.prompted(check, "PIN"));
+        requests.sleep();
+        assert!(requests.prompt.is_none());
+        assert!(!requests.asking(check));
     }
 
     // an accepted password ends the lock, so sleep asks over it
