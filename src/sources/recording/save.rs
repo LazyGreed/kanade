@@ -250,8 +250,16 @@ pub(super) fn join(segments: u32) {
  */
 pub(super) fn saved(parts: &Path, path: &Path, segments: u32) -> Result<(), String> {
     if segments == 1 {
-        if !fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() > 0) {
+        if !fs::metadata(path).is_ok_and(|file| file.is_file()) {
             return Err(format!("the recording's file {} is gone", path.display()));
+        }
+
+        // the header alone is no recording; a file this cannot judge still is
+        if media(path) == Media::Unframed {
+            return Err(format!(
+                "the recording's file {} holds no frame",
+                path.display()
+            ));
         }
 
         // nothing is in the folder, but for a segment that was begun and had no frame

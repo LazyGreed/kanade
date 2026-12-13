@@ -82,7 +82,7 @@ const ICON_GAP: f32 = 10.0;
 const VALUE_GAP: f32 = 6.0;
 const LEVEL_GAP: f32 = 8.0;
 
-// compact room for tabular "100", the dot matrix's readout
+// compact room for "100", the dot matrix's readout
 const DOT_PITCH: f32 = 2.5;
 const DOT_RADIUS: f32 = 1.0;
 const NUMBER: f32 = 17.0 * DOT_PITCH;
@@ -822,7 +822,6 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
 
     let on = item.on;
     let press = item.press;
-    let off = press.is_none();
 
     let knob = match (&press, &opens) {
         (Some(press), Some(_)) => {
@@ -834,7 +833,6 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
                         .label(item.name)
                         .content(&item.status)
                         .checked(on)
-                        .disabled(off)
                 })
                 .on_click(super::on_left(move || {
                     click_switch(press.clone());
@@ -1072,7 +1070,7 @@ fn numerals(percent: Option<u8>, ink: Color) -> Rectangle {
 }
 
 /*
- * its icon (pressable to mute on the speaker row), its glass capsule slider, its tabular number,
+ * its icon (pressable to mute on the speaker row), its glass capsule slider, its dot readout,
  * then an optional trailing control (the Audio chevron on volume; none on brightness so it aligns
  * flush with the right edge); the wheel on the row before `end` moves it, as Left and Right do
  * with the ring on it. None to set leaves that faded and empty
