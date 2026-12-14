@@ -772,11 +772,7 @@ impl ThemeRoles {
             return self;
         };
         let grounds = self.grounds();
-        let ink = if luminance(self.surface) > 0.18 {
-            Color::rgb(0, 0, 0)
-        } else {
-            Color::WHITE
-        };
+        let ink = contrasting_ink(self.surface);
         self.primary = readable_on(color, ink, &grounds, appearance.high_contrast);
         self.on_primary = self.surface;
         self
@@ -913,6 +909,14 @@ pub(crate) fn readable_on(
         .map(|i| mix(color, ink, i as f32 / 32.0))
         .find(|&candidate| grounds.iter().all(|&g| contrast(candidate, g) >= minimum))
         .unwrap_or(ink)
+}
+
+fn contrasting_ink(surface: Color) -> Color {
+    if luminance(surface) > 0.18 {
+        Color::rgb(0, 0, 0)
+    } else {
+        Color::WHITE
+    }
 }
 
 // WCAG contrast ratio, 1 to 21
