@@ -1,18 +1,35 @@
 use kanade_runtime::{Cursor, Point, Rectangle, service::Service};
 
-use super::{At, IslandService, Seen, Surface, Umbriel, click, niri, seen, umbriel};
+use super::{At, IslandService, Seen, Surface, click, niri, seen, umbriel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Stream {
     Niri(u64),
-    Umbriel(Option<u64>),
+    Umbriel { active: Option<u64>, close: bool },
 }
 
 impl Stream {
-    fn allows(self, window: u64) -> bool {
+    fn closes(self) -> bool {
+        !matches!(self, Self::Umbriel { close: false, .. })
+    }
+
+    fn position(self, info: &niri::StripWindow) -> Option<niri::Position> {
+        match self {
+            Self::Niri(_) => niri::Position::of(info),
+            Self::Umbriel { .. } if !info.is_floating => Some(niri::Position {
+                id: info.id,
+                workspace: info.workspace_id?,
+                column: info.col?,
+                row: info.row?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn moves(self, window: u64) -> bool {
         match self {
             Self::Niri(_) => true,
-            Self::Umbriel(active) => active == Some(window),
+            Self::Umbriel { active, .. } => active == Some(window),
         }
     }
 }
@@ -29,6 +46,14 @@ struct Source {
     session: Session,
     workspace: u64,
     window: u64,
+    position: Option<niri::Position>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Workspace(u64),
+    Tile(niri::Position),
+    Close,
 }
 
 #[derive(Clone, Copy)]
@@ -37,7 +62,7 @@ struct Drag {
     start: Point,
     moved: bool,
     cancelled: bool,
-    target: Option<u64>,
+    target: Option<Target>,
 }
 
 #[derive(Default)]
@@ -64,8 +89,7 @@ impl Pointer {
                     source,
                     start: point,
                     moved: false,
-                    cancelled: matches!(source.session.stream, Stream::Umbriel(_))
-                        && Umbriel::read().drag_window() != Some(source.window),
+                    cancelled: false,
                     target: None,
                 })
             }
@@ -81,36 +105,84 @@ impl Pointer {
         }
     }
 
-    fn hover(&mut self, session: Session, workspace: u64, inside: bool) {
+    fn hover(&mut self, session: Session, target: Target, inside: bool) {
         if let Some(drag) = &mut self.drag
             && !drag.cancelled
             && drag.source.session == session
         {
             if inside {
-                drag.target = (drag.source.workspace != workspace).then_some(workspace);
-            } else if drag.target == Some(workspace) {
+                drag.target = match target {
+                    Target::Workspace(id)
+                        if id == drag.source.workspace
+                            || !session.stream.moves(drag.source.window) =>
+                    {
+                        None
+                    }
+                    Target::Tile(tile) if tile.workspace != drag.source.workspace => return,
+                    Target::Tile(tile)
+                        if !drag
+                            .source
+                            .position
+                            .is_some_and(|from| from.can_move_to(tile)) =>
+                    {
+                        None
+                    }
+                    Target::Close if !session.stream.closes() => None,
+                    Target::Tile(tile)
+                        if !session.stream.moves(drag.source.window)
+                            || (matches!(session.stream, Stream::Umbriel { .. })
+                                && !drag.source.position.is_some_and(|from| {
+                                    umbriel::direction(from, tile).is_some()
+                                })) =>
+                    {
+                        None
+                    }
+                    _ => Some(target),
+                };
+            } else if drag.target == Some(target) {
                 drag.target = None;
             }
         }
     }
 
     // The runtime ends a drag before dispatching the click on a same-tile release.
-    fn finish(&mut self, source: Source, released: bool) -> Option<u64> {
+    fn finish(&mut self, source: Source, released: bool) -> Option<Target> {
         let drag = self.drag.filter(|drag| drag.source == source)?;
         self.drag = None;
         self.suppress_click = (drag.moved || drag.cancelled).then_some(source);
         drag.target
-            .filter(|&id| released && !drag.cancelled && drag.moved && id != source.workspace)
+            .filter(|_| released && !drag.cancelled && drag.moved)
     }
 }
 
+pub(super) fn cancel() -> bool {
+    let mut pointer = Pointer::write();
+    let Some(drag) = pointer.drag.filter(|drag| !drag.cancelled) else {
+        return false;
+    };
+    pointer.cancel_scroll(drag.source.session);
+    true
+}
+
 impl Source {
-    fn valid(self, snapshot: &Seen, target: u64) -> bool {
+    fn valid(self, snapshot: &Seen, target: Target) -> bool {
         snapshot.stream == Some(self.session.stream)
-            && self.session.stream.allows(self.window)
-            && self.workspace != target
+            && (target == Target::Close || self.session.stream.moves(self.window))
             && snapshot.workspaces.iter().any(|ws| ws.id == self.workspace)
-            && snapshot.workspaces.iter().any(|ws| ws.id == target)
+            && match target {
+                Target::Workspace(id) => {
+                    id != self.workspace && snapshot.workspaces.iter().any(|ws| ws.id == id)
+                }
+                Target::Close => self.session.stream.closes(),
+                Target::Tile(tile) => {
+                    tile.workspace == self.workspace
+                        && tile.id != self.window
+                        && snapshot
+                            .windows
+                            .iter()
+                            .any(|w| self.session.stream.position(w) == Some(tile))
+                }
+            }
             && snapshot
                 .windows
                 .iter()
@@ -120,30 +192,47 @@ impl Source {
     fn end(self, released: bool) {
         let target = Pointer::write().finish(self, released);
         let Some(target) = target else { return };
-        {
+        let current = move || {
             let island = IslandService::read();
-            if island.visit() != self.session.visit || island.surface() != Some(Surface::Strip) {
-                return;
-            }
-        }
+            island.visit() == self.session.visit && island.surface() == Some(Surface::Strip)
+        };
         let _ = std::thread::Builder::new()
-            .name("strip-move".into())
+            .name("strip-drop".into())
             .spawn(move || {
-                if !self.valid(&seen(), target) {
+                let snapshot = seen();
+                if crate::lock::holds() || !current() || !self.valid(&snapshot, target) {
                     return;
                 }
-                if matches!(self.session.stream, Stream::Umbriel(_)) {
+                let Stream::Niri(stream) = self.session.stream else {
+                    let target = match target {
+                        Target::Workspace(id) => umbriel::DropTarget::Workspace(id),
+                        Target::Close => umbriel::DropTarget::Close,
+                        Target::Tile(to) => {
+                            let Some(from) = self.position else { return };
+                            umbriel::DropTarget::Tile(from, to)
+                        }
+                    };
                     if let Err(err) =
-                        umbriel::move_dragged_window(self.window, self.workspace, target)
+                        umbriel::drop_window(self.window, self.workspace, target, current)
                     {
                         eprintln!("strip: {err}");
                     }
                     return;
-                }
-                match niri::move_window_to_workspace(self.window, target) {
+                };
+                let result = match target {
+                    Target::Workspace(id) => niri::move_window_to_workspace(self.window, id),
+                    Target::Close => {
+                        niri::close_dragged(stream, self.window, self.workspace, current)
+                    }
+                    Target::Tile(tile) => {
+                        let Some(from) = self.position else { return };
+                        niri::rearrange(stream, from, tile, current)
+                    }
+                };
+                match result {
                     Ok(niri::Acted::Done) => {}
-                    Ok(niri::Acted::Unknown(_)) => eprintln!("strip: window move unconfirmed"),
-                    Err(_) => eprintln!("strip: window move failed"),
+                    Ok(niri::Acted::Unknown(_)) => eprintln!("strip: drop unconfirmed"),
+                    Err(_) => eprintln!("strip: drop failed"),
                 }
             });
     }
@@ -155,6 +244,9 @@ pub(super) struct Interaction {
     scrolling_guard: bool,
     pub window: Option<u64>,
     pub target: Option<u64>,
+    pub destination: Option<u64>,
+    closing: bool,
+    pub hint: Option<&'static str>,
 }
 
 impl Interaction {
@@ -168,11 +260,27 @@ impl Interaction {
             .filter(|d| !d.cancelled && Some(d.source.session) == session);
         let scrolling_guard = drag.is_some();
         let drag = drag.filter(|d| d.moved);
+        let target = drag.and_then(|d| d.target);
         Self {
             session,
             scrolling_guard,
             window: drag.map(|d| d.source.window),
-            target: drag.and_then(|d| d.target),
+            target: match target {
+                Some(Target::Workspace(id)) => Some(id),
+                _ => None,
+            },
+            destination: match target {
+                Some(Target::Tile(tile)) => Some(tile.id),
+                _ => None,
+            },
+            closing: target == Some(Target::Close),
+            hint: match (drag.and_then(|d| d.source.position), target) {
+                (Some(from), Some(Target::Tile(to))) if from.column != to.column => {
+                    Some("Move column here · ")
+                }
+                (_, Some(Target::Tile(_))) => Some("Move window here · "),
+                _ => None,
+            },
         }
     }
 
@@ -200,15 +308,64 @@ impl Interaction {
         row.identity(("strip workspace", session, workspace))
             .on_hover(move |inside| {
                 if Pointer::read().drag.is_some() {
-                    Pointer::write().hover(session, workspace, inside);
+                    Pointer::write().hover(session, Target::Workspace(workspace), inside);
                 }
             })
     }
 
-    pub fn tile(self, card: Rectangle, workspace: Option<u64>, window: u64) -> Rectangle {
-        let (Some(session), Some(workspace)) =
-            (self.session.filter(|s| s.stream.allows(window)), workspace)
-        else {
+    pub(super) fn close_zone(self) -> Option<Rectangle> {
+        use crate::theme::{self, radius};
+        use kanade_runtime::{
+            Center, Text,
+            ui::{Role, Semantics},
+        };
+        let session = self.session.filter(|s| s.stream.closes())?;
+        let roles = theme::island();
+        let critical = theme::signals().critical;
+        let label = if self.closing {
+            "Release to close window"
+        } else {
+            "Drop here to close window"
+        };
+        Some(
+            Rectangle::new()
+                .width(204.0)
+                .height(super::zoom::BAR)
+                .identity(("strip close", session))
+                .on_scroll(move |_| Pointer::write().cancel_scroll(session))
+                .semantics(|| Semantics::new(Role::Region, "strip_close").label(label))
+                .radius(theme::panel_radius(radius::TILE))
+                .fill(if self.closing {
+                    theme::mix(roles.surface_container_high, critical, 0.18)
+                } else {
+                    roles.surface_container
+                })
+                .border(
+                    if self.closing { 2.0 } else { 1.0 },
+                    if self.window.is_some() {
+                        critical
+                    } else {
+                        roles.surface_container_high
+                    },
+                )
+                .align_child(Center, Center)
+                .child(
+                    Text::new(label)
+                        .size(theme::text::LABEL_SMALL)
+                        .color(roles.on_surface),
+                )
+                .on_hover(move |inside| {
+                    if Pointer::read().drag.is_some() {
+                        Pointer::write().hover(session, Target::Close, inside);
+                    }
+                }),
+        )
+    }
+
+    pub fn tile(self, card: Rectangle, info: &niri::StripWindow) -> Rectangle {
+        let window = info.id;
+        let workspace = info.workspace_id;
+        let (Some(session), Some(workspace)) = (self.session, workspace) else {
             return card
                 .cursor(Cursor::Pointer)
                 .identity(("strip tile", window))
@@ -218,7 +375,23 @@ impl Interaction {
             session,
             window,
             workspace,
+            position: session.stream.position(info),
         };
+        let card = if let Some(tile) = source.position {
+            card.on_hover(move |inside| {
+                if Pointer::read().drag.is_some() {
+                    Pointer::write().hover(session, Target::Tile(tile), inside);
+                }
+            })
+        } else {
+            card
+        };
+        if !session.stream.moves(window) && !session.stream.closes() {
+            return card
+                .cursor(Cursor::Pointer)
+                .identity(("strip tile", window))
+                .on_click(super::on_left(move || click(At::Window(window))));
+        }
         card.identity(("strip tile", source))
             .cursor(if self.window.is_some() {
                 Cursor::Grabbing
@@ -247,6 +420,12 @@ mod tests {
         },
         workspace: 103,
         window: 712,
+        position: Some(niri::Position {
+            id: 712,
+            workspace: 103,
+            column: 1,
+            row: 1,
+        }),
     };
 
     #[test]
@@ -259,10 +438,10 @@ mod tests {
 
         pointer.motion(SOURCE, Point::default());
         pointer.motion(SOURCE, Point { x: 0.0, y: 130.0 });
-        pointer.hover(SOURCE.session, 301, true);
-        pointer.hover(SOURCE.session, 301, false);
+        pointer.hover(SOURCE.session, Target::Workspace(301), true);
+        pointer.hover(SOURCE.session, Target::Workspace(301), false);
         pointer.motion(SOURCE, Point::default());
-        pointer.hover(SOURCE.session, SOURCE.workspace, true);
+        pointer.hover(SOURCE.session, Target::Workspace(SOURCE.workspace), true);
         assert_eq!(pointer.finish(SOURCE, true), None);
         assert_eq!(pointer.suppress_click, Some(SOURCE));
         pointer.motion(SOURCE, Point::default());
@@ -283,18 +462,18 @@ mod tests {
         snapshot.windows[1].is_focused = true;
         snapshot.workspaces.reverse();
         snapshot.workspaces[0].index = 4;
-        assert!(SOURCE.valid(&snapshot, 301));
-        assert!(!SOURCE.valid(&snapshot, 103));
-        assert!(!SOURCE.valid(&snapshot, 4));
+        assert!(SOURCE.valid(&snapshot, Target::Workspace(301)));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(103)));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(4)));
         snapshot.stream = None;
-        assert!(!SOURCE.valid(&snapshot, 301));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
         snapshot.stream = Some(Stream::Niri(9));
-        assert!(!SOURCE.valid(&snapshot, 301));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
         snapshot.stream = Some(SOURCE.session.stream);
         snapshot.windows[0].workspace_id = Some(301);
-        assert!(!SOURCE.valid(&snapshot, 301));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
         snapshot.windows.remove(0);
-        assert!(!SOURCE.valid(&snapshot, 301));
+        assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
     }
 
     #[test]
@@ -302,10 +481,10 @@ mod tests {
         let mut pointer = Pointer::default();
         pointer.motion(SOURCE, Point::default());
         pointer.motion(SOURCE, Point { x: 0.0, y: 130.0 });
-        pointer.hover(SOURCE.session, 301, true);
+        pointer.hover(SOURCE.session, Target::Workspace(301), true);
         pointer.cancel_scroll(SOURCE.session);
         assert_eq!(pointer.drag.unwrap().target, None);
-        pointer.hover(SOURCE.session, 301, true);
+        pointer.hover(SOURCE.session, Target::Workspace(301), true);
         assert_eq!(pointer.finish(SOURCE, true), None);
         assert_eq!(pointer.suppress_click, Some(SOURCE));
 
@@ -316,20 +495,99 @@ mod tests {
                 layout: 2,
                 ..SOURCE.session
             },
-            301,
+            Target::Workspace(301),
             true,
         );
         assert_eq!(pointer.drag.unwrap().target, None);
-        pointer.hover(SOURCE.session, 404, true);
-        assert_eq!(pointer.finish(SOURCE, true), Some(404));
+        pointer.hover(SOURCE.session, Target::Workspace(404), true);
+        assert_eq!(pointer.finish(SOURCE, true), Some(Target::Workspace(404)));
     }
 
     #[test]
-    fn only_the_active_umbriel_tile_can_start_a_drag() {
-        assert!(Stream::Umbriel(Some(712)).allows(712));
-        assert!(!Stream::Umbriel(Some(808)).allows(712));
-        assert!(!Stream::Umbriel(None).allows(712));
-        assert!(Stream::Niri(8).allows(712));
+    fn tile_hover_preserves_a_cross_workspace_drop_and_rejects_stale_positions() {
+        let mut pointer = Pointer::default();
+        let mut tile = niri::Position {
+            id: 808,
+            workspace: 301,
+            column: 2,
+            row: 1,
+        };
+        pointer.motion(SOURCE, Point::default());
+        pointer.motion(SOURCE, Point { x: 120.0, y: 0.0 });
+        pointer.hover(SOURCE.session, Target::Workspace(301), true);
+        pointer.hover(SOURCE.session, Target::Tile(tile), true);
+        assert_eq!(pointer.finish(SOURCE, true), Some(Target::Workspace(301)));
+        tile.workspace = 103;
+        pointer.motion(SOURCE, Point::default());
+        pointer.motion(SOURCE, Point { x: 120.0, y: 0.0 });
+        pointer.hover(SOURCE.session, Target::Tile(tile), true);
+        assert_eq!(pointer.finish(SOURCE, true), Some(Target::Tile(tile)));
+        use super::super::tests::{info, window};
+        let mut snapshot = Seen {
+            stream: Some(SOURCE.session.stream),
+            workspaces: vec![info(103, 1)],
+            windows: vec![window(712, 103, 1, 1, 600.0), window(808, 103, 2, 1, 600.0)],
+            ..Seen::default()
+        };
+        assert!(SOURCE.valid(&snapshot, Target::Tile(tile)));
+        snapshot.windows[1].col = Some(3);
+        assert!(!SOURCE.valid(&snapshot, Target::Tile(tile)));
+    }
+
+    #[test]
+    fn close_requires_a_moved_drag_released_inside_the_zone() {
+        for (moved, inside, released, expected) in [
+            (false, true, true, None),
+            (true, false, true, None),
+            (true, true, false, None),
+            (true, true, true, Some(Target::Close)),
+        ] {
+            let mut pointer = Pointer::default();
+            pointer.motion(SOURCE, Point::default());
+            if moved {
+                pointer.motion(SOURCE, Point { x: 12.0, y: 0.0 });
+            }
+            pointer.hover(SOURCE.session, Target::Close, true);
+            if !inside {
+                pointer.hover(SOURCE.session, Target::Close, false);
+            }
+            assert_eq!(pointer.finish(SOURCE, released), expected);
+            assert_eq!(pointer.finish(SOURCE, released), None);
+        }
+    }
+
+    #[test]
+    fn inactive_umbriel_tile_can_only_close_on_supported_peers() {
+        for close in [false, true] {
+            let mut source = SOURCE;
+            source.session.stream = Stream::Umbriel {
+                active: Some(808),
+                close,
+            };
+            let mut pointer = Pointer::default();
+            pointer.motion(source, Point::default());
+            pointer.motion(source, Point { x: 20.0, y: 0.0 });
+            pointer.hover(source.session, Target::Workspace(301), true);
+            assert_eq!(pointer.drag.unwrap().target, None);
+            pointer.hover(source.session, Target::Close, true);
+            assert_eq!(pointer.finish(source, true), close.then_some(Target::Close));
+        }
+    }
+
+    #[test]
+    fn umbriel_moves_only_one_step_including_zero_based_positions() {
+        let from = SOURCE.position.unwrap();
+        let mut to = niri::Position {
+            id: 808,
+            column: 0,
+            ..from
+        };
+        assert_eq!(umbriel::direction(from, to), Some("column-move-left"));
+        to.column = 3;
+        assert_eq!(umbriel::direction(from, to), None);
+        to.column = 1;
+        to.row = 0;
+        assert_eq!(umbriel::direction(from, to), Some("window-move-up"));
     }
 
     #[test]
@@ -338,21 +596,21 @@ mod tests {
         for (released, inside, expected) in [
             (false, true, None),
             (true, false, None),
-            (true, true, Some(301)),
+            (true, true, Some(Target::Workspace(301))),
         ] {
             pointer.motion(SOURCE, Point::default());
             pointer.motion(SOURCE, Point { x: 2.0, y: 129.0 });
-            pointer.hover(SOURCE.session, 301, true);
+            pointer.hover(SOURCE.session, Target::Workspace(301), true);
             pointer.hover(
                 Session {
                     visit: 99,
                     ..SOURCE.session
                 },
-                404,
+                Target::Workspace(404),
                 true,
             );
             if !inside {
-                pointer.hover(SOURCE.session, 301, false);
+                pointer.hover(SOURCE.session, Target::Workspace(301), false);
             }
             assert_eq!(pointer.finish(SOURCE, released), expected);
             assert_eq!(pointer.finish(SOURCE, released), None);

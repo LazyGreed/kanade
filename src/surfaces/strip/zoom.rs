@@ -1,0 +1,143 @@
+use super::*;
+use crate::island::motion::{Mode, Spring};
+use crate::island::presentation::Presentation;
+use kanade_runtime::Cursor;
+use std::time::Instant;
+
+pub(super) const BAR: f32 = 32.0;
+
+struct Zoom(Spring<1>);
+
+impl Service for Zoom {
+    fn new() -> Self {
+        Self(Spring::new([100.0], Mode::Spring))
+    }
+}
+
+fn next(percent: u16, step: i16) -> u16 {
+    if step == 0 {
+        100
+    } else {
+        percent.saturating_add_signed(step).clamp(60, 180)
+    }
+}
+
+fn height(percent: f32) -> f32 {
+    STRIP * percent / 100.0
+}
+
+pub(super) fn target_height() -> f32 {
+    height(Zoom::read().0.target()[0])
+}
+
+pub(super) fn sample() -> (u16, f32) {
+    let now = Instant::now();
+    let mode = crate::config::get().animation_timings().motion;
+    let spring = Zoom::read().0;
+    if !spring.settled_in(mode, now) {
+        kanade_runtime::request_frame();
+    }
+    (
+        spring.target()[0] as u16,
+        height(spring.at_in(mode, now)[0]),
+    )
+}
+
+fn change(step: i16) {
+    if IslandService::read().surface() != Some(Surface::Strip) {
+        return;
+    }
+    drag::cancel();
+    let timings = crate::config::get().animation_timings();
+    {
+        let mut zoom = Zoom::write();
+        let percent = next(zoom.0.target()[0] as u16, step);
+        zoom.0.aim(
+            [f32::from(percent)],
+            timings.surface_change,
+            timings.motion,
+            Instant::now(),
+        );
+    }
+    fit();
+}
+
+pub(super) fn key(monitor: &str, key: Key) -> bool {
+    if IslandService::read().presentation(monitor) != Presentation::Expanded(Surface::Strip) {
+        return false;
+    }
+    let step = match key {
+        Key::Character('+' | '=') => 20,
+        Key::Character('-') => -20,
+        Key::Character('0') => 0,
+        Key::Escape => return drag::cancel(),
+        _ => return false,
+    };
+    change(step);
+    true
+}
+
+pub(super) fn bar(percent: u16, interaction: Interaction) -> Row {
+    let roles = theme::island();
+    let button = |step: i16, text: &str, label: &str| {
+        let enabled = next(percent, step) != percent;
+        let button = Rectangle::new()
+            .width(if step == 0 { 64.0 } else { BAR })
+            .height(BAR)
+            .radius(theme::panel_radius(radius::TILE))
+            .fill(roles.surface_container_high)
+            .identity(("strip zoom", step))
+            .semantics(|| {
+                Semantics::new(Role::Button, "strip_zoom")
+                    .label(label)
+                    .content(text)
+            })
+            .align_child(Center, Center)
+            .child(
+                Text::new(text)
+                    .size(theme::text::LABEL_SMALL)
+                    .color(roles.on_surface),
+            );
+        if enabled {
+            button
+                .cursor(Cursor::Pointer)
+                .on_click(on_left(move || change(step)))
+        } else {
+            button.opacity(0.6)
+        }
+    };
+    let mut controls = children![
+        button(-20, "−", "Zoom out (-)"),
+        button(0, &format!("{percent}%"), "Reset zoom (0)"),
+        button(20, "+", "Zoom in (+)"),
+    ];
+    if let Some(zone) = interaction.close_zone() {
+        controls.push(Box::new(zone));
+    }
+    Row::new(controls)
+        .width(WIDTH)
+        .height(BAR)
+        .align(Center)
+        .gap(COLUMN_GAP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_zoom_resizes_the_list_and_caps_the_island() {
+        assert_eq!(next(60, -20), 60);
+        assert_eq!(next(180, 20), 180);
+        assert_eq!(next(160, 0), 100);
+        assert!(
+            (list_height(2, height(120.0))
+                - list_height(2, height(100.0))
+                - 2.0 * (height(120.0) - STRIP))
+                .abs()
+                < 0.001
+        );
+        assert!(height_for(1, height(60.0)) < height_for(1, STRIP));
+        assert_eq!(height_for(3, height(180.0)), DEFAULT_LARGEST.height);
+    }
+}

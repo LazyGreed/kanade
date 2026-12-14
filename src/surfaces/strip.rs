@@ -6,6 +6,7 @@
 
 mod drag;
 mod reorder;
+mod zoom;
 
 use drag::Interaction;
 use kanade_runtime::service::{self, Service};
@@ -47,7 +48,10 @@ fn seen() -> Seen {
                 return Seen::default();
             }
             Seen {
-                stream: Some(drag::Stream::Umbriel(source.drag_window())),
+                stream: Some(drag::Stream::Umbriel {
+                    active: source.drag_window(),
+                    close: source.addressed_close,
+                }),
                 trailing_empty: source.seen.trailing_empty.clone(),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
@@ -81,21 +85,19 @@ const COLUMN_GAP: f32 = 6.0;
 const TILE_INSET: f32 = 6.0;
 const TILE_GAP: f32 = 6.0;
 
-// what one workspace takes of the height, header and strip together
-const WORKSPACE: f32 = HEADER + STRIP;
-
-// the height the body asks for at `workspaces`, clamped to the room the largest body has
-fn height_for(workspaces: usize) -> f32 {
-    let room = DEFAULT_LARGEST.height - 2.0 * INSET;
-    let content =
-        workspaces as f32 * WORKSPACE + workspaces.saturating_sub(1) as f32 * WORKSPACE_GAP;
-
-    2.0 * INSET + content.max(HEADER).min(room)
+fn list_height(workspaces: usize, strip_height: f32) -> f32 {
+    workspaces as f32 * (HEADER + strip_height)
+        + workspaces.saturating_sub(1) as f32 * WORKSPACE_GAP
 }
 
-// the same either way, since workspaces change under the Surface wherever it is
-fn asks(workspaces: usize) -> f32 {
-    height_for(workspaces)
+fn height_for(workspaces: usize, strip_height: f32) -> f32 {
+    let room = DEFAULT_LARGEST.height - 2.0 * INSET;
+    let content = if workspaces == 0 {
+        HEADER
+    } else {
+        zoom::BAR + COLUMN_GAP + list_height(workspaces, strip_height)
+    };
+    2.0 * INSET + content.min(room)
 }
 
 /*
@@ -107,7 +109,7 @@ pub fn fit() {
     let visit = IslandService::read().visit();
 
     let workspaces = strip_workspaces(&seen()).len();
-    let height = asks(workspaces);
+    let height = height_for(workspaces, zoom::target_height());
 
     super::ask(Surface::Strip, height, Some((visit, height)));
 }
@@ -402,12 +404,12 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             );
     }
 
-    let room = shape.height - 2.0 * INSET;
-
-    let natural = workspaces.len() as f32 * WORKSPACE
-        + workspaces.len().saturating_sub(1) as f32 * WORKSPACE_GAP;
+    let room = (shape.height - 2.0 * INSET - zoom::BAR - COLUMN_GAP).max(0.0);
+    let (percent, strip_height) = zoom::sample();
+    let reveal_visit = visit.rotate_left(32) ^ u64::from(strip_height.to_bits());
+    let natural = list_height(workspaces.len(), strip_height);
     let reveal = if natural > room {
-        reveal_workspace(&strips, ring, visit)
+        reveal_workspace(&strips, ring, reveal_visit)
     } else {
         None
     };
@@ -415,7 +417,19 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         use std::hash::{DefaultHasher, Hash, Hasher};
         // Changing row positions or revealing a keyboard selection cancels pointer capture.
         let mut layout = DefaultHasher::new();
-        (room.to_bits(), reveal).hash(&mut layout);
+        (room.to_bits(), strip_height.to_bits(), reveal).hash(&mut layout);
+        for window in &seen.windows {
+            (
+                window.id,
+                window.workspace_id,
+                window.col,
+                window.row,
+                window.is_floating,
+                window.tile_width.map(f64::to_bits),
+                window.tile_height.map(f64::to_bits),
+            )
+                .hash(&mut layout);
+        }
         for row in &strips {
             row.workspace.hash(&mut layout);
         }
@@ -430,7 +444,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             .iter()
             .enumerate()
             .map(|(index, strip)| -> Box<dyn Widget> {
-                let row = workspace(&seen, strip, ring, interaction);
+                let row = workspace(&seen, strip, ring, interaction, strip_height);
                 match reveal {
                     Some((selected, token)) if selected == index => {
                         Box::new(Reveal::new(row, token))
@@ -463,11 +477,21 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         .padding(INSET)
         .align_child(Start, Start)
         .semantics(region)
-        .child(body)
+        .child(
+            Column::new(vec![Box::new(zoom::bar(percent, interaction)), body])
+                .gap(COLUMN_GAP)
+                .width(WIDTH),
+        )
 }
 
 // one workspace's header and strip
-fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interaction) -> Rectangle {
+fn workspace(
+    seen: &Seen,
+    strip: &Strip,
+    ring: Option<At>,
+    interaction: Interaction,
+    strip_height: f32,
+) -> Rectangle {
     let roles = theme::island();
     let info = seen
         .workspaces
@@ -475,7 +499,18 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interact
         .find(|workspace| workspace.id == strip.workspace);
 
     let targeted = interaction.target == Some(strip.workspace);
-    let hint = if targeted { "Move here · " } else { "" };
+    let hint = if targeted {
+        "Move here · "
+    } else if interaction.destination.is_some_and(|id| {
+        strip
+            .columns
+            .iter()
+            .any(|column| column.windows.contains(&id))
+    }) {
+        interaction.hint.unwrap_or_default()
+    } else {
+        ""
+    };
     let index = info.map_or(strip.workspace, |info| info.index as u64);
     let name = info
         .and_then(|info| info.name.clone())
@@ -521,25 +556,34 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interact
         .align(Center)
         .gap(COLUMN_GAP);
 
-    let row = Rectangle::new().width(WIDTH).height(WORKSPACE).child(
-        Column::new(vec![
-            Box::new(header) as Box<dyn Widget>,
-            Box::new(strip_view(seen, strip, ring, interaction)),
-        ])
-        .width(WIDTH),
-    );
+    let row = Rectangle::new()
+        .width(WIDTH)
+        .height(HEADER + strip_height)
+        .child(
+            Column::new(vec![
+                Box::new(header) as Box<dyn Widget>,
+                Box::new(strip_view(seen, strip, ring, interaction, strip_height)),
+            ])
+            .width(WIDTH),
+        );
     interaction.row(row, strip.workspace)
 }
 
 // the horizontal strip of one workspace: its columns and the viewport frame over the active one
-fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interaction) -> Stack {
+fn strip_view(
+    seen: &Seen,
+    strip: &Strip,
+    ring: Option<At>,
+    interaction: Interaction,
+    strip_height: f32,
+) -> Stack {
     let roles = theme::island();
     let workspace = seen.workspaces.iter().find(|ws| ws.id == strip.workspace);
     let active = workspace.is_some_and(|ws| ws.is_active);
     let tiled_height = if strip.floating.is_empty() {
-        STRIP
+        strip_height
     } else {
-        STRIP - 32.0
+        strip_height - strip_height / 3.0
     };
 
     let focused = seen
@@ -562,7 +606,15 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
     let unscaled_end: f64 = strip.columns.iter().map(width_of).sum::<f64>()
         + strip.columns.len().saturating_sub(1) as f64 * COLUMN_GAP as f64;
 
-    let laid_columns = laid(strip);
+    // Keep all columns reachable at high zoom. Below 100% shrink both axes together.
+    let horizontal = (strip_height / STRIP).min(1.0);
+    let inner_width = (WIDTH - 2.0 * TILE_INSET) * horizontal;
+    let left_edge = (WIDTH - inner_width) / 2.0;
+    let mut laid_columns = laid(strip);
+    for (x, width, _) in &mut laid_columns {
+        *x *= horizontal;
+        *width *= horizontal;
+    }
     let drawn_end = laid_columns
         .last()
         .map_or(0.0, |&(across, width, _)| across + width);
@@ -635,7 +687,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
                         .height(Parent)
                         .gap(tile_gap),
                 )
-                .translate(TILE_INSET + across, 0.0)
+                .translate(left_edge + across, 0.0)
                 .opacity(if on_screen { 1.0 } else { 0.55 }),
         ));
     }
@@ -652,7 +704,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
                 .radius(theme::panel_radius(radius::TILE))
                 .border(1.5, roles.primary)
                 .fill(theme::faded(roles.primary, 0.06))
-                .translate(TILE_INSET + frame_left, 0.0),
+                .translate(left_edge + frame_left, 0.0),
         ));
     }
 
@@ -660,7 +712,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
         layers.push(Box::new(
             Rectangle::new()
                 .width(WIDTH)
-                .height(STRIP)
+                .height(strip_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(roles.surface_container)
                 .align_child(Center, Center)
@@ -672,7 +724,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
         ));
     }
     if !strip.floating.is_empty() {
-        let slot = (WIDTH - 2.0 * TILE_INSET) / strip.floating.len() as f32;
+        let slot = inner_width / strip.floating.len() as f32;
         let top = if strip.columns.is_empty() {
             0.0
         } else {
@@ -686,10 +738,10 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
                         window,
                         ring == Some(At::Window(*id)),
                         width,
-                        STRIP - top,
+                        strip_height - top,
                         interaction,
                     )
-                    .translate(TILE_INSET + i as f32 * slot, top),
+                    .translate(left_edge + i as f32 * slot, top),
                 ));
             }
         }
@@ -698,13 +750,13 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interac
         layers.push(Box::new(
             Rectangle::new()
                 .width(WIDTH)
-                .height(STRIP)
+                .height(strip_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(theme::faded(roles.primary, 0.12))
                 .border(2.0, roles.primary),
         ));
     }
-    Stack::new(layers).width(WIDTH).height(STRIP)
+    Stack::new(layers).width(WIDTH).height(strip_height)
 }
 
 // a window's tile: its app's icon beside its title, on a card the ring can sit on
@@ -790,7 +842,7 @@ fn tile(
         })
         .align_child(Start, Center)
         .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title));
-    let card = interaction.tile(card, window.workspace_id, window.id);
+    let card = interaction.tile(card, window);
     let card = if width >= 30.0 && height >= 16.0 {
         if width < 70.0 {
             row_children.truncate(1);
@@ -822,6 +874,8 @@ fn tile(
 
     if interaction.window == Some(window.id) {
         card.border(2.0, roles.primary).opacity(0.65)
+    } else if interaction.destination == Some(window.id) {
+        card.border(2.0, roles.primary)
     } else if ring {
         card.border_if(true)
     } else if focused {
@@ -885,6 +939,9 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
  * pressed that the ring was not seen on
  */
 pub fn key(monitor: &str, key: Key) -> bool {
+    if zoom::key(monitor, key) {
+        return true;
+    }
     let seen = seen();
     let workspaces = strip_workspaces(&seen);
     let grid = navigation(&seen, &strips(&seen.windows, &workspaces), &workspaces);
@@ -995,7 +1052,7 @@ mod tests {
         windows[1].tile_width = Some(200.0);
         let resized = strips(&windows, &[info(1, 1)]);
         assert!(laid(&resized[0])[1].1 < columns[0].1);
-        assert!(height_for(0) > 2.0 * INSET);
+        assert!(height_for(0, STRIP) > 2.0 * INSET);
     }
 
     #[test]
@@ -1099,7 +1156,7 @@ mod tests {
         let ring = last.ring(&grid);
         let (row, token) = reveal_workspace(&layout, ring, 7).unwrap();
         assert_eq!(row, 4);
-        assert!(row as f32 * (WORKSPACE + WORKSPACE_GAP) > DEFAULT_LARGEST.height);
+        assert!(row as f32 * (HEADER + STRIP + WORKSPACE_GAP) > DEFAULT_LARGEST.height);
         assert_eq!(
             last.clone().step(Key::Enter, &grid).unwrap().1,
             Some(At::Window(9))

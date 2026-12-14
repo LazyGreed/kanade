@@ -867,6 +867,185 @@ fn move_request_addresses_both_ids_without_following_focus() {
     assert_eq!(action.get("focus").and_then(Json::as_bool), Some(false));
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Position {
+    pub id: u64,
+    pub workspace: u64,
+    pub column: u64,
+    pub row: u64,
+}
+
+impl Position {
+    pub(crate) fn of(window: &StripWindow) -> Option<Self> {
+        let column = window.col?;
+        let row = window.row?;
+        (!window.is_floating && column > 0 && row > 0).then_some(Self {
+            id: window.id,
+            workspace: window.workspace_id?,
+            column,
+            row,
+        })
+    }
+
+    pub(crate) fn can_move_to(self, to: Self) -> bool {
+        self.id != to.id
+            && self.workspace == to.workspace
+            && (self.column != to.column || self.row.abs_diff(to.row) == 1)
+    }
+
+    fn matches(self, window: &Json) -> bool {
+        window["id"].as_u64() == Some(self.id)
+            && window["workspace_id"].as_u64() == Some(self.workspace)
+            && window["is_floating"].as_bool() == Some(false)
+            && col(&window["layout"]) == Some(self.column)
+            && row(&window["layout"]) == Some(self.row)
+    }
+}
+
+fn stale_drop() -> io::Error {
+    io::Error::other("overview drop no longer confirmed")
+}
+
+// Keep validation and the action on one connection, pinned to the event stream's peer.
+fn drop_connection() -> io::Result<UnixStream> {
+    let socket = UnixStream::connect(socket()?)?;
+    if Some(rustix::net::sockopt::socket_peercred(&socket)?) != *EVENT_PEER.locked() {
+        return Err(stale_drop());
+    }
+    Ok(socket)
+}
+
+fn drop_request(
+    socket: &UnixStream,
+    stream: u64,
+    current: &impl Fn() -> bool,
+    request: &str,
+) -> io::Result<Json> {
+    if !current() || crate::lock::holds() {
+        return Err(stale_drop());
+    }
+    {
+        let state = Niri::read();
+        if !state.connected || state.stream_id != stream {
+            return Err(stale_drop());
+        }
+    }
+    match exchange(socket.try_clone()?, request, PATIENCE)? {
+        Exchange::Answered(reply) => Ok(reply),
+        Exchange::Refused(err) | Exchange::Unclear(err) => Err(err),
+    }
+}
+
+fn close_request(reply: &Json, id: u64, workspace: u64) -> Option<String> {
+    let window = reply["Windows"]
+        .as_array()?
+        .iter()
+        .find(|w| w["id"].as_u64() == Some(id))?;
+    (window["workspace_id"].as_u64() == Some(workspace))
+        .then(|| serde_json::json!({"Action": {"CloseWindow": {"id": id}}}).to_string())
+}
+
+pub(crate) fn close_dragged(
+    stream: u64,
+    id: u64,
+    workspace: u64,
+    current: impl Fn() -> bool,
+) -> io::Result<Acted> {
+    let socket = drop_connection()?;
+    let reply = drop_request(&socket, stream, &current, "\"Windows\"")?;
+    let request = close_request(&reply, id, workspace).ok_or_else(stale_drop)?;
+    drop_request(&socket, stream, &current, &request)?;
+    Ok(Acted::Done)
+}
+
+fn placement(reply: &Json, from: Position, to: Position) -> Option<Json> {
+    let windows = reply["Windows"].as_array()?;
+    let source = windows.iter().find(|w| from.matches(w))?;
+    if !from.can_move_to(to) || !windows.iter().any(|w| to.matches(w)) {
+        return None;
+    }
+    if !source["is_focused"].as_bool()? {
+        return Some(serde_json::json!({"FocusWindow": {"id": from.id}}));
+    }
+    Some(if from.column != to.column {
+        serde_json::json!({"MoveColumnToIndex": {"index": to.column, "focus": true}})
+    } else if from.row < to.row {
+        serde_json::json!({"MoveWindowDown": {"focus": true}})
+    } else {
+        serde_json::json!({"MoveWindowUp": {"focus": true}})
+    })
+}
+
+pub(crate) fn rearrange(
+    stream: u64,
+    from: Position,
+    to: Position,
+    current: impl Fn() -> bool,
+) -> io::Result<Acted> {
+    let socket = drop_connection()?;
+    let send = |request: &str| drop_request(&socket, stream, &current, request);
+    let plan = || placement(&send("\"Windows\"")?, from, to).ok_or_else(stale_drop);
+    let mut action = plan()?;
+    // Placement actions are focus-relative. Confirm both positions and focus after activation.
+    if action.get("FocusWindow").is_some() {
+        send(&serde_json::json!({"Action": action}).to_string())?;
+        action = plan()?;
+        if action.get("FocusWindow").is_some() {
+            return Err(stale_drop());
+        }
+    }
+    send(&serde_json::json!({"Action": action}).to_string())?;
+    Ok(Acted::Done)
+}
+
+#[test]
+fn drop_never_substitutes_the_focused_window_or_a_changed_slot() {
+    let from = Position {
+        id: 712,
+        workspace: 103,
+        column: 1,
+        row: 1,
+    };
+    let to = Position {
+        id: 808,
+        column: 2,
+        ..from
+    };
+    let mut reply = serde_json::json!({"Windows": [
+        {"id":712, "workspace_id":103, "is_focused":false, "is_floating":false, "layout":{"pos_in_scrolling_layout":[1,1]}},
+        {"id":808, "workspace_id":103, "is_focused":true, "is_floating":false, "layout":{"pos_in_scrolling_layout":[2,1]}}
+    ]});
+    assert_eq!(
+        json::parse(&close_request(&reply, 712, 103).unwrap()).unwrap(),
+        serde_json::json!({"Action":{"CloseWindow":{"id":712}}})
+    );
+    assert_eq!(close_request(&reply, 712, 301), None);
+    assert_eq!(close_request(&reply, 999, 103), None);
+    assert_eq!(
+        placement(&reply, from, to).unwrap(),
+        serde_json::json!({"FocusWindow":{"id":712}})
+    );
+    reply["Windows"][0]["is_focused"] = Json::Bool(true);
+    reply["Windows"][1]["is_focused"] = Json::Bool(false);
+    assert_eq!(
+        placement(&reply, from, to).unwrap()["MoveColumnToIndex"]["index"],
+        2
+    );
+    reply["Windows"][1]["layout"]["pos_in_scrolling_layout"] = serde_json::json!([1, 2]);
+    assert_eq!(placement(&reply, from, to), None);
+    let below = Position {
+        column: 1,
+        row: 2,
+        ..to
+    };
+    assert!(
+        placement(&reply, from, below)
+            .unwrap()
+            .get("MoveWindowDown")
+            .is_some()
+    );
+}
+
 pub fn focus_window(id: u64) -> io::Result<Acted> {
     act(&format!(r#"{{"Action":{{"FocusWindow":{{"id":{id}}}}}}}"#))
 }
@@ -1346,8 +1525,12 @@ fn run(
     reached
 }
 
+// A replacement compositor may already be listening before the event reader sees EOF.
+static EVENT_PEER: Mutex<Option<rustix::net::UCred>> = Mutex::new(None);
+
 fn connect() -> io::Result<UnixStream> {
     let mut stream = UnixStream::connect(socket()?)?;
+    *EVENT_PEER.locked() = rustix::net::sockopt::socket_peercred(&stream).ok();
 
     stream.write_all(b"\"EventStream\"\n")?;
 
