@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Color, Column, End, Padding, Parent, Rectangle, Row, Size, Stack, Start, Text, Widget,
     children,
@@ -417,7 +418,7 @@ pub(super) struct Level {
     percent: u8,
     accent: LevelAccent,
 
-    // muted: the bar and the number go quiet, the icon says why
+    // Keep the saved level visible while muted.
     quiet: bool,
 }
 
@@ -458,94 +459,162 @@ impl Level {
     }
 }
 
-/*
- * icon, bar, number; Peek names the level above its bar. The icon, gaps, and tabular numeric slot
- * keep fixed widths so scrubbing across 99 and 100 never shifts the capsule bar length.
- */
-pub(super) fn level(
-    presentation: Presentation,
-    level: Level,
-    progress: Option<(f32, bool)>,
-) -> Option<Rectangle> {
-    let (icon, size, inset, number) = match presentation {
-        Presentation::Compact => (20.0, theme::text::BODY_LARGE, 15.0, 32.0),
-        Presentation::Peek => (24.0, theme::text::TITLE_LARGE, 20.0, 42.0),
-        _ => return None,
-    };
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum LevelForm {
+    Compact,
+    Peek,
+    Floating,
+}
 
-    let tone = if level.quiet {
-        theme::island().on_surface_variant
-    } else {
-        match level.accent {
-            LevelAccent::Standard => theme::island().on_surface,
-            LevelAccent::Warm => theme::signals().warning,
-            LevelAccent::Primary => theme::island().primary,
+impl Level {
+    fn description(&self) -> String {
+        let state = if self.quiet { " muted" } else { "" };
+        format!("{}{state} {}%", self.label, self.percent)
+    }
+
+    // The number reports the target immediately. Only the fill follows the Island spring.
+    pub(super) fn render(
+        self,
+        shell: Rectangle,
+        width: f32,
+        form: LevelForm,
+        progress: Option<(f32, bool)>,
+    ) -> Rectangle {
+        let (icon, size, inset, number, gap) = match form {
+            LevelForm::Compact => (20.0, theme::text::BODY_LARGE, 15.0, 46.0, 10.0),
+            LevelForm::Peek => (24.0, theme::text::TITLE_LARGE, 20.0, 54.0, 11.0),
+            LevelForm::Floating => (16.0, theme::text::LABEL, 10.0, 42.0, 7.0),
+        };
+        let roles = theme::island();
+        let tone = if self.quiet {
+            roles.on_surface_variant
+        } else {
+            match self.accent {
+                LevelAccent::Standard => roles.on_surface,
+                LevelAccent::Warm => theme::signals().warning,
+                LevelAccent::Primary => roles.primary,
+            }
+        };
+        let (fraction, moving) =
+            progress.unwrap_or((f32::from(self.percent.min(100)) / 100.0, false));
+        if moving {
+            kanade_runtime::request_frame();
         }
-    };
-    let percent = Rectangle::new()
-        .width(number)
-        .height(size)
-        .align_child(End, Center)
-        .child(
-            Text::new(level.percent.to_string())
-                .tabular()
-                .size(size)
-                .color(tone)
-                .weight(theme::text::SEMIBOLD),
-        );
+        let describe = || Semantics::new(Role::Item, "level").label(self.description());
+        if form == LevelForm::Compact && upright() {
+            return standing::level(self.icon, self.percent, fraction, tone).semantics(describe);
+        }
 
-    let gap = 11.0;
-    let width = shape(presentation).width - 2.0 * inset - icon - number - 2.0 * gap;
-
-    let (fraction, moving) = progress.unwrap_or((f32::from(level.percent) / 100.0, false));
-    if moving {
-        kanade_runtime::request_frame();
-    }
-
-    if presentation == Presentation::Compact && upright() {
-        return Some(standing::level(level.icon, level.percent, fraction, tone));
-    }
-
-    let progress_ink = if !level.quiet && matches!(level.accent, LevelAccent::Standard) {
-        theme::paper().map_or(tone, |p| p.cobalt)
-    } else {
-        tone
-    };
-    let bar = bar(width, fraction, progress_ink);
-
-    let middle: Box<dyn Widget> = match presentation {
-        Presentation::Peek => Box::new(
-            Column::new(children![
-                Text::new(level.label)
-                    .size(theme::text::LABEL_SMALL)
-                    .color(theme::island().on_surface_variant)
-                    .weight(theme::text::MEDIUM),
-                bar,
-            ])
-            .gap(6.0),
-        ),
-        _ => Box::new(bar),
-    };
-
-    Some(
-        sized(presentation)
+        let ink = if !self.quiet && self.accent == LevelAccent::Standard {
+            theme::paper().map_or(tone, |p| p.cobalt)
+        } else {
+            tone
+        };
+        let available = (width - 2.0 * inset - icon - number - 2.0 * gap).max(0.0);
+        let track = bar(available, fraction, ink);
+        let middle: Box<dyn Widget> = if form == LevelForm::Peek {
+            let title = if self.quiet {
+                format!("{} muted", self.label)
+            } else {
+                self.label.to_owned()
+            };
+            Box::new(
+                Column::new(children![
+                    Text::new(title)
+                        .size(theme::text::LABEL_SMALL)
+                        .color(roles.on_surface_variant)
+                        .weight(theme::text::MEDIUM)
+                        .elide(),
+                    track,
+                ])
+                .width(available)
+                .gap(6.0),
+            )
+        } else if self.quiet {
+            Box::new(
+                Rectangle::new()
+                    .width(available)
+                    .height(20.0)
+                    .align_child(Start, Center)
+                    .child(
+                        Text::new("Muted")
+                            .size(theme::text::LABEL_SMALL)
+                            .color(roles.on_surface)
+                            .weight(theme::text::SEMIBOLD)
+                            .elide(),
+                    ),
+            )
+        } else {
+            Box::new(track)
+        };
+        let percent = Rectangle::new()
+            .width(number)
+            .height(22.0)
+            .align_child(End, Center)
+            .child(
+                Text::new(format!("{}%", self.percent))
+                    .tabular()
+                    .size(size)
+                    .color(roles.on_surface)
+                    .weight(theme::text::SEMIBOLD),
+            );
+        shell
             .padding(Padding {
-                top: 0.0,
-                right: inset,
-                bottom: 0.0,
                 left: inset,
+                right: inset,
+                ..Padding::default()
             })
             .align_child(Start, Center)
+            .semantics(describe)
             .child(
                 Row::new(vec![
-                    Box::new(level.icon.on(icon, tone)) as Box<dyn Widget>,
+                    Box::new(self.icon.on(icon, tone)),
                     middle,
                     Box::new(percent),
                 ])
                 .gap(gap)
                 .align(Center),
-            ),
-    )
+            )
+    }
+}
+
+pub(super) fn level(
+    presentation: Presentation,
+    level: Level,
+    progress: Option<(f32, bool)>,
+) -> Option<Rectangle> {
+    let form = match presentation {
+        Presentation::Compact => LevelForm::Compact,
+        Presentation::Peek => LevelForm::Peek,
+        _ => return None,
+    };
+    Some(level.render(
+        sized(presentation),
+        shape(presentation).width,
+        form,
+        progress,
+    ))
+}
+
+pub(super) fn layout_semantics(layout: &Layout) -> Semantics {
+    Semantics::new(Role::Item, "layout")
+        .label("Keyboard layout")
+        .content(layout.name.as_str())
+}
+
+pub(super) fn mode_semantics(mode: Mode) -> Semantics {
+    let (_, name) = mode_spec(mode);
+    let state = if mode.on() { "on" } else { "off" };
+    Semantics::new(Role::Item, "mode").label(format!("{name} {state}"))
+}
+
+pub(super) fn mode_spec(mode: Mode) -> (Icon, &'static str) {
+    match mode {
+        Mode::CapsLock(_) => (Icon::CapsLock, "Caps Lock"),
+        Mode::NumLock(_) => (Icon::Keypad, "Num Lock"),
+        Mode::Airplane(_) => (Icon::Airplane, "Airplane Mode"),
+        Mode::Touchpad(_) => (Icon::Touchpad, "Touchpad"),
+    }
 }
 
 /*
@@ -560,19 +629,14 @@ pub(super) fn mode(presentation: Presentation, mode: Mode) -> Option<Rectangle> 
         _ => return None,
     };
 
-    let (icon, name) = match mode {
-        Mode::CapsLock(_) => (Icon::CapsLock, "Caps Lock"),
-        Mode::NumLock(_) => (Icon::Keypad, "Num Lock"),
-        Mode::Airplane(_) => (Icon::Airplane, "Airplane Mode"),
-        Mode::Touchpad(_) => (Icon::Touchpad, "Touchpad"),
-    };
-
+    let (icon, name) = mode_spec(mode);
     let roles = theme::island();
     let on = mode.on();
     let word = if on { "On" } else { "Off" };
     let glyph = lamp * 0.6;
 
     let lit = Rectangle::new()
+        .semantics(|| mode_semantics(mode))
         .width(lamp)
         .height(lamp)
         .radius(lamp / 2.0)
@@ -682,6 +746,7 @@ pub(super) fn layout(presentation: Presentation, layout: &Layout) -> Option<Rect
     let roles = theme::island();
 
     let lit = Rectangle::new()
+        .semantics(|| layout_semantics(layout))
         .width(lamp)
         .height(lamp)
         .radius(lamp / 2.0)
@@ -806,6 +871,13 @@ mod tests {
         assert_eq!(vol.label, "Volume");
         assert_eq!(vol.accent, LevelAccent::Standard);
         assert!(vol.quiet);
+        assert_eq!(vol.description(), "Volume muted 65%");
+        let mic = Level::volume(&Volume {
+            device: Device::Microphone,
+            percent: 80,
+            muted: true,
+        });
+        assert_eq!(mic.description(), "Microphone muted 80%");
 
         let bright = Level::brightness(80);
         assert_eq!(bright.label, "Brightness");
@@ -816,5 +888,6 @@ mod tests {
         assert_eq!(kb.label, "Keyboard");
         assert_eq!(kb.accent, LevelAccent::Primary);
         assert!(!kb.quiet);
+        assert_eq!(kb.description(), "Keyboard 50%");
     }
 }
