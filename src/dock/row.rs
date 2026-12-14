@@ -25,7 +25,9 @@ pub(super) fn dot(item: &Item, axes: Axes, roles: &ThemeRoles) -> Option<(f32, f
         roles.on_surface_variant
     };
 
-    let (width, height) = axes.size(if focused { FOCUSED_DOT } else { DOT }, DOT);
+    let length = if focused { FOCUSED_DOT } else { DOT };
+    let grouped = if item.windows.len() > 1 { DOT } else { 0.0 };
+    let (width, height) = axes.size(length + grouped, DOT);
 
     Some((width, height, color))
 }
@@ -50,6 +52,7 @@ pub(super) struct Look<'a> {
     pub(super) roles: &'a ThemeRoles,
     pub(super) live: bool,
     pub(super) lift: f32,
+    pub(super) bounce: f32,
 }
 
 // an item's icon, `side` across, its dot between it and the edge while it runs, and its click
@@ -62,7 +65,13 @@ pub(super) fn slot(
     target: ContextTarget,
     pins: Option<Pins<'_>>,
 ) -> Rectangle {
-    let Look { roles, live, lift } = look;
+    let Look {
+        roles,
+        live,
+        lift,
+        bounce,
+    } = look;
+    let lift = lift + bounce;
     let icon: Box<dyn Widget> = if lift > 0.0 {
         let delta = if far { -lift } else { lift };
         let (dx, dy) = if axes.sideways {
@@ -101,6 +110,7 @@ pub(super) fn slot(
     let fresh = new_instance(item);
 
     let (width, height) = axes.size(side, side + DOT_ROOM);
+    let (hit_width, hit_height) = axes.size(side, side + DOT_ROOM + look.lift);
     // by the app, as the icons before it come and go with the apps that open and close
     let identity = match (&item.app, item.windows.first()) {
         _ if item.missing() => (3, item.pin.as_deref(), None),
@@ -111,8 +121,8 @@ pub(super) fn slot(
     };
 
     let slot = Rectangle::new()
-        .width(width)
-        .height(height)
+        .width(hit_width)
+        .height(hit_height)
         .identity(identity);
 
     // the dot `BELOW` off the edge, the icon past it
@@ -149,11 +159,7 @@ pub(super) fn slot(
     let moved = pins
         .and_then(|pins| pins.drag.map(|drag| offset(pins.from, drag)))
         .unwrap_or(0.0);
-    let step = if axes.sideways {
-        (0.0, moved)
-    } else {
-        (moved, 0.0)
-    };
+    let step = axes.size(moved, if far { look.lift } else { 0.0 });
 
     let visual = Rectangle::new().width(width).height(height);
     let visual = match (axes.sideways, far) {
@@ -389,6 +395,9 @@ pub(super) fn spans(pieces: &[Piece], size: Size, scales: &[f32]) -> Row {
  * the pointer, matching macOS Dock magnification physics
  */
 pub(super) fn scales(pieces: &[Piece], size: Size, pointer: f32, extra: f32) -> Vec<f32> {
+    if extra == 0.0 {
+        return vec![1.0; pieces.len()];
+    }
     let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
 
     // antiderivative of 0.5 * (1 + cos(pi * u)) on [-1, 1], flat beyond reach
@@ -493,6 +502,11 @@ pub(super) fn follow(rest: &Row, grown: &Row, at: f32) -> f32 {
 
             grown_from + through * (grown_to - grown_from)
         })
+}
+
+pub(super) fn hold_cursor(rest: &Row, grown: &Row, left: f32, target: f32) -> (f32, f32) {
+    let anchor = (target - left).clamp(0.0, rest.width);
+    (left + anchor, follow(rest, grown, anchor))
 }
 
 /*
