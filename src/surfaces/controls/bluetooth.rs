@@ -43,7 +43,7 @@ pub fn rows(adapter: &Adapter, prompt: &Prompt) -> Vec<Vec<(At, f32)>> {
             let at = At::Device(device.path.clone());
             let forget = (At::Forget(device.path.clone()), 0.9);
 
-            if device.connected {
+            if device.connected && device.paired {
                 vec![(at, 0.62), forget]
             } else if device.paired {
                 vec![(at, 0.4), forget]
@@ -78,7 +78,12 @@ pub fn devices(
         )),
         Radio::On if *prompt != Prompt::None => Box::new(self::prompt(adapter, prompt, ring)),
         Radio::On if adapter.devices.is_empty() => {
-            Box::new(list::ROOMY.state(Icon::Bluetooth, "Looking for devices", ""))
+            let title = if adapter.discovering {
+                "Looking for devices"
+            } else {
+                "No devices found"
+            };
+            Box::new(list::ROOMY.state(Icon::Bluetooth, title, "Put your device in pairing mode"))
         }
         Radio::On => Box::new(list::ROOMY.list(adapter.devices.len(), offset, |index| {
             Box::new(row(&adapter.devices[index], request, ring))
@@ -125,9 +130,9 @@ fn status(device: &Device, request: &Request) -> Option<(String, bool)> {
 
         Some((connected, false))
     } else if device.paired {
-        Some((String::from("Not connected"), false))
+        Some((String::from("Paired"), false))
     } else {
-        None
+        Some((String::from("Nearby"), false))
     }
 }
 
@@ -154,6 +159,14 @@ fn row(device: &Device, request: &Request, ring: Option<&At>) -> Rectangle {
         )));
     }
 
+    if !device.connected && !busy {
+        trailing.push(Box::new(list::label(if device.paired {
+            "Connect"
+        } else {
+            "Pair"
+        })));
+    }
+
     if device.paired {
         trailing.push(Box::new(list::pill(
             "forget",
@@ -166,7 +179,7 @@ fn row(device: &Device, request: &Request, ring: Option<&At>) -> Rectangle {
 
     let status = status(device, request);
 
-    list::row(
+    let row = list::row(
         Box::new(list::badge(Icon::Bluetooth, device.connected)),
         &device.name,
         status
@@ -176,7 +189,12 @@ fn row(device: &Device, request: &Request, ring: Option<&At>) -> Rectangle {
         ring == Some(&at) && !device.connected,
         (!device.connected && !busy).then_some(at),
     )
-    .identity(&device.path)
+    .identity(&device.path);
+    if device.connected {
+        row.fill(theme::island().surface_container)
+    } else {
+        row
+    }
 }
 
 /*
@@ -251,4 +269,34 @@ fn prompt(adapter: &Adapter, prompt: &Prompt, ring: Option<&At>) -> Rectangle {
         .width(WIDTH)
         .gap(GAP),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connected_unpaired_device_has_no_invisible_forget_target() {
+        let device = Device {
+            path: "/headset".into(),
+            name: "Headset".into(),
+            connected: true,
+            paired: false,
+            battery: Some(64),
+        };
+        let mut adapter = Adapter {
+            radio: Radio::On,
+            devices: vec![device],
+            ..Adapter::default()
+        };
+        assert_eq!(
+            rows(&adapter, &Prompt::None)[0],
+            vec![(At::Device("/headset".into()), 0.5)]
+        );
+        adapter.devices[0].paired = true;
+        assert_eq!(
+            rows(&adapter, &Prompt::None)[0][1].0,
+            At::Forget("/headset".into())
+        );
+    }
 }
