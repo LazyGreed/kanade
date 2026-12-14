@@ -22,6 +22,9 @@ fn neighbor<'a>(seen: &'a Seen, from: &WorkspaceInfo, up: bool) -> Option<&'a Wo
         .iter()
         .filter(|ws| ws.output == from.output && ws.index == index);
     let to = adjacent.next()?;
+    if !up && seen.trailing_empty.contains(&to.id) {
+        return None;
+    }
     (to.id != from.id && adjacent.next().is_none()).then_some(to)
 }
 
@@ -144,6 +147,11 @@ mod tests {
         seen.stream = Some(drag::Stream::Umbriel(None));
         assert!(plan(&seen, up).is_none());
         assert_eq!(moves(&seen, &seen.workspaces[0]).count(), 1);
+        let down = moves(&seen, &seen.workspaces[0]).next().unwrap();
+        seen.trailing_empty.push(20);
+        assert_eq!(moves(&seen, &seen.workspaces[0]).count(), 0);
+        assert!(plan(&seen, down).is_none());
+        seen.trailing_empty.clear();
         seen.workspaces[1].output = Some("other".into());
         assert_eq!(moves(&seen, &seen.workspaces[0]).count(), 0);
     }

@@ -33,6 +33,7 @@ struct Seen {
     stream: Option<drag::Stream>,
     focused_output: Option<String>,
     workspaces: Vec<WorkspaceInfo>,
+    trailing_empty: Vec<u64>,
     windows: Vec<StripWindow>,
 }
 
@@ -47,6 +48,7 @@ fn seen() -> Seen {
             }
             Seen {
                 stream: Some(drag::Stream::Umbriel(source.drag_window())),
+                trailing_empty: source.seen.trailing_empty.clone(),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
                 windows: source.seen.windows.clone(),
@@ -59,6 +61,7 @@ fn seen() -> Seen {
             }
             Seen {
                 stream: Some(drag::Stream::Niri(source.stream_id)),
+                trailing_empty: Vec::new(),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
                 windows: source.seen.windows.clone(),
