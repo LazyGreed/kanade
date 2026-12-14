@@ -389,6 +389,34 @@ mod tests {
     }
 
     #[test]
+    fn visible_window_refreshes_and_releases_its_last_frame_after_dismissal() {
+        let now = Instant::now();
+        let mut queue = Queue {
+            entries: VecDeque::new(),
+            running: true,
+            epoch: 0,
+        };
+        let source = Source::Niri {
+            stream: 7,
+            window: 2,
+        };
+        let first = Arc::new(Bitmap::from_rgba(1, 1, vec![255, 0, 0, 255]));
+        let second = Arc::new(Bitmap::from_rgba(1, 1, vec![0, 255, 0, 255]));
+        assert!(queue.request(source.clone(), now).is_none());
+        queue.publish(&source, 0, Some(first.clone()), now);
+        let refresh = now + REFRESH;
+        assert!(queue.next(refresh - TICK).is_none());
+        assert!(queue.request(source.clone(), refresh).is_some());
+        assert_eq!(queue.next(refresh), Some((source.clone(), 0)));
+        queue.publish(&source, 0, Some(second.clone()), refresh);
+        assert_eq!(Arc::strong_count(&first), 1);
+        assert!(queue.request(source, refresh + TICK).is_some());
+        assert_eq!(Arc::strong_count(&second), 2);
+        assert!(queue.next(refresh + TICK + LEASE).is_none());
+        assert_eq!(Arc::strong_count(&second), 1);
+    }
+
+    #[test]
     fn demand_is_bounded_fair_and_expires_without_reads() {
         let now = Instant::now();
         let mut queue = Queue {
