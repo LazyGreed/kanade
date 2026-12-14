@@ -1,0 +1,11 @@
+      --kanade-window: {{surface}};
+      --kanade-toolbar: {{surface_container}};
+      --kanade-field: {{surface_container_low}};
+      --kanade-panel: {{surface_container_high}};
+      --kanade-hover: {{surface_container_highest}};
+      --kanade-text: {{on_surface}};
+      --kanade-border: {{outline_variant}};
+      --kanade-focus: {{primary}};
+      --kanade-selection: {{secondary_container}};
+      --kanade-selected-text: {{on_secondary_container}};
+      --kanade-radius: {{kanade_radius}};
