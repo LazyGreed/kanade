@@ -47,13 +47,12 @@ impl OpenWindow {
          * hidden or unconfigured resets the clock, so no gap across that period teaches it
          */
         let unconfigured = self.width == 0 || self.height == 0;
-        let target = if unconfigured {
-            self.frame_clock.reset();
-
-            started
-        } else {
-            self.frame_clock.next(started)
-        };
+        let target = timing::sample(
+            &mut self.frame_clock,
+            started,
+            unconfigured,
+            self.frame_requested,
+        );
 
         clock::set(target);
 
@@ -79,6 +78,7 @@ impl OpenWindow {
 
         // 0 until the compositor configures the window, and again while it is hidden
         if self.width == 0 || self.height == 0 {
+            self.frame_clock.reset();
             clock::clear();
 
             if changed {
@@ -134,7 +134,8 @@ impl OpenWindow {
          * in the same commit as this frame gets the answer on the next refresh,
          * a hidden window never gets here so it waits until it shows again
          */
-        if frame.moving {
+        let request = frame.moving && !self.frame_requested;
+        if request {
             self.ask_for_frame();
         }
 
@@ -163,6 +164,7 @@ impl OpenWindow {
 
         let timing = Timing {
             started,
+            target,
             viewed,
             drawn,
             presented: shown,
@@ -178,12 +180,13 @@ impl OpenWindow {
             self.last_frame,
             &timing,
             presented,
+            self.gpu.as_ref(),
         );
 
         self.last_frame = Some(started);
 
         // a skipped frame commits nothing, so the request goes out on its own
-        if !presented && (frame.moving || changed) {
+        if !presented && (request || changed) {
             self.role.commit();
         }
     }
@@ -293,7 +296,11 @@ impl OpenWindow {
         let surface = self.role.wl_surface().id().as_ptr().cast();
         let gpu = self.gpu.get_or_insert_with(|| Gpu::new(display, surface));
 
-        gpu.draw(commands, buffer_width, buffer_height)
+        let submitted = gpu.draw(commands, buffer_width, buffer_height);
+        if submitted {
+            gpu.finish_spares();
+        }
+        submitted
     }
 
     // draw or attach a transparent 1x1 frame to keep the layer surface mapped without visual artifacts or unmap races

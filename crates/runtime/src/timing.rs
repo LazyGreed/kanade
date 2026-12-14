@@ -9,9 +9,28 @@ pub fn enabled() -> bool {
     *ENABLED
 }
 
+// A configure or scale change can force a redraw while a callback is pending.
+// Sample it without splitting a single refresh into two shorter observations.
+pub(crate) fn sample(
+    clock: &mut crate::clock::FrameClock,
+    started: Instant,
+    unconfigured: bool,
+    pending: bool,
+) -> Instant {
+    if unconfigured {
+        clock.reset();
+        started
+    } else if pending {
+        clock.probe_now(started)
+    } else {
+        clock.next(started)
+    }
+}
+
 // when a frame's steps finished, from the redraw starting to the gpu taking the frame
 pub struct Timing {
     pub started: Instant,
+    pub target: Instant,
     pub viewed: Instant,
     pub drawn: Instant,
     pub presented: Instant,
@@ -53,10 +72,8 @@ pub fn gap_ms(last: Option<Instant>, started: Instant) -> f32 {
     }
 }
 
-/*
- * gap is the time since this window's last frame, so a drop shows as a
- * gap near 33 ms or more; view, draw and gpu are this frame's own steps
- */
+// Preserve the leading timings and trailing submission fields used by scripts/frames
+// and scripts/perf. Lead measures animation prediction, not display latency.
 pub fn log(
     name: &str,
     width: u32,
@@ -64,6 +81,7 @@ pub fn log(
     last: Option<Instant>,
     timing: &Timing,
     presented: bool,
+    gpu: Option<&crate::graphics::Gpu>,
 ) {
     if !*ENABLED {
         return;
@@ -72,10 +90,15 @@ pub fn log(
     let gap = gap_ms(last, timing.started);
 
     eprintln!(
-        "frame {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1} submitted {presented} work_ns {}",
+        "frame {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1} lead_ns {} spare_bytes {} submitted {presented} work_ns {}",
         timing.view_ms(),
         timing.draw_ms(),
         timing.gpu_ms(),
+        timing
+            .target
+            .saturating_duration_since(timing.started)
+            .as_nanos(),
+        gpu.map_or(0, crate::graphics::Gpu::spare_bytes),
         timing.presented.duration_since(timing.started).as_nanos(),
     );
 }
@@ -87,10 +110,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forced_redraws_preserve_the_callback_interval() {
+        for hz in [60, 120, 144, 240] {
+            let mut clock = crate::clock::FrameClock::new();
+            let period = Duration::from_nanos(1_000_000_000 / hz);
+            let mut start = Instant::now();
+            for _ in 0..5 {
+                let target = sample(&mut clock, start, false, false);
+                let forced = sample(&mut clock, start + period / 2, false, true);
+                assert!(forced >= target);
+                start += period;
+            }
+            let target = sample(&mut clock, start, false, false);
+            assert!(target.duration_since(start).abs_diff(period) < Duration::from_micros(2));
+            assert_eq!(sample(&mut clock, start, true, true), start);
+            assert_eq!(
+                sample(&mut clock, start + period, false, false),
+                start + period
+            );
+        }
+    }
+
+    #[test]
     fn timing_steps_and_gap_measure_milliseconds_safely() {
         let base = Instant::now();
         let timing = Timing {
             started: base,
+            target: base,
             viewed: base + Duration::from_micros(1_500),
             drawn: base + Duration::from_micros(4_000),
             presented: base + Duration::from_micros(6_500),
