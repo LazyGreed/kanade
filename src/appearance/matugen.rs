@@ -136,7 +136,10 @@ pub(super) fn effective_roles(
     a: &Appearance,
     tone: Tone,
 ) -> ThemeRoles {
-    shell_roles(palettes, a.finish, tone).accented(a, palettes.map(|p| p.for_tone(tone).primary))
+    let wallpaper = palettes.map(|p| p.for_tone(tone).primary);
+    shell_roles(palettes, a.finish, tone)
+        .personalized(a, wallpaper)
+        .accented(a, wallpaper)
 }
 
 fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> ThemeRoles {
@@ -759,6 +762,56 @@ mod tests {
                 roles.surface,
                 shell_roles(Some(&palettes), a.finish, tone).surface
             );
+        }
+    }
+
+    #[test]
+    fn custom_roles_use_current_wallpaper_light_and_respect_high_contrast() {
+        let palettes = parse(&palette_json("#99ccff")).unwrap();
+        let mut a = Appearance::default();
+        a.surface = Some("#101520".into());
+        a.foreground = Some("#eeeedd".into());
+        a.ambient = 100;
+        let surface = hex("#101520").unwrap();
+        for tone in [Tone::Dark, Tone::Light] {
+            let plain = effective_roles(None, &a, tone);
+            assert_eq!(plain.surface, surface);
+            assert_eq!(plain.on_surface, hex("#eeeedd").unwrap());
+            let lit = effective_roles(Some(&palettes), &a, tone);
+            assert_eq!(
+                lit.surface,
+                theme::mix(surface, palettes.for_tone(tone).primary, 0.24)
+            );
+        }
+        a.high_contrast = true;
+        let protected = effective_roles(Some(&palettes), &a, Tone::Light);
+        a.surface = None;
+        a.foreground = None;
+        a.ambient = 0;
+        assert_eq!(protected, effective_roles(Some(&palettes), &a, Tone::Light));
+    }
+
+    #[test]
+    fn low_contrast_overrides_recover_on_containers_and_reversed_surfaces() {
+        let mut a = Appearance::default();
+        for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+            a.finish = finish;
+            for value in ["#ffffff", "#777777", "#757575", "#010103"] {
+                a.surface = Some(value.into());
+                a.foreground = a.surface.clone();
+                let roles = effective_roles(None, &a, Tone::Dark);
+                assert_eq!(roles.surface, hex(value).unwrap());
+                for ground in [
+                    roles.surface,
+                    roles.track(),
+                    roles.card(),
+                    roles.surface_container,
+                ] {
+                    for ink in [roles.on_surface, roles.on_surface_variant, roles.primary] {
+                        assert!(theme::contrast(ink, ground) >= 4.5, "{value} {roles:?}");
+                    }
+                }
+            }
         }
     }
 

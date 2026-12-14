@@ -11,6 +11,8 @@
 //   values[7]: the single 1 px luminous inner bevel rim around the outline
 //   values[8]: subtle outer dark separation (attenuated in src/pane/mod.rs), outermost half-pixel
 //   values[9]: opaque glass color at the blur cutoff
+//   values[10]: gradient endpoint
+//   values[11]: projection per logical pixel (xy), grain amplitude, effects enabled
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it, so a body at rest draws no frames of its own.
@@ -67,16 +69,29 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     let base_fill = values[4];
+    let effects = values[11];
+    var fill = base_fill.rgb;
+    if effects.w > 0.0 {
+        let t = clamp(0.5 + dot(p, effects.xy), 0.0, 1.0);
+        fill = mix(fill, values[10].rgb, t);
+        if effects.z > 0.0 {
+            let grain = (ign(floor(uv * size)) - 0.5) * effects.z;
+            fill = clamp(fill + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+    }
     // Flat finishes skip lighting and dither. Only Paper draws a one-pixel rule.
     if values[6].a == 0.0 && !glass {
         let rule = values[7];
         let band = smoothstep(-aa, aa, d + 1.0);
-        return vec4<f32>(mix(base_fill.rgb, rule.rgb, rule.a * band), base_fill.a * inside);
+        return vec4<f32>(mix(fill, rule.rgb, rule.a * band), base_fill.a * inside);
     }
-    var color = mix(values[5].rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
+    var color = fill;
+    if effects.w == 0.0 {
+        color = mix(values[5].rgb, fill, smoothstep(0.0, 0.72, uv.y));
+    }
 
     // Subtle overhead sheen near the top edge on translucent glass; opaque finishes stay calm.
-    if glass || base_fill.a < 0.95 {
+    if effects.w == 0.0 && (glass || base_fill.a < 0.95) {
         let sheen = (1.0 - smoothstep(0.0, 0.35, uv.y)) * 0.04;
         color = mix(color, vec3<f32>(1.0), sheen);
     }
@@ -100,7 +115,8 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let inset = values[0].z;
         let seal = 1.0 - smoothstep(inset, inset + 1.0, -d);
         alpha = mix(base_fill.a, 1.0, seal);
-        color = mix(color, values[9].rgb, seal / alpha);
+        let cutoff = values[9].rgb + (fill - base_fill.rgb);
+        color = mix(color, cutoff, seal / alpha);
     }
 
     let dither = (ign(uv * size) - 0.5) / 255.0;
