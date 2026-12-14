@@ -1,15 +1,19 @@
 use super::*;
 
 pub(super) fn apply(
-    tone: Tone,
-    scheme: Option<&Scheme>,
+    appearance: &Appearance,
+    generation: Option<&Generation>,
     requests: &Receiver<Request>,
 ) -> Helper<()> {
     let mut state = match load_state() {
         Ok(state) => state,
         Err(error) => return Helper::Done(Err(error.message)),
     };
-    if let Some(scheme) = scheme
+    let tone = appearance.tone;
+    if let Some(Generation {
+        palettes: Some(_),
+        scheme,
+    }) = generation
         && state.colors.as_ref() != Some(scheme)
     {
         state.colors = Some(scheme.clone());
@@ -17,7 +21,7 @@ pub(super) fn apply(
             return Helper::Done(Err(error));
         }
     }
-    let scheme = state.colors.clone();
+    let scheme = &finish::scheme(appearance, generation, state.colors.as_ref());
 
     let current_scheme = match read_setting("color-scheme", requests) {
         Helper::Done(Ok(value)) => value,
@@ -109,9 +113,7 @@ pub(super) fn apply(
         }
     }
 
-    if let Some(scheme) = &scheme
-        && let Err(error) = colors::apply_gtk(scheme, tone, &mut state)
-    {
+    if let Err(error) = colors::apply_gtk(scheme, tone, &mut state) {
         eprintln!("kanade: could not write GTK colors: {error}");
     }
 
@@ -123,13 +125,9 @@ pub(super) fn apply(
             continue;
         }
 
-        let generated = scheme.as_ref().and_then(|scheme| {
-            colors::apply_qt(major, scheme, tone)
-                .inspect_err(|error| {
-                    eprintln!("kanade: could not write qt{major}ct colors: {error}")
-                })
-                .ok()
-        });
+        let generated = colors::apply_qt(major, scheme, tone)
+            .inspect_err(|error| eprintln!("kanade: could not write qt{major}ct colors: {error}"))
+            .ok();
         let style = generated.is_some().then(|| colors::palette_style(major));
         match generated.or_else(|| qt_palette(major, tone)) {
             Some(palette) => {
@@ -141,27 +139,23 @@ pub(super) fn apply(
         }
     }
 
-    if let Some(scheme) = &scheme {
-        match colors::apply_kde(scheme, tone) {
-            Ok(()) => {
-                if let Err(error) = apply_kde_config(&mut state) {
-                    eprintln!("kanade: could not select the KDE color scheme: {error}");
-                }
+    match colors::apply_kde(scheme, tone) {
+        Ok(()) => {
+            if let Err(error) = apply_kde_config(&mut state) {
+                eprintln!("kanade: could not select the KDE color scheme: {error}");
             }
-            Err(error) => eprintln!("kanade: could not write KDE colors: {error}"),
         }
+        Err(error) => eprintln!("kanade: could not write KDE colors: {error}"),
     }
 
-    if let Some(scheme) = &scheme {
-        if let Err(error) = colors::apply_niri(scheme, tone) {
-            eprintln!("kanade: could not write niri colors: {error}");
-        }
-        if let Err(error) = colors::apply_kitty(scheme, tone) {
-            eprintln!("kanade: could not write kitty colors: {error}");
-        }
-        if let Err(error) = colors::apply_umbriel(scheme, tone) {
-            eprintln!("kanade: could not write umbriel colors: {error}");
-        }
+    if let Err(error) = colors::apply_niri(scheme, tone) {
+        eprintln!("kanade: could not write niri colors: {error}");
+    }
+    if let Err(error) = colors::apply_kitty(scheme, tone) {
+        eprintln!("kanade: could not write kitty colors: {error}");
+    }
+    if let Err(error) = colors::apply_umbriel(scheme, tone) {
+        eprintln!("kanade: could not write umbriel colors: {error}");
     }
 
     if let Some(newer) = take_pending(requests) {
@@ -172,9 +166,7 @@ pub(super) fn apply(
         eprintln!("kanade: could not update Zen Browser appearance: {error}");
     }
 
-    if let Some(scheme) = &scheme
-        && let Err(error) = colors::apply_pywalfox(scheme, tone, &mut state)
-    {
+    if let Err(error) = colors::apply_pywalfox(scheme, tone, &mut state) {
         eprintln!("kanade: could not write Pywalfox colors: {error}");
     }
 
