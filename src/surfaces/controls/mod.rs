@@ -306,13 +306,28 @@ fn mixer() -> Mixer {
     }
 }
 
+fn header_title() -> Text {
+    Text::new("Quick Settings")
+        .size(theme::text::TITLE)
+        .weight(theme::text::SEMIBOLD)
+}
+
+// Only the empty spacer between the title and the edit button can host feedback.
+pub(crate) fn hud_space() -> Option<(f32, f32)> {
+    if Focus::read().sub.is_some()
+        || (modules::on("privacy") && cluster::on() && Privacy::read().any())
+        || (modules::on("battery") && Remaining::read().said().is_some())
+    {
+        return None;
+    }
+    let kanade_runtime::Size::Fixed(title) = header_title().width() else {
+        return None;
+    };
+    Some((INSET + title + ICON_GAP, INSET + HEADER + ICON_GAP))
+}
+
 fn header(ring: Option<&At>) -> Row {
-    let mut header = children![
-        Text::new("Quick Settings")
-            .size(theme::text::TITLE)
-            .color(theme::island().on_surface)
-            .weight(theme::text::SEMIBOLD)
-    ];
+    let mut header = children![header_title().color(theme::island().on_surface)];
 
     // the dots only mark a capture, so the apps behind them are named here
     if modules::on("privacy") && cluster::on() {

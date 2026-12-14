@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Cursor, Key, Rectangle, Row, Text, Widget, children};
+use kanade_runtime::{Center, Column, Cursor, Key, Rectangle, Row, Size, Text, Widget, children};
 
 use super::pad::{self, Focus};
 use super::{Outline, on_left};
@@ -104,10 +104,12 @@ pub fn surface(screen: f32, open: bool, visit: u64, held: bool) -> Rectangle {
         .size(theme::text::DISPLAY)
         .color(roles.on_surface)
         .weight(theme::text::SEMIBOLD);
-    let hint = Text::new(hint)
-        .size(theme::text::BODY)
-        .color(roles.on_surface_variant)
-        .elide();
+    let hint = centered(
+        Text::new(hint)
+            .size(theme::text::BODY)
+            .color(roles.on_surface_variant),
+        width,
+    );
     Rectangle::new()
         .width(width)
         .height(BODY + 112.0)
@@ -120,6 +122,14 @@ pub fn surface(screen: f32, open: bool, visit: u64, held: bool) -> Rectangle {
                 .align(Center)
                 .gap(16.0),
         )
+}
+
+// Elided text fills its parent, leaving no room for the column to center it.
+fn centered(text: Text, width: f32) -> Text {
+    match text.width() {
+        Size::Fixed(natural) if natural <= width => text,
+        _ => text.elide(),
+    }
 }
 
 fn tile_width(width: f32, count: usize) -> f32 {
@@ -148,15 +158,17 @@ fn tiles(ring: Option<At>, width: f32) -> Row {
                 .fill(fill)
                 .align_child(Center, Center)
                 .child(icon(leave).on(diameter * 0.42, ink));
-            let label = Text::new(name(leave))
-                .size(if width < 84.0 {
-                    theme::text::LABEL_SMALL
-                } else {
-                    theme::text::TITLE
-                })
-                .color(roles.on_surface)
-                .weight(theme::text::SEMIBOLD)
-                .elide();
+            let label = centered(
+                Text::new(name(leave))
+                    .size(if width < 84.0 {
+                        theme::text::LABEL_SMALL
+                    } else {
+                        theme::text::TITLE
+                    })
+                    .color(roles.on_surface)
+                    .weight(theme::text::SEMIBOLD),
+                width,
+            );
             let tile = Rectangle::new()
                 .width(width)
                 .height(TILE)
@@ -196,12 +208,12 @@ fn countdown(counting: &Counting, ring: Option<At>, width: f32) -> Column {
             .color(roles.on_surface)
     ];
     for note in notes {
-        lines.push(Box::new(
+        lines.push(Box::new(centered(
             Text::new(note)
                 .size(theme::text::BODY)
-                .color(roles.on_surface_variant)
-                .elide(),
-        ));
+                .color(roles.on_surface_variant),
+            width,
+        )));
     }
     let reading = Rectangle::new()
         .width(width)
@@ -355,6 +367,31 @@ mod tests {
     use super::super::ring::Ring;
     use super::*;
     use crate::island::activity::Countdown;
+
+    #[test]
+    fn session_text_keeps_its_natural_width_until_it_overflows() {
+        for label in [
+            "Sleep",
+            "Power off",
+            "←  →  Move      Enter  Select      Esc  Close",
+        ] {
+            let Size::Fixed(width) = Text::new(label).width() else {
+                panic!()
+            };
+            assert_eq!(
+                centered(Text::new(label), width + 40.0).width(),
+                Size::Fixed(width)
+            );
+            assert_eq!(
+                centered(Text::new(label), width).width(),
+                Size::Fixed(width)
+            );
+            assert_eq!(
+                centered(Text::new(label), width - 1.0).width(),
+                Size::Parent
+            );
+        }
+    }
 
     #[test]
     fn tiles_fit_with_and_without_lock() {

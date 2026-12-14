@@ -328,7 +328,7 @@ fn lock_placement_moves_the_whole_preview_except_the_corner() {
                 let mut right = 0;
                 for y in rows.clone() {
                     let row = &pixels[y * 1280 * 4..(y + 1) * 1280 * 4];
-                    for (x, pixel) in row.chunks_exact(4).enumerate() {
+                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
                         if pixel != &pixels[..4] {
                             left = left.min(x);
                             right = right.max(x);
