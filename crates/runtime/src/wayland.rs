@@ -2,6 +2,7 @@ mod capture;
 mod compositor;
 pub(crate) mod data_control;
 mod data_device;
+mod drag;
 mod effect;
 mod hidden;
 mod idle;
@@ -97,6 +98,7 @@ struct WaylandState {
     // text from the clipboard, none when the compositor has no data device manager
     data_device_manager: Option<DataDeviceManagerState>,
     data_device: Option<DataDevice>,
+    file_drag: Option<drag::FileDrag>,
 
     // clipboard management via ext-data-control or zwlr-data-control
     data_control_enabled: bool,
@@ -225,6 +227,7 @@ impl WaylandApp {
 
             data_device_manager,
             data_device: None,
+            file_drag: None,
 
             data_control_enabled: data_control,
             data_control_manager,

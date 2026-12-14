@@ -97,9 +97,43 @@ fn decode(text: &str) -> Option<Vec<u8>> {
     Some(decoded)
 }
 
+// A single absolute path, encoded byte for byte, including any embedded line breaks.
+pub(crate) fn uri_list(path: &std::path::Path) -> Option<String> {
+    use std::fmt::Write;
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if !path.is_absolute()
+        || bytes.len() > MAX_PATH
+        || bytes.contains(&0)
+        || path.components().any(|part| part == Component::ParentDir)
+    {
+        return None;
+    }
+    let mut list = String::from("file://");
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            list.push(char::from(byte));
+        } else {
+            write!(list, "%{byte:02X}").ok()?;
+        }
+    }
+    list.push_str("\r\n");
+    Some(list)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outgoing_file_is_one_lossless_uri() {
+        let path = PathBuf::from(OsString::from_vec(b"/tmp/a #?%\r\n\xff".to_vec()));
+        let list = uri_list(&path).unwrap();
+        assert_eq!(list, "file:///tmp/a%20%23%3F%25%0D%0A%FF\r\n");
+        assert_eq!(parse(&list), [path]);
+        for bad in ["relative", "/tmp/../x", "/tmp/\0"] {
+            assert!(uri_list(std::path::Path::new(bad)).is_none());
+        }
+    }
 
     #[test]
     fn reads_links_and_decodes_them() {

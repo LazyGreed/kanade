@@ -54,6 +54,12 @@ impl WaylandState {
         match &event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 let hovered = pointer.move_to(x, y);
+                if matches!(&event.kind, PointerEventKind::Motion { .. })
+                    && let Some((serial, path)) = pointer.take_file_drag()
+                {
+                    self.start_file_drag(&event.surface, serial, &path);
+                    return true;
+                }
                 let dragged = pointer.drag();
                 let moved = pointer.report_motion();
 
@@ -72,7 +78,7 @@ impl WaylandState {
                 left
             }
 
-            PointerEventKind::Press { button, .. } => {
+            PointerEventKind::Press { button, serial, .. } => {
                 pointer.press();
 
                 // only the left button drags
@@ -82,7 +88,7 @@ impl WaylandState {
 
                 let held = pointer.start_hold();
 
-                pointer.start_drag() || held
+                pointer.arm_file(*serial) || pointer.start_drag() || held
             }
 
             PointerEventKind::Release { button, .. } => {
