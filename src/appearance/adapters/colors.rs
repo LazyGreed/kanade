@@ -1,9 +1,11 @@
 //! Kanade's own application color targets from the wallpaper scheme: GTK3 and GTK4
 //! CSS, qt5ct and qt6ct color schemes, a KDE color scheme, niri's window colors, kitty's colors,
-//! and Pywalfox's colors for Firefox and Zen.
+//! Foot, Luciole, browser chrome and Pywalfox.
 //!
 //! Each generated file starts with `HEADER`, so a file of the user's at the same path is left
 //! alone, never overwritten nor removed.
+
+mod apps;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -37,7 +39,15 @@ pub(super) const KDE_SCHEME: &str = "Kanade";
 const GTK_DIRS: [&str; 2] = ["gtk-3.0", "gtk-4.0"];
 const GTK_IMPORT: &str = "@import url(\"kanade.css\"); /* Kanade appearance sync */";
 
-// every role Matugen gave for a wallpaper, in both modes, as `#rrggbb`
+pub(super) fn apply_apps(scheme: &Scheme, tone: Tone) -> io::Result<()> {
+    apps::sync(&config_home(), Some((scheme, tone)))
+}
+
+pub(super) fn restore_apps() -> io::Result<()> {
+    apps::sync(&config_home(), None)
+}
+
+// Material colors and optional Kanade finish metadata in both modes.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Scheme {
     pub wallpaper: PathBuf,
@@ -624,7 +634,18 @@ fn pywalfox_palette(scheme: &Scheme) -> io::Result<Vec<String>> {
     .collect()
 }
 
+fn radius(roles: &BTreeMap<String, String>) -> u8 {
+    roles
+        .get("kanade_radius")
+        .and_then(|value| value.strip_suffix("px"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(10)
+}
+
 fn role_color(roles: &BTreeMap<String, String>, role: &str) -> io::Result<String> {
+    if role == "kanade_radius" {
+        return Ok(format!("{}px", radius(roles)));
+    }
     roles.get(role).cloned().ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -761,9 +782,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn shipped_templates_render_from_matugen_roles() {
-        let roles: BTreeMap<String, String> = [
+    pub(super) fn sample_roles() -> BTreeMap<String, String> {
+        [
             "background",
             "error",
             "error_container",
@@ -815,7 +835,12 @@ mod tests {
                 })
                 .map(|role| (role, String::from("#654321"))),
         )
-        .collect();
+        .collect()
+    }
+
+    #[test]
+    fn shipped_templates_render_from_matugen_roles() {
+        let roles = sample_roles();
         for template in [GTK, QT, KDE, NIRI, UMBRIEL] {
             let rendered = render(template, &roles).unwrap();
             assert!(generated(&rendered));
