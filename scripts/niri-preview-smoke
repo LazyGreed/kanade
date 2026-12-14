@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Exercise Kanade's strip in nested Niri. Requires KWin, PipeWire, WirePlumber,
+GTK3 (PyGObject), Pillow, wl-clipboard, dbus-daemon and GStreamer GL/PipeWire.
+Use --fallback to test without gst-launch. Stock Niri 26.04 has no GBM device
+in nested mode, so only the fallback is expected to pass there.
+"""
+
+import argparse
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import runpy
+import signal
+import subprocess as sp
+from tempfile import TemporaryDirectory
+import time
+
+from PIL import Image, ImageChops
+
+smoke = runpy.run_path(str(Path(__file__).with_name('smoke')))
+
+
+def client():
+    import gi
+    gi.require_version('Gtk', '3.0')
+    from gi.repository import Gtk, GLib
+
+    window = Gtk.Window(title='Preview test')
+    window.set_default_size(640, 480)
+    window.set_decorated(False)
+    color = Path.home() / 'color'
+
+    def draw(widget, cr):
+        cr.set_source_rgb(*((1, 0, 0) if color.exists() else (0, 1, 0)))
+        cr.paint()
+
+    window.connect('draw', draw)
+    window.show_all()
+    GLib.timeout_add(100, lambda: window.queue_draw() or True)
+    Gtk.main()
+
+
+def test(home, binary, fallback, stack):
+    env = smoke['setup'](home, 'sway')
+    with (home / 'config/kanade/config.toml').open('a') as config:
+        config.write('clipboard = false\nnotifications = false\n[timings]\ngrace = 9000\n')
+    env.update(XDG_DATA_DIRS='/usr/share', XDG_CURRENT_DESKTOP='niri',
+               XDG_SESSION_TYPE='wayland', GDK_BACKEND='wayland', NO_AT_BRIDGE='1',
+               NIRI_DISABLE_SYSTEM_MANAGER_NOTIFY='1')
+    wait = smoke['wait_for']
+
+    def start(*cmd, settings=env):
+        return stack.enter_context(smoke['service'](list(cmd), settings))
+
+    def run(*cmd):
+        return sp.check_output(cmd, env=env, timeout=6, text=True).strip()
+
+    def msg(*args):
+        return json.loads(run('niri', 'msg', '-j', *args) or 'null')
+
+    bus = start('dbus-daemon', '--nofork', f'--config-file={home}/bus.conf')
+    wait('private bus', (home / 'bus').is_socket, bus)
+    pw = start('pipewire')
+    wait('private PipeWire', (home / 'pipewire-0').is_socket, pw)
+    start('wireplumber', '--profile', 'policy')
+    parent = start('kwin_wayland', '--virtual', '--no-lockscreen', '--no-global-shortcuts',
+                   '--no-kactivities', '--socket', 'parent')
+    wait('virtual display', (home / 'parent').is_socket, parent)
+    config = home / 'config.kdl'
+    config.write_text('debug { dbus-interfaces-in-non-session-instances; }\n'
+                      'animations { off; }\nhotkey-overlay { skip-at-startup; }\n'
+                      'xwayland-satellite { off; }\n')
+    wm = start('niri', '-c', config, settings=dict(env, WAYLAND_DISPLAY='parent'))
+    env['NIRI_SOCKET'] = str(wait('Niri IPC', lambda: next(home.glob('niri*.sock'), None), wm))
+    env['WAYLAND_DISPLAY'] = wait('Niri display', lambda: next(
+        (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
+    color = home / 'color'
+    color.touch()
+    app = start('/usr/bin/python3', Path(__file__).resolve(), '--client')
+    wait('test window', lambda: any(w['title'] == 'Preview test' for w in msg('windows')), app)
+    msg('action', 'focus-workspace', '2')
+    shell = start(binary, settings=dict(env, PATH=str(home)) if fallback else env)
+    wait('Kanade', lambda: sp.run([binary, 'status'], env=env, timeout=5,
+                                  capture_output=True).returncode == 0, shell)
+    def strip_open():
+        return any(layer['namespace'] == 'kanade' and layer['keyboard_interactivity'] == 'Exclusive'
+                   for layer in msg('layers'))
+
+    def seed_clipboard():
+        owner = start('wl-copy', '--foreground', 'sentinel')
+        wait('clipboard', lambda: sp.run(['wl-paste', '-n'], env=env, capture_output=True,
+                                         timeout=3).stdout == b'sentinel', owner)
+
+    seed_clipboard()
+    run(binary, 'strip', 'open')
+    wait('open strip', strip_open, shell)
+    frames = []
+    for phase in ('red', 'green'):
+        time.sleep(2)
+        # Niri's own screenshot replaces the selection. Check first, then reseed it.
+        if run('wl-paste', '-n') != 'sentinel':
+            raise RuntimeError('preview replaced clipboard')
+        if not strip_open():
+            raise RuntimeError('strip closed during test')
+        path = home / f'{phase}.png'
+        msg('action', 'screenshot-screen', '--path', path, '--show-pointer', 'false')
+        wait('screenshot', lambda: path.exists() and path.read_bytes().endswith(
+            b'IEND\xaeB\x60\x82'), wm)
+        with Image.open(path) as image:
+            # Only measure the first workspace tile, never the desktop or dock.
+            x = image.width // 2
+            frames.append(image.crop((x - 225, 65, x + 225, 130)).convert('RGB'))
+        if phase == 'red':
+            seed_clipboard()
+            color.unlink()
+    run(binary, 'strip', 'close')
+    wait('dismiss strip', lambda: not strip_open(), shell)
+    time.sleep(3)
+    if msg('casts') != []:
+        raise RuntimeError('outstanding casts')
+    print('PASS clipboard preserved and no casts after dismissal')
+    for phase, tile in zip(('red', 'green'), frames):
+        red, green, _ = tile.split()
+        if fallback:
+            if sum(ImageChops.difference(red, green).histogram()[100:]):
+                raise RuntimeError('unexpected image in fallback tile')
+            for left, right in ((0, 30), (30, 140)):
+                glyphs = tile.crop((left, 10, right, 55)).convert('L')
+                if sum(glyphs.histogram()[128:]) < 40:
+                    raise RuntimeError('missing fallback icon or title')
+        else:
+            a, b = (red, green) if phase == 'red' else (green, red)
+            if sum(ImageChops.subtract(a, b).histogram()[160:]) < 500:
+                raise RuntimeError(f'missing {phase} preview, check Niri GBM support')
+    print('PASS icon and title without encoder' if fallback else 'PASS red to green preview refresh')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('binary', type=Path, nargs='?', default=Path('target/debug/kanade'))
+    parser.add_argument('--fallback', action='store_true')
+    parser.add_argument('--client', action='store_true', help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.client:
+        return client()
+    signal.signal(signal.SIGTERM, lambda *_: exit(1))
+    with TemporaryDirectory(prefix='kn-') as directory, ExitStack() as stack:
+        test(Path(directory), args.binary.resolve(strict=True), args.fallback, stack)
+
+
+if __name__ == '__main__':
+    main()
