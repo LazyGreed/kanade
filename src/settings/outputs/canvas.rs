@@ -27,7 +27,24 @@ impl Rect {
         self.y + self.height as i32
     }
 
-    #[allow(dead_code)]
+    pub fn beside(self, other: Rect, left: bool) -> (i32, i32) {
+        (
+            if left {
+                other.x - self.width as i32
+            } else {
+                other.right()
+            },
+            other.y,
+        )
+    }
+
+    fn overlaps(self, other: Rect) -> bool {
+        self.x < other.right()
+            && self.right() > other.x
+            && self.y < other.bottom()
+            && self.bottom() > other.y
+    }
+
     pub fn center_x(&self) -> i32 {
         self.x + (self.width as i32) / 2
     }
@@ -138,6 +155,37 @@ impl CanvasFit {
         let lx = ((cx - self.offset_x) / self.scale).round() as i32;
         let ly = ((cy - self.offset_y) / self.scale).round() as i32;
         (lx, ly)
+    }
+}
+
+/// Hit-test the pointer against the original layout, independently of the grab offset.
+pub fn drop_position(
+    moving: Rect,
+    pointer: (i32, i32),
+    candidate: (i32, i32),
+    others: &[Rect],
+    threshold: i32,
+) -> (i32, i32) {
+    let (x, y) = if let Some(other) = others
+        .iter()
+        .find(|r| (r.x..r.right()).contains(&pointer.0) && (r.y..r.bottom()).contains(&pointer.1))
+    {
+        moving.beside(*other, pointer.0 < other.center_x())
+    } else {
+        snap(
+            candidate.0,
+            candidate.1,
+            moving.width,
+            moving.height,
+            others,
+            threshold,
+        )
+    };
+    let moved = Rect { x, y, ..moving };
+    if others.iter().any(|r| moved.overlaps(*r)) {
+        (moving.x, moving.y)
+    } else {
+        (x, y)
     }
 }
 
@@ -318,6 +366,29 @@ mod tests {
             fit.to_canvas(-1920, -500, 100, 100).1,
         );
         assert_eq!((lx, ly), (-1920, -500));
+    }
+
+    #[test]
+    fn pointer_half_selects_edge_independent_of_grab_offset() {
+        let left = Rect::new(-1920, 20, 1920, 1080);
+        let right = Rect::new(0, 20, 1280, 720);
+        assert_eq!(
+            drop_position(right, (-1000, 80), (-1010, 70), &[left], 10),
+            (-3200, 20)
+        );
+        assert_eq!(
+            drop_position(left, (645, 80), (-500, 40), &[right], 10),
+            (1280, 20)
+        );
+        let third = Rect::new(1280, 0, 1280, 720);
+        assert_eq!(
+            drop_position(left, (645, 80), (-500, 40), &[right, third], 10),
+            (-1920, 20)
+        );
+        assert_eq!(
+            drop_position(right, (-1500, 1300), (-1915, 1104), &[left], 10),
+            (-1920, 1100)
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Umbriel's output IPC properties and validated config persistence.
 
-use super::{Edit, RunError, Vrr};
+use super::{Edit, Output, Port, RunError, Session, Vrr};
 use crate::sources::{json::Json, umbriel};
 use crate::umbriel_config::{self, Editor};
 
@@ -76,14 +76,179 @@ pub fn run(output: &str, args: &[String]) -> Result<(), RunError> {
     })
 }
 
-pub fn write(editor: &Editor, output: &str, edits: &[&Edit]) -> Result<String, String> {
-    let changes: Vec<_> = edits
+pub(super) const UNSUPPORTED: &str = "umbriel rejected request: unknown action: output-set";
+
+enum Position {
+    Auto,
+    Configured,
+    Override(Json),
+}
+
+fn position(port: &dyn Port, name: &str) -> Result<Position, String> {
+    let key = path(name, "position");
+    let request = serde_json::json!({"cmd":"config-get","args":[key]});
+    let reply = port.position_request(&request.to_string())?;
+    if let Some(err) = reply["err"].as_str() {
+        return if err.starts_with("unknown config key: ") {
+            Ok(Position::Auto)
+        } else {
+            Err(err.to_owned())
+        };
+    }
+    let active = &reply["ok"];
+    match active["override"].as_bool() {
+        Some(true) => Ok(Position::Override(active["value"].clone())),
+        Some(false) => Ok(Position::Configured),
+        None => Err(format!(
+            "Cannot determine whether {key} has a runtime override"
+        )),
+    }
+}
+
+fn change_position(port: &dyn Port, name: &str, value: Option<[i32; 2]>) -> Result<(), String> {
+    let key = path(name, "position");
+    let request = match value {
+        Some(coords) => {
+            serde_json::json!({"cmd":"config-set","args":[key, serde_json::json!(coords).to_string()]})
+        }
+        None => serde_json::json!({"cmd":"config-unset","args":[key]}),
+    };
+    let reply = port.position_request(&request.to_string())?;
+    if value.is_none()
+        && reply["err"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("no runtime override at "))
+    {
+        return Ok(());
+    }
+    umbriel::decode_response(&reply.to_string())
+}
+
+pub(super) fn verify_positions(
+    port: &dyn Port,
+    positions: &[(String, [i32; 2])],
+) -> Result<(), String> {
+    for (name, coords) in positions {
+        if !matches!(position(port,name)?, Position::Override(value) if value == serde_json::json!(coords))
+        {
+            return Err(format!("{name} position changed outside Settings"));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn clear_positions(
+    port: &dyn Port,
+    positions: &[(String, [i32; 2])],
+) -> Result<(), String> {
+    for (name, coords) in positions {
+        if matches!(position(port,name)?, Position::Override(value) if value == serde_json::json!(coords))
+        {
+            change_position(port, name, None)?;
+        }
+    }
+    Ok(())
+}
+
+// Umbriel 1.0 places automatic outputs to the right of explicitly positioned ones.
+// Pin the other screen first when that would move it away from the requested edge.
+fn plan_positions(
+    port: &dyn Port,
+    session: &Session,
+    outputs: &[Output],
+    coords: [i32; 2],
+) -> Result<Vec<(String, [i32; 2])>, String> {
+    let name = &session.output;
+    if session.positions.is_empty() {
+        if matches!(position(port, name)?, Position::Override(_)) {
+            return Err(format!("{name} already has a runtime position override"));
+        }
+    } else {
+        verify_positions(port, &session.positions)?;
+    }
+    let mut positions = vec![(name.clone(), coords)];
+    if let Some(pin) = session.positions.get(1) {
+        positions.push(pin.clone());
+    } else {
+        let mut others = outputs.iter().filter(|o| o.name != *name && o.enabled());
+        if let Some(other) = others.next()
+            && others.next().is_none()
+            && let Some(rect) = other.logical
+            && let Some(moving) = outputs
+                .iter()
+                .find(|o| o.name == *name)
+                .and_then(|o| o.logical)
+            && (coords[0].checked_add_unsigned(moving.width) != Some(rect.x) || rect.y != 0)
+            && matches!(position(port, &other.name)?, Position::Auto)
+            && !port.has_saved_position(&other.name)?
+        {
+            positions.push((other.name.clone(), [rect.x, rect.y]));
+        }
+    }
+    Ok(positions)
+}
+
+pub(super) fn try_position(
+    port: &dyn Port,
+    session: &mut Session,
+    file: &std::path::Path,
+    outputs: &[Output],
+    coords: [i32; 2],
+) -> Result<(), RunError> {
+    let positions = plan_positions(port, session, outputs, coords).map_err(RunError::Refused)?;
+    // A crash before config-set replies can leave either target position live.
+    let mut journal = positions.clone();
+    journal.extend(session.positions.first().cloned());
+    super::write_pending(
+        file,
+        &session.output,
+        &session.previous,
+        &[Edit::Position(coords[0], coords[1])],
+        session.taken,
+        false,
+        &journal,
+    )
+    .map_err(RunError::Refused)?;
+    let pinned = session.positions.get(1).is_some();
+    session.positions = journal;
+    // A failed second request can leave the first override live, even on refusal.
+    if !pinned && let Some((name, position)) = positions.get(1) {
+        change_position(port, name, Some(*position)).map_err(RunError::Unanswered)?;
+    }
+    change_position(port, &session.output, Some(coords)).map_err(RunError::Unanswered)?;
+    session.positions = positions;
+    Ok(())
+}
+
+pub(super) fn has_saved_position(editor: &Editor, name: &str) -> Result<bool, String> {
+    let key = path(name, "position");
+    match editor.get(&key) {
+        Ok(_) => Ok(true),
+        Err(why) if why == format!("{key}: not set") => Ok(false),
+        Err(why) => Err(why),
+    }
+}
+
+pub fn write(
+    editor: &Editor,
+    output: &str,
+    edits: &[&Edit],
+    pin: Option<&(String, [i32; 2])>,
+) -> Result<String, String> {
+    let mut changes: Vec<_> = edits
         .iter()
         .map(|edit| {
             let (key, value) = property(edit);
             (path(output, key), value.to_string())
         })
         .collect();
+    if let Some((name, coords)) = pin {
+        let key = path(name, "position");
+        if has_saved_position(editor, name)? {
+            return Err(format!("{key} is already configured"));
+        }
+        changes.push((key, serde_json::json!(coords).to_string()));
+    }
     editor.apply(
         &changes
             .iter()
@@ -163,8 +328,10 @@ mod tests {
                 &Edit::Position(-100, 20),
                 &Edit::Vrr(Vrr::OnDemand),
             ],
+            Some(&("DP-2".into(), [0, 0])),
         )
         .unwrap();
+        assert!(has_saved_position(&editor, "DP-2").unwrap());
         assert_eq!(editor.get(&path(name, "scale")).unwrap(), "2.0");
         assert_eq!(editor.get(&path(name, "position")).unwrap(), "[-100,20]");
         assert_eq!(editor.get(&path(name, "vrr")).unwrap(), "\"fullscreen\"");
@@ -173,9 +340,10 @@ mod tests {
                 .unwrap()
                 .contains("gap = 8 # keep")
         );
+        assert_eq!(editor.get(&path("DP-2", "position")).unwrap(), "[0,0]");
         editor.undo().unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-        write(&editor, name, &[&Edit::Enabled(false)]).unwrap();
+        write(&editor, name, &[&Edit::Enabled(false)], None).unwrap();
         std::fs::write(
             &file,
             format!("{}\n# hand edit\n", std::fs::read_to_string(&file).unwrap()),

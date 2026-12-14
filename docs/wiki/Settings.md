@@ -64,13 +64,13 @@ Only shortcuts in the main file can be renamed. Kanade refuses duplicate chords.
 
 ## Displays
 
-Open `kanade settings open displays`. Drag a monitor on the canvas to position it, or enter both coordinates and press Apply. Negative coordinates work. Each monitor card also lets you change the mode, scale, rotation, reflection and variable refresh rate where supported.
+Open `kanade settings open displays`. Drop a monitor on the left or right half of another monitor to place it against that edge. With two active monitors, you can also use **Move left** or **Move right**. For precise placement, enter both coordinates and press Apply. Negative coordinates work. Each monitor card also lets you change the mode, scale, rotation, reflection and variable refresh rate where supported.
 
 1. Change one monitor. Check the live result, including any scale rounding. The 15-second timer restarts with each change to that monitor.
 2. Press **Keep** to save the trial in the compositor config and request a reload. Check the footer for reload failures or differences between the saved and applied settings.
 3. To cancel, press **Revert** or Escape, leave the page, close Settings or let the timer expire. Kanade restores the state from before the trial, which may differ from the file.
 
-You cannot disable the last active monitor. Enable a disabled monitor before adjusting it. Under niri, change custom modelines by hand. A monitor with multiple matching blocks or a block in an include is read-only. Reset removes the managed output keys. Under Umbriel, trials require `output-set`.
+You cannot disable the last active monitor. Enable a disabled monitor before adjusting it. Under niri, change custom modelines by hand. A monitor with multiple matching blocks or a block in an include is read-only. Reset removes the managed output keys. On Umbriel versions without `output-set`, Kanade uses temporary position overrides. If moving one monitor would shift the other automatically, **Keep** saves both positions together. Kanade leaves existing runtime position overrides alone.
 
 If a revert fails, Kanade retries every five seconds. After a crash, it checks `$XDG_STATE_HOME/kanade/` for `outputs-pending.json` or `umbriel-outputs-pending.json` at startup.
 

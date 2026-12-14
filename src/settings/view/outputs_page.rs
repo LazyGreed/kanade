@@ -5,7 +5,7 @@ use super::*;
 
 use crate::settings::outputs::{
     self, BoundingBox, CanvasFit, Disconnected, Edit, Monitor, Rect, SCALES, SNAP_THRESHOLD,
-    Transform, Vrr, snap,
+    Transform, Vrr, canvas::drop_position,
 };
 
 pub const PAGE: &str = "displays";
@@ -155,6 +155,35 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &Palette) -> Box<
                 .color(roles.link)
                 .weight(theme::text::SEMIBOLD),
         ));
+    }
+
+    let mut others = state
+        .monitors
+        .iter()
+        .filter(|m| m.output.name != name)
+        .filter_map(|m| m.output.logical);
+    if acts
+        && let Some(moving) = output.logical
+        && let Some(other) = others.next()
+        && others.next().is_none()
+    {
+        for (left, label, node) in [
+            (true, "Move left", "move-left"),
+            (false, "Move right", "move-right"),
+        ] {
+            let (x, y) = moving.rect().beside(other.rect(), left);
+            if (x, y) != (moving.x, moving.y) {
+                let target = name.clone();
+                marks.push(link(
+                    format!("{node} output {name}"),
+                    node,
+                    label,
+                    settings,
+                    roles,
+                    move || outputs::edit(&target, Edit::Position(x, y)),
+                ));
+            }
+        }
     }
 
     if acts && monitor.config.set && state.trial.is_none() {
@@ -958,7 +987,28 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     let dragged_output = state.drag.as_ref().map(|d| d.output.as_str());
-    let mut dragged_layer: Option<Box<dyn Widget>> = None;
+    // Fit the full preview separately: moving a screen past the outer edge can put
+    // it entirely outside the original canvas. Keep the press targets stationary.
+    let preview = state
+        .drag
+        .as_ref()
+        .filter(|d| d.current_logical != d.original_logical)
+        .map(|drag| {
+            let layout: Vec<_> = enabled
+                .iter()
+                .filter_map(|m| {
+                    let mut rect = m.output.logical?.rect();
+                    if m.output.name == drag.output {
+                        (rect.x, rect.y) = drag.current_logical;
+                    }
+                    Some(rect)
+                })
+                .collect();
+            (
+                CanvasFit::new(BoundingBox::of(&layout), canvas_w, canvas_h, CANVAS_PADDING),
+                layout,
+            )
+        });
 
     for monitor in &enabled {
         let name = monitor.output.name.clone();
@@ -994,8 +1044,8 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
                 } else {
                     Cursor::Grab
                 })
-                .on_drag_end(move |_| {
-                    outputs::drag_end(&n_end);
+                .on_drag_end(move |released| {
+                    outputs::drag_end(&n_end, released);
                 })
                 .on_drag(move |point| {
                     let current_drag = Settings::read().outputs.drag.clone();
@@ -1006,11 +1056,11 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
                         let d_log_y = (dy / fit.scale).round() as i32;
                         let cand_x = drag.original_logical.0 + d_log_x;
                         let cand_y = drag.original_logical.1 + d_log_y;
-                        let (sx, sy) = snap(
-                            cand_x,
-                            cand_y,
-                            logical.width,
-                            logical.height,
+                        let pointer = fit.to_logical(cx + point.x, cy + point.y);
+                        let (sx, sy) = drop_position(
+                            logical.rect(),
+                            pointer,
+                            (cand_x, cand_y),
                             &others,
                             snap_threshold,
                         );
@@ -1029,23 +1079,35 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         }
 
         layers.push(Box::new(box_rect));
-
-        if let Some(drag) = state.drag.as_ref().filter(|_| is_dragged) {
-            let (px, py, pw, ph) = fit.to_canvas(
-                drag.current_logical.0,
-                drag.current_logical.1,
-                logical.width,
-                logical.height,
-            );
-            let preview_box = monitor_box(monitor, pw, ph, true, false, roles)
-                .inert(true)
-                .translate(px, py);
-            dragged_layer = Some(Box::new(preview_box));
-        }
     }
 
-    if let Some(dragged) = dragged_layer {
-        layers.push(dragged);
+    if let Some((fit, layout)) = preview {
+        let boxes = enabled
+            .iter()
+            .zip(layout)
+            .map(|(m, r)| {
+                let (x, y, w, h) = fit.to_canvas(r.x, r.y, r.width, r.height);
+                Box::new(
+                    monitor_box(
+                        m,
+                        w,
+                        h,
+                        dragged_output == Some(&m.output.name),
+                        false,
+                        roles,
+                    )
+                    .translate(x, y),
+                ) as Box<dyn Widget>
+            })
+            .collect();
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(canvas_w)
+                .height(canvas_h)
+                .inert(true)
+                .fill(roles.inset)
+                .child(Stack::new(boxes).width(canvas_w).height(canvas_h)),
+        ));
     }
 
     let container = Rectangle::new()
