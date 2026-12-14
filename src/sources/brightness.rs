@@ -77,7 +77,21 @@ struct Screen {
 
     // none until the ddc thread read it
     reading: Option<Reading>,
-    asked: bool,
+    read: ReadState,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReadState {
+    Needed,
+    Pending,
+    Done,
+}
+
+#[derive(PartialEq, Eq)]
+enum Scan {
+    Keep,
+    Refresh,
+    Invalidate,
 }
 
 impl Service for Brightness {
@@ -89,7 +103,7 @@ impl Service for Brightness {
         };
         let mut brightness = Self {
             screens: match (&path, backend) {
-                (None, Backend::Auto | Backend::Ddc) => screens(ddc::monitors(), &[]),
+                (None, Backend::Auto | Backend::Ddc) => screens(ddc::monitors(), &[], Scan::Keep),
                 _ => Vec::new(),
             },
             path,
@@ -198,24 +212,26 @@ impl Brightness {
         let mut due = Instant::now() + RESCAN;
         Self::refresh();
         loop {
-            let invalidate = match recv.recv_timeout(due.saturating_duration_since(Instant::now()))
-            {
+            let scan = match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(message) => {
-                    match message {
-                        Message::Up => up = true,
-                        Message::Down => up = false,
-                        Message::Announced => {}
+                    let mut scan = Scan::Refresh;
+                    for event in std::iter::once(message).chain(recv.try_iter()) {
+                        match event {
+                            Message::Up => up = true,
+                            Message::Down => up = false,
+                            Message::Announced => scan = Scan::Invalidate,
+                        }
                     }
-                    drain_uevents(&recv, &mut up);
-                    true
+                    scan
                 }
-                Err(RecvTimeoutError::Timeout) => !up,
+                Err(RecvTimeoutError::Timeout) if up => Scan::Keep,
+                Err(RecvTimeoutError::Timeout) => Scan::Refresh,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let monitors = ddc::monitors();
             let mut service = Self::write();
             let before = (service.present(), service.current, service.percent);
-            service.rediscover(monitors, invalidate);
+            service.rediscover(monitors, scan);
             service.update_screens();
             if before == (service.present(), service.current, service.percent) {
                 service.quiet();
@@ -257,9 +273,9 @@ impl Brightness {
         )
     }
 
-    fn rediscover(&mut self, monitors: Vec<Monitor>, invalidate: bool) {
+    fn rediscover(&mut self, monitors: Vec<Monitor>, scan: Scan) {
         self.generation = self.generation.wrapping_add(1);
-        self.screens = screens(monitors, if invalidate { &[] } else { &self.screens });
+        self.screens = screens(monitors, &self.screens, scan);
     }
 
     fn choose(&mut self, focused: Option<&str>, ask: impl FnOnce(u32, u64)) -> bool {
@@ -277,10 +293,9 @@ impl Brightness {
         self.current = self.current.min(self.screens.len().saturating_sub(1));
 
         if let Some(screen) = self.screens.get_mut(self.current)
-            && screen.reading.is_none()
-            && !screen.asked
+            && screen.read == ReadState::Needed
         {
-            screen.asked = true;
+            screen.read = ReadState::Pending;
             ask(screen.monitor.bus, self.generation);
         }
 
@@ -298,10 +313,13 @@ impl Brightness {
             && let Some(screen) = self
                 .screens
                 .iter_mut()
-                .find(|screen| screen.monitor.bus == bus)
+                .find(|screen| screen.monitor.bus == bus && screen.read == ReadState::Pending)
         {
-            screen.reading = reading;
-            return true;
+            screen.read = ReadState::Done;
+            if let Some(reading) = reading {
+                screen.reading = Some(reading);
+                return true;
+            }
         }
         false
     }
@@ -330,6 +348,8 @@ impl Brightness {
             if let Some(screen) = self.screens.get_mut(self.current)
                 && let Some(reading) = &mut screen.reading
             {
+                // A refresh queued before this write must not undo it.
+                screen.read = ReadState::Done;
                 reading.current = ddc::value_of(percent, reading.max);
                 ddc::set(screen.monitor.bus, percent, reading.max);
             }
@@ -365,15 +385,23 @@ fn drain_uevents(recv: &Receiver<Message>, up: &mut bool) {
 const BACKLIGHT: Key = Key("backlight");
 
 // the monitors found, with what is already known of those that were there
-fn screens(monitors: Vec<Monitor>, known: &[Screen]) -> Vec<Screen> {
+fn screens(monitors: Vec<Monitor>, known: &[Screen], scan: Scan) -> Vec<Screen> {
+    let known = if scan == Scan::Invalidate { &[] } else { known };
     monitors
         .into_iter()
         .map(|monitor| {
-            let before = known.iter().find(|screen| screen.monitor == monitor);
-
+            let reading = known
+                .iter()
+                .find(|screen| screen.monitor == monitor)
+                .and_then(|screen| screen.reading);
+            let read = if reading.is_some() && scan == Scan::Keep {
+                ReadState::Done
+            } else {
+                ReadState::Needed
+            };
             Screen {
-                reading: before.and_then(|screen| screen.reading),
-                asked: false,
+                reading,
+                read,
                 monitor,
             }
         })
@@ -516,8 +544,8 @@ mod tests {
         Some(Reading { current, max: 100 })
     }
 
-    fn discover(brightness: &mut Brightness) -> u64 {
-        brightness.rediscover(vec![monitor()], true);
+    fn discover(brightness: &mut Brightness, scan: Scan) -> u64 {
+        brightness.rediscover(vec![monitor()], scan);
         let mut request = None;
         brightness.choose(None, |bus, generation| {
             assert_eq!(bus, 7);
@@ -529,10 +557,10 @@ mod tests {
     #[test]
     fn reconnect_on_same_bus_rejects_old_reply() {
         let mut brightness = Brightness::default();
-        let old = discover(&mut brightness);
-        brightness.rediscover(vec![], true);
+        let old = discover(&mut brightness, Scan::Invalidate);
+        brightness.rediscover(vec![], Scan::Invalidate);
         assert!(!brightness.present());
-        let new = discover(&mut brightness);
+        let new = discover(&mut brightness, Scan::Invalidate);
         assert!(brightness.learn(new, 7, reading(36)));
         assert!(!brightness.learn(old, 7, reading(90)));
         brightness.choose(None, |_, _| panic!("already read"));
@@ -540,11 +568,29 @@ mod tests {
     }
 
     #[test]
+    fn fallback_keeps_reading_until_a_refresh_succeeds() {
+        let mut brightness = Brightness::default();
+        let first = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.learn(first, 7, reading(50)));
+        let poll = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.present());
+        assert_eq!(brightness.percent(), 50);
+        assert!(!brightness.learn(poll, 7, None));
+        brightness.choose(None, |_, _| panic!("retry waits for next scan"));
+        assert!(brightness.present());
+        assert_eq!(brightness.percent(), 50);
+        let retry = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.learn(retry, 7, reading(65)));
+        brightness.choose(None, |_, _| panic!("already read"));
+        assert_eq!(brightness.percent(), 65);
+    }
+
+    #[test]
     fn wake_rereads_unchanged_connector_and_bus() {
         let mut brightness = Brightness::default();
-        let first = discover(&mut brightness);
+        let first = discover(&mut brightness, Scan::Invalidate);
         assert!(brightness.learn(first, 7, reading(50)));
-        brightness.rediscover(vec![monitor()], false);
+        brightness.rediscover(vec![monitor()], Scan::Keep);
         brightness.choose(None, |_, _| panic!("ordinary scan keeps the reading"));
         assert_eq!(brightness.percent(), 50);
         assert!(resume_message(&[Value::Bool(true)]).is_none());
@@ -552,7 +598,7 @@ mod tests {
             resume_message(&[Value::Bool(false)]),
             Some(Message::Announced)
         ));
-        let wake = discover(&mut brightness);
+        let wake = discover(&mut brightness, Scan::Invalidate);
         assert!(!brightness.present());
         assert!(brightness.learn(wake, 7, reading(72)));
         brightness.choose(None, |_, _| panic!("already read"));
