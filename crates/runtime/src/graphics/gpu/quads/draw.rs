@@ -172,7 +172,19 @@ impl Quads {
 
             pass.set_bind_group(0, &inputs, &[]);
 
+            let mut transitioning = false;
             for run in self.runs.drain(..) {
+                if transitioning != run.destination.is_some() {
+                    transitioning = run.destination.is_some();
+                    pass.set_pipeline(if transitioning {
+                        &self.transition_pipeline
+                    } else {
+                        &self.pipeline
+                    });
+                }
+                if let Some(key) = run.destination {
+                    pass.set_bind_group(2, &self.pictures[&key].1, &[]);
+                }
                 let picture = run
                     .picture
                     .and_then(|key| self.pictures.get(&key).map(|(_, group, _)| group))

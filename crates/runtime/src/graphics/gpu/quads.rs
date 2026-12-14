@@ -26,6 +26,7 @@ const PICTURE: f32 = 2.0;
 struct Run {
     // where the image lives, none for quads that read no image
     picture: Option<usize>,
+    destination: Option<usize>,
 
     first: u32,
     count: u32,
@@ -38,6 +39,7 @@ struct Run {
  */
 pub struct Quads {
     pipeline: RenderPipeline,
+    transition_pipeline: RenderPipeline,
     inputs: BindGroupLayout,
     picture_inputs: BindGroupLayout,
 

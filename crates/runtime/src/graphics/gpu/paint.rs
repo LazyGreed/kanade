@@ -214,6 +214,25 @@ impl Gpu {
                 clips,
             ),
 
+            Command::Transition {
+                frame,
+                area,
+                radius,
+                transform,
+            } => {
+                self.note_shown(&frame.from);
+                self.note_shown(&frame.to);
+                self.quads.transition(
+                    &self.device,
+                    &self.queue,
+                    frame,
+                    area,
+                    radius,
+                    transform,
+                    clips,
+                );
+            }
+
             Command::Image {
                 image,
                 transform,
@@ -351,7 +370,7 @@ fn route(command: &Command) -> Route {
             }
         }
 
-        Command::Glyph { .. } => Route::Quads,
+        Command::Glyph { .. } | Command::Transition { .. } => Route::Quads,
 
         Command::Image {
             transform,
@@ -373,10 +392,10 @@ fn route(command: &Command) -> Route {
     }
 }
 
-// cuts and shaders work on the canvas itself, so a clip holding one draws on a canvas of its own
+// Keep GPU-only commands out of Vello even under rotated clips.
 fn needs_own_canvas(commands: &[Command]) -> bool {
     commands.iter().any(|command| match command {
-        Command::Cut { .. } | Command::Shader { .. } => true,
+        Command::Cut { .. } | Command::Shader { .. } | Command::Transition { .. } => true,
         Command::Group { commands, .. } | Command::Clip { commands, .. } => {
             needs_own_canvas(commands)
         }

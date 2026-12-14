@@ -151,7 +151,8 @@ mod tests {
         };
         let source = concat!(
             include_str!("continuous.wgsl"),
-            include_str!("gpu/quads.wgsl")
+            include_str!("gpu/quads.wgsl"),
+            include_str!("gpu/transition.wgsl")
         );
         let module = wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
