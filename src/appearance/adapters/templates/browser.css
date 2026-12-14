@@ -1,0 +1,63 @@
+/* Kanade appearance sync: wallpaper colors. Import from userChrome.css only.
+   Kanade's selected tone wins even when privacy settings mask the OS preference.
+   Set the boolean kanade.follow-system-theme to true to follow browser media queries. */
+@-moz-document url("chrome://browser/content/browser.xhtml") {
+  @media (forced-colors: none) {
+    :root:not([privatebrowsingmode="temporary"]) {
+{{selected}}
+      @media -moz-pref("kanade.follow-system-theme") and (prefers-color-scheme: {{alternate_tone}}) {
+{{alternate}}      }
+
+      --toolbox-background-color: var(--kanade-window) !important;
+      --toolbox-text-color: var(--kanade-text) !important;
+      --toolbox-background-color-inactive: var(--kanade-window) !important;
+      --toolbox-text-color-inactive: var(--kanade-text) !important;
+      --toolbar-background-color: var(--kanade-toolbar) !important;
+      --toolbar-text-color: var(--kanade-text) !important;
+      --toolbarbutton-hover-background: var(--kanade-hover) !important;
+      --toolbarbutton-border-radius: var(--kanade-radius) !important;
+      --toolbar-field-background-color: var(--kanade-field) !important;
+      --toolbar-field-text-color: var(--kanade-text) !important;
+      --toolbar-field-border-color: var(--kanade-border) !important;
+      --toolbar-field-background-color-focus: var(--kanade-panel) !important;
+      --toolbar-field-text-color-focus: var(--kanade-text) !important;
+      --toolbar-field-border-color-focus: var(--kanade-focus) !important;
+      --lwt-toolbar-field-highlight: var(--kanade-selection) !important;
+      --lwt-toolbar-field-highlight-text: var(--kanade-selected-text) !important;
+      --sidebar-background-color: var(--kanade-field) !important;
+      --sidebar-text-color: var(--kanade-text) !important;
+      --sidebar-border-color: var(--kanade-border) !important;
+
+      #tabbrowser-tabs {
+        --tab-border-radius: var(--kanade-radius) !important;
+        --tab-background-color-hover: var(--kanade-hover) !important;
+        --tab-text-color-hover: var(--kanade-text) !important;
+        --tab-background-color-selected: var(--kanade-selection) !important;
+        --tab-text-color-selected: var(--kanade-selected-text) !important;
+      }
+      #urlbar, #searchbar {
+        --urlbar-background-border-radius: var(--kanade-radius) !important;
+        --urlbar-border-radius: var(--kanade-radius) !important;
+      }
+      findbar {
+        background-color: var(--kanade-toolbar) !important;
+        color: var(--kanade-text) !important;
+      }
+      .findbar-textbox:not([status="notfound"]) {
+        background-color: var(--kanade-field) !important;
+        color: var(--kanade-text) !important;
+        border-radius: var(--kanade-radius) !important;
+      }
+      :is(#urlbar-input, #searchbar input, .findbar-textbox)::selection {
+        background-color: var(--kanade-selection) !important;
+        color: var(--kanade-selected-text) !important;
+      }
+      :is(#appMenu-popup, #downloadsPanel, #unified-extensions-panel) {
+        --panel-background-color: var(--kanade-panel) !important;
+        --panel-text-color: var(--kanade-text) !important;
+        --panel-border-color: var(--kanade-border) !important;
+        --panel-border-radius: var(--kanade-radius) !important;
+      }
+    }
+  }
+}

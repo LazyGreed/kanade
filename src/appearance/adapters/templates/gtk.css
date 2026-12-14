@@ -13,7 +13,7 @@
 
 @define-color window_bg_color {{surface}};
 @define-color window_fg_color {{on_surface}};
-@define-color view_bg_color {{surface}};
+@define-color view_bg_color {{surface_container_low}};
 @define-color view_fg_color {{on_surface}};
 
 @define-color headerbar_bg_color {{surface_container}};
@@ -55,3 +55,21 @@
 @define-color theme_unfocused_text_color @view_fg_color;
 @define-color theme_unfocused_selected_bg_color @accent_bg_color;
 @define-color theme_unfocused_selected_fg_color @accent_fg_color;
+
+headerbar {
+    background-color: @headerbar_bg_color;
+    color: @headerbar_fg_color;
+}
+
+headerbar entry, searchbar entry, popover > contents, .navigation-sidebar row {
+    border-radius: {{kanade_radius}};
+}
+
+headerbar entry:focus, searchbar entry:focus {
+    border-color: @accent_color;
+}
+
+.navigation-sidebar row:selected, entry selection, textview text selection {
+    background-color: @accent_bg_color;
+    color: @accent_fg_color;
+}
