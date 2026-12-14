@@ -21,7 +21,9 @@ pub(crate) fn sync_changed(old: &Appearance, new: &Appearance) -> bool {
                 || old.shape != new.shape
                 || old.accent != new.accent
                 || old.custom_accent != new.custom_accent
-                || old.high_contrast != new.high_contrast)
+                || old.high_contrast != new.high_contrast
+                || old.icon_theme != new.icon_theme
+                || old.cursor_theme != new.cursor_theme)
 }
 
 #[test]
@@ -43,6 +45,8 @@ fn appearance_sync_tracks_global_visual_changes_only_while_enabled() {
         |a: &mut Appearance| a.accent = Accent::Wallpaper,
         |a: &mut Appearance| a.custom_accent = Some("#ffffff".into()),
         |a: &mut Appearance| a.high_contrast = true,
+        |a: &mut Appearance| a.icon_theme = Some("Papirus".into()),
+        |a: &mut Appearance| a.cursor_theme = Some("Breeze".into()),
     ] {
         let mut changed = a.clone();
         change(&mut changed);
