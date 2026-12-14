@@ -60,8 +60,8 @@ fn outline(uv: vec2f, span: vec2f, texel: vec2f, lod: f32, color: vec4f, t: f32)
     let subject = smoothstep(0.2, 0.8, length(color - background) + central * 0.36);
     let sweep = 0.7 * uv.y + 0.3 * uv.x;
     let trace = edge * (0.16 + 0.84 * subject) * smoothstep(0.0, 0.07, t - sweep * 0.26);
-    let start = mix(0.68, 0.32, subject) + sweep * 0.15;
-    let fill = smoothstep(start, start + 0.16, t);
+    let start = mix(0.55, 0.32, subject) + sweep * 0.15;
+    let fill = smoothstep(start, start + mix(0.29, 0.16, subject), t);
     return vec2f(max(trace, fill), trace * (1.0 - fill));
 }
 
@@ -76,41 +76,45 @@ fn flow_noise(p: vec2f) -> vec2f {
 
 // Keep the diffusion field fixed so reversing time retraces the same capillaries.
 fn ink(point: vec2f, reach: f32, t: f32) -> f32 {
-    let warp = flow_noise(point * 4.0 + 7.3);
-    let p = point + 0.12 * warp;
-    let veins = flow_noise(p * 11.0 + 2.7);
-    let fibers = flow_noise(p * 39.0 + veins * 1.8);
-    let branch = 1.0 - smoothstep(0.0, 0.095, abs(veins.x + 0.24 * fibers.x));
-    let spread = 0.24 * warp.y + 0.13 * veins.y + 0.045 * fibers.y + 0.09 * branch;
-    let radius = length(point) / reach;
-    let phase = t * 1.29 - 0.035 - radius + spread * smoothstep(0.0, 0.34, radius);
-    return smoothstep(-0.032, 0.032, phase);
+    let warp = flow_noise(point * 3.4 + 7.3);
+    let p = point + 0.24 * warp;
+    let veins = flow_noise(p * 7.0 + 2.7);
+    let fibers = flow_noise(p * 29.0 + veins * 1.8);
+    // Fine channels feed into larger veins, then bleed into the surrounding paper.
+    let vein = abs(veins.x + 0.18 * fibers.x);
+    let branch = min(vein, abs(fibers.y) + 0.32 * vein);
+    let wick = 1.0 - smoothstep(0.0, 0.16, branch);
+    let stain = 0.68 * warp.y + 0.34 * veins.y + 0.08 * fibers.x - 0.21 * wick;
+    let distance = length(point) / reach;
+    let arrival = 0.52 * distance + smoothstep(0.0, 0.22, distance) * (0.30 + stain);
+    let phase = t * 1.12 - 0.06 - smoothstep(-0.12, 1.12, arrival);
+    return smoothstep(-0.055, 0.055, phase);
 }
 
 // Blend adjacent powers of two on a fixed grid. A continuously resizing grid
 // would move every tile boundary as the image breaks up and reforms.
 fn pixelate(uv: vec2f, size: vec2f, first: vec2f, last: vec2f, dx: vec2f, dy: vec2f, t: f32) -> vec4f {
     let levels = clamp(round(log2(min(size.x, size.y) / 32.0)), 1.0, 6.0);
-    let level = levels * smoothstep(0.0, 0.38, min(t, 1.0 - t));
+    let level = levels * smoothstep(0.0, 0.22, min(t, 1.0 - t));
     let side = exp2(floor(level));
     let cell = floor(uv * size / side);
     let small = select((cell + 0.5) * side / size, uv, side == 1.0);
     let large = (floor(cell * 0.5) + 0.5) * (2.0 * side) / size;
     let step_mix = smoothstep(0.0, 1.0, fract(level));
-    if t < 0.38 {
+    if t < 0.22 {
         let a = textureSampleGrad(picture, picture_sampler, 0.5 + (small - 0.5) * first, dx * first, dy * first);
         let b = textureSampleGrad(picture, picture_sampler, 0.5 + (large - 0.5) * first, dx * first, dy * first);
         return mix(a, b, step_mix);
     }
-    if t > 0.62 {
+    if t > 0.78 {
         let a = textureSampleGrad(incoming, incoming_sampler, 0.5 + (small - 0.5) * last, dx * last, dy * last);
         let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (large - 0.5) * last, dx * last, dy * last);
         return mix(a, b, step_mix);
     }
-    let delay = 0.38 + 0.16 * cell_seed(cell + 1.0).z;
+    let delay = 0.22 + 0.40 * cell_seed(cell + 1.0).z;
     let a = textureSampleGrad(picture, picture_sampler, 0.5 + (small - 0.5) * first, dx * first, dy * first);
     let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (small - 0.5) * last, dx * last, dy * last);
-    return mix(a, b, smoothstep(delay, delay + 0.08, t));
+    return mix(a, b, smoothstep(delay, delay + 0.16, t));
 }
 
 // Estimate local contrast on a coarse lattice, then interpolate the weights.
