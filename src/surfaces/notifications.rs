@@ -2082,14 +2082,12 @@ fn click(monitor: &str, press: Press) {
 fn run(monitor: &str, press: Press) {
     match press {
         Press::Open(card) => {
-            if card.current() {
-                Notifications::click(card.id);
+            if Notifications::click_version(card.id, card.version) {
                 view::collapse(monitor);
             }
         }
         Press::Action { card, key } => {
-            if card.current() {
-                Notifications::invoke(card.id, &key);
+            if Notifications::invoke_version(card.id, card.version, &key) {
                 view::collapse(monitor);
             }
         }
@@ -2411,7 +2409,7 @@ fn send(monitor: &str, visit: u64, card: CardKey, field: Field, text: &str) {
             owner.monitor == monitor && owner.id == card.id && owner.visit == visit
         });
 
-    if !owns || !card.current() || !Notifications::reply(card.id, text) {
+    if !owns || !Notifications::reply_version(card.id, card.version, text) {
         return;
     }
 
