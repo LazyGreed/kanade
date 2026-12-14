@@ -221,9 +221,9 @@ fn whole(offset: f32, count: usize) -> (usize, usize) {
 }
 
 // the files the query finds, in the shelf's own order
-fn found(files: &[Recent], query: &str) -> Vec<Recent> {
-    files
-        .iter()
+fn found(shelf: &Shelf, query: &str) -> Vec<Recent> {
+    shelf
+        .rows()
         .filter(|file| file.matches(query))
         .cloned()
         .collect()
@@ -233,15 +233,15 @@ fn found(files: &[Recent], query: &str) -> Vec<Recent> {
 pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
     let shelf = Shelf::read().clone();
     let lookup = Lookup::read().of(visit);
-    let files = found(&shelf.files, &lookup.query);
+    let files = found(&shelf, &lookup.query);
     let content = content(files.len());
     let lookup = lookup.bounded(files.len(), content);
 
-    let list: Box<dyn Widget> = if shelf.files.is_empty() {
+    let list: Box<dyn Widget> = if shelf.rows().next().is_none() {
         Box::new(search::state(
             Icon::Folder,
             "No recent files",
-            "The files your desktop lists as recent show here",
+            "Drop local files here to stage them",
             width(),
             STATE.min(room()),
         ))
@@ -254,7 +254,7 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
             STATE.min(room()),
         ))
     } else {
-        Box::new(list(&files, &lookup, content))
+        Box::new(list(&files, &lookup, content, &shelf))
     };
 
     let shape = view::largest();
@@ -264,18 +264,20 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
         .height(shape.height)
         .padding(INSET)
         .align_child(Start, Start)
+        .identity(("files", visit, shelf.generation()))
         .semantics(|| Semantics::new(Role::Region, "files"))
+        .on_drop(move |paths| {
+            shelf::stage(paths);
+            store(Lookup::begin(visit));
+        })
         .child(
             Column::new(vec![
                 Box::new(view::rise(
                     0,
-                    search::field(Icon::Search, &lookup.query, "Search recent files", width()),
+                    search::field(Icon::Search, &lookup.query, "Search files", width()),
                 )) as Box<dyn Widget>,
                 Box::new(view::rise(1, list)),
-                Box::new(view::rise(
-                    2,
-                    footer(&lookup, files.len(), shelf.files.len()),
-                )),
+                Box::new(view::rise(2, footer(&lookup, files.len(), &shelf))),
             ])
             .width(width())
             .gap(GAP),
@@ -286,7 +288,7 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
  * the rows scrolled `offset` down, clipped to the list; a thumb in the inset says where while they
  * do not all fit
  */
-fn list(files: &[Recent], lookup: &Lookup, content: f32) -> Stack {
+fn list(files: &[Recent], lookup: &Lookup, content: f32, shelf: &Shelf) -> Stack {
     let (first, end) = shown(lookup.offset, files.len());
     let listed = content.min(room());
 
@@ -297,9 +299,14 @@ fn list(files: &[Recent], lookup: &Lookup, content: f32) -> Stack {
             let fade = super::edge_fade(top(at), ROW, lookup.offset, room());
 
             Box::new(
-                row(file, at == lookup.selected, lookup.visit)
-                    .opacity(fade)
-                    .translate(0.0, top(at) - lookup.offset),
+                row(
+                    file,
+                    at == lookup.selected,
+                    lookup.visit,
+                    shelf.is_staged(&file.path),
+                )
+                .opacity(fade)
+                .translate(0.0, top(at) - lookup.offset),
             ) as Box<dyn Widget>
         })
         .collect();
@@ -337,7 +344,7 @@ fn list(files: &[Recent], lookup: &Lookup, content: f32) -> Stack {
  * the file's name, the folder it is in, and a folder target that opens that folder; `ring` is true on
  * the row the keyboard is on. Pressing the row opens the file
  */
-fn row(file: &Recent, ring: bool, visit: u64) -> Rectangle {
+fn row(file: &Recent, ring: bool, visit: u64, staged: bool) -> Rectangle {
     let path = file.path.clone();
     let folder = parent(&file.path);
 
@@ -355,7 +362,14 @@ fn row(file: &Recent, ring: bool, visit: u64) -> Rectangle {
         .cursor(Cursor::Pointer)
         .border_if(ring)
         .identity(&file.path)
-        .semantics(|| Semantics::new(Role::Item, "file").content(file.name.as_str()))
+        .drag_file(file.path.clone())
+        .semantics(|| {
+            if staged {
+                Semantics::new(Role::Item, "staged file")
+            } else {
+                Semantics::new(Role::Item, "file").content(file.name.as_str())
+            }
+        })
         .on_click(super::on_left(move || open(&path, visit)))
         .child(
             Row::new(children![
@@ -365,11 +379,15 @@ fn row(file: &Recent, ring: bool, visit: u64) -> Rectangle {
                         .size(theme::text::BODY)
                         .color(theme::island().on_surface)
                         .elide(),
-                    Text::new(&file.folder)
-                        .size(theme::text::LABEL_SMALL)
-                        .color(theme::island().on_surface_variant)
-                        .weight(theme::text::MEDIUM)
-                        .elide(),
+                    Text::new(if staged {
+                        format!("Staged · {}", file.folder)
+                    } else {
+                        file.folder.clone()
+                    })
+                    .size(theme::text::LABEL_SMALL)
+                    .color(theme::island().on_surface_variant)
+                    .weight(theme::text::MEDIUM)
+                    .elide(),
                 ])
                 .width(Parent)
                 .gap(1.0),
@@ -400,57 +418,73 @@ fn parent(path: &Path) -> PathBuf {
 }
 
 // how many files there are, of how many while searching, and Refresh
-fn footer(lookup: &Lookup, found: usize, all: usize) -> Row {
+fn footer(lookup: &Lookup, found: usize, shelf: &Shelf) -> Row {
+    let all = shelf.rows().count();
     let count = match &lookup.failed {
         Some(why) => format!("Not opened: {why}"),
+        None if shelf.pending() => String::from("Checking files"),
+        None if shelf.rejected => String::from("Could not stage files"),
+        None if !lookup.query.trim().is_empty() => format!("{found} of {all}"),
+        None if shelf.staged() > 0 => format!("{} staged", shelf.staged()),
         None if all == 0 => String::from("No recent files"),
-        None if lookup.query.trim().is_empty() => match all {
+        None => match all {
             1 => String::from("1 recent file"),
             all => format!("{all} recent files"),
         },
-        None => format!("{found} of {all}"),
     };
+    let mut items = children![
+        Text::new(count)
+            .size(theme::text::LABEL_SMALL)
+            .color(theme::island().on_surface_variant)
+            .weight(theme::text::MEDIUM)
+            .elide()
+    ];
+    if shelf.staged() > 0 || shelf.pending() || shelf.rejected {
+        items.push(Box::new(action("Clear", "clear staged files", clear)));
+    }
+    items.push(Box::new(action("Refresh", "refresh", shelf::refresh)));
+    Row::new(items)
+        .width(width())
+        .height(FOOTER)
+        .justify(kanade_runtime::SpaceBetween)
+        .align(Center)
+}
 
+fn clear() {
+    Shelf::write().clear_staged();
+    let visit = IslandService::read().visit();
+    store(Lookup::begin(visit));
+}
+
+fn action(text: &'static str, name: &'static str, press: fn()) -> Rectangle {
     let label = Rectangle::new()
         .width(PILL)
         .height(FOOTER)
         .align_child(Center, Center)
         .child(
-            Text::new("Refresh")
+            Text::new(text)
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface)
                 .weight(theme::text::SEMIBOLD),
         );
 
-    let pill = super::pill_face(
+    super::pill_face(
         Rectangle::new()
             .width(PILL)
             .height(FOOTER)
             .radius(theme::panel_radius(FOOTER / 2.0)),
     )
     .cursor(Cursor::Pointer)
-    .semantics(|| Semantics::new(Role::Button, "refresh"))
-    .on_click(super::on_left(shelf::refresh))
-    .child(label);
-
-    Row::new(children![
-        Text::new(count)
-            .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface_variant)
-            .weight(theme::text::MEDIUM),
-        pill,
-    ])
-    .width(width())
-    .height(FOOTER)
-    .justify(kanade_runtime::SpaceBetween)
-    .align(Center)
+    .semantics(|| Semantics::new(Role::Button, name))
+    .on_click(super::on_left(press))
+    .child(label)
 }
 
 // down scrolls further down the list
 fn wheel(lines: f32) {
     let visit = IslandService::read().visit();
     let lookup = Lookup::read().of(visit);
-    let count = found(&Shelf::read().files, &lookup.query).len();
+    let count = found(&Shelf::read(), &lookup.query).len();
     let content = content(count);
 
     store(lookup.bounded(count, content).wheel(lines, count, content));
@@ -476,7 +510,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let (lookup, press) = {
         let shelf = Shelf::read();
         let lookup = Lookup::read().of(visit);
-        let files = found(&shelf.files, &lookup.query);
+        if key == Key::Shortcut('l') {
+            drop(shelf);
+            clear();
+            IslandService::write().attend(monitor, Instant::now());
+            return true;
+        }
+        let files = found(&shelf, &lookup.query);
         let content = content(files.len());
         let count = files.len();
 
@@ -521,7 +561,10 @@ pub fn key(monitor: &str, key: Key) -> bool {
  * an opener may live as long as the app it started; the Surface says it was not opened if it was not
  */
 fn open(path: &Path, visit: u64) {
-    let address = String::from(path.to_string_lossy());
+    let Some(address) = path.to_str().map(str::to_owned) else {
+        failed(visit, String::from("unsupported filename"));
+        return;
+    };
 
     // a path that is not absolute is no address of this machine's, and one that begins with a dash
     // is an option of the opener's own, which `browse` refuses

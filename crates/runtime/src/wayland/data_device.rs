@@ -21,7 +21,7 @@ const TEXT: &str = "text/plain;charset=utf-8";
 const PASTE_LIMIT: usize = 64 * 1024;
 
 // file managers offer dragged files as a list of file:// links
-const URI_LIST: &str = "text/uri-list";
+pub(super) const URI_LIST: &str = "text/uri-list";
 
 // what a list of links may hold, well over the most files a drop is allowed to name
 const DROP_LIMIT: usize = 64 * 1024;
@@ -116,7 +116,15 @@ impl WaylandState {
         };
 
         // finishing a drop nobody accepted is a protocol error, so only a copy was asked for
-        let accepted = offer.selected_action == DndAction::Copy;
+        let target = self.window(&offer.surface).and_then(|window| {
+            let ui = window.ui_scale;
+            window
+                .pointer
+                .drop_target(offer.x as f32 / ui, offer.y as f32 / ui)
+        });
+        let accepted = target.is_some()
+            && offer.selected_action == DndAction::Copy
+            && offer.with_mime_types(|types| types.iter().any(|kind| kind == URI_LIST));
 
         let Some(pipe) = accepted
             .then(|| offer.receive(String::from(URI_LIST)).ok())
@@ -146,22 +154,21 @@ impl WaylandState {
                     return;
                 }
 
-                offer.finish();
-                offer.destroy();
-
                 let surface = offer.surface.clone();
 
                 let handled = state.window(&surface).is_some_and(|window| {
                     let ui = window.ui_scale;
 
-                    window
-                        .pointer
-                        .drop_files(offer.x as f32 / ui, offer.y as f32 / ui, files)
+                    let (x, y) = (offer.x as f32 / ui, offer.y as f32 / ui);
+                    window.pointer.drop_target(x, y) == target
+                        && window.pointer.drop_files(x, y, files)
                 });
 
                 if handled {
+                    offer.finish();
                     state.request_frame_on(&surface);
                 }
+                offer.destroy();
             }),
         );
     }

@@ -104,6 +104,9 @@ impl WaylandState {
      */
     fn drop_pointer(&mut self) {
         if let Some(pointer) = self.pointer_device.take() {
+            for window in &mut self.windows {
+                window.pointer.leave();
+            }
             pointer.pointer().release();
         }
 
