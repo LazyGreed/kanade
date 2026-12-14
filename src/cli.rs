@@ -18,6 +18,7 @@ use kanade_runtime::{IpcCall, ipc_socket};
 mod completions;
 mod dictate;
 mod keys;
+mod preset;
 
 use crate::gesture;
 use crate::island::command::{Command, Unparsed};
@@ -197,6 +198,16 @@ config validate <file>
   set: writes the settings file, as the Settings window does, never your own files
   reset: removes the key from the settings file, so your files and the defaults give it again
   validate: says what a file alone would not apply, without a shell",
+    ),
+    (
+        "preset",
+        "Share named appearance presets as local TOML files",
+        "preset export <name> [<file>]
+preset inspect <file>
+preset import <file>
+  export: write a new file or print to stdout
+  inspect: validate and show the preset without applying it
+  import: apply the listed preferences together in Settings; font changes need a restart",
     ),
     (
         "niri-config",
@@ -522,6 +533,10 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["sddm", "theme", "list"] => return sddm::list(),
         ["sddm", "theme", "info", name] => return sddm::info(name),
         ["sddm", "theme", "use", name] => return sddm::use_theme(name),
+        ["preset", "export", name] => return keyed(preset::export(name, None)),
+        ["preset", "export", name, file] => return keyed(preset::export(name, Some(file))),
+        ["preset", "inspect", file] => return keyed(preset::inspect(file)),
+        ["preset", "import", file] => return keyed(preset::import(file)),
         ["config", "defaults"] => return print(&config::defaults(), ExitCode::SUCCESS),
         ["config", "schema"] => return print(&keys::schema(), ExitCode::SUCCESS),
         ["config", "get", key] => return keyed(keys::get(key)),
