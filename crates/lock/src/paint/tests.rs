@@ -175,6 +175,29 @@ fn compact_password_hint_leaves_the_layout_and_caps_lock_clear() {
 }
 
 #[test]
+fn finish_and_shape_control_plates_while_the_avatar_stays_round() {
+    let (palette, surface) = paper();
+    let mut sample = scene(palette, surface, surface);
+    sample.backdrop = Backdrop::Solid(surface);
+    for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+        sample.palette.finish = finish;
+        for radius in [None, Some(0), Some(10), Some(u8::MAX)] {
+            sample.preferences.radius = radius;
+            let frame = render(&sample, None);
+            let matches = |x, y, ink: Color| {
+                frame.pixel(x, y).unwrap() == ink.skia().to_color_u8().premultiply()
+            };
+            let square = radius == Some(0) || (radius.is_none() && finish == Finish::Paper);
+            assert_eq!(matches(242, 354, palette.plate), square);
+            assert_eq!(matches(302, 362, palette.action), square);
+            assert_eq!(matches(178, 650, palette.plate), radius == Some(0));
+            assert!(!matches(284, 526, palette.plate));
+            assert!(matches(242, 671, palette.action));
+        }
+    }
+}
+
+#[test]
 fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() {
     let (palette, surface) = paper();
     let scene = scene(palette, surface, Color::rgba(255, 255, 255, 160));

@@ -21,7 +21,9 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
     thread_local! {
         static LAST: RefCell<Option<(LockSample, Arc<Bitmap>)>> = const { RefCell::new(None) };
     }
-    let a = &config.appearance;
+    // The file snapshot has the lock choices, but omits profile, scheduled tone and contrast resolution.
+    let live = crate::config::get();
+    let a = &live.appearance;
     let key = LockSample {
         roles: theme::island(),
         finish: a.finish,
@@ -38,7 +40,7 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
         {
             return Some(Arc::clone(bitmap));
         }
-        let picture = crate::lock::preview(config, key.roles, (960, 600))?;
+        let picture = crate::lock::preview(config, a, key.roles, (960, 600))?;
         let bitmap = Arc::new(Bitmap::from_rgba(
             picture.width,
             picture.height,
@@ -164,19 +166,97 @@ fn finish_picker_and_live_shell_follow_tone() {
         assert_eq!(theme::panel_radius(32.0), 0.0);
         assert!(theme::contrast(theme::signals().critical, expected.track()) >= 4.5);
     }
+    check_lock_sample();
     let overrides = "[output.external.appearance]\nshape='balanced'\nfinish='mono'\naccent='custom'\ncustom_accent='#fe4521'\ntone='dark'".parse::<toml::Table>().unwrap();
     assert!(config::apply_table(&mut cfg, &overrides).is_empty());
+    cfg.appearance.high_contrast = true;
+    let contrast = "[output.bright.appearance]\nfinish='blur'\ntone='light'"
+        .parse::<toml::Table>()
+        .unwrap();
+    assert!(config::apply_table(&mut cfg, &contrast).is_empty());
     config::install(cfg);
+    {
+        let _output = theme::Output::enter("bright");
+        let bright = config::on("bright");
+        assert_eq!(bright.appearance.finish, Finish::Paper);
+        let roles = theme::island();
+        let frame = crate::lock::preview(&bright, &bright.appearance, roles, (640, 800)).unwrap();
+        let plate = roles.surface_container;
+        let at = (671 * 640 + 190) * 4;
+        assert_eq!(
+            &frame.rgba[at..at + 4],
+            &[plate.red(), plate.green(), plate.blue(), 255]
+        );
+    }
     {
         let _output = theme::Output::enter("external");
         assert_eq!(theme::finish(), Finish::Mono);
         assert_eq!(theme::panel_radius(32.0), 10.0);
         assert_eq!(theme::body_radius(16.0), 10.0);
-        assert_ne!(theme::island().primary, theme::island().on_surface);
+        let roles = theme::island();
+        assert_ne!(roles.primary, roles.on_surface);
+        assert!(theme::contrast(roles.primary, roles.on_primary) >= 7.0);
+        let external = config::on("external");
+        assert_eq!(external.appearance.shape, Corners::Balanced);
+        let frame =
+            crate::lock::preview(&external, &external.appearance, roles, (640, 800)).unwrap();
+        let at = (380 * 640 + 320) * 4;
+        assert_eq!(
+            &frame.rgba[at..at + 3],
+            &[
+                roles.primary.red(),
+                roles.primary.green(),
+                roles.primary.blue()
+            ]
+        );
     }
     assert_eq!(theme::finish(), Finish::Paper);
     assert_eq!(theme::panel_radius(32.0), 0.0);
     assert_eq!(theme::body_radius(16.0), 16.0);
+}
+
+// Called in the isolated process above because the shell reads its installed appearance.
+#[cfg(test)]
+fn check_lock_sample() {
+    use crate::look::{Accent, Profile};
+    let file = Config {
+        lock_backdrop: LockBackdrop::Solid,
+        ..Default::default()
+    };
+    let mut live = file.clone();
+    live.appearance.profile = Profile::Notebook;
+    live.appearance.finish = Finish::Paper;
+    live.appearance.shape = Corners::Square;
+    live.appearance.tone = Tone::Light;
+    crate::config::install(live.clone());
+    let mut last = lock_bitmap(&file).unwrap();
+    let expected =
+        crate::lock::preview(&live, &live.appearance, theme::island(), (960, 600)).unwrap();
+    assert!(*last.pixels == expected.rgba);
+    let mut changed = |cfg: &Config| {
+        crate::config::install(cfg.clone());
+        let next = lock_bitmap(&file).unwrap();
+        assert!(last.pixels != next.pixels);
+        assert!(Arc::ptr_eq(&next, &lock_bitmap(&file).unwrap()));
+        last = next;
+    };
+    live.appearance.profile = Profile::Custom;
+    live.appearance.shape = Corners::Rounded;
+    changed(&live);
+    live.appearance.shape = Corners::Balanced;
+    changed(&live);
+    for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
+        live.appearance.finish = finish;
+        live.appearance.accent = Accent::Wallpaper;
+        changed(&live);
+        live.appearance.accent = Accent::Custom;
+        for hex in ["#008822", "#880022"] {
+            live.appearance.custom_accent = Some(hex.into());
+            changed(&live);
+            let roles = theme::island();
+            assert!(theme::contrast(roles.primary, roles.on_primary) >= 4.5);
+        }
+    }
 }
 
 pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
@@ -216,18 +296,7 @@ pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
         block(9.0, 12.0, 98.0, 30.0, surface)
             .radius(15.0)
             .border(if widget { 0.0 } else { 1.0 }, shell.outline),
-        block(
-            18.0,
-            20.0,
-            14.0,
-            14.0,
-            if widget {
-                theme::WIDGET_ACTION.0
-            } else {
-                shell.primary
-            }
-        )
-        .radius(if widget { 7.0 } else { 3.0 }),
+        block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(if widget { 7.0 } else { 3.0 }),
         block(37.0, 22.0, 32.0, 4.0, shell.on_surface),
         block(37.0, 29.0, 22.0, 3.0, shell.on_surface_variant),
     ];
