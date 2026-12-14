@@ -192,9 +192,18 @@ pub enum ClockLayout {
     Compact,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    Auto,
+    Left,
+    Center,
+    Right,
+}
+
 /// Logical pixels. The clock stays within the space reserved above the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preferences {
+    pub placement: Placement,
     pub clock_px: u8,
     pub clock_layout: ClockLayout,
     pub battery: bool,
@@ -207,6 +216,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            placement: Placement::Auto,
             clock_px: 112,
             clock_layout: ClockLayout::Classic,
             battery: true,
