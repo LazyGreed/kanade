@@ -412,7 +412,7 @@ impl Body {
         self.tick(now);
         self.settle = None;
         // Width makes room first; height reveals the content; corners finish the silhouette.
-        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.84, 1.0, 1.12]) {
+        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.92, 1.0, 1.06]) {
             let pace = if self.mode == Mode::Reduced {
                 1.0
             } else {

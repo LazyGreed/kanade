@@ -437,6 +437,10 @@ impl IslandService {
 
     // the user's input, or an IPC command, which takes a pending AutoExpand over
     pub fn input(&mut self, monitor: &str, input: Input, now: Instant) {
+        if let Input::Wheel(lines) = input {
+            self.browse(monitor, lines, now);
+            return;
+        }
         if input.claims() {
             self.claim(now);
         }
@@ -481,13 +485,67 @@ impl IslandService {
         self.settle_focus(was.as_deref(), now);
     }
 
+    fn browse(&mut self, monitor: &str, lines: f32, now: Instant) {
+        if !self.wheel
+            || !lines.is_finite()
+            || !self.get(monitor).can_browse
+            || self.overview()
+            || self.expanded(monitor)
+            || self.presentations.auth_open()
+        {
+            return;
+        }
+        let island = self.island(monitor);
+        island.scroll += lines.clamp(-1.0, 1.0);
+        if island.scroll.abs() < 1.0 {
+            return;
+        }
+        let backwards = island.scroll < 0.0;
+        island.scroll -= island.scroll.signum();
+
+        // Walk the original ranking, including overflow. Rotating the already
+        // selected frame would bounce between the top two on every scroll.
+        let mut stack = self.stack(monitor, now, false);
+        if self.floats(monitor, &stack) {
+            stack = self.stack(monitor, now, true);
+        }
+        let ids: Vec<_> = stack
+            .primary
+            .iter()
+            .chain(&stack.satellites)
+            .filter(|a| Frame::browsable(a))
+            .map(Activity::id)
+            .collect();
+        if ids.len() < 2 || !stack.primary.as_ref().is_some_and(Frame::browsable) {
+            return;
+        }
+        let current = self
+            .get(monitor)
+            .content
+            .target()
+            .activity
+            .as_ref()
+            .map(Activity::id);
+        let index = ids.iter().position(|id| Some(*id) == current).unwrap_or(0);
+        let step = if backwards { ids.len() - 1 } else { 1 };
+        let next = ids[(index + step) % ids.len()];
+        self.presentations.browse(monitor, next);
+        let island = self.island(monitor);
+        island.selected = Some(next.clone());
+        if let Some(due) = &mut island.due
+            && matches!(due.input, Input::Hover(_))
+        {
+            due.input = Input::Hover(Segment::Primary);
+        }
+        self.sync(now);
+    }
+
     // an input to the Presentation, the user's or one the island gives itself
     pub(super) fn give(&mut self, monitor: &str, input: Input, now: Instant) {
         // touched before the Presentation is, so sync gives it its own Frame from now on
         let island = self.island(monitor);
 
-        // input that decides something ends a pending Peek or grace; scrolling an open island the
-        // pointer just left, which decides nothing yet, still lets it collapse
+        // Wheel input was handled separately and leaves hover and grace deadlines intact.
         if input.decides() && island.due.take().is_some() {
             nudge();
         }
@@ -533,39 +591,58 @@ impl IslandService {
             self.island(output);
         }
 
-        let id = |activity: &Option<Activity>| activity.as_ref().map(Activity::id).cloned();
+        for island in self.islands.values_mut() {
+            if island
+                .selected
+                .as_ref()
+                .is_some_and(|id| !self.arbiter.activity(id).is_some_and(Frame::browsable))
+            {
+                island.selected = None;
+            }
+        }
 
-        let untouched = self.arbiter.frame(
-            now,
-            arbiter::Island {
-                focused: self.focused_output.is_none(),
-            },
-        );
+        let browsable = |frame: &Frame| {
+            frame.primary.as_ref().is_some_and(Frame::browsable)
+                && frame.satellites.iter().any(Frame::browsable)
+        };
+        let shared = arbiter::Island {
+            focused: self.focused_output.is_none(),
+        };
+        let mut untouched = self.arbiter.frame(now, shared);
+        if self.presentations.untouched() == Presentation::Peek
+            && untouched.feedback()
+            && matches!(
+                untouched.primary.as_ref().map(Activity::lifetime),
+                Some(Lifetime::Transient(_))
+            )
+        {
+            untouched = self.arbiter.stack_on(now, shared, "", true).select(None);
+        }
+        self.untouched.can_browse = browsable(&untouched);
         let untouched_satellite = untouched.satellites.first().cloned();
 
-        self.presentations
-            .set_untouched(id(&untouched.primary), id(&untouched_satellite));
+        self.presentations.set_frame(None, &untouched, self.layout);
 
         let frames: Vec<_> = self
             .islands
             .keys()
             .map(|monitor| {
-                let mut frame = self.frame(monitor, now);
+                let mut frame = self.stack(monitor, now, false);
 
                 // a Peek or a Surface stays open, the OSD floating over it (`view::hud`)
                 if self.floats(monitor, &frame) {
-                    frame = self.beneath(monitor, now);
+                    frame = self.stack(monitor, now, true);
                 }
 
-                let satellite = frame.satellites.first().cloned();
-
-                (monitor.clone(), frame, satellite)
+                let can_browse = browsable(&frame);
+                let frame = frame.select(self.get(monitor).selected.as_ref());
+                (monitor.clone(), frame, can_browse)
             })
             .collect();
 
-        for (monitor, frame, satellite) in &frames {
+        for (monitor, frame, _) in &frames {
             self.presentations
-                .set_shown(monitor, id(&frame.primary), id(satellite));
+                .set_frame(Some(monitor), frame, self.layout);
         }
 
         /*
@@ -589,7 +666,7 @@ impl IslandService {
                 presentation,
                 untouched.primary.clone(),
                 untouched_satellite,
-                None,
+                untouched.primary.as_ref().map(Activity::id),
             ),
             marks(&untouched, presentation, None),
             self.timings,
@@ -601,13 +678,18 @@ impl IslandService {
             now,
         );
 
-        for (monitor, frame, satellite) in frames {
+        for (monitor, frame, can_browse) in frames {
+            let satellite = frame.satellites.first().cloned();
             let presentation = self.presentations.get(&monitor);
             let peeked = self.presentations.peeked(&monitor);
             let marks = marks(&frame, presentation, peeked);
             let content = Content::new(presentation, frame.primary, satellite, peeked);
 
             if let Some(island) = self.islands.get_mut(&monitor) {
+                island.can_browse = can_browse;
+                if !can_browse {
+                    island.scroll = 0.0;
+                }
                 let holds = self.sizes.holds(&monitor);
                 let sizes = (&self.sizes, self.presentations.visit(), holds);
                 follow(island, content, marks, self.timings, sizes, now);
@@ -667,6 +749,7 @@ impl IslandService {
 
         // on before any press, since OnDemand focuses only on one
         island.inside = inside;
+        island.scroll = 0.0;
         island.armed = inside;
         island.under = None;
 

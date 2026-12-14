@@ -76,6 +76,12 @@ impl Timings {
         }
     }
 
+    // Keep most of the travel elastic, but damp short reversals between
+    // neighboring activities more than a fresh expansion.
+    pub(super) fn handoff_damping(self) -> f32 {
+        (self.damping + self.closing_damping()) * 0.5
+    }
+
     // Tighter near-critically-damped settle on collapse (~0.972 at default damping, 1.0 at CRITICAL).
     pub(super) fn closing_damping(self) -> f32 {
         let bounce = (1.0 - self.damping).clamp(0.0, 1.0);
