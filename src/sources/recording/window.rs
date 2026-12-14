@@ -93,13 +93,29 @@ pub struct Cast {
     pub node: u64,
 }
 
+#[derive(Debug)]
+pub(crate) struct OpenError {
+    reason: String,
+    pub(crate) stop_failed: bool,
+}
+
 impl Cast {
+    pub fn open(id: u64) -> Result<Cast, String> {
+        Self::open_checked(id).map_err(|error| {
+            if error.stop_failed {
+                format!("{} (could not confirm screen cast stopped)", error.reason)
+            } else {
+                error.reason
+            }
+        })
+    }
+
     /*
      * asks niri to cast the window `id`: no prompt. niri answers a window it does not have as it
      * does one it does, so only the lack of a cast within `CASTING` says the window is gone. Blocks,
      * so never under a lock
      */
-    pub fn open(id: u64) -> Result<Cast, String> {
+    pub(crate) fn open_checked(id: u64) -> Result<Cast, OpenError> {
         let bus = Bus::session();
         let path = bus
             .call(
@@ -113,18 +129,21 @@ impl Cast {
             .to_owned();
         let Some(session) = session_of(&path) else {
             if path.is_empty() {
-                return Err(String::from(
-                    "niri has no screen cast service to record a window",
-                ));
+                return Err(OpenError {
+                    reason: String::from("niri has no screen cast service to record a window"),
+                    stop_failed: false,
+                });
             }
 
             // a session was made but not named a number: stopped by its path, though not written down
             eprintln!("capture: stopping the unnamed screen cast session {path}");
             bus.call(SERVICE, &path, SESSION, "Stop", &[]);
 
-            return Err(String::from(
-                "niri gave a screen cast session that cannot be followed",
-            ));
+            return Err(OpenError {
+                reason: String::from("niri gave a screen cast session that cannot be followed"),
+                // Without a session number we cannot verify Stop against niri's casts.
+                stop_failed: true,
+            });
         };
 
         // from here on the session exists, and is written down before anything can fail
@@ -134,6 +153,10 @@ impl Cast {
             path,
             session,
             node: 0,
+        };
+        let failed = |reason| OpenError {
+            reason,
+            stop_failed: !cast.stop(),
         };
         let window = Argument::Map(BTreeMap::from([(
             String::from("window-id"),
@@ -145,8 +168,7 @@ impl Cast {
             .text()
             .is_empty()
         {
-            cast.stop();
-            return Err(format!("niri would not cast window {id}"));
+            return Err(failed(format!("niri would not cast window {id}")));
         }
 
         bus.call(SERVICE, &cast.path, SESSION, "Start", &[]);
@@ -160,17 +182,15 @@ impl Cast {
 
             match found {
                 Ok(Some(node)) => return Ok(Cast { node, ..cast }),
-                Err(why) => {
-                    cast.stop();
-                    return Err(why);
-                }
+                Err(why) => return Err(failed(why)),
                 Ok(None) if Instant::now() < until => thread::sleep(LOOK),
                 Ok(None) => {
-                    cast.stop();
-
-                    return Err(match open(id) {
-                        Some(true) => format!("niri did not cast window {id}"),
-                        _ => format!("window {id} is gone"),
+                    return Err(OpenError {
+                        stop_failed: !cast.stop(),
+                        reason: match open(id) {
+                            Some(true) => format!("niri did not cast window {id}"),
+                            _ => format!("window {id} is gone"),
+                        },
                     });
                 }
             }
@@ -187,7 +207,7 @@ impl Cast {
 
         let gone = || {
             niri::ask("\"Casts\"")
-                .map(|casts| !casts_hold(&casts, self.session))
+                .map(|casts| confirmed_gone(&casts, self.session))
                 .unwrap_or(false)
         };
         let mut ended = gone();
@@ -223,13 +243,17 @@ fn node(casts: &Json, session: u64) -> Option<u64> {
         .as_u64()
 }
 
-// whether niri lists a cast of `session`
-fn casts_hold(casts: &Json, session: u64) -> bool {
-    json::array(casts.get("Casts").unwrap_or(&Json::Null)).is_some_and(|casts| {
-        casts
-            .iter()
-            .any(|cast| cast.get("session_id").and_then(Json::as_u64) == Some(session))
-    })
+fn confirmed_gone(casts: &Json, session: u64) -> bool {
+    casts
+        .get("Casts")
+        .and_then(json::array)
+        .is_some_and(|casts| {
+            casts.iter().all(|cast| {
+                cast.get("session_id")
+                    .and_then(Json::as_u64)
+                    .is_some_and(|id| id != session)
+            })
+        })
 }
 
 /*
@@ -548,6 +572,16 @@ mod tests {
             Some("foot".into())
         );
         assert_eq!(listed(&windows, 4), None);
+    }
+
+    #[test]
+    fn teardown_requires_a_valid_list_without_the_session() {
+        assert!(!confirmed_gone(&parse(r#"{}"#), 9));
+        assert!(!confirmed_gone(&parse(r#"{"Casts":[{}]}"#), 9));
+        let casts = parse(r#"{"Casts":[{"session_id":9}]}"#);
+        assert!(!confirmed_gone(&casts, 9));
+        assert!(confirmed_gone(&casts, 10));
+        assert!(confirmed_gone(&parse(r#"{"Casts":[]}"#), 9));
     }
 
     // a cast that is not up yet has no node to record from

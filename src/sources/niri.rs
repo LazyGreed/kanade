@@ -817,6 +817,26 @@ pub fn maximize_column() -> io::Result<Acted> {
     act(r#"{"Action":"MaximizeColumn"}"#)
 }
 
+pub(crate) fn move_workspace(id: u64, index: u8) -> io::Result<Acted> {
+    act(&workspace_request(id, index))
+}
+
+fn workspace_request(id: u64, index: u8) -> String {
+    serde_json::json!({"Action": {"MoveWorkspaceToIndex": {
+        "index": index, "reference": {"Id": id}
+    }}})
+    .to_string()
+}
+
+#[test]
+fn workspace_move_selects_the_workspace_by_id_even_when_unfocused() {
+    let request = json::parse(&workspace_request(903, 2)).unwrap();
+    assert_eq!(
+        request["Action"]["MoveWorkspaceToIndex"],
+        serde_json::json!({"index":2, "reference":{"Id":903}})
+    );
+}
+
 pub fn move_window_to_workspace(window_id: u64, workspace_id: u64) -> io::Result<Acted> {
     act(&move_request(window_id, workspace_id))
 }
