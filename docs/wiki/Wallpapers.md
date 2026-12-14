@@ -34,9 +34,9 @@ transition = "ripple"
 transition_duration = 900
 ```
 
-Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or `depth`. With `random`, Kanade picks one of these eight effects per change and uses it on every targeted monitor. The classic `simple`, `fade`, `wipe`, `grow` and `outer` effects also play behind the open picker.
+Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or `depth`. With `random`, Kanade picks one of these eight effects per change and uses it on every targeted monitor. Kanade also renders the classic `simple`, `fade`, `wipe`, `grow` and `outer` effects behind the open picker. Select a classic effect by name to use it.
 
-Effects with an origin start at the selected thumbnail or at the center for command-line changes. The duration is in milliseconds. Transitions work with `moving = false`. Reduced motion switches images immediately.
+Effects with an origin, including `grow` and `outer`, use the center of the selected thumbnail or Shuffle button. Command-line changes use the center of each monitor. The duration is in milliseconds. Transitions work with `moving = false`. Reduced motion switches images immediately.
 
 Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` runs the selected classic effect or fades for the other effects.
 

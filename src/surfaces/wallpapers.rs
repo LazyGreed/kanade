@@ -6,8 +6,7 @@
 //! Each picture is a small copy the runtime decodes off the draw thread and keeps in a bounded
 //! cache, a quiet tile until it is ready; one it cannot decode shows a crossed picture. The
 //! wallpaper showing is marked. Pressing a picture sets it through `wallpaper::set`, so Matugen
-//! follows, a circle transition growing from the picture pressed; the Surface stays open to try
-//! another, and says when one was not set.
+//! follows. The picker stays open during the configured transition and reports failed changes.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1013,10 +1012,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
     true
 }
 
-/*
- * sets the picture pressed, or one at random, the transition growing from what was pressed; the
- * Surface stays open on the grid, to try another
- */
+// Effects that use an origin take it from the selected tile or the Shuffle button.
 fn run(monitor: &str, visit: u64, press: Press) {
     let (from, done, set) = {
         let monitor = monitor.to_owned();
@@ -1080,7 +1076,7 @@ fn settled(visit: u64, asked: u64, set: Result<(), &str>) {
     };
 }
 
-// the middle of picture `index` on the screen, as a circle transition takes it
+// Screen coordinates of the center of picture `index` for the transition origin.
 fn at_tile(monitor: &str, pick: &Pick, index: usize) -> Option<From> {
     let columns = columns();
     let x = INSET + (index % columns) as f32 * (tile_width() + TILE_GAP) + tile_width() / 2.0;
