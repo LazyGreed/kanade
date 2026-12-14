@@ -127,11 +127,95 @@ fn custom_finish_lock_and_data_settings_validate_before_replacing_a_layer() {
     assert_eq!(cfg.lock_widgets, "none");
     assert_eq!(cfg.on("external").lock_clock_layout, "stacked");
     assert_eq!(cfg.on("external").lock_widgets, "both");
-    for kind in ["contagion", "outline", "ripple"] {
+    for kind in [
+        "contagion",
+        "outline",
+        "ripple",
+        "liquid",
+        "ink",
+        "pixelate",
+        "burn",
+        "depth",
+    ] {
         let (cfg, problems) = one(&format!("wallpaper.transition = '{kind}'"));
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(cfg.transition.kind, kind);
         assert!(cfg.transition.circle());
+    }
+}
+
+#[test]
+fn surface_effects_and_layout_preserve_defaults_and_valid_layers() {
+    let defaults = Config::default();
+    let a = &defaults.appearance;
+    assert!(a.surface.is_none() && a.foreground.is_none() && a.gradient_end.is_none());
+    assert_eq!((a.gradient_angle, a.noise, a.ambient), (0, 0, 0));
+    assert!(a.app_overrides.is_empty());
+    assert_eq!(
+        (defaults.lock_placement, defaults.island_layout),
+        ("auto", "auto")
+    );
+
+    let (cfg, problems) = layers(
+        &[
+            r#"
+        appearance.surface = '#AbCdEf'
+        appearance.foreground = '#fffFFF'
+        appearance.gradient_end = '#112233'
+        appearance.gradient_angle = 359
+        appearance.noise = 100
+        appearance.ambient = 45
+        appearance.app_overrides = 'kitty=dark,foot=light'
+        island.layout = 'expanded'
+        lock.placement = 'center'
+        output.external.lock.placement = 'left'
+        output.external.appearance.noise = 0
+        output.external.appearance.surface = '#000000'
+        "#,
+            r#"
+        appearance.surface = '#bad'
+        appearance.foreground = '#zzzzzz'
+        appearance.gradient_end = 'red'
+        appearance.gradient_angle = 360
+        appearance.noise = -1
+        appearance.ambient = 101
+        appearance.app_overrides = 'kitty=dark,foot=blue'
+        island.layout = 'large'
+        lock.placement = 'top'
+        "#,
+        ],
+        MIGRATIONS,
+    );
+    assert!(problems[0].is_empty(), "{problems:?}");
+    assert_eq!(problems[1].len(), 9, "{problems:?}");
+    let a = &cfg.appearance;
+    assert_eq!(a.surface.as_deref(), Some("#AbCdEf"));
+    assert_eq!(a.foreground.as_deref(), Some("#fffFFF"));
+    assert_eq!(a.gradient_end.as_deref(), Some("#112233"));
+    assert_eq!((a.gradient_angle, a.noise, a.ambient), (359, 100, 45));
+    assert_eq!(a.app_overrides, "kitty=dark,foot=light");
+    assert_eq!(
+        (cfg.lock_placement, cfg.island_layout),
+        ("center", "expanded")
+    );
+    let external = cfg.on("external");
+    assert_eq!(external.lock_placement, "left");
+    assert_eq!(external.appearance.noise, 0);
+    assert_eq!(external.appearance.surface.as_deref(), Some("#000000"));
+}
+
+#[test]
+fn app_tones_reject_malformed_or_ambiguous_entries() {
+    for invalid in [
+        "kitty",
+        "=dark",
+        "kitty=dark,",
+        "bad/name=dark",
+        "kitty=light,kitty=dark",
+    ] {
+        let (cfg, problems) = one(&format!("appearance.app_overrides='{invalid}'"));
+        assert_eq!(problems.len(), 1, "{invalid}");
+        assert!(cfg.appearance.app_overrides.is_empty());
     }
 }
 
@@ -387,6 +471,13 @@ fn every_key_is_in_the_registry() {
             "appearance.blur_enabled",
             "appearance.accent",
             "appearance.custom_accent",
+            "appearance.surface",
+            "appearance.foreground",
+            "appearance.gradient_end",
+            "appearance.gradient_angle",
+            "appearance.noise",
+            "appearance.ambient",
+            "appearance.app_overrides",
             "appearance.sync",
             "appearance.accessibility",
             "animation.speed",
@@ -397,6 +488,7 @@ fn every_key_is_in_the_registry() {
             "appearance.scale",
             "island.edge",
             "island.align",
+            "island.layout",
             "island.width",
             "island.height",
             "island.autohide",
@@ -488,6 +580,7 @@ fn every_key_is_in_the_registry() {
             "focus.night_light",
             "focus.auto",
             "lock.backdrop",
+            "lock.placement",
             "lock.clock_layout",
             "lock.widgets",
             "lock.clock_size",
@@ -547,6 +640,12 @@ fn every_key_is_in_the_registry() {
             "appearance.blur_enabled",
             "appearance.accent",
             "appearance.custom_accent",
+            "appearance.surface",
+            "appearance.foreground",
+            "appearance.gradient_end",
+            "appearance.gradient_angle",
+            "appearance.noise",
+            "appearance.ambient",
             "appearance.scale",
             "bar.width",
             "rest.clock",
@@ -563,6 +662,7 @@ fn every_key_is_in_the_registry() {
             "desk.media_titles",
             "desk.notes",
             "desk.place",
+            "lock.placement",
             "lock.clock_layout",
             "lock.widgets",
             "lock.clock_size",
