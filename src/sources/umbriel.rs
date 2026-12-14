@@ -184,6 +184,18 @@ pub struct Umbriel {
 }
 
 impl Umbriel {
+    // Only ask grim for the exact foreign-toplevel identifier. A compositor
+    // whose IPC IDs differ will yield no picture, even for a focused window.
+    pub(crate) fn capture_identifier(&self, id: u64) -> Option<String> {
+        let identifier = self.window_bridge.hex(id)?;
+        let row = self.raw_windows.iter().find(|w| w["id"] == identifier)?;
+        (self.connected
+            && !identifier.is_empty()
+            && row["block_capture"] != true
+            && self.seen.windows.iter().any(|w| w.id == id))
+        .then_some(identifier)
+    }
+
     // A remembered workspace selection alone cannot authorize a move.
     pub(crate) fn drag_window(&self) -> Option<u64> {
         let focused = self.seen.focused_window.as_ref()?;
@@ -653,6 +665,112 @@ pub(crate) fn move_dragged_window(
         return Err("overview changed during move".into());
     }
     request_action(&action)
+}
+
+// These two actions address the focused workspace implicitly. Its ID and position
+// must still match the row the user chose, including the adjacent destination.
+fn reorder_action(
+    rows: &[Json],
+    source: &str,
+    target: &str,
+    output: &str,
+    index: u32,
+    up: bool,
+) -> Option<&'static str> {
+    let mut focused = rows
+        .iter()
+        .filter(|ws| ws.get("is_focused").unwrap_or(&ws["focused"]).as_bool() == Some(true));
+    let from = focused.next()?;
+    if focused.next().is_some()
+        || from["id"] != source
+        || from["output"] != output
+        || from["index"] != index
+        || source.is_empty()
+        || target.is_empty()
+        || source == target
+        || output.is_empty()
+        || index == 0
+    {
+        return None;
+    }
+    let to = if up {
+        index.checked_sub(1)?
+    } else {
+        index.checked_add(1)?
+    };
+    let mut adjacent = rows
+        .iter()
+        .filter(|ws| ws["output"] == output && ws["index"] == to);
+    if to == 0 || adjacent.next()?["id"] != target || adjacent.next().is_some() {
+        return None;
+    }
+    Some(if up {
+        r#"{"cmd":"action","action":"workspace-move-up"}"#
+    } else {
+        r#"{"cmd":"action","action":"workspace-move-down"}"#
+    })
+}
+
+pub(crate) fn reorder_workspace(from: &WorkspaceInfo, to: &WorkspaceInfo) -> Result<(), String> {
+    let stale = || String::from("overview workspace move no longer confirmed");
+    let output = from.output.as_deref().ok_or_else(stale)?;
+    let (source, target) = {
+        let state = Umbriel::read();
+        (
+            state.workspace_bridge.str_id(from.id).ok_or_else(stale)?,
+            state.workspace_bridge.str_id(to.id).ok_or_else(stale)?,
+        )
+    };
+    let reply = request(r#"{"cmd":"workspaces"}"#)?;
+    let action = reorder_action(
+        reply["ok"].as_array().ok_or_else(stale)?,
+        &source,
+        &target,
+        output,
+        from.index,
+        from.index > to.index,
+    )
+    .ok_or_else(stale)?;
+    if !reply["err"].is_null() || crate::lock::holds() || !Umbriel::read().connected {
+        return Err(stale());
+    }
+    request_action(action)
+}
+
+#[test]
+fn a_blocked_or_closed_toplevel_never_supplies_a_capture_identifier() {
+    let mut state = Umbriel {
+        connected: true,
+        ..Umbriel::default()
+    };
+    let event = serde_json::json!({"event":"windows", "data":[{"id":"a901","workspace":"DP:1","title":"one"}]});
+    apply_event(&mut state, &event);
+    let id = state.window_bridge.id("a901").unwrap();
+    assert_eq!(state.capture_identifier(id).as_deref(), Some("a901"));
+    state.raw_windows[0]["block_capture"] = true.into();
+    assert!(state.capture_identifier(id).is_none());
+    state.raw_windows.clear();
+    assert!(state.capture_identifier(id).is_none());
+}
+
+#[test]
+fn reorder_requires_fresh_focus_and_the_same_neighbor() {
+    let mut rows = [
+        serde_json::json!({"id":"a","output":"DP","index":1,"focused":true}),
+        serde_json::json!({"id":"b","output":"DP","index":2,"focused":false}),
+    ];
+    let down = |rows: &[Json]| reorder_action(rows, "a", "b", "DP", 1, false);
+    assert_eq!(
+        json::parse(down(&rows).unwrap()).unwrap()["action"],
+        "workspace-move-down"
+    );
+    rows[1]["focused"] = true.into();
+    assert_eq!(down(&rows), None);
+    rows[0]["focused"] = false.into();
+    assert_eq!(down(&rows), None);
+    assert!(reorder_action(&rows, "b", "a", "DP", 2, true).is_some());
+    rows[0]["id"] = "c".into();
+    assert_eq!(reorder_action(&rows, "b", "a", "DP", 2, true), None);
 }
 
 /// Sends one already-encoded Umbriel action and reads whether it was accepted.
