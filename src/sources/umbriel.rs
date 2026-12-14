@@ -171,6 +171,8 @@ pub struct Seen {
 pub struct Umbriel {
     pub seen: Seen,
     pub connected: bool,
+    peer: Option<rustix::net::UCred>,
+    pub(crate) addressed_close: bool,
     window_bridge: WindowBridge,
     workspace_bridge: WorkspaceBridge,
     raw_windows: Vec<Json>,
@@ -654,18 +656,157 @@ impl DragMove {
     }
 }
 
-pub(crate) fn move_dragged_window(
+fn stale_drop() -> String {
+    "overview drop no longer confirmed".into()
+}
+
+fn unique_window<'a>(rows: &'a [Json], hex: &str, workspace: &str) -> Option<&'a Json> {
+    let mut matches = rows.iter().filter(|w| w["id"] == hex);
+    let row = matches.next()?;
+    (matches.next().is_none() && !workspace.is_empty() && row["workspace"] == workspace)
+        .then_some(row)
+}
+
+fn close_action(rows: &[Json], hex: &str, workspace: &str) -> Option<Json> {
+    unique_window(rows, hex, workspace)?;
+    (hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| serde_json::json!({"cmd":"action", "action":"window-close", "window":hex}))
+}
+
+pub(crate) fn direction(
+    from: super::niri::Position,
+    to: super::niri::Position,
+) -> Option<&'static str> {
+    if !from.can_move_to(to) {
+        return None;
+    }
+    if from.column == to.column {
+        Some(if from.row < to.row {
+            "window-move-down"
+        } else {
+            "window-move-up"
+        })
+    } else if from.column.abs_diff(to.column) == 1 {
+        Some(if from.column < to.column {
+            "column-move-right"
+        } else {
+            "column-move-left"
+        })
+    } else {
+        None
+    }
+}
+
+pub(crate) enum DropTarget {
+    Workspace(u64),
+    Close,
+    Tile(super::niri::Position, super::niri::Position),
+}
+
+pub(crate) fn drop_window(
     window: u64,
     source: u64,
-    destination: u64,
+    target: DropTarget,
+    current: impl Fn() -> bool,
 ) -> Result<(), String> {
-    let capture = || DragMove::capture(&Umbriel::read(), window, source, destination);
-    let drag = capture()?;
-    let action = drag.action(request)?;
-    if capture()? != drag {
-        return Err("overview changed during move".into());
-    }
-    request_action(&action)
+    let (peer, hex, workspace, destination) = {
+        let state = Umbriel::read();
+        let destination = match target {
+            DropTarget::Tile(_, to) => state.window_bridge.hex(to.id),
+            _ => None,
+        };
+        (
+            state.peer.ok_or_else(stale_drop)?,
+            state.window_bridge.hex(window).ok_or_else(stale_drop)?,
+            state
+                .workspace_bridge
+                .str_id(source)
+                .ok_or_else(stale_drop)?,
+            destination,
+        )
+    };
+    // Umbriel uses one socket per request. Pin every exchange to the event peer.
+    let send = |request: &str| {
+        let socket = connect()?;
+        if rustix::net::sockopt::socket_peercred(&socket).ok() != Some(peer)
+            || !current()
+            || crate::lock::holds()
+        {
+            return Err(stale_drop());
+        }
+        {
+            let state = Umbriel::read();
+            if !state.connected
+                || state.peer != Some(peer)
+                || state.window_bridge.hex(window).as_ref() != Some(&hex)
+                || state.workspace_bridge.str_id(source).as_ref() != Some(&workspace)
+                || unique_window(&state.raw_windows, &hex, &workspace).is_none()
+                || match target {
+                    DropTarget::Close => !state.addressed_close,
+                    _ => state.drag_window() != Some(window),
+                }
+            {
+                return Err(stale_drop());
+            }
+        }
+        let reply = exchange(socket, request)?;
+        decode_response(&reply.to_string())?;
+        Ok(reply)
+    };
+    let action = match target {
+        DropTarget::Workspace(id) => {
+            let capture = || DragMove::capture(&Umbriel::read(), window, source, id);
+            let drag = capture()?;
+            let action = drag.action(&send)?;
+            if capture()? != drag {
+                return Err(stale_drop());
+            }
+            action
+        }
+        DropTarget::Close => {
+            let reply = send(r#"{"cmd":"windows"}"#)?;
+            close_action(
+                reply["ok"].as_array().ok_or_else(stale_drop)?,
+                &hex,
+                &workspace,
+            )
+            .ok_or_else(stale_drop)?
+            .to_string()
+        }
+        DropTarget::Tile(from, to) => {
+            let action = direction(from, to).ok_or_else(stale_drop)?;
+            let spaces = send(r#"{"cmd":"workspaces"}"#)?;
+            let mut focused = spaces["ok"]
+                .as_array()
+                .ok_or_else(stale_drop)?
+                .iter()
+                .filter(|ws| ws.get("is_focused").unwrap_or(&ws["focused"]) == true);
+            let ws = focused.next().ok_or_else(stale_drop)?;
+            if focused.next().is_some()
+                || ws["id"] != workspace
+                || ws["focused_window"] != hex
+                || from.id != window
+                || from.workspace != source
+            {
+                return Err(stale_drop());
+            }
+            let reply = send(r#"{"cmd":"windows"}"#)?;
+            let rows = reply["ok"].as_array().ok_or_else(stale_drop)?;
+            let placed = |id: &str, pos: super::niri::Position| {
+                unique_window(rows, id, &workspace).is_some_and(|w| {
+                    w["floating"] == false && w["column"] == pos.column && w["row"] == pos.row
+                })
+            };
+            if !move_target(rows, &hex, &workspace)
+                || !placed(&hex, from)
+                || !placed(destination.as_deref().ok_or_else(stale_drop)?, to)
+            {
+                return Err(stale_drop());
+            }
+            serde_json::json!({"cmd":"action", "action":action}).to_string()
+        }
+    };
+    send(&action).map(|_| ())
 }
 
 // Umbriel accepts Down into the automatic empty workspace but leaves the order unchanged.
@@ -822,9 +963,15 @@ pub fn request_action(action: &str) -> Result<(), String> {
 }
 
 pub(crate) fn request(request: &str) -> Result<Json, String> {
+    exchange(connect()?, request)
+}
+
+fn connect() -> Result<UnixStream, String> {
     let socket = socket_path().ok_or_else(|| String::from("umbriel socket not found"))?;
-    let mut stream =
-        UnixStream::connect(&socket).map_err(|e| format!("connecting to umbriel socket: {e}"))?;
+    UnixStream::connect(&socket).map_err(|e| format!("connecting to umbriel socket: {e}"))
+}
+
+fn exchange(mut stream: UnixStream, request: &str) -> Result<Json, String> {
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
@@ -892,6 +1039,40 @@ pub fn follow() {
     });
 }
 
+fn close_selector(help: &str) -> bool {
+    help.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("window-close") && words.next() == Some("[<window-id>]")
+    })
+}
+
+// An older compositor can ignore the selector and close the focused window.
+// Trust CLI help only from an installed binary matching the subscribed peer.
+fn supports_addressed_close(peer: rustix::net::UCred) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(exe) = fs::metadata(format!("/proc/{}/exe", peer.pid.as_raw_pid())) else {
+        return false;
+    };
+    let Some(path) = env::var_os("PATH") else {
+        return false;
+    };
+    let Some(binary) = env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("umbriel"))
+        .find(|file| {
+            fs::metadata(file).is_ok_and(|m| m.dev() == exe.dev() && m.ino() == exe.ino())
+        })
+    else {
+        return false;
+    };
+    std::process::Command::new(binary)
+        .args(["msg", "--help"])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && close_selector(&String::from_utf8_lossy(&out.stdout))
+        })
+}
+
 fn run_stream() -> bool {
     let Some(socket) = socket_path() else {
         return false;
@@ -906,7 +1087,14 @@ fn run_stream() -> bool {
         return false;
     }
 
-    Umbriel::write().connected = true;
+    let peer = rustix::net::sockopt::socket_peercred(&stream).ok();
+    let addressed_close = peer.is_some_and(supports_addressed_close);
+    {
+        let mut state = Umbriel::write();
+        state.peer = peer;
+        state.addressed_close = addressed_close;
+        state.connected = true;
+    }
 
     let reader = BufReader::new(stream);
     for line in reader.lines() {
@@ -1530,6 +1718,28 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_close_only_addresses_the_original_unique_window() {
+        use serde_json::json;
+        assert!(close_selector(
+            "  window-close [<window-id>]   Close window"
+        ));
+        assert!(!close_selector(
+            "window-close   Close focused\nwindow-kill [<window-id>]"
+        ));
+        let id = "123456789abcdef0123456789abcdef0";
+        let target = json!({"id":id,"workspace":"A:1","active":false});
+        let active = json!({"id":"other","workspace":"A:1","active":true});
+        assert_eq!(
+            close_action(&[active.clone(), target.clone()], id, "A:1"),
+            Some(json!({"cmd":"action","action":"window-close","window":id}))
+        );
+        assert!(close_action(&[active], id, "A:1").is_none());
+        assert!(close_action(std::slice::from_ref(&target), id, "B:1").is_none());
+        assert!(close_action(&[target.clone(), target], id, "A:1").is_none());
+        assert!(close_action(&[json!({"id":"","workspace":"A:1"})], "", "A:1").is_none());
+    }
 
     #[test]
     fn overview_move_requires_fresh_workspace_identity_and_focus() {
