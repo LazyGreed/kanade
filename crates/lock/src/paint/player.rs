@@ -7,7 +7,6 @@ use crate::{Details, Media, Progress};
 
 const INSET: f32 = 16.0;
 const ART: f32 = 48.0;
-const INK: Color = Color::rgba(255, 255, 255, 255);
 
 struct Layout<'a> {
     body: Body,
@@ -135,20 +134,8 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
     };
     let body = layout.body;
     let scale = look.scale;
-    // Tint toward the backdrop under this player. Limit even a white sample for white type.
-    let sample = pixmap.pixel(
-        ((body.x + body.width / 2.0) * scale) as u32,
-        ((body.y + body.height / 2.0) * scale) as u32,
-    );
-    let base = sample.map_or(look.scene.palette.pill, |p| {
-        Color::rgba(16 + p.red() / 4, 16 + p.green() / 4, 16 + p.blue() / 4, 232)
-    });
-    Pill {
-        fill: base,
-        rim: INK.faded(0.17),
-        scale,
-    }
-    .draw(pixmap, body);
+    let palette = look.scene.palette;
+    plate(pixmap, look, body);
     let block = |pixmap: &mut Pixmap, x, y, width, height, color| {
         if width > 0.0
             && let Some(path) = rounded(
@@ -169,7 +156,14 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
     for (control, button) in layout.buttons {
         let primary = control == MediaControl::PlayPause;
         if primary {
-            block(pixmap, button.x() + 3.0, button.y() + 3.0, 38.0, 38.0, INK);
+            block(
+                pixmap,
+                button.x() + 3.0,
+                button.y() + 3.0,
+                38.0,
+                38.0,
+                palette.action,
+            );
         }
         media_glyph(
             pixmap,
@@ -177,9 +171,9 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             control,
             media.playing,
             if primary {
-                Color { alpha: 255, ..base }
+                palette.on_action
             } else {
-                INK
+                palette.text
             },
             scale,
         );
@@ -199,7 +193,11 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
                 y: 0.0,
                 width: ART,
                 height: ART,
-                radius: 10.0,
+                radius: if palette.finish == Finish::Paper {
+                    0.0
+                } else {
+                    10.0
+                },
             },
             scale,
         )
@@ -217,15 +215,15 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
         left += ART + 12.0;
     }
     if let Some(faces) = look.faces {
-        let mut label = |font: &Font, text: &str, size: f32, baseline: f32, opacity: f32| {
+        let mut label = |font: &Font, text: &str, size: f32, baseline: f32, color: Color| {
             let font = faces.covering(font, text);
             let line = fitted(&font, text, size * scale, (right - left) * scale);
             font.draw(
                 pixmap,
                 &line,
                 (left * scale, (body.y + baseline) * scale),
-                INK,
-                opacity,
+                color,
+                1.0,
             );
         };
         label(
@@ -237,9 +235,9 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             } else {
                 33.0
             },
-            1.0,
+            palette.text,
         );
-        label(&faces.regular, &details.artist, 13.0, 53.0, 0.82);
+        label(&faces.regular, &details.artist, 13.0, 53.0, palette.muted);
     }
     if let Some((bar, progress)) = layout.bar
         && let Some(position) = look.position
@@ -259,8 +257,8 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
                         pixmap,
                         &line,
                         (x, (body.y + body.height - 28.0) * scale + line.cap / 2.0),
-                        INK,
-                        0.82,
+                        palette.muted,
+                        1.0,
                     );
                 }
             }
@@ -268,9 +266,23 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
         let fraction = (position.as_secs_f64() / progress.length.as_secs_f64()) as f32;
         let y = bar.y() + bar.height() / 2.0;
         let filled = bar.width() * fraction;
-        block(pixmap, bar.x(), y - 2.0, bar.width(), 4.0, INK.faded(0.28));
-        block(pixmap, bar.x(), y - 2.0, filled, 4.0, INK);
-        block(pixmap, bar.x() + filled - 4.0, y - 4.0, 8.0, 8.0, INK);
+        block(
+            pixmap,
+            bar.x(),
+            y - 2.0,
+            bar.width(),
+            4.0,
+            palette.text.faded(0.28),
+        );
+        block(pixmap, bar.x(), y - 2.0, filled, 4.0, palette.action);
+        block(
+            pixmap,
+            bar.x() + filled - 4.0,
+            y - 4.0,
+            8.0,
+            8.0,
+            palette.action,
+        );
     }
 }
 

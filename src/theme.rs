@@ -278,18 +278,22 @@ pub const REGION_BADGE_BG: Color = Color::rgba(20, 20, 22, 230);
 pub const REGION_BADGE_BORDER: Color = Color::rgba(255, 255, 255, 50);
 pub const REGION_BADGE_TEXT: Color = Color::WHITE;
 
-/*
- * over the wallpaper behind the lock screen, of mean luma `light` if known: barely over a dark one,
- * as much as light text needs over a light one, more for `lock.backdrop` dimmed. One not decoded
- * for it is taken as fairly light, 0.6
- */
+// A wallpaper's mean luma cannot bound the contrast of a single glyph.
+pub fn lock_scrim(tone: Tone) -> Color {
+    match tone {
+        Tone::Light => Color::rgba(255, 255, 255, 160),
+        Tone::Dark => Color::rgba(0, 0, 0, 160),
+    }
+}
+
+// Dim the wallpaper independently of the contrast scrim behind lock labels.
 pub fn lock_shade(light: Option<f32>, dimmed: bool) -> Color {
-    let least: f32 = if dimmed { 0.45 } else { 0.12 };
-
-    // what shows through is at most as light as 0.4, under which light text reads
-    let needed = 1.0 - 0.4 / light.unwrap_or(0.6).max(0.4);
-
-    Color::rgba(0, 0, 0, (least.max(needed) * 255.0).round() as u8)
+    let strength = if dimmed {
+        0.45 + 0.15 * light.unwrap_or(0.6)
+    } else {
+        0.12
+    };
+    Color::rgba(0, 0, 0, (strength * 255.0).round() as u8)
 }
 
 // Short numeric labels can use the system mono fallback without changing the shell font.

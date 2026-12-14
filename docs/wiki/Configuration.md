@@ -19,6 +19,8 @@ kanade status
 
 The default finish is **Mono** (`appearance.finish = "mono"`). Existing files and `kanade config set` still accept `tinted-solid`. Settings and `kanade config get` use `mono`. Paper follows `appearance.tone` and keeps its colors when the wallpaper or track changes.
 
+The lock screen uses the same finish and color tone for its clock, password field, status and media controls. `lock.backdrop` independently selects what appears behind them. Blur frosts the controls locally, so a sharp wallpaper stays sharp outside the controls. If the wallpaper cannot load, the current finish supplies the solid background.
+
 ## How Kanade reads it
 
 Later layers win. Kanade merges tables by key and replaces lists in full.
