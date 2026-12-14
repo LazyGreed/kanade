@@ -603,7 +603,7 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let image = transition.or_else(|| path.map(|path| Image::cover(path)));
+    let image = transition.or_else(|| path.map(Image::cover));
     let visible = image.is_some();
     let child: Box<dyn Widget> = match image {
         Some(image) => Box::new(

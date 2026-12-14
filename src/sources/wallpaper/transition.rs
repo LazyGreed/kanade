@@ -32,13 +32,88 @@ struct Layer {
     ticket: Arc<AtomicBool>,
     old: Arc<Bitmap>,
     new: Arc<Bitmap>,
+    source: PathBuf,
     path: PathBuf,
+    position: Duration,
+    backwards: bool,
     transition: Transition,
     origin: (f32, f32),
     ready: mpsc::SyncSender<()>,
     mapped: AtomicU8,
     start: Option<Instant>,
     expires: Instant,
+}
+
+impl Layer {
+    fn position_at(&self, now: Instant) -> Duration {
+        let Some(start) = self.start else {
+            return self.position;
+        };
+        let elapsed = now.saturating_duration_since(start);
+        if self.backwards {
+            self.position.saturating_sub(elapsed)
+        } else {
+            (self.position + elapsed).min(self.transition.duration)
+        }
+    }
+
+    fn cancel(&mut self, now: Instant) -> bool {
+        // Before the backend swap, resume a held reversal toward the source.
+        if !self.backwards && self.position.is_zero() {
+            return false;
+        }
+        std::mem::swap(&mut self.source, &mut self.path);
+        self.backwards = !self.backwards;
+        self.start = Some(now);
+        self.expires = now + self.remaining();
+        true
+    }
+
+    fn remaining(&self) -> Duration {
+        if self.backwards {
+            self.position
+        } else {
+            self.transition.duration - self.position
+        }
+    }
+
+    // Preserve shader inputs in their original order, including the click origin.
+    fn retrace(
+        &self,
+        old: &Path,
+        path: &Path,
+        ticket: &Ticket,
+        ready: &mpsc::SyncSender<()>,
+    ) -> Option<Self> {
+        if self.path != old || self.source != path || self.start.is_none() {
+            return None;
+        }
+        Some(Self {
+            ticket: ticket.0.clone(),
+            old: self.old.clone(),
+            new: self.new.clone(),
+            source: self.path.clone(),
+            path: self.source.clone(),
+            position: self.position,
+            backwards: self.backwards,
+            transition: self.transition,
+            origin: self.origin,
+            ready: ready.clone(),
+            mapped: AtomicU8::new(0),
+            start: self.start,
+            expires: self.expires,
+        })
+    }
+
+    fn hold(&mut self, now: Instant) {
+        // Other outputs may have needed decoding. Sample all retained pairs at publication.
+        if self.start.is_some() {
+            self.position = self.position_at(now);
+            self.backwards = !self.backwards;
+            self.start = None;
+        }
+        self.expires = now + super::LIMIT + MAP_WAIT;
+    }
 }
 
 impl Service for Scenes {
@@ -103,7 +178,7 @@ impl Scenes {
                 return false;
             }
             layer.start = Some(now);
-            layer.expires = now + layer.transition.duration;
+            layer.expires = now + layer.remaining();
             true
         });
     }
@@ -121,7 +196,15 @@ impl Scenes {
         });
         self.pending
             .push((output.clone(), Arc::downgrade(&ticket.0)));
-        self.layers.retain(|name, _| !targets(output, name));
+    }
+}
+
+pub(super) fn clear(output: &Output) {
+    let mut scenes = Scenes::write();
+    let before = scenes.layers.len();
+    scenes.layers.retain(|name, _| !targets(output, name));
+    if before == scenes.layers.len() {
+        scenes.quiet();
     }
 }
 
@@ -133,11 +216,8 @@ impl Ticket {
     pub(super) fn new(output: &Output) -> Self {
         let ticket = Self::default();
         let mut scenes = Scenes::write();
-        let before = scenes.layers.len();
         scenes.replace(output, &ticket);
-        if before == scenes.layers.len() {
-            scenes.quiet();
-        }
+        scenes.quiet();
         ticket
     }
 
@@ -166,6 +246,14 @@ impl Ticket {
         let (ready, mapped) = mpsc::sync_channel(monitors.len());
         for (name, old) in monitors {
             if old == path {
+                continue;
+            }
+            if let Some(layer) = Scenes::read()
+                .layers
+                .get(&name)
+                .and_then(|layer| layer.retrace(old, path, self, &ready))
+            {
+                layers.insert(name, layer);
                 continue;
             }
             let live = super::wallpaper_moving::current_shot(&name);
@@ -198,13 +286,16 @@ impl Ticket {
                     ticket: self.0.clone(),
                     old: live.unwrap_or_else(|| pictures[old.as_path()].clone()),
                     new: pictures[path].clone(),
+                    source: old.clone(),
                     path: path.to_owned(),
+                    position: Duration::ZERO,
+                    backwards: false,
                     transition,
                     origin: origin(from),
                     ready: ready.clone(),
                     mapped: AtomicU8::new(0),
                     start: None,
-                    expires: Instant::now() + super::LIMIT + MAP_WAIT,
+                    expires: Instant::now(),
                 },
             );
         }
@@ -217,6 +308,10 @@ impl Ticket {
             if !self.current() {
                 scenes.quiet();
                 return false;
+            }
+            let now = Instant::now();
+            for layer in layers.values_mut() {
+                layer.hold(now);
             }
             scenes.layers.extend(layers);
         }
@@ -232,6 +327,15 @@ impl Ticket {
             }
         }
         true
+    }
+
+    pub(super) fn cancel(&self) {
+        let mut scenes = Scenes::write();
+        let now = Instant::now();
+        scenes
+            .layers
+            .retain(|_, layer| !Arc::ptr_eq(&layer.ticket, &self.0) || layer.cancel(now));
+        CHANGED.nudge();
     }
 
     pub(super) fn finish(&self, success: bool) {
@@ -256,23 +360,20 @@ pub(crate) fn frame(name: &str, preview: Option<&Path>) -> Option<Image> {
     if now >= layer.expires {
         return None;
     }
-    let progress = if let Some(start) = layer.start {
+    if layer.start.is_some() {
         request_frame();
-        now.saturating_duration_since(start).as_secs_f32() / layer.transition.duration.as_secs_f32()
-    } else {
-        if preview.is_none() {
-            // Each output acknowledges its second draw exactly once.
-            match layer.mapped.fetch_max(1, Ordering::Relaxed) {
-                0 => request_frame(),
-                1 => {
-                    layer.mapped.store(2, Ordering::Relaxed);
-                    let _ = layer.ready.try_send(());
-                }
-                _ => {}
+    } else if preview.is_none() {
+        // Each output acknowledges its second draw exactly once.
+        match layer.mapped.fetch_max(1, Ordering::Relaxed) {
+            0 => request_frame(),
+            1 => {
+                layer.mapped.store(2, Ordering::Relaxed);
+                let _ = layer.ready.try_send(());
             }
+            _ => {}
         }
-        0.0
-    };
+    }
+    let progress = layer.position_at(now).as_secs_f32() / layer.transition.duration.as_secs_f32();
     Some(Image::transition(
         layer.old.clone(),
         layer.new.clone(),
@@ -364,37 +465,88 @@ mod tests {
         assert!(!second.current() && !third.current());
     }
 
+    fn ocean_to_sunset(ticket: &Ticket, now: Instant) -> Layer {
+        Layer {
+            ticket: ticket.0.clone(),
+            old: Arc::new(Bitmap::empty()),
+            new: Arc::new(Bitmap::empty()),
+            source: "ocean".into(),
+            path: "sunset".into(),
+            position: Duration::ZERO,
+            backwards: false,
+            transition: Transition {
+                kind: "ripple",
+                duration: Duration::from_secs(1),
+            },
+            origin: (0.2, 0.8),
+            ready: mpsc::sync_channel(1).0,
+            mapped: AtomicU8::new(0),
+            start: None,
+            expires: now,
+        }
+    }
+
+    #[test]
+    fn rapid_reversals_retrace_the_same_pixels_and_cancel_back_to_the_backend() {
+        let now = Instant::now();
+        let ms = Duration::from_millis;
+        let mut scenes = Scenes::default();
+        let first = Ticket::default();
+        let second = Ticket::default();
+        let third = Ticket::default();
+        let ready = mpsc::sync_channel(1).0;
+        scenes.replace(&Output::All, &first);
+        scenes
+            .layers
+            .insert("a".into(), ocean_to_sunset(&first, now));
+        scenes.finish(&first, true, now);
+        scenes.replace(&Output::All, &second);
+        assert!(!first.current());
+        let active = &scenes.layers["a"];
+        assert!(
+            active
+                .retrace(Path::new("sunset"), Path::new("forest"), &second, &ready)
+                .is_none()
+        );
+        let mut reverse = active
+            .retrace(Path::new("sunset"), Path::new("ocean"), &second, &ready)
+            .unwrap();
+        reverse.hold(now + ms(400));
+        assert!(Arc::ptr_eq(&active.old, &reverse.old));
+        assert!(Arc::ptr_eq(&active.new, &reverse.new));
+        assert_eq!(active.origin, reverse.origin);
+        assert_eq!(reverse.position_at(now + ms(500)), ms(400));
+        scenes.layers.insert("a".into(), reverse);
+        scenes.finish(&second, true, now + ms(500));
+        assert_eq!(scenes.layers["a"].expires, now + ms(900));
+        let mut forward = scenes.layers["a"]
+            .retrace(Path::new("ocean"), Path::new("sunset"), &third, &ready)
+            .unwrap();
+        forward.hold(now + ms(600));
+        assert_eq!(forward.position, ms(300));
+        assert_eq!(forward.remaining(), ms(700));
+        assert!(forward.cancel(now + ms(650)));
+        assert_eq!(forward.path, Path::new("ocean"));
+        assert_eq!(forward.position_at(now + ms(750)), ms(200));
+        assert_eq!(forward.expires, now + ms(950));
+        assert!(!ocean_to_sunset(&third, now).cancel(now));
+    }
+
     #[test]
     fn one_epoch_for_all_layers_and_no_overlay_after_failure() {
         let now = Instant::now();
         let mut scenes = Scenes::default();
         let ticket = Ticket::default();
-        let bitmap = Arc::new(Bitmap::empty());
         for name in ["a", "b"] {
-            scenes.layers.insert(
-                name.to_owned(),
-                Layer {
-                    ticket: ticket.0.clone(),
-                    old: bitmap.clone(),
-                    new: bitmap.clone(),
-                    path: PathBuf::new(),
-                    transition: Transition::default(),
-                    origin: origin(None),
-                    ready: mpsc::sync_channel(1).0,
-                    mapped: AtomicU8::new(0),
-                    start: None,
-                    expires: now,
-                },
-            );
+            scenes
+                .layers
+                .insert(name.to_owned(), ocean_to_sunset(&ticket, now));
         }
         scenes.finish(&ticket, true, now);
         assert_eq!(scenes.layers["a"].start, Some(now));
-        assert_eq!(
-            scenes.layers["b"].expires,
-            now + Transition::default().duration
-        );
+        assert_eq!(scenes.layers["b"].expires, now + Duration::from_secs(1));
         scenes.replace(&Output::Named("a".into()), &Ticket::default());
-        assert_eq!(scenes.layers.len(), 1);
+        assert_eq!(scenes.layers.len(), 2);
         assert!(scenes.layers.contains_key("b"));
         scenes.finish(&ticket, false, now);
         assert!(scenes.layers.is_empty());
