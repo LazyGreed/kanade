@@ -395,6 +395,18 @@ pub(crate) fn row_view_detailed(
         Line::Key(key) => {
             let setting = setting(key).expect("the layout's keys are the schema's");
             let (control, beside) = control(settings, setting, roles);
+            let control = match key {
+                "appearance.opacity"
+                | "appearance.blur_enabled"
+                | "appearance.gradient_angle"
+                | "appearance.noise"
+                | "appearance.ambient" => Box::new(flow(
+                    vec![super::palette::sample(), control],
+                    content(),
+                    12.0,
+                )) as Box<dyn Widget>,
+                _ => control,
+            };
 
             let mut label_widget =
                 label(settings, &[setting], setting.label, &help(setting), roles);
@@ -1210,6 +1222,10 @@ pub(crate) fn control(
 
             (stepper(setting, number, steps, settings, roles), true)
         }
+        Kind::Text(field) if super::palette::COLORS.contains(&key) => (
+            super::palette::editor(setting, (field.get)(read).as_deref(), settings, roles),
+            false,
+        ),
         Kind::Text(_) if key == "appearance.font" => (
             super::font_picker::view(settings, roles),
             settings.font_page.is_none(),
