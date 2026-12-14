@@ -308,6 +308,11 @@ fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
     a.opacity = 50;
     a.spacing = 120;
     assert_eq!(finish_metrics(&a), (48.0, 0.5, 28.8));
+    a.finish = Finish::Blur;
+    a.blur_enabled = true;
+    assert_eq!(finish_metrics(&a).1, crate::pane::BLUR_FILL * 0.5);
+    a.high_contrast = true;
+    assert_eq!(finish_metrics(&a), (48.0, 1.0, 28.8));
 }
 
 pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
@@ -363,12 +368,12 @@ fn finish_picker_and_live_shell_follow_tone() {
     let mut cfg = config::Config::default();
     cfg.appearance.finish = Finish::Paper;
     for tone in [Tone::Light, Tone::Dark] {
-        let preview = finish_preview("paper", tone);
+        cfg.appearance.tone = tone;
+        let preview = finish_preview("paper", &cfg.appearance);
         assert_eq!(fixed(preview.width()), 116.0);
         assert_eq!(fixed(preview.height()), 54.0);
         let expected = crate::appearance::island_roles(Finish::Paper, tone);
         assert_eq!(expected, Palette::notebook(tone).shell());
-        cfg.appearance.tone = tone;
         config::install(cfg.clone());
         assert_eq!(theme::island(), expected);
         assert_eq!(theme::pane_rim(), expected.outline);
@@ -383,6 +388,13 @@ fn finish_picker_and_live_shell_follow_tone() {
         .parse::<toml::Table>()
         .unwrap();
     assert!(config::apply_table(&mut cfg, &contrast).is_empty());
+    let mut desktop = cfg.clone();
+    desktop.appearance.opacity = 50;
+    desktop.appearance.blur_enabled = true;
+    config::install(desktop);
+    let active = config::get();
+    assert_eq!(finish_metrics(&active.appearance).1, 1.0);
+    assert_eq!(preview_opacity(Finish::Blur, &active.appearance, 100), 1.0);
     config::install(cfg);
     {
         let _output = theme::Output::enter("bright");
@@ -468,25 +480,34 @@ fn check_lock_sample() {
     }
 }
 
+fn preview_opacity(finish: Finish, a: &Appearance, percent: u32) -> f32 {
+    if a.high_contrast {
+        return 1.0;
+    }
+    let fill = if finish == Finish::Blur && a.blur_enabled {
+        crate::pane::BLUR_FILL
+    } else {
+        1.0
+    };
+    fill * (percent as f32 / 100.0)
+}
+
 fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
     let radius = if a.radius == 0 {
         a.shape.radius(a.finish, 48.0)
     } else {
         a.radius as f32
     };
-    let opacity = if a.finish == Finish::Blur && a.blur_enabled {
-        crate::pane::BLUR_FILL
-    } else {
-        1.0
-    };
     (
         radius,
-        opacity * a.opacity as f32 / 100.0,
+        preview_opacity(a.finish, a, a.opacity),
         24.0 * a.spacing as f32 / 100.0,
     )
 }
 
-pub(super) fn custom_finish(a: &Appearance) -> Box<dyn Widget> {
+pub(super) fn custom_finish() -> Box<dyn Widget> {
+    let live = crate::config::get();
+    let a = &live.appearance;
     let (radius, opacity, gap) = finish_metrics(a);
     let shell = if a.finish == theme::finish() {
         theme::island()
@@ -536,7 +557,8 @@ pub(super) fn custom_finish(a: &Appearance) -> Box<dyn Widget> {
     )
 }
 
-pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
+pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
+    let tone = a.tone;
     let finish = Finish::named(option);
     let shell = if finish == Finish::Mono && theme::finish() == Finish::Mono {
         theme::island()
@@ -561,12 +583,7 @@ pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
         );
     }
     let widget = finish == Finish::Mono;
-    let glass = finish == Finish::Blur;
-    let surface = if glass {
-        theme::faded(shell.surface, crate::pane::BLUR_FILL)
-    } else {
-        shell.surface
-    };
+    let surface = theme::faded(shell.surface, preview_opacity(finish, a, 100));
     // Sample the synced desktop palette only inside the shell finish diagram.
     let desktop = theme::roles();
     let mut layers = children![

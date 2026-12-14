@@ -178,7 +178,7 @@ pub(crate) fn section_view(
     let mut sampled = false;
     for row in rows {
         if !sampled && custom_finish_row(row) {
-            rows_view.push(custom_finish(&settings.read.appearance));
+            rows_view.push(custom_finish());
             sampled = true;
         }
         if let Line::Key(MODULES) = row {
@@ -227,7 +227,7 @@ pub(crate) fn section_view_matched(
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
     if rows.iter().any(|(row, _)| custom_finish_row(row)) {
-        items.push(custom_finish(&settings.read.appearance));
+        items.push(custom_finish());
     }
     for (row, match_score) in rows {
         if let Line::Key(MODULES) = row {
@@ -361,6 +361,16 @@ pub(crate) fn flow(items: Vec<Box<dyn Widget>>, width: f32, gap: f32) -> Column 
         lines.push(Box::new(Row::new(row).gap(gap).align(Center)));
     }
     Column::new(lines).gap(6.0)
+}
+
+#[test]
+fn nine_choices_wrap_into_three_rows() {
+    let choices = (0..9)
+        .map(|_| Box::new(Rectangle::new().width(100.0).height(32.0)) as Box<dyn Widget>)
+        .collect();
+    let rows = flow(choices, 304.0, 2.0);
+    assert_eq!(fixed(Widget::width(&rows)), 304.0);
+    assert_eq!(fixed(Widget::height(&rows)), 108.0);
 }
 
 pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
@@ -1060,15 +1070,18 @@ pub(crate) fn control(
                 "appearance.tone" => {
                     cards(id, options, chosen, settings, roles, tone_preview, choose)
                 }
-                "appearance.finish" => cards(
-                    id,
-                    options,
-                    chosen,
-                    settings,
-                    roles,
-                    |option| finish_preview(option, read.appearance.tone),
-                    choose,
-                ),
+                "appearance.finish" => {
+                    let live = config::get();
+                    cards(
+                        id,
+                        options,
+                        chosen,
+                        settings,
+                        roles,
+                        |option| finish_preview(option, &live.appearance),
+                        choose,
+                    )
+                }
                 "appearance.motion" => cards(
                     id,
                     options,
