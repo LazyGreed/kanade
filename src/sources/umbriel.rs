@@ -184,12 +184,12 @@ pub struct Umbriel {
 }
 
 impl Umbriel {
-    // Overview highlighting can fall back to remembered focus. Moving a window cannot.
+    // A remembered workspace selection alone cannot authorize a move.
     pub(crate) fn drag_window(&self) -> Option<u64> {
         let focused = self.seen.focused_window.as_ref()?;
         let hex = self.window_bridge.hex(focused.id)?;
         let workspace = self.workspace_bridge.str_id(focused.workspace_id?)?;
-        (self.connected && active_window(&self.raw_windows, &hex, &workspace)).then_some(focused.id)
+        (self.connected && move_target(&self.raw_windows, &hex, &workspace)).then_some(focused.id)
     }
 
     pub fn output_origin(&self, name: &str) -> Option<(i32, i32)> {
@@ -509,12 +509,16 @@ pub fn move_window_to_workspace(workspace_id: u64) -> Result<(), String> {
     decode_response(&reply.to_string())
 }
 
-fn active_window(windows: &[Json], hex: &str, workspace: &str) -> bool {
-    let mut active = windows.iter().filter(|w| w["active"] == true);
-    active
+fn move_target(windows: &[Json], hex: &str, workspace: &str) -> bool {
+    // The overview takes keyboard focus. Umbriel then clears active but keeps the
+    // move command's target focused. move_selector also checks the focused workspace.
+    let mut candidates = windows
+        .iter()
+        .filter(|w| w["active"] == true || (w["workspace"] == workspace && w["focused"] == true));
+    candidates
         .next()
-        .is_some_and(|w| w["id"] == hex && w["workspace"] == workspace)
-        && active.next().is_none()
+        .is_some_and(|w| w["id"] == hex && w["workspace"] == workspace && w["active"].is_boolean())
+        && candidates.next().is_none()
 }
 
 fn move_selector(
@@ -626,10 +630,10 @@ impl DragMove {
             "output": output,
         })
         .to_string();
-        // The command has no window selector. Query seat focus last and never try to restore it.
+        // The command has no window selector. Check its target last without changing focus.
         let windows = query(r#"{"cmd":"windows"}"#)?;
         if !windows["err"].is_null()
-            || !active_window(windows["ok"].as_array().ok_or_else(stale)?, hex, from)
+            || !move_target(windows["ok"].as_array().ok_or_else(stale)?, hex, from)
         {
             return Err(stale());
         }
@@ -1364,7 +1368,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn overview_move_requires_fresh_workspace_identity_and_seat_focus() {
+    fn overview_move_requires_fresh_workspace_identity_and_focus() {
         use serde_json::json;
         let mut state = Umbriel {
             connected: true,
@@ -1421,6 +1425,18 @@ mod tests {
         assert!(state.seen.focused_window.is_some());
         assert_eq!(state.drag_window(), None);
         assert!(DragMove::capture(&state, window, source, destination).is_err());
+
+        // A layer with keyboard focus leaves the window focused but inactive.
+        state.raw_windows[0]["focused"] = json!(true);
+        update_windows_from_raw(&mut state);
+        assert!(DragMove::capture(&state, window, source, destination).is_ok());
+        let mut current = json!(state.raw_windows);
+        assert!(action(&rows, &current).is_ok());
+        assert!(action(&rows, &json!([current[0], current[0]])).is_err());
+        current.as_array_mut().unwrap().push(json!({
+            "id":"def", "workspace":"B:1", "active":true
+        }));
+        assert!(action(&rows, &current).is_err());
     }
 
     #[test]
