@@ -6,26 +6,24 @@
 //! `backlight` and `ddcci`; anything else is read as `auto`), the level is that of the external
 //! monitor on the focused output, over DDC/CI. With no external monitor focused there,
 //! the one chosen before stands, its index clamped to the monitors now present. A monitor's level is
-//! read once, on the `ddc` thread, and kept: the poll never touches the bus, and a change made on
-//! the monitor's own buttons is not seen.
+//! read on the ddc thread and cached until hotplug or wake. A periodic scan covers missed events.
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 use kanade_runtime::worker::{self, Key};
 
-use crate::bus::{Argument, Bus};
+use crate::bus::{Argument, Bus, SignalEvent, Value};
 use crate::config::{self, Backend};
 use crate::sources::compositor;
 use crate::sources::ddc::{self, Monitor, Reading};
-use crate::sources::uevent;
 use crate::sources::wake::Message;
+use crate::sources::{sleep, uevent};
 
 const BACKLIGHTS: &str = "/sys/class/backlight";
 
@@ -37,23 +35,34 @@ const SESSION: &str = "org.freedesktop.login1.Session";
 // later; a focus change looks at once instead, and does not put the deadline off
 const RESCAN: Duration = Duration::from_secs(10);
 
-// the focus-change notification, set while the ddc listener waits: bounded to one wake, since
-// only whether the focus moved matters, not how many events said so
-static FOCUS: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
 static WATCHED: OnceLock<()> = OnceLock::new();
 
 fn focus_changed() {
-    let focus = FOCUS.locked();
+    worker::run_latest(Key("brightness-focus"), Brightness::refresh);
+}
 
-    if let Some(sender) = focus.as_ref() {
-        let _ = sender.try_send(());
-    }
+fn resume_message(arguments: &[Value]) -> Option<Message> {
+    matches!(arguments.first(), Some(Value::Bool(false))).then_some(Message::Announced)
+}
+
+// Brightness also runs without the lock module and its sleep inhibitor.
+fn watch_resume(send: Sender<Message>) -> crate::bus::SignalGuard {
+    Bus::system().watch_signals(sleep::sleep_rule(), true, move |event| {
+        let message = match event {
+            SignalEvent::Signal(signal) => resume_message(signal.arguments()),
+            SignalEvent::Reconnected => Some(Message::Announced),
+            SignalEvent::Disconnected => None,
+        };
+        message.is_none_or(|message| send.send(message).is_ok())
+    })
 }
 
 #[derive(Default)]
 pub struct Brightness {
     // none on a desktop monitor without a backlight
     path: Option<PathBuf>,
+    pending: Option<(u64, u8)>,
+    generation: u64,
 
     // the external monitors, when DDC/CI is the backend, and the one on the focused output
     screens: Vec<Screen>,
@@ -68,7 +77,21 @@ struct Screen {
 
     // none until the ddc thread read it
     reading: Option<Reading>,
-    asked: bool,
+    read: ReadState,
+}
+
+#[derive(PartialEq, Eq)]
+enum ReadState {
+    Needed,
+    Pending,
+    Done,
+}
+
+#[derive(PartialEq, Eq)]
+enum Scan {
+    Keep,
+    Refresh,
+    Invalidate,
 }
 
 impl Service for Brightness {
@@ -80,7 +103,7 @@ impl Service for Brightness {
         };
         let mut brightness = Self {
             screens: match (&path, backend) {
-                (None, Backend::Auto | Backend::Ddc) => screens(ddc::monitors(), &[]),
+                (None, Backend::Auto | Backend::Ddc) => screens(ddc::monitors(), &[], Scan::Keep),
                 _ => Vec::new(),
             },
             path,
@@ -138,6 +161,7 @@ impl Brightness {
 
     fn listen_backlight() {
         let (send, recv) = mpsc::channel();
+        let _resume = watch_resume(send.clone());
         let _subscription = uevent::subscribe("backlight", send);
         let mut up = false;
 
@@ -177,55 +201,44 @@ impl Brightness {
     }
 
     fn listen_ddc() {
-        let (send, recv) = mpsc::sync_channel(1);
-
-        *FOCUS.locked() = Some(send);
-
-        // one subscription for the process, whatever restarts the listener; focus moves in
-        // either compositor, through the shared path
+        let (send, recv) = mpsc::channel();
+        let _resume = watch_resume(send.clone());
+        let _subscription = uevent::subscribe("drm", send);
         if WATCHED.set(()).is_ok() {
             compositor::watch_focus(focus_changed);
         }
 
-        // the subscription's own first read is what the look below does
-        while recv.try_recv().is_ok() {}
-
-        // the first look is now, not after the wait: it asks the focused monitor for its level
-        Self::refresh();
-
-        // a deadline, not a timeout per wait: focus wakes come far more often than the rescan is
-        // due, and each one restarting the wait would starve it
+        let mut up = false;
         let mut due = Instant::now() + RESCAN;
-
+        Self::refresh();
         loop {
-            match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
-                Ok(()) => {
-                    // every wake after this one is the same look again
-                    while recv.try_recv().is_ok() {}
-
-                    Self::refresh();
+            let scan = match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(message) => {
+                    let mut scan = Scan::Refresh;
+                    for event in std::iter::once(message).chain(recv.try_iter()) {
+                        match event {
+                            Message::Up => up = true,
+                            Message::Down => up = false,
+                            Message::Announced => scan = Scan::Invalidate,
+                        }
+                    }
+                    scan
                 }
-                Err(RecvTimeoutError::Timeout) => {
-                    Self::rescan();
-
-                    due = Instant::now() + RESCAN;
-                }
-                Err(RecvTimeoutError::Disconnected) => {
-                    thread::sleep(RESCAN);
-                    Self::rescan();
-
-                    due = Instant::now() + RESCAN;
-                }
+                Err(RecvTimeoutError::Timeout) if up => Scan::Keep,
+                Err(RecvTimeoutError::Timeout) => Scan::Refresh,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            let monitors = ddc::monitors();
+            let mut service = Self::write();
+            let before = (service.present(), service.current, service.percent);
+            service.rediscover(monitors, scan);
+            service.update_screens();
+            if before == (service.present(), service.current, service.percent) {
+                service.quiet();
             }
-        }
-    }
-
-    // the monitors are looked for again, as the wait's time running out does
-    fn rescan() {
-        let mut service = Self::write();
-
-        if !service.rescan_screens() {
-            service.quiet();
+            if Instant::now() >= due {
+                due = Instant::now() + RESCAN;
+            }
         }
     }
 
@@ -244,22 +257,31 @@ impl Brightness {
 
     // the monitor on the focused output, else the one before; asks the ddc thread for its level once
     fn update_screens(&mut self) -> bool {
-        self.choose()
+        self.choose(
+            compositor::focused_output().as_deref(),
+            |bus, generation| {
+                ddc::ask(bus, move |reading| {
+                    let mut brightness = Brightness::write();
+
+                    if brightness.learn(generation, bus, reading) {
+                        brightness.update_screens();
+                    } else {
+                        brightness.quiet();
+                    }
+                });
+            },
+        )
     }
 
-    // looks for the monitors again, keeping what is known of those still there
-    fn rescan_screens(&mut self) -> bool {
-        let known = std::mem::take(&mut self.screens);
-
-        self.screens = screens(ddc::monitors(), &known);
-
-        self.choose()
+    fn rediscover(&mut self, monitors: Vec<Monitor>, scan: Scan) {
+        self.generation = self.generation.wrapping_add(1);
+        self.screens = screens(monitors, &self.screens, scan);
     }
 
-    fn choose(&mut self) -> bool {
+    fn choose(&mut self, focused: Option<&str>, ask: impl FnOnce(u32, u64)) -> bool {
         let before = (self.current, self.percent);
 
-        if let Some(focused) = compositor::focused_output().as_deref()
+        if let Some(focused) = focused
             && let Some(at) = self
                 .screens
                 .iter()
@@ -271,17 +293,10 @@ impl Brightness {
         self.current = self.current.min(self.screens.len().saturating_sub(1));
 
         if let Some(screen) = self.screens.get_mut(self.current)
-            && screen.reading.is_none()
-            && !screen.asked
+            && screen.read == ReadState::Needed
         {
-            let bus = screen.monitor.bus;
-
-            screen.asked = true;
-            ddc::ask(bus, move |reading| {
-                let mut brightness = Brightness::write();
-
-                brightness.learn(bus, reading);
-            });
+            screen.read = ReadState::Pending;
+            ask(screen.monitor.bus, self.generation);
         }
 
         self.percent = self
@@ -293,44 +308,67 @@ impl Brightness {
     }
 
     // the ddc thread's answer; a failed one is asked again when the monitors are looked for again
-    fn learn(&mut self, bus: u32, reading: Option<Reading>) {
-        if let Some(screen) = self
-            .screens
-            .iter_mut()
-            .find(|screen| screen.monitor.bus == bus)
+    fn learn(&mut self, generation: u64, bus: u32, reading: Option<Reading>) -> bool {
+        if self.generation == generation
+            && let Some(screen) = self
+                .screens
+                .iter_mut()
+                .find(|screen| screen.monitor.bus == bus && screen.read == ReadState::Pending)
         {
-            screen.reading = reading;
+            screen.read = ReadState::Done;
+            if let Some(reading) = reading {
+                screen.reading = Some(reading);
+                return true;
+            }
         }
-
-        self.update_screens();
+        false
     }
 
     pub fn percent(&self) -> u8 {
-        self.percent
+        self.pending.map_or(self.percent, |(_, target)| target)
     }
 
-    // logind writes the backlight for whoever sits at the machine, with no password
     pub fn set(percent: u8) {
-        let mut write = Self::write();
-        let brightness = &mut *write;
+        Self::write().apply(percent);
+    }
 
-        // a monitor's level is remembered at once, and written by the ddc thread, newest only
-        if brightness.path.is_none() {
-            if let Some(screen) = brightness.screens.get_mut(brightness.current)
+    fn apply(&mut self, percent: u8) {
+        if let Some(path) = self.path.clone() {
+            let generation = self.queue(percent);
+            worker::run_latest(BACKLIGHT, move || {
+                write_level(&path, percent);
+                let mut brightness = Self::write();
+                if brightness.complete(generation) {
+                    brightness.update();
+                } else {
+                    brightness.quiet();
+                }
+            });
+        } else {
+            if let Some(screen) = self.screens.get_mut(self.current)
                 && let Some(reading) = &mut screen.reading
             {
+                // A refresh queued before this write must not undo it.
+                screen.read = ReadState::Done;
                 reading.current = ddc::value_of(percent, reading.max);
                 ddc::set(screen.monitor.bus, percent, reading.max);
             }
-
-            brightness.update_screens();
-            return;
+            self.update_screens();
         }
+    }
 
-        write.quiet();
-        drop(write);
+    fn queue(&mut self, percent: u8) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = Some((self.generation, percent.clamp(1, 100)));
+        self.generation
+    }
 
-        worker::run_latest(BACKLIGHT, move || write_level(percent));
+    fn complete(&mut self, generation: u64) -> bool {
+        if self.pending.is_some_and(|(id, _)| id == generation) {
+            self.pending = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -347,15 +385,23 @@ fn drain_uevents(recv: &Receiver<Message>, up: &mut bool) {
 const BACKLIGHT: Key = Key("backlight");
 
 // the monitors found, with what is already known of those that were there
-fn screens(monitors: Vec<Monitor>, known: &[Screen]) -> Vec<Screen> {
+fn screens(monitors: Vec<Monitor>, known: &[Screen], scan: Scan) -> Vec<Screen> {
+    let known = if scan == Scan::Invalidate { &[] } else { known };
     monitors
         .into_iter()
         .map(|monitor| {
-            let before = known.iter().find(|screen| screen.monitor == monitor);
-
+            let reading = known
+                .iter()
+                .find(|screen| screen.monitor == monitor)
+                .and_then(|screen| screen.reading);
+            let read = if reading.is_some() && scan == Scan::Keep {
+                ReadState::Done
+            } else {
+                ReadState::Needed
+            };
             Screen {
-                reading: before.and_then(|screen| screen.reading),
-                asked: false,
+                reading,
+                read,
                 monitor,
             }
         })
@@ -374,6 +420,15 @@ pub enum Request {
 const STEP: u8 = 5;
 
 impl Request {
+    fn target(self, now: u8) -> Option<u8> {
+        match self {
+            Self::Status => None,
+            Self::Set(percent) => Some(percent),
+            Self::Up => Some(now.saturating_add(STEP).min(100)),
+            Self::Down => Some(now.saturating_sub(STEP).max(1)),
+        }
+    }
+
     pub fn parse(arguments: &[&str]) -> Option<Request> {
         match arguments {
             ["set", percent] => percent
@@ -391,38 +446,26 @@ impl Request {
 
 // `kanade brightness`: the level of the backlight, or of the monitor on the focused output
 pub fn request(request: Request) -> Result<String, String> {
-    let (present, now) = {
-        let brightness = Brightness::read();
-
-        (brightness.present(), brightness.percent())
-    };
-
-    if !present {
+    let mut brightness = Brightness::write();
+    if !brightness.present() {
+        brightness.quiet();
         return Err(String::from("there is no brightness to set"));
     }
-
-    let want = match request {
-        Request::Status => return Ok(format!("{now}%")),
-        Request::Set(percent) => percent,
-        Request::Up => now.saturating_add(STEP).min(100),
-        Request::Down => now.saturating_sub(STEP).max(1),
+    let now = brightness.percent();
+    let Some(want) = request.target(now) else {
+        brightness.quiet();
+        return Ok(format!("{now}%"));
     };
-
-    Brightness::set(want);
-
+    brightness.apply(want);
     Ok(format!("{want}%"))
 }
 
-fn write_level(percent: u8) {
-    let Some(path) = Brightness::read().path.clone() else {
-        return;
-    };
-
+fn write_level(path: &Path, percent: u8) {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return;
     };
 
-    let highest = read(&path, "max_brightness");
+    let highest = read(path, "max_brightness");
 
     // never 0, a black screen is hard to undo without seeing it
     let percent = u64::from(percent.clamp(1, 100));
@@ -436,12 +479,6 @@ fn write_level(percent: u8) {
     ];
 
     Bus::system().call(LOGIND, SESSION_PATH, SESSION, "SetBrightness", &arguments);
-
-    let mut brightness = Brightness::write();
-
-    if !brightness.update() {
-        brightness.quiet();
-    }
 }
 
 /*
@@ -470,4 +507,101 @@ fn read(folder: &Path, name: &str) -> u64 {
     let text = fs::read_to_string(folder.join(name)).unwrap_or_default();
 
     text.trim().parse().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rapid_steps_survive_stale_polls_and_earlier_writes() {
+        let mut brightness = Brightness {
+            percent: 50,
+            ..Default::default()
+        };
+        let mut writes = Vec::new();
+        for expected in [55, 60, 65] {
+            let target = Request::Up.target(brightness.percent()).unwrap();
+            writes.push(brightness.queue(target));
+            assert_eq!(brightness.percent(), expected);
+        }
+        brightness.percent = 55;
+        assert!(!brightness.complete(writes[0]));
+        assert_eq!(brightness.percent(), 65);
+        assert!(brightness.complete(writes[2]));
+        // A failed final write exposes the actual level again.
+        assert_eq!(brightness.percent(), 55);
+    }
+
+    fn monitor() -> Monitor {
+        Monitor {
+            connector: "DP-1".into(),
+            bus: 7,
+        }
+    }
+
+    fn reading(current: u16) -> Option<Reading> {
+        Some(Reading { current, max: 100 })
+    }
+
+    fn discover(brightness: &mut Brightness, scan: Scan) -> u64 {
+        brightness.rediscover(vec![monitor()], scan);
+        let mut request = None;
+        brightness.choose(None, |bus, generation| {
+            assert_eq!(bus, 7);
+            request = Some(generation);
+        });
+        request.unwrap()
+    }
+
+    #[test]
+    fn reconnect_on_same_bus_rejects_old_reply() {
+        let mut brightness = Brightness::default();
+        let old = discover(&mut brightness, Scan::Invalidate);
+        brightness.rediscover(vec![], Scan::Invalidate);
+        assert!(!brightness.present());
+        let new = discover(&mut brightness, Scan::Invalidate);
+        assert!(brightness.learn(new, 7, reading(36)));
+        assert!(!brightness.learn(old, 7, reading(90)));
+        brightness.choose(None, |_, _| panic!("already read"));
+        assert_eq!(brightness.percent(), 36);
+    }
+
+    #[test]
+    fn fallback_keeps_reading_until_a_refresh_succeeds() {
+        let mut brightness = Brightness::default();
+        let first = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.learn(first, 7, reading(50)));
+        let poll = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.present());
+        assert_eq!(brightness.percent(), 50);
+        assert!(!brightness.learn(poll, 7, None));
+        brightness.choose(None, |_, _| panic!("retry waits for next scan"));
+        assert!(brightness.present());
+        assert_eq!(brightness.percent(), 50);
+        let retry = discover(&mut brightness, Scan::Refresh);
+        assert!(brightness.learn(retry, 7, reading(65)));
+        brightness.choose(None, |_, _| panic!("already read"));
+        assert_eq!(brightness.percent(), 65);
+    }
+
+    #[test]
+    fn wake_rereads_unchanged_connector_and_bus() {
+        let mut brightness = Brightness::default();
+        let first = discover(&mut brightness, Scan::Invalidate);
+        assert!(brightness.learn(first, 7, reading(50)));
+        brightness.rediscover(vec![monitor()], Scan::Keep);
+        brightness.choose(None, |_, _| panic!("ordinary scan keeps the reading"));
+        assert_eq!(brightness.percent(), 50);
+        assert!(resume_message(&[Value::Bool(true)]).is_none());
+        assert!(matches!(
+            resume_message(&[Value::Bool(false)]),
+            Some(Message::Announced)
+        ));
+        let wake = discover(&mut brightness, Scan::Invalidate);
+        assert!(!brightness.present());
+        assert!(brightness.learn(wake, 7, reading(72)));
+        brightness.choose(None, |_, _| panic!("already read"));
+        assert_eq!(brightness.percent(), 72);
+    }
 }
