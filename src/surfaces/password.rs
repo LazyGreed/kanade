@@ -49,7 +49,7 @@ pub fn field(secret: &Secret, width: f32, placeholder: &str) -> Rectangle {
     Rectangle::new()
         .width(width)
         .height(FIELD)
-        .radius(FIELD / 2.0)
+        .radius(theme::panel_radius(FIELD / 2.0))
         .fill(theme::island().surface_container)
         .padding(Padding {
             top: 0.0,
@@ -159,7 +159,7 @@ pub fn auth(
     Rectangle::new()
         .width(width)
         .height(52.0)
-        .radius(theme::radius::ROW)
+        .radius(theme::panel_radius(theme::radius::ROW))
         .fill(colors.surface_container)
         .border(if focused && !checking { 2.0 } else { 1.0 }, border)
         .padding(Padding {

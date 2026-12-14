@@ -192,7 +192,7 @@ fn action(
     let button = Rectangle::new()
         .width(width)
         .height(40.0)
-        .radius(theme::radius::ROW)
+        .radius(theme::panel_radius(theme::radius::ROW))
         .border(border_thickness, border_color)
         .align_child(Center, Center)
         .cursor(if enabled {

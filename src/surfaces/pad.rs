@@ -251,7 +251,7 @@ pub fn tile(
     let tile = Rectangle::new()
         .width(width)
         .height(TILE)
-        .radius(radius::TILE)
+        .radius(theme::panel_radius(radius::TILE))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, node).label(name))
@@ -285,7 +285,7 @@ pub fn pill(
     let pill = Rectangle::new()
         .width(PILL_WIDTH)
         .height(PILL)
-        .radius(PILL / 2.0)
+        .radius(theme::panel_radius(PILL / 2.0))
         .padding(Padding {
             top: 0.0,
             right: 14.0,

@@ -344,7 +344,7 @@ fn row(file: &Recent, ring: bool, visit: u64) -> Rectangle {
     Rectangle::new()
         .width(width())
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET,
@@ -426,7 +426,7 @@ fn footer(lookup: &Lookup, found: usize, all: usize) -> Row {
         Rectangle::new()
             .width(PILL)
             .height(FOOTER)
-            .radius(FOOTER / 2.0),
+            .radius(theme::panel_radius(FOOTER / 2.0)),
     )
     .cursor(Cursor::Pointer)
     .semantics(|| Semantics::new(Role::Button, "refresh"))

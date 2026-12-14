@@ -336,7 +336,7 @@ fn line(row: &App, ring: bool) -> Rectangle {
     Rectangle::new()
         .width(width())
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .identity(&row.id)
         .padding(Padding {
             top: 0.0,

@@ -502,7 +502,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
             Rectangle::new()
                 .width(width)
                 .height(STRIP)
-                .radius(radius::TILE)
+                .radius(theme::panel_radius(radius::TILE))
                 .fill(roles.surface_container)
                 .padding(TILE_GAP / 2.0)
                 .align_child(Start, Start)
@@ -526,7 +526,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
             Rectangle::new()
                 .width(frame_width)
                 .height(STRIP)
-                .radius(radius::TILE)
+                .radius(theme::panel_radius(radius::TILE))
                 .border(1.5, roles.primary)
                 .fill(theme::faded(roles.primary, 0.06))
                 .translate(TILE_INSET + frame_left, 0.0),
@@ -593,7 +593,7 @@ fn tile(window: &StripWindow, ring: bool, height: f32) -> Rectangle {
     let card = Rectangle::new()
         .width(Parent)
         .height(height)
-        .radius(radius::TILE)
+        .radius(theme::panel_radius(radius::TILE))
         .fill(if focused {
             theme::mix(roles.surface_container_high, roles.primary, 0.10)
         } else {

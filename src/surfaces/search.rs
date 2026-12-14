@@ -53,7 +53,7 @@ pub fn field(icon: Icon, query: &str, placeholder: &str, width: f32) -> Rectangl
     Rectangle::new()
         .width(width)
         .height(FIELD)
-        .radius(FIELD / 2.0)
+        .radius(theme::panel_radius(FIELD / 2.0))
         .fill(theme::island().surface_container)
         .padding(Padding {
             top: 0.0,
@@ -191,7 +191,7 @@ pub fn settings_pill(monitor: &str, page: &'static str) -> Rectangle {
         Rectangle::new()
             .width(PILL_WIDTH)
             .height(PILL_HEIGHT)
-            .radius(PILL_HEIGHT / 2.0),
+            .radius(theme::panel_radius(PILL_HEIGHT / 2.0)),
     )
     .align_child(Center, Center)
     .cursor(Cursor::Pointer)

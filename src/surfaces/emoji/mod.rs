@@ -680,7 +680,7 @@ fn tile(monitor: &str, visit: u64, emoji: &'static emojis::Emoji, ring: bool) ->
     let plate = Rectangle::new()
         .width(CELL)
         .height(CELL)
-        .radius(radius::TILE)
+        .radius(theme::panel_radius(radius::TILE))
         .fill(theme::island().surface_container)
         .align_child(Center, Center);
 

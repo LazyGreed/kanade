@@ -201,7 +201,7 @@ impl Rows {
         let row = Rectangle::new()
             .width(self.width)
             .height(self.row)
-            .radius(radius::ROW)
+            .radius(theme::panel_radius(radius::ROW))
             .continuous()
             .padding(Padding {
                 top: 0.0,
@@ -448,7 +448,7 @@ pub fn pill(
     let pill = Rectangle::new()
         .width(width)
         .height(PILL)
-        .radius(PILL / 2.0)
+        .radius(theme::panel_radius(PILL / 2.0))
         .fill(theme::faded(roles.surface_container_high, 0.65))
         .padding(Padding {
             top: 0.0,

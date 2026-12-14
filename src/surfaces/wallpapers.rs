@@ -794,7 +794,7 @@ fn tile(
     let tile = Rectangle::new()
         .width(width)
         .height(height)
-        .radius(radius::TILE)
+        .radius(theme::panel_radius(radius::TILE))
         .fill(theme::island().surface_container);
 
     let tile = match picture.state() {
@@ -867,7 +867,7 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], all: usize) -> Row {
     let pill = Rectangle::new()
         .width(SHUFFLE)
         .height(FOOTER)
-        .radius(FOOTER / 2.0)
+        .radius(theme::panel_radius(FOOTER / 2.0))
         .align_child(Center, Center)
         .child(label);
 

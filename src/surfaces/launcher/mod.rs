@@ -1238,7 +1238,7 @@ fn keycap(label: &str, roles: &ThemeRoles, highlighted: bool) -> Rectangle {
     Rectangle::new()
         .width(width)
         .height(22.0)
-        .radius(radius::ART_COMPACT)
+        .radius(theme::panel_radius(radius::ART_COMPACT))
         .fill(bg)
         .padding(Padding {
             top: 0.0,
@@ -1411,7 +1411,7 @@ fn offer_row(
     let row = Rectangle::new()
         .width(width())
         .height(OFFER)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET + 2.0,
@@ -1609,7 +1609,7 @@ fn row(
     let row = Rectangle::new()
         .width(width())
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET + 2.0,
