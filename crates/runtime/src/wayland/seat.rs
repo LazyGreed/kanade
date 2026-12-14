@@ -88,7 +88,6 @@ impl SeatHandler for WaylandState {
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
-        self.file_drag = None;
         self.data_device = None;
         self.drop_data_control();
 
@@ -105,7 +104,6 @@ impl WaylandState {
      */
     fn drop_pointer(&mut self) {
         if let Some(pointer) = self.pointer_device.take() {
-            self.file_drag = None;
             for window in &mut self.windows {
                 window.pointer.leave();
             }
