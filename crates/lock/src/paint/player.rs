@@ -141,7 +141,7 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
                     y,
                     width,
                     height,
-                    radius: height / 2.0,
+                    radius: plate_radius(look, height / 2.0),
                 },
                 scale,
             )
@@ -193,7 +193,7 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
                 y: 0.0,
                 width: ART,
                 height: ART,
-                radius: 10.0,
+                radius: plate_radius(look, 10.0),
             },
             scale,
         )

@@ -319,7 +319,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     );
 
     // the field, shaken aside after a password is refused
-    plate(&mut pixmap, look, field);
+    draw_plate(&mut pixmap, look, field);
     typed(&mut pixmap, look, field);
 
     // what became of the last password
@@ -377,7 +377,11 @@ fn field(look: &Look) -> Body {
         },
         width,
         height: HEIGHT,
-        radius: HEIGHT / 2.0,
+        radius: look
+            .scene
+            .preferences
+            .radius
+            .map_or(HEIGHT / 2.0, f32::from),
     }
 }
 
@@ -427,15 +431,7 @@ pub(crate) fn caret(look: &Look) -> Option<Rect> {
 
 pub(crate) fn draw_caret(pixmap: &mut Pixmap, look: &Look, rect: Rect) {
     let mut paint = Paint::default();
-    let palette = look.scene.palette;
-    paint.set_color(
-        if palette.finish == Finish::Mono {
-            palette.text
-        } else {
-            palette.action
-        }
-        .skia(),
-    );
+    paint.set_color(look.scene.palette.action.skia());
     paint.anti_alias = true;
     pixmap.fill_rect(rect, &paint, Transform::identity(), None);
 }
@@ -826,10 +822,16 @@ pub(crate) fn shaken(since: f32) -> Option<f32> {
     })
 }
 
-fn plate(pixmap: &mut Pixmap, look: &Look, mut body: Body) {
-    if let Some(radius) = look.scene.preferences.radius {
-        body.radius = body.radius.min(f32::from(radius));
+fn plate_radius(look: &Look, rounded: f32) -> f32 {
+    match look.scene.preferences.radius {
+        Some(limit) => rounded.min(f32::from(limit)),
+        None if look.scene.palette.finish == Finish::Paper => 0.0,
+        None => rounded,
     }
+}
+
+fn plate(pixmap: &mut Pixmap, look: &Look, mut body: Body) {
+    body.radius = plate_radius(look, body.radius);
     draw_plate(pixmap, look, body);
 }
 
