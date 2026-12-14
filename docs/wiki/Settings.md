@@ -10,7 +10,7 @@ kanade settings open compositor
 
 Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Try `transparency` or `appearance.finish`. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Tab reaches inline controls.
 
-See [Appearance](Appearance.md) for profiles, automatic tone and per-monitor overrides, or [Umbriel](Umbriel.md#blur-behind-kanade) to switch blur for individual surfaces.
+Run `kanade settings open appearance`. Under **Tone and schedule**, choose when to change [profiles and tones](Appearance.md#automatic-tone). **Shell** controls corners, opacity and blur. **Type and size** adjusts spacing. **Desktop** syncs [icons and cursors](Icons.md). See [Umbriel](Umbriel.md#blur-behind-kanade) for per-surface blur and [Presets](Presets.md) to export or import a look.
 
 | What you change | When it takes effect |
 |---|---|
