@@ -196,7 +196,8 @@ fn owner_of(bus: &Bus) -> String {
 
 // a level of the keyboard's backlight out of the highest, as a percent
 fn keyboard_percent(level: f64, highest: f64) -> Option<u8> {
-    (highest > 0.0).then(|| (level.clamp(0.0, highest) * 100.0 / highest).round() as u8)
+    (highest.is_finite() && highest > 0.0 && (0.0..=highest).contains(&level))
+        .then(|| (level / highest * 100.0).round() as u8)
 }
 
 /*
@@ -242,9 +243,9 @@ pub fn follow_keyboard() {
             continue;
         }
 
-        let level = signal.arguments().first().map_or(-1.0, Value::number);
-
-        if let Some(percent) = keyboard_percent(level, highest) {
+        if let Some(Value::Number(level)) = signal.arguments().first()
+            && let Some(percent) = keyboard_percent(*level, highest)
+        {
             post(Osd::Keyboard(percent), Shown::show);
         }
     }
@@ -579,4 +580,39 @@ pub fn follow(reads: Reads) {
             wakes.wait(busy);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keyboard_levels_distinguish_off_from_invalid_readings() {
+        assert_eq!(keyboard_percent(0.0, 3.0), Some(0));
+        assert_eq!(keyboard_percent(2.0, 3.0), Some(67));
+        assert_eq!(keyboard_percent(3.0, 3.0), Some(100));
+        assert_eq!(keyboard_percent(-1.0, 3.0), None);
+        assert_eq!(keyboard_percent(4.0, 3.0), None);
+        assert_eq!(keyboard_percent(0.0, 0.0), None);
+    }
+
+    #[test]
+    fn only_microphone_mute_changes_replace_the_current_readout() {
+        let mut mic = Volume {
+            device: Device::Microphone,
+            percent: 50,
+            muted: false,
+        };
+        let levels = |mic| Levels {
+            speaker: None,
+            brightness: None,
+            microphone: Some(mic),
+        };
+        let initial = levels(mic);
+        assert!(changes(None, initial).is_empty());
+        mic.percent = 80;
+        assert!(changes(Some(initial), levels(mic)).is_empty());
+        mic.muted = true;
+        assert_eq!(changes(Some(initial), levels(mic)), vec![Osd::Volume(mic)]);
+    }
 }

@@ -91,6 +91,13 @@ fn run(step: impl FnOnce(&mut Seen, Instant) -> Option<Hardware>) {
     }
 }
 
+// The view already holds the Island read lock. Never wait for a watcher posting under SEEN.
+pub(crate) fn age(event: &Hardware, now: Instant) -> Option<Duration> {
+    let seen = SEEN.try_lock().ok()?;
+    let (latest, at) = seen.as_ref()?.shown.get(&event.class)?.last()?;
+    (latest == event).then(|| now.saturating_duration_since(*at))
+}
+
 impl Seen {
     // whether `event` is not one its class showed within `BURST`; remembers it
     fn fresh(&mut self, event: &Hardware, now: Instant) -> bool {
@@ -144,6 +151,7 @@ impl Bluetooth {
     fn step(&mut self, adapter: &Adapter, now: Instant) -> Option<Hardware> {
         // an adapter turned off disconnects everything, which is no news
         if adapter.radio != Radio::On {
+            self.announced = None;
             self.connected = (adapter.radio == Radio::Off).then(Connected::new);
             return None;
         }
@@ -269,24 +277,24 @@ fn default_output(mixer: &Mixer) -> Option<Option<String>> {
 
 #[derive(Default)]
 struct Output {
-    // none until outputs were seen; inside, the default's name, none while it has none
-    default: Option<Option<String>>,
+    // Keep the last route through a temporary gap while PipeWire elects a new default.
+    default: Option<String>,
 }
 
 impl Output {
     // `now` is none while no output exists
     fn step(&mut self, now: Option<Option<String>>) -> Option<Hardware> {
-        let before = std::mem::replace(&mut self.default, now.clone())?;
-
-        // a default that is gone, and no other yet, says nothing
-        match (before, now?) {
-            (Some(before), Some(now)) if before != now => Some(Hardware {
-                class: Class::Output,
-                title: format!("Sound to {now}"),
-                line: String::from("Output device"),
-            }),
-            _ => None,
-        }
+        let Some(route) = now else {
+            self.default = None;
+            return None;
+        };
+        let route = route?;
+        let before = self.default.replace(route.clone())?;
+        (before != route).then(|| Hardware {
+            class: Class::Output,
+            title: format!("Sound to {route}"),
+            line: format!("From {before}"),
+        })
     }
 }
 
@@ -415,6 +423,17 @@ mod tests {
     }
 
     #[test]
+    fn restarting_bluez_forgets_a_pending_battery_update() {
+        let (mut seen, now) = (Bluetooth::default(), Instant::now());
+        let buds = |battery| adapter(Radio::On, vec![device("/a", "Buds", true, battery)]);
+        seen.step(&adapter(Radio::On, vec![]), now);
+        assert!(seen.step(&buds(None), now).is_some());
+        seen.step(&adapter(Radio::Missing, vec![]), now);
+        assert_eq!(seen.step(&buds(None), now), None);
+        assert_eq!(seen.step(&buds(Some(70)), now), None);
+    }
+
+    #[test]
     fn the_charger_shows_when_it_goes_in_or_out_and_not_while_it_is_unknown() {
         let mut seen = Charger::default();
         let level = |percent, charging| BatteryLevel { percent, charging };
@@ -447,9 +466,13 @@ mod tests {
         assert_eq!(seen.step(named("Speakers")), None);
         assert_eq!(seen.step(named("Buds")).unwrap().title, "Sound to Buds");
 
-        // gone with no other yet, then another: shown when it is chosen
+        // A gap followed by the same route stays quiet. A new route names both ends.
         assert_eq!(seen.step(Some(None)), None);
-        assert_eq!(seen.step(named("Speakers")), None);
+        assert_eq!(seen.step(named("Buds")), None);
+        assert_eq!(seen.step(Some(None)), None);
+        let switched = seen.step(named("Speakers")).unwrap();
+        assert_eq!(switched.title, "Sound to Speakers");
+        assert_eq!(switched.line, "From Buds");
         assert_eq!(seen.step(named("Buds")).unwrap().title, "Sound to Buds");
 
         // the audio graph gone forgets
