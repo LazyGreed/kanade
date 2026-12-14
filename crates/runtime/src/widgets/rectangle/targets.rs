@@ -47,6 +47,12 @@ impl Rectangle {
         self
     }
 
+    /// Allow a left press on this click target to turn into a native file copy drag.
+    pub fn drag_file(mut self, path: PathBuf) -> Self {
+        self.handlers.drag_file = Some(Rc::new(path));
+        self
+    }
+
     pub fn on_click(mut self, handler: impl Fn(Button) + 'static) -> Self {
         self.handlers.click = Some(Rc::new(handler));
 

@@ -385,12 +385,19 @@ impl DataSourceHandler for WaylandState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: String,
+        source: &WlDataSource,
+        mime: String,
         mut pipe: WritePipe,
     ) {
+        if mime == super::data_device::URI_LIST {
+            self.send_file_drag(source, &mime, pipe);
+            return;
+        }
         let _ = SELECTION.with_borrow(|selection| {
-            let Some((_, text)) = selection else {
+            let Some((owner, text)) = selection else {
+                return Ok(());
+            };
+            if owner.inner() != source || (mime != TEXT && mime != PLAIN) {
                 return Ok(());
             };
 
@@ -402,13 +409,23 @@ impl DataSourceHandler for WaylandState {
         // the pipe closes on drop, which the reader takes as the end of the text
     }
 
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
-        SELECTION.take();
+    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.end_file_drag(source);
+        SELECTION.with_borrow_mut(|selection| {
+            if selection
+                .as_ref()
+                .is_some_and(|(owner, _)| owner.inner() == source)
+            {
+                *selection = None;
+            }
+        });
     }
 
     fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
 
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        self.end_file_drag(source);
+    }
 
     fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
 }

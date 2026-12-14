@@ -58,7 +58,86 @@ impl Recent {
 // the shelf, as the view reads it
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shelf {
+    // Only desktop recents are visible to launcher providers.
     pub files: Vec<Recent>,
+    staged: Vec<Recent>,
+    generation: u64,
+    pending: usize,
+    pub rejected: bool,
+}
+
+impl Shelf {
+    pub fn staged(&self) -> usize {
+        self.staged.len()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn is_staged(&self, path: &Path) -> bool {
+        self.staged.iter().any(|item| item.path == path)
+    }
+
+    pub fn pending(&self) -> bool {
+        self.pending != 0
+    }
+
+    pub fn rows(&self) -> impl Iterator<Item = &Recent> {
+        self.staged
+            .iter()
+            .chain(self.files.iter().filter(|file| !self.is_staged(&file.path)))
+    }
+
+    pub fn clear_staged(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.staged.clear();
+        self.pending = 0;
+        self.rejected = false;
+    }
+
+    fn finish_drop(&mut self, generation: u64, mut incoming: Vec<Recent>) {
+        // A clear also cancels checks still running on the worker.
+        if generation != self.generation {
+            return;
+        }
+        self.pending = self.pending.saturating_sub(1);
+        self.rejected = incoming.is_empty();
+        if !self.rejected {
+            self.staged
+                .retain(|old| !incoming.iter().any(|new| old.path == new.path));
+            incoming.append(&mut self.staged);
+            incoming.truncate(CAP);
+            self.staged = incoming;
+        }
+    }
+}
+
+// One bounded queue keeps filesystem checks off the event loop and drops in user order.
+pub fn stage(paths: Vec<PathBuf>) {
+    use std::sync::{LazyLock, mpsc};
+    type Batch = (u64, Vec<PathBuf>);
+    static QUEUE: LazyLock<mpsc::SyncSender<Batch>> = LazyLock::new(|| {
+        let (send, receive) = mpsc::sync_channel::<Batch>(4);
+        let _ = thread::Builder::new()
+            .name(String::from("shelf-drop"))
+            .spawn(move || {
+                for (generation, paths) in receive {
+                    if generation != Shelf::read().generation {
+                        continue;
+                    }
+                    let incoming = candidates(paths, &contained(), CAP);
+                    Shelf::write().finish_drop(generation, incoming);
+                }
+            });
+        send
+    });
+    let mut shelf = Shelf::write();
+    if QUEUE.try_send((shelf.generation, paths)).is_ok() {
+        shelf.pending += 1;
+    } else {
+        shelf.rejected = true;
+    }
 }
 
 impl Service for Shelf {
@@ -113,11 +192,11 @@ pub fn refresh() {
             }
 
             let _clear = Clear;
-            let shelf = Shelf { files: list() };
+            let files = list();
 
             // a write wakes the window even when nothing changed, so only write a real change
-            if *Shelf::read() != shelf {
-                *Shelf::write() = shelf;
+            if Shelf::read().files != files {
+                Shelf::write().files = files;
             }
         });
 
@@ -211,18 +290,37 @@ fn contained_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathB
  * one file two ways is one row, and the list is scanned for at most `SCAN` candidates
  */
 fn shelf(text: &str, skip: &[PathBuf]) -> Vec<Recent> {
+    let paths = hrefs(text).filter_map(|href| local(&decoded(href)));
+    let mut files = candidates(paths, skip, SCAN);
+    files.sort_by_key(|file| std::cmp::Reverse(file.modified));
+    files.truncate(CAP);
+    files
+}
+
+fn candidates(
+    paths: impl IntoIterator<Item = PathBuf>,
+    skip: &[PathBuf],
+    limit: usize,
+) -> Vec<Recent> {
     let mut files: Vec<Recent> = Vec::new();
     let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut scanned = 0;
 
     let excluded: Vec<(PathBuf, Option<PathBuf>)> = skip
         .iter()
         .map(|dir| (normalized(dir), fs::canonicalize(dir).ok()))
         .collect();
 
-    for path in hrefs(text).filter_map(|href| local(&decoded(href))) {
+    for path in paths.into_iter().take(SCAN) {
+        if files.len() == limit {
+            break;
+        }
+        if !path.is_absolute() {
+            continue;
+        }
         let path = normalized(&path);
-        let canonical = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let Ok(canonical) = fs::canonicalize(&path) else {
+            continue;
+        };
 
         let is_excluded = excluded.iter().any(|(norm, canon)| {
             path.starts_with(norm)
@@ -236,20 +334,10 @@ fn shelf(text: &str, skip: &[PathBuf]) -> Vec<Recent> {
             continue;
         }
 
-        if scanned == SCAN {
-            break;
-        }
-
-        scanned += 1;
-
         if let Some(file) = recent(&path) {
             files.push(file);
         }
     }
-
-    // newest first; files with no time read keep the list's own order after the rest
-    files.sort_by_key(|file| std::cmp::Reverse(file.modified));
-    files.truncate(CAP);
 
     files
 }
@@ -371,7 +459,12 @@ fn recent(path: &Path) -> Option<Recent> {
     let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;
 
     // readable: opening it reads no byte of it, and it is let go at once
-    fs::File::open(path).ok()?;
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .ok()?;
 
     let modified = meta
         .modified()
@@ -419,6 +512,38 @@ mod tests {
         fs::create_dir_all(&dir).expect("a temporary directory");
 
         dir
+    }
+
+    #[test]
+    fn staged_files_are_private_clearable_and_never_reappear_after_clear() {
+        let dir = temp("staged");
+        let file = dir.join("my file");
+        let private = dir.join("private");
+        fs::create_dir(&private).unwrap();
+        fs::write(&file, b"ok").unwrap();
+        fs::write(private.join("notes"), b"secret").unwrap();
+        let paths = vec![
+            dir.clone(),
+            private.join("notes"),
+            file.clone(),
+            file.clone(),
+        ];
+        let incoming = candidates(paths, &[private], CAP);
+        assert_eq!(incoming.len(), 1);
+        let mut shelf = Shelf::default();
+        shelf.finish_drop(0, incoming.clone());
+        shelf.finish_drop(0, incoming.clone());
+        assert_eq!(shelf.rows().next().unwrap().path, file);
+        assert_eq!(shelf.staged(), 1);
+        assert!(shelf.files.is_empty());
+        shelf.files = incoming.clone();
+        assert_eq!(shelf.rows().count(), 1);
+        shelf.clear_staged();
+        shelf.finish_drop(0, incoming);
+        assert_eq!(shelf.staged(), 0);
+        assert_eq!(shelf.files.len(), 1);
+        assert!(file.exists());
+        let _ = fs::remove_dir_all(dir);
     }
 
     // a list's hrefs are its `file://` addresses, each read out of its attribute as it is written
