@@ -14,7 +14,13 @@ use kanade_runtime::{App, Color};
 use crate::config::{Appearance, Config};
 use crate::look::{Accent, Finish, Tone, ToneMode};
 
+const BLACK: Color = Color::BLACK;
+const WHITE: Color = Color::WHITE;
+
+mod surface;
 mod transition;
+
+pub(crate) use surface::pane_effects;
 
 struct Frame {
     name: String,
@@ -104,7 +110,7 @@ const SIGNALS_LIGHT: SemanticColors = SemanticColors {
 
 pub fn signals() -> SemanticColors {
     let config = current();
-    if config.appearance.tone == Tone::Light {
+    if light_tone() {
         SIGNALS_LIGHT
     } else if config.appearance.finish == Finish::Paper {
         SemanticColors {
@@ -117,7 +123,11 @@ pub fn signals() -> SemanticColors {
 }
 
 fn light_tone() -> bool {
-    current().appearance.tone == Tone::Light
+    let a = &current().appearance;
+    if !a.high_contrast && (a.surface.is_some() || a.ambient != 0) {
+        return contrasting_ink(island().surface) == Color::BLACK;
+    }
+    a.tone == Tone::Light
 }
 
 pub fn finish() -> Finish {
@@ -331,6 +341,9 @@ const GLASS_DARK_OUTER: Color = Color::rgba(0, 0, 0, 108);
 
 // the pane's top light edge, inner bevel rim, and outer hairline border in the finish
 pub fn pane_edge() -> Color {
+    if current().appearance.high_contrast {
+        return MATTE_EDGE;
+    }
     match finish() {
         Finish::Mono | Finish::Paper => MATTE_EDGE,
         Finish::Blur if light_tone() => GLASS_LIGHT_EDGE,
@@ -828,7 +841,12 @@ impl ThemeRoles {
 
     // a card on the page: a step the eye finds without a shadow, where `surface_container` is faint
     pub fn card(&self) -> Color {
-        mix(self.surface, self.on_surface, 0.05)
+        let card = mix(self.surface, self.on_surface, 0.05);
+        if contrast(self.on_surface, card) >= 4.5 {
+            card
+        } else {
+            self.surface
+        }
     }
 
     // the keyboard's ring: the accent while it is 3:1 against every ground, else the text color
@@ -930,9 +948,9 @@ pub(crate) fn readable_on(
 
 fn contrasting_ink(surface: Color) -> Color {
     if luminance(surface) > 0.18 {
-        Color::rgb(0, 0, 0)
+        BLACK
     } else {
-        Color::WHITE
+        WHITE
     }
 }
 
@@ -944,14 +962,18 @@ pub fn contrast(a: Color, b: Color) -> f32 {
 }
 
 fn luminance(color: Color) -> f32 {
-    let linear = |channel: f32| {
-        if channel <= 0.04045 {
-            channel / 12.92
-        } else {
-            ((channel + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let [r, g, b] = channels(color).map(linear);
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|index| {
+            let channel = index as f32 / 255.0;
+            if channel <= 0.04045 {
+                channel / 12.92
+            } else {
+                ((channel + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let linear = &*LINEAR;
+    let [r, g, b] = [color.red(), color.green(), color.blue()].map(|v| linear[v as usize]);
 
     0.2126 * r + 0.7152 * g + 0.0722 * b
 }
