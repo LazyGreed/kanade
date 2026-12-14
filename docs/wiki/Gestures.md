@@ -1,5 +1,25 @@
 # Gestures
 
+## Touchpad swipes and pointer edges
+
+Add the actions you want to [your config](Configuration.md). Merge these lines into any existing `[gestures]` table. No action runs by default, and these names need no recorded strokes.
+
+```toml
+[gestures]
+swipe-left = "island collapse"
+swipe-right = "launcher open"
+edge-top = "calendar open"
+```
+
+- With the pointer over a Kanade surface, swipe with three fingers and lift. Use `swipe-left`, `swipe-right`, `swipe-up` or `swipe-down`. Kanade ignores cancelled swipes, near-diagonals and movement under 60 logical pixels along the main axis. The compositor must forward Wayland pointer gestures.
+- Move the pointer into the outer three logical pixels of a Kanade surface and stay there for half a second. Use `edge-top`, `edge-bottom`, `edge-left` or `edge-right`. Corners and drags do nothing. Move away and back to repeat.
+
+## Desktop-wide and keyboard bindings
+
+Run `kanade gesture trigger swipe-right` to test the example. Bind that command to a key, swipe or hot edge in your compositor for use outside Kanade surfaces. Any configured name works. If the compositor already handles a swipe, it may withhold it from Kanade.
+
+The command refuses unmapped names, a locked session or an active drawing overlay. It returns when Kanade schedules the action. The same action restrictions apply to all gestures. `kanade gesture list` lists recorded strokes only.
+
 ## Record a gesture
 
 To open the Launcher by drawing a check mark, run `kanade gesture record check`. Hold the left mouse button on the focused monitor, draw the mark in one stroke and release. Draw it twice more, taking less than eight seconds per stroke.

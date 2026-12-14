@@ -20,6 +20,7 @@ impl PointerHandler for WaylandState {
         let mut handled_on = Vec::new();
 
         for event in events {
+            self.track_gestures(event);
             if self.handle_pointer(event) {
                 handled_on.push(event.surface.clone());
             }
