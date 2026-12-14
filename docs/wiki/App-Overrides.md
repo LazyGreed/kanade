@@ -1,15 +1,17 @@
 # Per-app appearance overrides
 
-To keep Kitty dark, start Foot in light mode and leave Luciole alone, set these keys in the existing `[appearance]` section of your Kanade config.
+To keep Kitty dark, start Foot in light mode, disable the Luciole export and have the browser follow the global tone, set these keys in the existing `[appearance]` section of your Kanade config.
 
 ```toml
 sync = true
-app_overrides = "kitty=dark,foot=light,luciole=off"
+app_overrides = "kitty=dark,foot=light,luciole=off,browser=inherit"
 ```
 
 Enabling [appearance sync](Appearance.md) also updates desktop settings. Finish any screen share first because portal restarts can interrupt it. With `sync = false`, Kanade restores managed settings and ignores every override.
 
-Use lowercase names and separate entries with commas. `dark` and `light` select a palette while keeping the global finish and accent. `off` removes that target's generated export. Delete an entry or set it to `inherit` to follow the global tone again. An empty string resets all targets. The adapter ignores unknown names and malformed entries. The last valid entry for each target wins.
+Use each target from the table below at most once. Separate `target=mode` entries with commas and use lowercase names and modes. An unknown target, invalid mode, malformed entry or duplicate target invalidates the entire `app_overrides` value.
+
+`dark` and `light` select a palette while keeping the global finish and accent. `off` removes that target's generated export. Omit a target or set it to `inherit` to follow the global tone. Set `app_overrides = ""` to reset all targets.
 
 | Target | What changes |
 | --- | --- |
