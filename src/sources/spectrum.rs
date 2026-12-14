@@ -1,4 +1,4 @@
-//! The audio-reactive visualizer (`media.visualizer = "audio"`): the bars of what
+//! The spectrum for the playing cover and visualizer: the bars of what
 //! the default sink plays, captured in process from PipeWire. The stream asks to capture the sink's
 //! monitor (`stream.capture.sink`), never a source, so it is no microphone: the privacy indicator,
 //! which counts a stream linked from a microphone or camera, never lights for it (`privacy.rs`).
@@ -9,7 +9,7 @@
 //! collapsed island, a covered one or another setting stops it, a still island draws no frame and
 //! no stream wakes. Without a first ask there is no thread, and the thread waits with no wakeup
 //! between runs. A run that gives no audio for `STALL` is ended too, and one that could not run is
-//! not tried again for `RETRY`. Without a stream the view draws the synthetic bars.
+//! not tried again for `RETRY`. Without a stream the view shows a still mark.
 //!
 //! The samples are the sink's own, converted to f32 by PipeWire; `analyzer` turns them into bars.
 
@@ -50,8 +50,8 @@ const DELTA: u8 = 2;
 // the latest bars, as far as the stream gave them
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Spectrum {
-    // none while the stream gives nothing, so the view draws the synthetic bars
-    pub bars: Option<[u8; BARS]>,
+    bars: Option<[u8; BARS]>,
+    from: Option<([u8; BARS], Instant)>,
 }
 
 impl Service for Spectrum {
@@ -69,15 +69,11 @@ struct Demand {
 
     // the worker has a stream running, so an ask need not wake it
     running: bool,
-
-    // the capture could not run, until then asks are not tried
-    unavailable: Option<Instant>,
 }
 
 static DEMAND: Mutex<Demand> = Mutex::new(Demand {
     asked: None,
     running: false,
-    unavailable: None,
 });
 static ASKED: Condvar = Condvar::new();
 static STARTED: Once = Once::new();
@@ -86,7 +82,7 @@ static STARTED: Once = Once::new();
  * The visualizer draws and wants a stream running: starts its thread the first time, then wakes it
  * if no stream runs. Call it from the view; it never waits on the capture
  */
-pub fn want() {
+fn want() {
     STARTED.call_once(|| supervise::spawn("spectrum", follow));
 
     let now = Instant::now();
@@ -94,19 +90,40 @@ pub fn want() {
 
     demand.asked = Some(now);
 
-    if !demand.running && !holds_off(&demand, now) {
+    if !demand.running {
         ASKED.notify_one();
     }
 }
 
-// capture could not run lately, so asks leave it be until `RETRY` has passed
-fn holds_off(demand: &Demand, now: Instant) -> bool {
-    demand.unavailable.is_some_and(|until| now < until)
+// Interpolate only until the next analysis frame is due. A steady signal needs no animation.
+const BLEND: Duration = Duration::from_millis(36);
+
+impl Spectrum {
+    fn at(&self, now: Instant) -> Option<([u8; BARS], bool)> {
+        let target = self.bars?;
+        let Some((from, start)) = self.from else {
+            return Some((target, false));
+        };
+        let elapsed = now.saturating_duration_since(start);
+        if elapsed >= BLEND || from == target {
+            return Some((target, false));
+        }
+        let t = elapsed.as_secs_f32() / BLEND.as_secs_f32();
+        let bars = std::array::from_fn(|i| {
+            let a = f32::from(from[i]);
+            (a + (f32::from(target[i]) - a) * t).round() as u8
+        });
+        Some((bars, true))
+    }
 }
 
-// the bars to draw, none while the stream gives none
-pub fn bars() -> Option<[u8; BARS]> {
-    Spectrum::read().bars
+pub fn sample(now: Instant) -> Option<[u8; BARS]> {
+    want();
+    let (bars, moving) = Spectrum::read().at(now)?;
+    if moving {
+        kanade_runtime::request_frame();
+    }
+    Some(bars)
 }
 
 // whether the last ask is recent
@@ -116,7 +133,7 @@ fn wanted(demand: &Demand) -> bool {
 
 // whether a stream should run now and does not
 fn startable(demand: &Demand) -> bool {
-    wanted(demand) && !demand.running && !holds_off(demand, Instant::now())
+    wanted(demand) && !demand.running
 }
 
 /*
@@ -135,24 +152,20 @@ fn follow() {
 
         let outcome = run();
 
-        {
-            let mut demand = DEMAND.locked();
-
-            demand.running = false;
-
-            if let Err(why) = &outcome {
-                // said once per try, which is once per `RETRY` at most
-                eprintln!("kanade: spectrum: {why}, drawing the synthetic bars");
-                demand.unavailable = Some(Instant::now() + RETRY);
-            }
-        }
-
         clear_bars();
+        if let Err(why) = outcome {
+            eprintln!("kanade: spectrum: {why}, holding the visualizer still");
+            // A still view may have no other reason to renew its request.
+            std::thread::sleep(RETRY);
+            drop(Spectrum::write());
+        }
+        DEMAND.locked().running = false;
     }
 }
 
 fn clear_bars() {
     let mut spectrum = Spectrum::write();
+    spectrum.from = None;
     if spectrum.bars.take().is_none() {
         spectrum.quiet();
     }
@@ -167,7 +180,7 @@ struct Feed {
     // last redraw, including the occasional refresh that renews demand during silence
     published: Option<([u8; BARS], Instant)>,
 
-    // when the stream last gave a buffer
+    // when the stream last completed a frame
     last: Option<Instant>,
 
     // why the stream ended, as PipeWire said
@@ -218,12 +231,13 @@ fn run() -> Result<(), String> {
         .map_err(|error| format!("cannot connect the PipeWire stream ({error})"))?;
 
     let mut failure = None;
+    let mut refreshed = Instant::now();
     loop {
         if !wanted(&DEMAND.locked()) {
             break;
         }
 
-        let feed = feed.borrow();
+        let mut feed = feed.borrow_mut();
 
         if let Some(error) = feed.error.clone() {
             failure = Some(error);
@@ -238,6 +252,15 @@ fn run() -> Result<(), String> {
             break;
         }
 
+        let starved = feed.last.is_some_and(|last| last.elapsed() >= WATCH);
+
+        // A suspended sink may stop delivering buffers altogether. Retire stale levels
+        // and renew demand at the same low rate as a silent stream until STALL.
+        if starved && refreshed.elapsed() >= LAPSE / 2 {
+            refreshed = Instant::now();
+            *Spectrum::write() = Spectrum::default();
+            feed.published = None;
+        }
         drop(feed);
 
         let dispatched = mainloop.loop_().iterate(pw::loop_::Timeout::Finite(WATCH));
@@ -357,7 +380,6 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
         let mut feed = feed.borrow_mut();
 
         let now = Instant::now();
-        feed.last = Some(now);
 
         let mut latest = None;
 
@@ -371,13 +393,19 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
             }
         }
 
+        if latest.is_some() {
+            feed.last = Some(now);
+        }
         latest
             .filter(|bars| should_publish(feed.published, *bars, now))
             .inspect(|bars| feed.published = Some((*bars, now)))
     };
 
     if let Some(bars) = publish {
-        Spectrum::write().bars = Some(bars);
+        let now = Instant::now();
+        let mut spectrum = Spectrum::write();
+        spectrum.from = spectrum.at(now).map(|(current, _)| (current, now));
+        spectrum.bars = Some(bars);
     }
 }
 
@@ -387,7 +415,7 @@ fn should_publish(previous: Option<([u8; BARS], Instant)>, next: [u8; BARS], now
         return true;
     };
     // Only a visible playing view calls want() on redraw. Without this refresh a
-    // steady signal would time out, briefly switching the view to synthetic bars.
+    // steady signal would time out, briefly switching the view to a still mark.
     if now.duration_since(last) >= LAPSE / 2 {
         return true;
     }
@@ -417,13 +445,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn losing_the_stream_notifies_once_to_draw_synthetic_bars() {
+    fn interpolation_stops_at_the_target_and_skips_steady_audio() {
+        let now = Instant::now();
+        let mut spectrum = Spectrum::default();
+        assert_eq!(spectrum.at(now), None);
+        let target = [100, 80, 20, 0];
+        spectrum.bars = Some(target);
+        spectrum.from = Some(([0, 20, 80, 100], now));
+        assert_eq!(spectrum.at(now + BLEND / 2), Some(([50; BARS], true)));
+        assert_eq!(spectrum.at(now + BLEND), Some((target, false)));
+        spectrum.from = Some((target, now));
+        assert_eq!(spectrum.at(now), Some((target, false)));
+    }
+
+    #[test]
+    fn losing_the_stream_notifies_once() {
         use kanade_runtime::service;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        // Media view tests also write the process-wide Spectrum service.
-        const TEST: &str =
-            "sources::spectrum::tests::losing_the_stream_notifies_once_to_draw_synthetic_bars";
+        const TEST: &str = "sources::spectrum::tests::losing_the_stream_notifies_once";
         const CHILD: &str = "KANADE_SPECTRUM_TEST_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -449,7 +489,7 @@ mod tests {
 
         clear_bars();
         service::derive();
-        assert_eq!(bars(), None);
+        assert_eq!(Spectrum::read().bars, None);
         assert_eq!(CHANGES.load(Ordering::SeqCst), 2);
         clear_bars();
         service::derive();
