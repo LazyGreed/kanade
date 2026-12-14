@@ -1,6 +1,6 @@
 import QtQuick 2.15
 
-// the user's picture cut round, else their initial on a black disc. The picture is clipped by a
+// the user's picture cut round, else their initial on a disc. The picture is clipped by a
 // canvas, which any renderer draws; if it cannot be read the disc and initial stay
 Item {
     id: avatar
@@ -9,6 +9,8 @@ Item {
     property var sources: []
     property string initial: ""
     property string face: "sans-serif"
+    property color fill
+    property color rim
     property color ink: "#f2f2f7"
 
     // the first source whose image has loaded, or -1
@@ -20,6 +22,8 @@ Item {
     Pill {
         visible: avatar.chosen < 0
         anchors.fill: parent
+        fill: avatar.fill
+        rim: avatar.rim
         radius: width / 2
     }
 

@@ -121,6 +121,7 @@ pub fn reload() -> Outcome {
 
                 // swapped first, so the windows the island's write wakes draw the new config
                 config::install(next.clone());
+                crate::clock::arm_appearance();
 
                 if next.appearance.tone != running.appearance.tone {
                     appearance::tone_changed(next.appearance.tone);
@@ -202,6 +203,28 @@ pub fn reload() -> Outcome {
     }
 
     outcome
+}
+
+// Use the last accepted settings even if the file currently contains an error.
+pub(crate) fn refresh_tone() {
+    let _state = STATE.locked();
+    let running = config::get();
+    if running.appearance.tone_mode == crate::look::ToneMode::Manual {
+        return;
+    }
+    let mut next = (*running).clone();
+    if !next.refresh_tone(crate::clock::unix_seconds()) {
+        return;
+    }
+    let tone = next.appearance.tone;
+    config::install(next);
+    appearance::tone_changed(tone);
+    hooks::fire_with(Event::Tone, tone.name());
+    if running.appearance.sync {
+        appearance::sync(&config::get());
+    }
+    view::resize(&mut IslandService::write());
+    config::announce();
 }
 
 // the last reload's problems, none once one applies

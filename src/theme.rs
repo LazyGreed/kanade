@@ -6,12 +6,40 @@
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
 //! Dock and Banners use Mono, fixed Paper colors or wallpaper tints (`tint`).
 
+use std::cell::RefCell;
 use std::ffi::CString;
+use std::sync::Arc;
 
 use fontconfig::{FC_FAMILY, FC_STYLE, Fontconfig, Pattern};
 use kanade_runtime::{App, Color};
 
-use crate::look::{Finish, Tone};
+use crate::config::{Appearance, Config};
+use crate::look::{Accent, Finish, Tone, ToneMode};
+
+thread_local! {
+    static OUTPUT: RefCell<Option<Arc<Config>>> = const { RefCell::new(None) };
+}
+
+// Keep the monitor's palette and shape together for the duration of one window build.
+pub(crate) struct Output(Option<Arc<Config>>);
+
+impl Output {
+    pub(crate) fn enter(name: &str) -> Self {
+        Self(OUTPUT.replace(Some(crate::config::on(name))))
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        OUTPUT.set(self.0.take());
+    }
+}
+
+fn current() -> Arc<Config> {
+    OUTPUT
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(crate::config::get)
+}
 
 pub mod tint;
 
@@ -56,7 +84,7 @@ const SIGNALS_LIGHT: SemanticColors = SemanticColors {
 };
 
 pub fn signals() -> SemanticColors {
-    let config = crate::config::get();
+    let config = current();
     if config.appearance.tone == Tone::Light {
         SIGNALS_LIGHT
     } else if config.appearance.finish == Finish::Paper {
@@ -70,11 +98,11 @@ pub fn signals() -> SemanticColors {
 }
 
 fn light_tone() -> bool {
-    crate::config::get().appearance.tone == Tone::Light
+    current().appearance.tone == Tone::Light
 }
 
 pub fn finish() -> Finish {
-    crate::config::get().appearance.finish
+    current().appearance.finish
 }
 
 // M3-like roles a theme changes
@@ -165,21 +193,24 @@ pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles
 }
 
 pub fn island() -> ThemeRoles {
-    let config = crate::config::get();
-    crate::appearance::island_roles(config.appearance.finish, config.appearance.tone)
+    let a = &current().appearance;
+    let roles = crate::appearance::island_roles(a.finish, a.tone);
+    roles.accented(a)
 }
 
 pub(crate) fn paper() -> Option<Palette> {
-    let config = crate::config::get();
-    (config.appearance.finish == Finish::Paper).then(|| Palette::notebook(config.appearance.tone))
+    let a = &current().appearance;
+    (a.finish == Finish::Paper).then(|| Palette::notebook(a.tone).accented(a))
 }
 
 pub(crate) fn panel_radius(radius: f32) -> f32 {
-    if finish() == Finish::Paper {
-        0.0
-    } else {
-        radius
-    }
+    let a = &current().appearance;
+    a.shape.radius(a.finish, radius)
+}
+
+// The legacy small forms remain pills even on Paper.
+pub(crate) fn body_radius(radius: f32) -> f32 {
+    current().appearance.shape.radius(Finish::Mono, radius)
 }
 
 // Settings' mark, from top left to bottom right
@@ -298,7 +329,7 @@ pub fn lock_shade(light: Option<f32>, dimmed: bool) -> Color {
 
 // Short numeric labels can use the system mono fallback without changing the shell font.
 pub(crate) fn metadata(text: kanade_runtime::Text) -> kanade_runtime::Text {
-    let config = crate::config::get();
+    let config = current();
     if config.appearance.finish != Finish::Paper {
         return text;
     }
@@ -671,6 +702,31 @@ pub fn roles() -> ThemeRoles {
 }
 
 impl ThemeRoles {
+    fn accented(mut self, appearance: &Appearance) -> Self {
+        let color = match appearance.accent {
+            Accent::Finish => None,
+            Accent::Wallpaper => crate::appearance::wallpaper_accent(appearance.tone),
+            Accent::Custom => appearance
+                .custom_accent
+                .as_deref()
+                .and_then(crate::appearance::hex),
+        };
+        let Some(color) = color else { return self };
+        let minimum = if appearance.high_contrast { 7.0 } else { 4.5 };
+        let grounds = self.grounds();
+        let ink = if luminance(self.surface) > 0.18 {
+            Color::rgb(0, 0, 0)
+        } else {
+            Color::WHITE
+        };
+        self.primary = (0..=32)
+            .map(|i| mix(color, ink, i as f32 / 32.0))
+            .find(|&candidate| grounds.iter().all(|&g| contrast(candidate, g) >= minimum))
+            .unwrap_or(ink);
+        self.on_primary = self.surface;
+        self
+    }
+
     // a track or Satellite as it shows, `surface_container_high` over the surface
     pub fn track(&self) -> Color {
         over(self.surface_container_high, self.surface)
@@ -875,7 +931,28 @@ impl Palette {
         }
     }
 
-    pub fn for_tone(tone: crate::look::Tone) -> Self {
+    fn accented(mut self, appearance: &Appearance) -> Self {
+        if appearance.accent != Accent::Finish {
+            let roles = self.shell().accented(appearance);
+            if roles.primary != self.cobalt {
+                self.cobalt = roles.primary;
+                self.link = roles.primary;
+            }
+        }
+        self
+    }
+
+    pub fn for_tone(tone: Tone) -> Self {
+        let a = &current().appearance;
+        let tone = if a.tone_mode == ToneMode::Manual {
+            tone
+        } else {
+            a.tone
+        };
+        Self::preview(tone).accented(a)
+    }
+
+    pub(crate) fn preview(tone: Tone) -> Self {
         match tone {
             crate::look::Tone::Light => Self::notebook(Tone::Light),
             crate::look::Tone::Dark => Self {
@@ -896,6 +973,25 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accents_stay_readable_on_shell_and_controls() {
+        for tone in [Tone::Dark, Tone::Light] {
+            for finish in [Finish::Paper, Finish::Mono, Finish::Blur] {
+                let base = crate::appearance::island_roles(finish, tone);
+                for hex in ["#ffffff", "#000000", "#808080", "#ff22aa"] {
+                    let mut a = Appearance::default();
+                    a.accent = Accent::Custom;
+                    a.custom_accent = Some(hex.to_owned());
+                    let roles = base.accented(&a);
+                    assert!(contrast(roles.primary, roles.on_primary) >= 4.5);
+                    for g in roles.grounds() {
+                        assert!(contrast(roles.primary, g) >= 4.5);
+                    }
+                }
+            }
+        }
+    }
 
     fn roles(surface: Color, text: Color, primary: Color, container: u8, high: u8) -> ThemeRoles {
         let alpha =

@@ -245,8 +245,8 @@ mod tests {
         }
 
         let dark = glass(theme::tint::roles(theme::tint::NEUTRAL));
-        for i in 0..3 {
-            let lift = dark[GLASS_EDGE_ROW][i] - dark[FILL_ROW][i];
+        for (edge, fill) in dark[GLASS_EDGE_ROW].iter().zip(dark[FILL_ROW]).take(3) {
+            let lift = edge - fill;
             assert!(lift > 0.0 && lift < 0.08);
         }
     }

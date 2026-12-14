@@ -11,7 +11,7 @@ use kanade_runtime::{Color, LayerWindow, Monitor, Monitors, Rectangle};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
-use crate::look::{Finish, LockBackdrop, LockMedia, Tone};
+use crate::look::{Corners, Finish, LockBackdrop, LockMedia, Tone};
 use crate::sources::battery::BatteryLevel;
 use crate::sources::notifications::Notifications;
 use crate::sources::playback::{Keys, NowPlaying, Remote};
@@ -47,7 +47,9 @@ pub(super) fn hand(locker: &Locker) {
 }
 
 fn scened(monitor: &Monitor) -> Scene {
-    let backdrop = config::get().lock_backdrop;
+    let _scope = theme::Output::enter(&monitor.name);
+    let config = config::on(&monitor.name);
+    let backdrop = config.lock_backdrop;
 
     // reading subscribes the scene to the wallpaper awww shows
     let wallpaper = (backdrop != LockBackdrop::Solid)
@@ -55,21 +57,14 @@ fn scened(monitor: &Monitor) -> Scene {
         .flatten();
 
     let roles = theme::island();
-    let appearance = &config::get().appearance;
+    let appearance = &config.appearance;
 
-    let backdrop = match wallpaper {
-        Some(wallpaper) => Backdrop::Wallpaper {
-            image: Image::new(wallpaper.path),
-            blurred: backdrop == LockBackdrop::Blurred,
-            shade: color(theme::lock_shade(
-                wallpaper.light,
-                backdrop == LockBackdrop::Dimmed,
-            )),
-            scrim: color(theme::lock_scrim(appearance.tone)),
-            otherwise: color(roles.surface),
-        },
-        None => Backdrop::Solid(color(roles.surface)),
-    };
+    let backdrop = background(
+        backdrop,
+        appearance.tone,
+        roles,
+        wallpaper.map(|wall| (Image::new(wall.path), wall.light)),
+    );
 
     // reading subscribes the scene to what it says and who is signed in
     let said = Said::read().clone();
@@ -105,7 +100,7 @@ fn scened(monitor: &Monitor) -> Scene {
     let waiting = Notifications::read().list().len();
 
     let media = player(
-        config::get().lock_media,
+        config.lock_media,
         || Remote::read().keys,
         || NowPlaying::read().0.clone(),
     );
@@ -117,18 +112,19 @@ fn scened(monitor: &Monitor) -> Scene {
     let (date, time) = if said.locked {
         (
             clock::today().format("%A, %-d %B").to_string(),
-            clock::now(config::on(&monitor.name).clock),
+            clock::now(config.clock),
         )
     } else {
         Default::default()
     };
 
     Scene {
+        preferences: preferences(&config),
         backdrop,
         date,
         time,
         name: who.name,
-        face: who.face.map(Image::new),
+        face: who.face.filter(|_| config.lock_avatar).map(Image::new),
         status: String::from(status),
         critical,
         refused: said.wrong,
@@ -139,6 +135,67 @@ fn scened(monitor: &Monitor) -> Scene {
         palette: palette(appearance.finish, appearance.tone, roles),
         fonts,
     }
+}
+
+fn background(
+    mode: LockBackdrop,
+    tone: Tone,
+    roles: theme::ThemeRoles,
+    wallpaper: Option<(Image, Option<f32>)>,
+) -> Backdrop {
+    match wallpaper {
+        Some((image, light)) => Backdrop::Wallpaper {
+            image,
+            blurred: mode == LockBackdrop::Blurred,
+            shade: color(theme::lock_shade(light, mode == LockBackdrop::Dimmed)),
+            scrim: color(theme::lock_scrim(tone)),
+            otherwise: color(roles.surface),
+        },
+        None => Backdrop::Solid(color(roles.surface)),
+    }
+}
+
+fn preferences(config: &config::Config) -> kanade_lock::Preferences {
+    kanade_lock::Preferences {
+        clock_px: config.lock_clock_size.clamp(64, 112) as u8,
+        avatar: config.lock_avatar,
+        radius: match config.appearance.shape {
+            Corners::Finish | Corners::Rounded => None,
+            Corners::Balanced => Some(10),
+            Corners::Square => Some(0),
+        },
+    }
+}
+
+pub(crate) fn preview(
+    config: &config::Config,
+    roles: theme::ThemeRoles,
+    size: (u32, u32),
+) -> Option<Picture> {
+    let a = &config.appearance;
+    let wallpaper = (config.lock_backdrop != LockBackdrop::Solid).then(|| {
+        (
+            Image {
+                path: PathBuf::new(),
+                modified: None,
+            },
+            None,
+        )
+    });
+    let backdrop = background(config.lock_backdrop, a.tone, roles, wallpaper);
+    let media = (config.lock_media != LockMedia::Off).then(|| kanade_lock::Media {
+        playing: true,
+        previous: true,
+        play_pause: true,
+        next: true,
+        details: (config.lock_media == LockMedia::Details).then(|| kanade_lock::Details {
+            title: "Daybreak".into(),
+            artist: "Sample Artist".into(),
+            cover: None,
+            progress: None,
+        }),
+    });
+    palette(a.finish, a.tone, roles).preview(backdrop, preferences(config), media, size)
 }
 
 fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
@@ -168,6 +225,76 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
         rim: color(roles.outline),
         action: color(action),
         on_action: color(on_action),
+    }
+}
+
+#[test]
+fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
+    use kanade_lock::Preferences;
+    let pixel = |frame: &Picture, x: usize, y: usize| {
+        let i = (y * frame.width as usize + x) * 4;
+        kanade_lock::Color::rgba(
+            frame.rgba[i],
+            frame.rgba[i + 1],
+            frame.rgba[i + 2],
+            frame.rgba[i + 3],
+        )
+    };
+    for tone in [Tone::Light, Tone::Dark] {
+        let tinted = match tone {
+            Tone::Light => theme::tint::paper(theme::tint::NEUTRAL),
+            Tone::Dark => theme::tint::roles(theme::tint::NEUTRAL),
+        };
+        for (finish, roles) in [
+            (Finish::Mono, theme::widget(tone, |_| None)),
+            (Finish::Paper, theme::Palette::notebook(tone).shell()),
+            (Finish::Blur, tinted),
+        ] {
+            let p = palette(finish, tone, roles);
+            let surface = color(roles.surface);
+            let draw = |prefs: Preferences| {
+                let mut cfg = config::Config {
+                    lock_backdrop: LockBackdrop::Solid,
+                    lock_avatar: prefs.avatar,
+                    lock_clock_size: prefs.clock_px.into(),
+                    ..Default::default()
+                };
+                cfg.appearance.finish = finish;
+                cfg.appearance.tone = tone;
+                if prefs.radius == Some(0) {
+                    cfg.appearance.shape = Corners::Square;
+                }
+                preview(&cfg, roles, (640, 800)).unwrap()
+            };
+            let frame = draw(Preferences::default());
+            assert_eq!(
+                (frame.width, frame.height, frame.rgba.len()),
+                (640, 800, 640 * 800 * 4)
+            );
+            assert_eq!(pixel(&frame, 0, 0), surface);
+            assert_eq!(pixel(&frame, 320, 395), p.action);
+            let ink = |frame: &Picture, rows: std::ops::Range<usize>| {
+                rows.map(|y| (140..500).filter(|&x| pixel(frame, x, y) == p.text).count())
+                    .sum::<usize>()
+            };
+            assert!(ink(&frame, 70..110) > 50);
+            assert!(ink(&frame, 120..230) > 1000);
+            assert!(ink(&frame, 510..590) > 20);
+            if finish != Finish::Blur {
+                assert_eq!(pixel(&frame, 221, 678), p.plate);
+            }
+            let compact = draw(Preferences {
+                clock_px: 64,
+                avatar: false,
+                radius: Some(0),
+            });
+            assert!(ink(&compact, 120..230) < ink(&frame, 120..230) / 2);
+            assert_eq!(ink(&compact, 510..590), 0);
+            assert_ne!(pixel(&frame, 202, 662), pixel(&compact, 202, 662));
+            assert_ne!(pixel(&frame, 232, 370), pixel(&compact, 232, 370));
+            assert_eq!(pixel(&frame, 221, 678), pixel(&compact, 221, 678));
+            assert!(preview(&config::Config::default(), roles, (320, 0)).is_none());
+        }
     }
 }
 

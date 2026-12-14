@@ -1,0 +1,12 @@
+[Kanade wiki](Home.md)
+
+- [Installation](Installation.md) · [SDDM](SDDM.md)
+- [niri](Niri.md) · [Umbriel](Umbriel.md)
+- [Settings](Settings.md) · [Configuration](Configuration.md)
+- [Appearance](Appearance.md) · [Wallpapers](Wallpapers.md) · [Desk](Desk.md)
+- [Keyboard](Keyboard.md) · [Gestures](Gestures.md) · [Accessibility](Accessibility.md)
+- [Notifications](Notifications.md) · [Media](Media.md)
+- [Calendar](Calendar.md) · [Google Calendar](Google-Calendar.md)
+- [Capture](Capture.md) · [Dictation](Dictation.md)
+- [CLI](CLI.md) · [Hooks](Hooks.md) · [Live Activities](Live-Activities.md)
+- [Performance](Performance.md) · [Memory](../memory.md)

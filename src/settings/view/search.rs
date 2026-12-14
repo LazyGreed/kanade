@@ -4,7 +4,7 @@ use kanade_runtime::{Center, Column, Cursor, Rectangle, Row, Start, Text, Widget
 use crate::config::Kind;
 use crate::icon::Icon;
 use crate::modules::{self, Module};
-use crate::settings::layout::{MODULES, Page, Row as Line, visible_pages};
+use crate::settings::layout::{MODULE_GROUPS, MODULES, Page, Row as Line, visible_pages};
 use crate::settings::ring::{self, Stop};
 use crate::settings::{Settings, hover, niri, turn_to, umbriel};
 use crate::sources::compositor::Compositor;
@@ -59,18 +59,13 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
         Line::Key(MODULES) => {
             for module in modules::ALL {
                 labels.push(module.name.to_string());
+                labels.push(module_label(module));
+                keys.push(format!("{MODULES}.{}", module.name));
                 descriptions.push(module.about.to_string());
             }
+            descriptions.extend(MODULE_GROUPS.iter().map(|(group, _)| group.to_string()));
             keys.push(MODULES.to_string());
-            aliases.extend(&[
-                "module",
-                "modules",
-                "extension",
-                "extensions",
-                "plugins",
-                "widget",
-                "widgets",
-            ]);
+            aliases.extend(MODULE_ALIASES);
         }
         Line::Key(key) => {
             keys.push(key.to_string());
@@ -93,12 +88,15 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
         Line::Position { edge, align } => {
             keys.push(edge.to_string());
             keys.push(align.to_string());
-            labels.extend(vec![
-                "Position".to_string(),
-                "Combined position".to_string(),
-                "Separate Island position".to_string(),
-                "Separate Dock position".to_string(),
-            ]);
+            labels.push(
+                match *edge {
+                    "shell.edge" => "Combined position",
+                    "island.edge" => "Separate Island position",
+                    "dock.edge" => "Separate Dock position",
+                    _ => "Position",
+                }
+                .to_string(),
+            );
             descriptions.push("Which edge of the screen, and where along it".to_string());
             aliases.extend(&[
                 "edge",
@@ -112,21 +110,22 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
             ]);
         }
         Line::Health => {
-            labels.push("System health".to_string());
+            labels.extend(["System health", "Check again"].map(String::from));
             descriptions.push(
                 "Checks for required components, daemons, and system integration".to_string(),
             );
             aliases.extend(&["health", "doctor", "diagnostics", "status", "system check"]);
         }
         Line::Login => {
-            labels.push("Login screen".to_string());
+            labels.extend(["Login screen", "Refresh"].map(String::from));
             descriptions.push(
                 "Display manager themes, greeter configuration, and login appearance".to_string(),
             );
             aliases.extend(&["login", "sddm", "greeter", "theme", "lock screen"]);
         }
         Line::Place => {
-            labels.push("Weather location".to_string());
+            labels
+                .extend(["Weather location", "Find a place", "Use my location"].map(String::from));
             descriptions.push("Look up coordinates from a city name or IP address".to_string());
             aliases.extend(&[
                 "weather",
@@ -139,7 +138,19 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
             ]);
         }
         Line::Outputs => {
-            labels.push("Displays".to_string());
+            labels.extend(
+                [
+                    "Displays",
+                    "Disconnected monitors",
+                    "Enabled",
+                    "Mode",
+                    "Scale",
+                    "Transform",
+                    "Variable refresh rate",
+                    "Position",
+                ]
+                .map(String::from),
+            );
             descriptions
                 .push("Resolution, refresh rate, scaling, arrangements, and VRR".to_string());
             aliases.extend(&[
@@ -153,6 +164,10 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
                 "refresh rate",
                 "vrr",
                 "outputs",
+                "rotation",
+                "orientation",
+                "flip",
+                "arrangement",
             ]);
         }
         Line::Niri(path) => {
@@ -162,15 +177,7 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
                 descriptions.push(item.help.to_string());
                 descriptions.push(item.path.to_string());
             }
-            aliases.extend(&[
-                "niri",
-                "window manager",
-                "compositor",
-                "shortcut",
-                "shortcuts",
-                "keybinding",
-                "keybindings",
-            ]);
+            aliases.extend(&["niri", "window manager", "compositor"]);
         }
         Line::NiriRule(id) => {
             keys.push(id.to_string());
@@ -187,15 +194,7 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
                 descriptions.push(item.help.to_string());
                 descriptions.push(item.path.to_string());
             }
-            aliases.extend(&[
-                "umbriel",
-                "window manager",
-                "compositor",
-                "shortcut",
-                "shortcuts",
-                "keybinding",
-                "keybindings",
-            ]);
+            aliases.extend(&["umbriel", "window manager", "compositor"]);
         }
         Line::UmbrielRule(id) => {
             keys.push(id.to_string());
@@ -236,6 +235,16 @@ pub(crate) fn score_row(
 
     let (labels, descriptions, config_keys, aliases) = row_metadata(row);
 
+    if let Some(key) = config_keys
+        .iter()
+        .find(|key| key.eq_ignore_ascii_case(&query))
+    {
+        return MatchScore {
+            score: SCORE_EXACT_LABEL,
+            reason: Some(MatchReason::Key(key.clone())),
+        };
+    }
+
     // 1. Exact label match (100)
     for label in &labels {
         if label.to_lowercase() == query {
@@ -273,7 +282,7 @@ pub(crate) fn score_row(
 
     let alias_match = aliases.into_iter().find(|alias| {
         let a = alias.to_lowercase();
-        a.contains(&query) || query.contains(&a)
+        a.contains(&query)
     });
 
     let desc_match = descriptions
@@ -404,7 +413,9 @@ pub(crate) fn row_stop_id(row: &Line) -> Option<String> {
         }
         Line::UmbrielRule(id) => Some(format!("switch umbriel rule {id}")),
         Line::Health => Some(String::from("check again")),
-        Line::Position { .. } | Line::Outputs | Line::Login | Line::Place => None,
+        Line::Login => Some("refresh login".into()),
+        Line::Place => Some(format!("field {}", super::place::INPUT)),
+        Line::Position { .. } | Line::Outputs => None,
     }
 }
 
@@ -499,46 +510,127 @@ fn empty_state(query: &str, settings: &Settings, roles: &Palette) -> Box<dyn Wid
     )
 }
 
+const MODULE_ALIASES: &[&str] = &[
+    "module",
+    "modules",
+    "extension",
+    "extensions",
+    "plugins",
+    "widget",
+    "widgets",
+];
+
+fn module_label(module: &Module) -> String {
+    if module.name == modules::CORE {
+        "Island core".into()
+    } else {
+        super::humanized(module.name)
+    }
+}
+
+fn module_target(query: &str) -> Option<String> {
+    modules::ALL
+        .iter()
+        .find(|module| {
+            module.name != modules::CORE
+                && (module.name == query
+                    || module_label(module).eq_ignore_ascii_case(query)
+                    || query.strip_prefix("modules.") == Some(module.name))
+        })
+        .map(|module| format!("switch {MODULES}.{}", module.name))
+}
+
+struct MatchedSection {
+    page: &'static Page,
+    title: &'static str,
+    rows: Vec<(&'static Line, MatchScore)>,
+    target: Option<String>,
+    max_score: u32,
+}
+
+// Bindings come from the compositor file, outside the static page layout.
+fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Option<MatchedSection> {
+    let mut best = None;
+    let mut consider = |chord: &str, action: &str| {
+        let score = if chord.eq_ignore_ascii_case(query) || action.eq_ignore_ascii_case(query) {
+            SCORE_EXACT_LABEL
+        } else if chord.to_lowercase().contains(query) || action.to_lowercase().contains(query) {
+            SCORE_SUBSTRING_LABEL
+        } else {
+            return;
+        };
+        if best.as_ref().is_none_or(|(_, previous)| score > *previous) {
+            best = Some((chord.to_owned(), score));
+        }
+    };
+    let editable = match page.name {
+        niri::PAGE => {
+            for bind in settings.niri.bindings() {
+                consider(&bind.chord, &bind.action);
+            }
+            settings.niri.editable()
+        }
+        umbriel::PAGE => {
+            for bind in settings.umbriel.bindings() {
+                consider(&bind.chord, &bind.action);
+            }
+            settings.umbriel.editable()
+        }
+        _ => return None,
+    };
+    let (target, max_score) = if let Some((chord, score)) = best {
+        (
+            editable.then(|| format!("field {} rebind {chord}", page.name)),
+            score,
+        )
+    } else if [
+        "key bindings",
+        "keybindings",
+        "keyboard shortcuts",
+        page.title,
+    ]
+    .iter()
+    .any(|label| label.to_lowercase().contains(query))
+    {
+        (None, SCORE_SECTION_OR_PAGE)
+    } else {
+        return None;
+    };
+    Some(MatchedSection {
+        page,
+        title: "Key bindings",
+        target,
+        max_score,
+        rows: vec![],
+    })
+}
+
 // every row matching the search, ranked by match relevance
-pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
-    let query = settings.query.trim().to_lowercase();
-
-    let mut items: Vec<Box<dyn Widget>> = Vec::new();
-    items.extend(notices(settings, roles));
-    if visible_pages(crate::sources::compositor::active())
-        .iter()
-        .flat_map(|page| page.sections)
-        .flat_map(|section| section.rows)
-        .any(|row| matches!(row, Line::Niri(_) | Line::NiriRule(_)) && matches(row, &query))
-    {
-        items.extend(niri_page::notices(settings, roles));
-    }
-    if visible_pages(crate::sources::compositor::active())
-        .iter()
-        .flat_map(|page| page.sections)
-        .flat_map(|section| section.rows)
-        .any(|row| matches!(row, Line::Umbriel(_) | Line::UmbrielRule(_)) && matches(row, &query))
-    {
-        items.extend(umbriel_page::notices(settings, roles));
-    }
-
-    struct MatchedSection {
-        page: &'static Page,
-        title: &'static str,
-        rows: Vec<(&'static Line, MatchScore)>,
-        max_score: u32,
-    }
-
-    let mut matched_sections: Vec<MatchedSection> = Vec::new();
-    let comp = crate::sources::compositor::active();
-
+fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSection> {
+    let mut matched_sections = Vec::new();
     for page in visible_pages(comp) {
+        matched_sections.extend(binding_match(page, settings, query));
         for section in page.sections {
             let mut matched_rows: Vec<(&'static Line, MatchScore)> = Vec::new();
             let mut max_score = 0;
 
             for row in section.rows {
-                let match_score = score_row(row, section.title, page.title, &query, comp);
+                let mut match_score = score_row(row, section.title, page.title, query, comp);
+                if matches!(row, Line::Outputs) {
+                    let names = settings
+                        .outputs
+                        .monitors
+                        .iter()
+                        .flat_map(|m| [m.output.name.clone(), m.output.product()])
+                        .chain(settings.outputs.disconnected.iter().map(|m| m.name.clone()));
+                    for name in names {
+                        if name.eq_ignore_ascii_case(query) {
+                            match_score.score = SCORE_EXACT_LABEL;
+                        } else if name.to_lowercase().contains(query) {
+                            match_score.score = match_score.score.max(SCORE_SUBSTRING_LABEL);
+                        }
+                    }
+                }
                 if match_score.score > 0 {
                     max_score = max_score.max(match_score.score);
                     matched_rows.push((row, match_score));
@@ -551,6 +643,12 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
                 matched_sections.push(MatchedSection {
                     page,
                     title: section.title,
+                    target: match matched_rows[0].0 {
+                        Line::Key(MODULES) => {
+                            module_target(query).or_else(|| row_stop_id(matched_rows[0].0))
+                        }
+                        row => row_stop_id(row),
+                    },
                     rows: matched_rows,
                     max_score,
                 });
@@ -561,11 +659,28 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
     // sort sections by their highest score descending (stable sort preserves layout order on ties)
     matched_sections.sort_by_key(|a| std::cmp::Reverse(a.max_score));
 
+    matched_sections
+}
+
+pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
+    let query = settings.query.trim().to_lowercase();
+    let matched_sections = ranked(settings, &query, crate::sources::compositor::active());
+    let mut items: Vec<Box<dyn Widget>> = Vec::new();
+    items.extend(notices(settings, roles));
+    if matched_sections.iter().any(|m| m.page.name == niri::PAGE) {
+        items.extend(niri_page::notices(settings, roles));
+    }
+    if matched_sections
+        .iter()
+        .any(|m| m.page.name == umbriel::PAGE)
+    {
+        items.extend(umbriel_page::notices(settings, roles));
+    }
     let found = !matched_sections.is_empty();
     if found {
         let count: usize = matched_sections
             .iter()
-            .map(|section| section.rows.len())
+            .map(|section| section.rows.len().max(1))
             .sum();
         let noun = if count == 1 { "match" } else { "matches" };
         items.insert(
@@ -580,11 +695,21 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
     }
 
     for matched in matched_sections {
-        let first_stop = matched.rows.iter().find_map(|(row, _)| row_stop_id(row));
+        // Display trials revert outside the Displays page. Open it before offering edits.
+        if matched.rows.is_empty() || matches!(matched.rows[0].0, Line::Outputs) {
+            items.push(super::found_heading(
+                matched.page,
+                matched.title,
+                matched.target.as_deref(),
+                settings,
+                roles,
+            ));
+            continue;
+        }
         items.push(Box::new(section_view_matched(
             matched.page,
             matched.title,
-            first_stop.as_deref(),
+            matched.target.as_deref(),
             matched.rows,
             settings,
             Some(&query),
@@ -601,15 +726,78 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
     super::body_column(items)
 }
 
-// whether a row's settings mention the query; the Modules row, whether a Module does, as it shows those
-pub(crate) fn matches(row: &Line, query: &str) -> bool {
-    matches_for(row, query, crate::sources::compositor::active())
-}
-
+#[cfg(test)]
 pub(crate) fn matches_for(row: &Line, query: &str, comp: Compositor) -> bool {
     score_row(row, "", "", query, comp).score > 0
 }
 
 pub(crate) fn module_matches(module: &Module, query: &str) -> bool {
-    module.name.to_lowercase().contains(query) || module.about.to_lowercase().contains(query)
+    MODULE_ALIASES.iter().any(|alias| alias.contains(query))
+        || module.name.contains(query)
+        || module_label(module).to_lowercase().contains(query)
+        || format!("{MODULES}.{}", module.name).contains(query)
+        || module.about.to_lowercase().contains(query)
+        || MODULE_GROUPS.iter().any(|(group, names)| {
+            group.to_lowercase().contains(query) && names.contains(&module.name)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ranked_results_follow_visible_layout_and_virtual_rows() {
+        let settings = Settings::default();
+        for comp in [Compositor::Niri, Compositor::Umbriel, Compositor::None] {
+            for page in visible_pages(comp) {
+                assert!(
+                    ranked(&settings, &page.title.to_lowercase(), comp)
+                        .iter()
+                        .any(|m| m.page.name == page.name),
+                    "{}",
+                    page.name
+                );
+            }
+            let bindings = ranked(&settings, "keyboard shortcuts", comp);
+            assert_eq!(
+                bindings
+                    .iter()
+                    .filter(|m| m.title == "Key bindings")
+                    .count(),
+                usize::from(comp != Compositor::None)
+            );
+        }
+        for (query, page) in [
+            ("find a place", "data"),
+            ("variable refresh rate", "displays"),
+            ("check again", "health"),
+            ("separate dock position", "dock"),
+            ("appearance.tone", "appearance"),
+            ("modules.audio", "modules"),
+        ] {
+            let matches = ranked(&settings, query, Compositor::None);
+            assert_eq!(matches[0].page.name, page, "{query}");
+            assert_eq!(matches[0].max_score, SCORE_EXACT_LABEL);
+        }
+    }
+
+    #[test]
+    fn module_matches_render_and_navigate_to_the_switch() {
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        for query in ["modules.audio", "plugins", "audio"] {
+            ring::begin();
+            results(
+                &Settings {
+                    query: query.into(),
+                    ..Default::default()
+                },
+                &roles,
+            );
+            assert!(ring::has_stop("switch modules.audio"), "{query}");
+        }
+        assert_eq!(
+            module_target("google calendar").as_deref(),
+            Some("switch modules.google-calendar")
+        );
+    }
 }

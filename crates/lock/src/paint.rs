@@ -239,7 +239,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         &mut pixmap,
         |faces| &faces.display,
         &look.scene.time,
-        TIME,
+        f32::from(look.scene.preferences.clock_px).clamp(64.0, TIME),
         true,
         &|time| date_baseline + descender + GAP + time.cap / scale,
         palette.text,
@@ -269,39 +269,41 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         height: AVATAR,
         radius: AVATAR / 2.0,
     };
-    match look.face {
-        Some(face) => {
-            pixmap.draw_pixmap(
-                (avatar.x * scale).round() as i32,
-                (avatar.y * scale).round() as i32,
-                face.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
-            if let Some(shape) = rounded(avatar, scale) {
-                rim(&mut pixmap, &shape, palette.rim, scale);
+    if look.scene.preferences.avatar {
+        match look.face {
+            Some(face) => {
+                pixmap.draw_pixmap(
+                    (avatar.x * scale).round() as i32,
+                    (avatar.y * scale).round() as i32,
+                    face.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    None,
+                );
+                if let Some(shape) = rounded(avatar, scale) {
+                    rim(&mut pixmap, &shape, palette.rim, scale);
+                }
             }
-        }
-        None => {
-            plate(&mut pixmap, look, avatar);
+            None => {
+                draw_plate(&mut pixmap, look, avatar);
 
-            let initial: String = look
-                .scene
-                .name
-                .chars()
-                .next()
-                .map(|first| first.to_uppercase().collect())
-                .unwrap_or_default();
-            text(
-                &mut pixmap,
-                |faces| &faces.semibold,
-                &initial,
-                AVATAR * 0.42,
-                false,
-                &|line| avatar_top + AVATAR / 2.0 + line.cap / scale / 2.0,
-                palette.text,
-            );
+                let initial: String = look
+                    .scene
+                    .name
+                    .chars()
+                    .next()
+                    .map(|first| first.to_uppercase().collect())
+                    .unwrap_or_default();
+                text(
+                    &mut pixmap,
+                    |faces| &faces.semibold,
+                    &initial,
+                    AVATAR * 0.42,
+                    false,
+                    &|line| avatar_top + AVATAR / 2.0 + line.cap / scale / 2.0,
+                    palette.text,
+                );
+            }
         }
     }
 
@@ -816,7 +818,14 @@ pub(crate) fn shaken(since: f32) -> Option<f32> {
     })
 }
 
-fn plate(pixmap: &mut Pixmap, look: &Look, body: Body) {
+fn plate(pixmap: &mut Pixmap, look: &Look, mut body: Body) {
+    if let Some(radius) = look.scene.preferences.radius {
+        body.radius = body.radius.min(f32::from(radius));
+    }
+    draw_plate(pixmap, look, body);
+}
+
+fn draw_plate(pixmap: &mut Pixmap, look: &Look, body: Body) {
     let palette = look.scene.palette;
     let scale = look.scale;
     let Some(shape) = rounded(body, scale) else {

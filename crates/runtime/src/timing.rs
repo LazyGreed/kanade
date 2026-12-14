@@ -57,7 +57,14 @@ pub fn gap_ms(last: Option<Instant>, started: Instant) -> f32 {
  * gap is the time since this window's last frame, so a drop shows as a
  * gap near 33 ms or more; view, draw and gpu are this frame's own steps
  */
-pub fn log(name: &str, width: u32, height: u32, last: Option<Instant>, timing: &Timing) {
+pub fn log(
+    name: &str,
+    width: u32,
+    height: u32,
+    last: Option<Instant>,
+    timing: &Timing,
+    presented: bool,
+) {
     if !*ENABLED {
         return;
     }
@@ -65,10 +72,11 @@ pub fn log(name: &str, width: u32, height: u32, last: Option<Instant>, timing: &
     let gap = gap_ms(last, timing.started);
 
     eprintln!(
-        "frame {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1}",
+        "frame {name} {width}x{height} gap {gap:.1} view {:.1} draw {:.1} gpu {:.1} submitted {presented} work_ns {}",
         timing.view_ms(),
         timing.draw_ms(),
         timing.gpu_ms(),
+        timing.presented.duration_since(timing.started).as_nanos(),
     );
 }
 

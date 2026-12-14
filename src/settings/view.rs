@@ -677,7 +677,7 @@ mod compositor_tests {
         let desc = score_row(&row, "", "", "light or dark", Compositor::None);
         assert_eq!(desc.score, SCORE_DESCRIPTION);
 
-        // 7. Config key match (10)
+        // A complete config path is as specific as an exact label.
         let key_only = score_row(
             &Line::Key("appearance.sync"),
             "",
@@ -685,7 +685,18 @@ mod compositor_tests {
             "appearance.sync",
             Compositor::None,
         );
-        assert_eq!(key_only.score, SCORE_CONFIG_KEY);
+        assert_eq!(key_only.score, SCORE_EXACT_LABEL);
+        assert_eq!(
+            score_row(
+                &Line::Key("appearance.sync"),
+                "",
+                "",
+                "ance.syn",
+                Compositor::None
+            )
+            .score,
+            SCORE_CONFIG_KEY
+        );
         assert_eq!(
             key_only.reason,
             Some(MatchReason::Key("appearance.sync".to_string()))
@@ -764,7 +775,10 @@ mod compositor_tests {
             None
         );
         assert_eq!(row_stop_id(&Line::Outputs), None);
-        assert_eq!(row_stop_id(&Line::Login), None);
-        assert_eq!(row_stop_id(&Line::Place), None);
+        assert_eq!(row_stop_id(&Line::Login).as_deref(), Some("refresh login"));
+        assert_eq!(
+            row_stop_id(&Line::Place),
+            Some(format!("field {}", place::INPUT))
+        );
     }
 }

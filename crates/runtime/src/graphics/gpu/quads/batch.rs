@@ -117,16 +117,20 @@ impl Quads {
             area.width.abs() < image.width() as f32 || area.height.abs() < image.height() as f32;
 
         let needs_upload = match self.pictures.get(&key) {
-            Some((has_mipmaps, _)) => mipmaps && !has_mipmaps,
+            Some((has_mipmaps, ..)) => mipmaps && !has_mipmaps,
             None => true,
         };
 
         if needs_upload {
+            crate::diagnostics::PICTURES.miss();
             let texture = picture::upload(device, queue, image, mipmaps);
 
             let group = picture_group(device, &self.picture_inputs, &texture, &self.sampler);
 
-            self.pictures.insert(key, (mipmaps, group));
+            let allocation = crate::diagnostics::PICTURES.rgba(&texture);
+            self.pictures.insert(key, (mipmaps, group, allocation));
+        } else {
+            crate::diagnostics::PICTURES.hit();
         }
 
         let corners = [0.0, 0.0, 1.0, 1.0];

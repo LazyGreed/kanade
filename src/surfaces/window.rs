@@ -36,6 +36,7 @@ pub enum At {
     WidthTwoThirds,
     WidthPreset,
     Workspace(u64),
+    Overview,
 }
 
 impl Service for Focus<At> {
@@ -57,6 +58,7 @@ fn node(at: At) -> &'static str {
         At::WidthTwoThirds => "window_width_two_thirds",
         At::WidthPreset => "window_width_preset",
         At::Workspace(_) => "window_workspace",
+        At::Overview => "window_overview",
     }
 }
 
@@ -89,9 +91,10 @@ fn relevant_workspaces(
 }
 
 fn grid(focused: Option<&FocusedWindow>, workspaces: &[WorkspaceInfo]) -> Vec<Vec<(At, f32)>> {
-    let Some(_) = focused else {
-        return Vec::new();
-    };
+    let overview = crate::modules::on("strip-surface").then(|| vec![(At::Overview, 0.5)]);
+    if focused.is_none() {
+        return overview.into_iter().collect();
+    }
 
     let spread = |row: &[At]| -> Vec<(At, f32)> {
         let count = row.len() as f32;
@@ -121,10 +124,20 @@ fn grid(focused: Option<&FocusedWindow>, workspaces: &[WorkspaceInfo]) -> Vec<Ve
         rows.push(spread(&ws_targets));
     }
 
+    rows.extend(overview);
     rows
 }
 
 fn act(at: At) {
+    if at == At::Overview {
+        if crate::modules::on("strip-surface") {
+            let mut island = crate::island::service::IslandService::write();
+            if let Some(monitor) = island.expanded_on().map(str::to_owned) {
+                island.open(&monitor, Surface::Strip, std::time::Instant::now());
+            }
+        }
+        return;
+    }
     if crate::sources::compositor::active() == crate::sources::compositor::Compositor::Umbriel {
         if Umbriel::read().seen.focused_window.is_none() {
             return;
@@ -142,6 +155,7 @@ fn act(at: At) {
                     At::WidthTwoThirds => umbriel::set_primary_extent(2.0 / 3.0),
                     At::WidthPreset => umbriel::cycle_primary_extent(),
                     At::Workspace(id) => umbriel::move_window_to_workspace(id),
+                    At::Overview => return,
                 };
                 if let Err(error) = result {
                     eprintln!("window: {error}");
@@ -182,6 +196,7 @@ fn act(at: At) {
         At::WidthPreset => {
             let _ = niri::switch_preset_column_width();
         }
+        At::Overview => {}
         At::Workspace(id) => {
             let _ = niri::move_window_to_workspace(focused.id, id);
         }
@@ -429,18 +444,32 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         )
     };
 
+    let grid = grid(focused.as_ref(), &workspaces);
+
+    let ring = open
+        .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
+        .flatten();
+
+    let overview = || {
+        button(
+            node(At::Overview),
+            "Workspaces",
+            104.0,
+            false,
+            false,
+            ring == Some(At::Overview),
+            || click(At::Overview),
+        )
+    };
     let Some(focused) = focused.as_ref() else {
+        if crate::modules::on("strip-surface") {
+            return pad::frame("Window", overview());
+        }
         return pad::frame(
             "Window",
             pad::reading(Icon::Columns, "No focused window".into()),
         );
     };
-
-    let grid = grid(Some(focused), &workspaces);
-
-    let ring = open
-        .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
-        .flatten();
 
     // Header: icon, window title, and optional app name
     let (icon_widget, app_name) = window_icon(focused);
@@ -472,7 +501,17 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         ));
     }
 
-    header_items.push(Box::new(Row::new(title_items).gap(8.0).align(Center)));
+    let show_overview = crate::modules::on("strip-surface");
+    let reserve = if show_overview { 114.0 } else { 0.0 };
+    header_items.push(Box::new(
+        Row::new(title_items)
+            .width(pad::WIDTH - HEADER - 10.0 - reserve)
+            .gap(8.0)
+            .align(Center),
+    ));
+    if show_overview {
+        header_items.push(Box::new(overview()));
+    }
 
     let header = Row::new(header_items)
         .width(pad::WIDTH)

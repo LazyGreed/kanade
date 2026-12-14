@@ -46,7 +46,7 @@ pub struct Quads {
     atlas: Atlas,
 
     // images already on the gpu, keyed by where the loaded image lives and whether mipmaps exist
-    pictures: HashMap<usize, (bool, BindGroup)>,
+    pictures: HashMap<usize, (bool, BindGroup, crate::diagnostics::Allocation)>,
 
     // what quads that read no image bind in the image's place
     blank: BindGroup,

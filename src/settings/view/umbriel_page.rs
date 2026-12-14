@@ -133,6 +133,29 @@ pub fn row(path: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn 
 }
 
 pub fn rule_row(id: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    use crate::umbriel_config::rules::{Coverage, SURFACES};
+    if id == "blur-kanade" {
+        let rows = SURFACES
+            .iter()
+            .zip(settings.umbriel.blur.surfaces)
+            .map(|(surface, coverage)| {
+                let help = match coverage {
+                    Coverage::Custom(_) => "Custom rule. Edit it in Umbriel’s config.toml.",
+                    Coverage::Managed => "Managed by Kanade. Switch off to remove this rule.",
+                    Coverage::Missing => "No rule. Switch on to add blur for this surface.",
+                };
+                rule_switch(
+                    surface,
+                    coverage.enabled(),
+                    matches!(coverage, Coverage::Custom(_)),
+                    help,
+                    settings,
+                    roles,
+                )
+            })
+            .collect();
+        return Box::new(ruled(rows, roles));
+    }
     let preset =
         crate::umbriel_config::rules::preset(id).expect("the layout's rule rows are presets");
     let status = settings
@@ -141,9 +164,21 @@ pub fn rule_row(id: &'static str, settings: &Settings, roles: &Palette) -> Box<d
         .cloned()
         .unwrap_or(crate::umbriel_config::RuleStatus::Missing);
 
-    let busy = settings.umbriel.is_busy(id);
     let on = matches!(status, crate::umbriel_config::RuleStatus::Active);
-    let enabled = settings.umbriel.editable() && !busy && !settings.umbriel.is_saving();
+    rule_switch(preset, on, false, preset.description, settings, roles)
+}
+
+fn rule_switch(
+    preset: &crate::umbriel_config::rules::RulePreset,
+    on: bool,
+    custom: bool,
+    help: &str,
+    settings: &Settings,
+    roles: &Palette,
+) -> Box<dyn Widget> {
+    let id = preset.id;
+    let busy = settings.umbriel.is_busy(id);
+    let enabled = !custom && settings.umbriel.editable() && !busy && !settings.umbriel.is_saving();
 
     let switch_id = format!("switch umbriel rule {id}");
     let hovered = settings.is_hovered(&switch_id);
@@ -181,7 +216,7 @@ pub fn rule_row(id: &'static str, settings: &Settings, roles: &Palette) -> Box<d
         node: id,
         hover_id: format!("row umbriel rule {id}"),
         title: preset.label.to_owned(),
-        help: preset.description.to_owned(),
+        help: help.to_owned(),
         marks,
         detail: None,
         keys: settings

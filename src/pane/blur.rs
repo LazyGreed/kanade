@@ -16,9 +16,9 @@ use std::time::{Duration, Instant};
 use kanade_runtime::{InputArea, MutexExt};
 
 use super::Body;
-use crate::config;
 use crate::look::Finish;
 use crate::sources::compositor::{self, Compositor};
+use crate::theme;
 use crate::umbriel_config::rules::{BlurRules, blur_rules};
 
 // how opaque a pane's fill is over the blur: frosted glass (~25% live backdrop) opaque enough
@@ -41,16 +41,16 @@ fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool 
  */
 pub fn translucent() -> bool {
     translucent_with(
-        config::get().appearance.finish,
+        theme::finish(),
         kanade_runtime::blur_available(),
-        compositor::active() == Compositor::Umbriel && umbriel_rule().active,
+        compositor::active() == Compositor::Umbriel && umbriel_rule().current_surface_enabled(),
     )
 }
 
 // whether the runtime may ask the protocol to blur behind the rects this module cuts; Umbriel has
 // no such request, only its compositor's rule, so a finish there never sends one
 fn behind_available() -> bool {
-    config::get().appearance.finish == Finish::Blur && kanade_runtime::blur_available()
+    theme::finish() == Finish::Blur && kanade_runtime::blur_available()
 }
 
 // how long a read of Umbriel's config stands before its metadata is asked again; an edit shows
@@ -112,11 +112,7 @@ fn umbriel_rule() -> BlurRules {
 }
 
 pub(crate) fn banner_shadows() -> bool {
-    banner_shadows_with(
-        config::get().appearance.finish,
-        compositor::active(),
-        umbriel_rule,
-    )
+    banner_shadows_with(theme::finish(), compositor::active(), umbriel_rule)
 }
 
 fn banner_shadows_with(
@@ -129,11 +125,7 @@ fn banner_shadows_with(
 
 // Older Umbriel presets blur the translucent shadow itself, leaving a rim around solid panes.
 pub(crate) fn island_shadows() -> bool {
-    shadows_with(
-        config::get().appearance.finish,
-        compositor::active(),
-        umbriel_rule,
-    )
+    shadows_with(theme::finish(), compositor::active(), umbriel_rule)
 }
 
 fn shadows_with(finish: Finish, compositor: Compositor, rules: impl FnOnce() -> BlurRules) -> bool {
@@ -384,7 +376,6 @@ mod tests {
     fn banners_skip_shadows_for_paper_and_legacy_umbriel_blur() {
         use super::banner_shadows_with;
         let legacy = || BlurRules {
-            active: true,
             blurs_banner_shadow: true,
             ..BlurRules::default()
         };
@@ -413,7 +404,6 @@ mod tests {
     #[test]
     fn paper_never_casts_shadows_and_mono_skips_them_under_legacy_blur() {
         let legacy = || BlurRules {
-            active: true,
             blurs_island_shadow: true,
             ..BlurRules::default()
         };
@@ -430,7 +420,7 @@ mod tests {
                 BlurRules::default
             ));
             assert!(shadows_with(finish, Compositor::Umbriel, || BlurRules {
-                active: true,
+                blurs_banner_shadow: true,
                 ..BlurRules::default()
             }));
         }

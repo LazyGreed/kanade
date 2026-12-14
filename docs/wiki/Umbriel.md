@@ -37,15 +37,23 @@ Kanade then requests `umbriel msg config-reload`. If that fails, the file contai
 
 Kanade follows a symlink if you own both the link and its regular-file target, both paths are outside `/etc`, and the target and its directory are writable. It preserves the link. Hard links and concurrent edits block the write.
 
-Recommended rule switches write immediately. `blur-kanade` enables blur behind Kanade windows and `overview-wallpaper` keeps the wallpaper in the overview. For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[output."<connector>"]`.
+For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[output."<connector>"]`. The `overview-wallpaper` rule keeps the wallpaper in the overview.
+
+## Blur behind Kanade
+
+Choose [Glass or the Blur finish](Appearance.md) and enable blur in Umbriel. In `kanade settings open umbriel`, switch blur separately for the Island, Dock, Dock menu, notification banners and Launcher. Recommended rule switches write immediately.
+
+Turning one off splits a combined Kanade rule so the other surfaces keep their blur. A **Custom rule** disables its switch. Edit that rule in Umbriel’s `config.toml`. The `blur-kanade` preset covers all five surfaces and preserves custom rules.
+
+`kanade umbriel-config rules` and `kanade doctor` show which surfaces have managed or custom blur rules. `partial 3/5` means three surfaces have blur enabled. `kanade umbriel-config rules remove blur-kanade` removes only managed rules.
 
 ## Capture and windows
 
-Install `grim` for output and window screenshots, `slurp` for the fallback area picker and `wl-copy` for the clipboard. Run `kanade capture screenshot area`, `window` or `output` and keep the printed path if copying fails.
+Install `grim` for screenshots and `slurp` for fallback area selection. `kanade capture color` uses both to pick a pixel and `wl-copy` to copy its hex value. Keep the `umbriel` executable on `PATH` for focused window screenshots and recordings. Run `kanade capture screenshot area`, `window` or `output` and keep the printed path if copying fails.
 
 **Check what covers your window.** On Umbriel a window screenshot captures its visible rectangle. A window recording with `wf-recorder` keeps that rectangle even if you move the window. Anything underneath can appear in the video. Focus the window before starting.
 
-For capture by window ID, color picking, switching dynamic cast targets or stopping a share through niri, see [niri](Niri.md#capture-and-windows). The Dock can list and focus Umbriel windows. Use Umbriel’s close shortcut to close one.
+See [recording dependencies](Capture.md#record-the-screen). For window IDs, dynamic cast targets or Stop sharing, see [niri](Niri.md#capture-and-windows). The Dock can list and focus Umbriel windows. Use Umbriel’s close shortcut to close one.
 
 ## Recovery
 

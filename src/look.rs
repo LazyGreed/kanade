@@ -58,6 +58,38 @@ choice! {
     }
 }
 
+choice! {
+    Corners {
+        Finish = "finish",
+        Rounded = "rounded",
+        Balanced = "balanced",
+        Square = "square",
+    }
+}
+
+impl Corners {
+    pub fn radius(self, finish: Finish, radius: f32) -> f32 {
+        match self {
+            Self::Finish if finish == Finish::Paper => 0.0,
+            Self::Finish | Self::Rounded => radius,
+            Self::Balanced => radius.min(10.0),
+            Self::Square => 0.0,
+        }
+    }
+}
+
+choice! {
+    Accent { Finish = "finish", Wallpaper = "wallpaper", Custom = "custom" }
+}
+
+choice! {
+    ToneMode { Manual = "manual", Schedule = "schedule", Sun = "sun" }
+}
+
+choice! {
+    Profile { Custom = "custom", Studio = "studio", Notebook = "notebook", Glass = "glass" }
+}
+
 impl Finish {
     // what the desktop's higher contrast leaves of it: Blur shows what lies behind the pane, so it
     // becomes the solid finish of its tone; the two solid ones are held at 7:1

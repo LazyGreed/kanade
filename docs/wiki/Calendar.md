@@ -1,8 +1,8 @@
 # Calendar
 
-Open the month with `kanade calendar open`. Left and Right move one day, Up and Down one week. Press `n` or `p` to change months and Home or `t` to return to today.
+Open the month with `kanade calendar open`. Click a date to select it. A dot marks days with events. Left and Right move one day, Up and Down one week. Press `n` or `p` to change months and Home or `t` to return to today.
 
-Press Tab to see the selected day’s agenda. Up and Down now select events. Tab again returns to the month.
+Press Tab or Enter to focus the selected day’s agenda if it has events. Up and Down select an event. Tab, Enter or Escape returns to the month. Changing days resets selection to the first event. With no calendar files, Enter opens Settings.
 
 ## Add a local event
 

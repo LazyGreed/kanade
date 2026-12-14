@@ -158,16 +158,18 @@ fn icon_lift(scale: f32, most: f32) -> f32 {
 }
 
 // damped parabolic launch-bounce height at `elapsed`; None once all hops have settled
-fn launch_bounce_offset(elapsed: Duration) -> Option<f32> {
-    let total = LAUNCH_BOUNCE_HOPS as f32 * LAUNCH_BOUNCE_HOP;
+fn launch_bounce_offset(elapsed: Duration, speed: u32) -> Option<f32> {
+    let hop_duration =
+        config::scale_animation(Duration::from_secs_f32(LAUNCH_BOUNCE_HOP), speed).as_secs_f32();
+    let total = LAUNCH_BOUNCE_HOPS as f32 * hop_duration;
     let t = elapsed.as_secs_f32();
 
     if t < 0.0 || t >= total {
         return None;
     }
 
-    let hop = (t / LAUNCH_BOUNCE_HOP).floor() as u32;
-    let u = (t - hop as f32 * LAUNCH_BOUNCE_HOP) / LAUNCH_BOUNCE_HOP;
+    let hop = (t / hop_duration).floor() as u32;
+    let u = (t - hop as f32 * hop_duration) / hop_duration;
     let amplitude = LAUNCH_BOUNCE_HEIGHT * LAUNCH_BOUNCE_DECAY.powi(hop as i32);
 
     Some(4.0 * u * (1.0 - u) * amplitude)
@@ -199,7 +201,8 @@ fn trigger_bounce(item: &Item) {
     }
 }
 
-fn active_bounce(item: &Item, now: Instant, motion: Mode) -> f32 {
+fn active_bounce(item: &Item, now: Instant, config: &config::Config) -> f32 {
+    let motion = config.island.motion;
     if motion == Mode::Reduced {
         return 0.0;
     }
@@ -215,7 +218,7 @@ fn active_bounce(item: &Item, now: Instant, motion: Mode) -> f32 {
 
     match now
         .checked_duration_since(started)
-        .and_then(launch_bounce_offset)
+        .and_then(|elapsed| launch_bounce_offset(elapsed, config.animation_speed))
     {
         Some(offset) => offset,
         None => {
@@ -225,7 +228,8 @@ fn active_bounce(item: &Item, now: Instant, motion: Mode) -> f32 {
     }
 }
 
-fn has_active_bounce(now: Instant, motion: Mode) -> bool {
+fn has_active_bounce(now: Instant, config: &config::Config) -> bool {
+    let motion = config.island.motion;
     if motion == Mode::Reduced {
         return false;
     }
@@ -233,7 +237,7 @@ fn has_active_bounce(now: Instant, motion: Mode) -> bool {
     let mut bounces = BOUNCES.locked();
     bounces.retain(|_, started| {
         now.checked_duration_since(*started)
-            .and_then(launch_bounce_offset)
+            .and_then(|elapsed| launch_bounce_offset(elapsed, config.animation_speed))
             .is_some()
     });
 
@@ -694,16 +698,17 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
 
     // our springs, pointer smoothing, and launch bounces, so the view asks for frames until settled
     if pointer.is_some_and(|pointer| {
-        moving(&pointer.grow, now) || autohide && moving(&pointer.shown, now)
-    }) || pointer_moving(&monitor.name, now)
-        || has_active_bounce(now, config.island.motion)
+        moving(&pointer.grow, config.island.motion, now)
+            || autohide && moving(&pointer.shown, config.island.motion, now)
+    }) || pointer_moving(&monitor.name, config.island.motion, now)
+        || has_active_bounce(now, &config)
     {
         request_frame();
     }
 
-    let grow = pointer.map_or(0.0, |pointer| pointer.grow(now));
+    let grow = pointer.map_or(0.0, |pointer| pointer.grow(config.island.motion, now));
     let shown = if autohide {
-        pointer.map_or(0.0, |pointer| pointer.shown(now))
+        pointer.map_or(0.0, |pointer| pointer.shown(config.island.motion, now))
     } else {
         1.0
     };
@@ -757,17 +762,19 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let extra = grow * (most - 1.0);
 
     // where along the row at rest the pointer is, so the icon that grows most is the one under it
-    let at = pointer.zip(pointer_at(&monitor.name, now)).map(|(_, x)| {
-        under(
-            &pieces,
-            size,
-            canvas,
-            along,
-            x - rest_left,
-            rest_left,
-            extra,
-        )
-    });
+    let at = pointer
+        .zip(pointer_at(&monitor.name, config.island.motion, now))
+        .map(|(_, x)| {
+            under(
+                &pieces,
+                size,
+                canvas,
+                along,
+                x - rest_left,
+                rest_left,
+                extra,
+            )
+        });
 
     let scales = at.map_or_else(
         || vec![1.0; pieces.len()],
@@ -853,8 +860,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                     }
                 });
                 let side = size.icon * scale;
-                let item_lift =
-                    icon_lift(*scale, most) + active_bounce(item, now, config.island.motion);
+                let item_lift = icon_lift(*scale, most) + active_bounce(item, now, &config);
 
                 let at = axes.rect(Rect {
                     x,
@@ -967,17 +973,18 @@ pub(crate) fn between(
     let pointer = pointers.by.get(&monitor.name);
     let drag = pointers.drag().cloned();
 
-    if pointer
-        .is_some_and(|pointer| moving(&pointer.grow, now) || folds && moving(&pointer.shown, now))
-        || pointer_moving(&monitor.name, now)
-        || has_active_bounce(now, config.island.motion)
+    if pointer.is_some_and(|pointer| {
+        moving(&pointer.grow, config.island.motion, now)
+            || folds && moving(&pointer.shown, config.island.motion, now)
+    }) || pointer_moving(&monitor.name, config.island.motion, now)
+        || has_active_bounce(now, &config)
     {
         request_frame();
     }
 
     // the pointer's hold on it, then how much the Island being a small form leaves it open
     let held = if folds {
-        pointer.map_or(0.0, |pointer| pointer.shown(now))
+        pointer.map_or(0.0, |pointer| pointer.shown(config.island.motion, now))
     } else {
         1.0
     };
@@ -989,18 +996,20 @@ pub(crate) fn between(
      * the icons grow toward the pointer as they do alone, each side laid out from the body, which
      * stays where it is: what grows pushes the icons past it outward, and the plate with them
      */
-    let extra = pointer.map_or(0.0, |pointer| pointer.grow(now))
+    let extra = pointer.map_or(0.0, |pointer| pointer.grow(config.island.motion, now))
         * (config.magnify.most() - 1.0)
         * unfold.min(1.0);
-    let (grown_before, grown_after) = pointer.zip(pointer_at(&monitor.name, now)).map_or_else(
-        || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
-        |(_, x)| {
-            (
-                swell(&pieces[..wings.cut], size, body.x - x, extra, true),
-                swell(&pieces[wings.cut..], size, x - body.right(), extra, false),
-            )
-        },
-    );
+    let (grown_before, grown_after) = pointer
+        .zip(pointer_at(&monitor.name, config.island.motion, now))
+        .map_or_else(
+            || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
+            |(_, x)| {
+                (
+                    swell(&pieces[..wings.cut], size, body.x - x, extra, true),
+                    swell(&pieces[wings.cut..], size, x - body.right(), extra, false),
+                )
+            },
+        );
     let (left, right) = (
         spans(&pieces[..wings.cut], size, &grown_before),
         spans(&pieces[wings.cut..], size, &grown_after),
@@ -1176,8 +1185,8 @@ pub(crate) fn between(
                 } else {
                     grown
                 };
-                let item_lift = icon_lift(scale, config.magnify.most())
-                    + active_bounce(item, now, config.island.motion);
+                let item_lift =
+                    icon_lift(scale, config.magnify.most()) + active_bounce(item, now, &config);
                 let at = Rect {
                     x: x + (grown - side) / 2.0,
                     y: slot_y(far, size, shell.strip + lift, side),
@@ -1329,6 +1338,11 @@ fn merged(_monitor: &Monitor) -> LayerWindow {
 
 // one window per monitor, hidden while there are no items, or while the Island's window draws it
 pub fn window(monitor: &Monitor) -> LayerWindow {
+    let _output = crate::theme::Output::enter(&monitor.name);
+    crate::umbriel_config::rules::with_surface("kanade-dock", || build_window(monitor))
+}
+
+fn build_window(monitor: &Monitor) -> LayerWindow {
     if merge::form().is_some() {
         return merged(monitor);
     }
@@ -1994,6 +2008,15 @@ impl Drawn {
         animation_speed: u32,
         now: Instant,
     ) -> Self {
+        if motion == Mode::Reduced {
+            return Self {
+                aside: covered,
+                shown,
+                at: now,
+                autohide,
+                switched: None,
+            };
+        }
         let fade_in = config::scale_animation(FADE_IN, animation_speed);
         let hide = config::scale_animation(HIDE, animation_speed);
         let back = last.map_or(0.0, |last| {
@@ -2001,9 +2024,7 @@ impl Drawn {
         });
 
         let switched = match last {
-            Some(last) if last.autohide != autohide => {
-                (motion == Mode::Spring).then_some((now, last.shown))
-            }
+            Some(last) if last.autohide != autohide => Some((now, last.shown)),
             Some(last) => last.switched,
             None => None,
         };
@@ -2012,7 +2033,7 @@ impl Drawn {
             let gone = (now.duration_since(since).as_secs_f32() / hide.as_secs_f32()).min(1.0);
 
             // eased as the springs are, slow off and slow in
-            from + (shown - from) * (1.0 - (gone * PI).cos()) / 2.0
+            from + (shown - from) * crate::autohide::ease_in_out_sine(gone)
         });
 
         Self {
@@ -2037,8 +2058,8 @@ impl Drawn {
  * whether a spring still moves what it draws: one under reduced motion is where it heads at once,
  * though it counts the short fade it gives content as unsettled
  */
-fn moving<const N: usize>(spring: &Spring<N>, now: Instant) -> bool {
-    spring.mode() == Mode::Spring && !spring.settled(now)
+fn moving<const N: usize>(spring: &Spring<N>, mode: Mode, now: Instant) -> bool {
+    mode == Mode::Spring && !spring.settled_in(mode, now)
 }
 
 /*
@@ -2417,16 +2438,27 @@ mod tests {
     }
 
     #[test]
+    fn reduced_motion_cancels_an_active_switch_and_fade() {
+        let now = Instant::now();
+        let last = Drawn::next(None, false, Mode::Spring, 1.0, 1.0, 100, now);
+        let switching = Drawn::next(Some(last), true, Mode::Spring, 0.0, 0.0, 100, now);
+        assert!(switching.easing(0.0, now, 100));
+        let snapped = Drawn::next(Some(switching), true, Mode::Reduced, 0.0, 0.0, 100, now);
+        assert_eq!((snapped.shown, snapped.aside), (0.0, 0.0));
+        assert!(!snapped.easing(0.0, now, 100));
+    }
+
+    #[test]
     fn launch_bounce_decays_parabolically_across_hops() {
         // start of hop 0 is grounded
-        let start = launch_bounce_offset(Duration::ZERO).expect("active at start");
+        let start = launch_bounce_offset(Duration::ZERO, 100).expect("active at start");
         assert!(start.abs() < 1e-5);
 
         // peaks at midpoints of each hop strictly decay
         let mut peaks = Vec::new();
         for hop in 0..LAUNCH_BOUNCE_HOPS {
             let mid_secs = (hop as f32 + 0.5) * LAUNCH_BOUNCE_HOP;
-            let height = launch_bounce_offset(Duration::from_secs_f32(mid_secs))
+            let height = launch_bounce_offset(Duration::from_secs_f32(mid_secs), 100)
                 .expect("active at hop midpoint");
             let expected = LAUNCH_BOUNCE_HEIGHT * LAUNCH_BOUNCE_DECAY.powi(hop as i32);
             assert!(
@@ -2441,6 +2473,8 @@ mod tests {
         // settled after all hops complete
         let finished =
             Duration::from_secs_f32(LAUNCH_BOUNCE_HOPS as f32 * LAUNCH_BOUNCE_HOP + 0.01);
-        assert_eq!(launch_bounce_offset(finished), None);
+        assert_eq!(launch_bounce_offset(finished, 100), None);
+        assert_eq!(launch_bounce_offset(finished / 2, 200), None);
+        assert!(launch_bounce_offset(finished / 2, 100).is_some());
     }
 }

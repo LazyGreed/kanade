@@ -20,11 +20,13 @@ use std::sync::Mutex;
 
 use kanade_runtime::{MutexExt, service::Service};
 
+use super::charge_limit::ChargeLimit;
+use super::notifications;
 use super::osd::UPOWER;
 use super::session;
 use super::wake::{Pace, Wakes};
 use crate::backoff::Backoff;
-use crate::bus::Bus;
+use crate::bus::{Argument, Bus};
 use crate::config::{self, CriticalAction};
 use crate::hooks::{self, Event};
 use crate::island::activity::{
@@ -300,6 +302,95 @@ fn charge(shown: Option<Charge>, now: Reading, at: Thresholds) -> Option<Charge>
     (critical || percent <= at.low || shown.is_some()).then_some(Charge { percent, critical })
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Reminder {
+    Low(u8),
+    Charged(u8),
+}
+
+fn charge_target(limit: &ChargeLimit) -> u8 {
+    limit
+        .end
+        .filter(|&end| limit.enabled && (1..100).contains(&end))
+        .unwrap_or(100)
+}
+
+// Start disarmed inside either margin, even after a restart. A cable change alone
+// never rearms a reminder. A changed threshold needs a fresh baseline of its own.
+#[derive(Default)]
+struct Reminders {
+    low: Option<u8>,
+    charged: Option<u8>,
+}
+
+impl Reminders {
+    fn next(&mut self, reading: Reading, low: u8, target: u8) -> Option<Reminder> {
+        const MARGIN: u8 = 3;
+        let Some(percent) = reading.percent.filter(|_| reading.present) else {
+            *self = Self::default();
+            return None;
+        };
+
+        if percent.saturating_sub(low) >= MARGIN {
+            self.low = Some(low);
+        } else if self.low != Some(low) {
+            self.low = None;
+        }
+        if target.saturating_sub(percent) >= MARGIN {
+            self.charged = Some(target);
+        } else if self.charged != Some(target) {
+            self.charged = None;
+        }
+
+        if percent <= low && self.low.take().is_some() && reading.draining {
+            return Some(Reminder::Low(percent));
+        }
+        if percent >= target && self.charged.take().is_some() && reading.charging {
+            return Some(Reminder::Charged(percent));
+        }
+        None
+    }
+}
+
+impl Reminder {
+    fn notify(self) {
+        let (summary, body) = match self {
+            Self::Low(percent) => (
+                "Low battery",
+                format!("{percent}% remaining. Plug in your charger."),
+            ),
+            Self::Charged(percent) => (
+                "Battery charged",
+                format!("{percent}% charged. You can unplug your charger."),
+            ),
+        };
+
+        // A slow notification daemon must not delay the critical countdown.
+        let _ = std::thread::Builder::new()
+            .name("battery reminder".into())
+            .spawn(move || {
+                Bus::session().call(
+                    notifications::NAME,
+                    "/org/freedesktop/Notifications",
+                    notifications::NAME,
+                    "Notify",
+                    &[
+                        Argument::from("Kanade"),
+                        Argument::Unsigned(0),
+                        Argument::from(""),
+                        Argument::from(summary),
+                        Argument::from(body),
+                        Argument::TextList(Vec::new()),
+                        Argument::Map(
+                            [("category".into(), Argument::from("device.battery"))].into(),
+                        ),
+                        Argument::Int(-1),
+                    ],
+                );
+            });
+    }
+}
+
 // what the critical battery asks of the session Module, with the percent it reads
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
@@ -459,11 +550,19 @@ pub fn follow() {
     let mut last = None;
     let mut estimated: Option<Instant> = None;
     let mut guard = Guard::new();
+    let mut reminders = Reminders::default();
 
     supervise::run("battery", || {
         loop {
             let reading = Reading::read();
-            let next = charge(shown, reading, Thresholds::configured());
+            let thresholds = Thresholds::configured();
+            let next = charge(shown, reading, thresholds);
+            let target = charge_target(&ChargeLimit::read());
+            if let Some(reminder) = reminders.next(reading, thresholds.low, target)
+                && modules::on("notifications")
+            {
+                reminder.notify();
+            }
 
             if next != shown {
                 let now = Instant::now();
@@ -519,6 +618,70 @@ mod tests {
             draining: true,
             charging: false,
         }
+    }
+
+    fn plugged(percent: u8) -> Reading {
+        Reading {
+            draining: false,
+            charging: true,
+            ..draining(percent)
+        }
+    }
+
+    #[test]
+    fn reminders_ignore_startup_reconnect_and_threshold_wobble() {
+        let mut reminders = Reminders::default();
+        let mut next = |reading| reminders.next(reading, 20, 80);
+        assert_eq!(next(draining(20)), None);
+        assert_eq!(next(plugged(23)), None);
+        assert_eq!(next(draining(19)), Some(Reminder::Low(19)));
+        assert_eq!(next(plugged(21)), None);
+        assert_eq!(next(draining(20)), None);
+        assert_eq!(next(plugged(80)), Some(Reminder::Charged(80)));
+        assert_eq!(next(draining(78)), None);
+        assert_eq!(next(plugged(80)), None);
+        assert_eq!(next(draining(77)), None);
+        assert_eq!(next(plugged(81)), Some(Reminder::Charged(81)));
+        assert_eq!(next(draining(20)), Some(Reminder::Low(20)));
+    }
+
+    #[test]
+    fn wrong_direction_missing_samples_and_new_limits_do_not_trigger_reminders() {
+        let mut reminders = Reminders::default();
+        let mut next = |reading, cap| reminders.next(reading, 20, cap);
+        assert_eq!(next(plugged(100), 100), None);
+        assert_eq!(next(plugged(20), 100), None);
+        assert_eq!(next(draining(20), 100), None);
+        assert_eq!(next(draining(100), 100), None);
+        assert_eq!(next(plugged(100), 100), None);
+        assert_eq!(next(plugged(75), 100), None);
+        assert_eq!(next(plugged(80), 80), None);
+        assert_eq!(
+            next(
+                Reading {
+                    percent: None,
+                    ..draining(50)
+                },
+                80
+            ),
+            None
+        );
+        assert_eq!(next(draining(19), 80), None);
+        assert_eq!(next(plugged(90), 100), None);
+        assert_eq!(next(plugged(100), 100), Some(Reminder::Charged(100)));
+    }
+
+    #[test]
+    fn only_enabled_known_caps_replace_full_charge() {
+        let mut limit = ChargeLimit {
+            end: Some(80),
+            ..ChargeLimit::default()
+        };
+        assert_eq!(charge_target(&limit), 100);
+        limit.enabled = true;
+        assert_eq!(charge_target(&limit), 80);
+        limit.end = None;
+        assert_eq!(charge_target(&limit), 100);
     }
 
     fn shown(percent: u8, critical: bool) -> Option<Charge> {

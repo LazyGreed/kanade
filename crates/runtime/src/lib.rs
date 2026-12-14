@@ -33,6 +33,7 @@ mod window;
 
 pub mod capture;
 pub mod clock;
+pub mod diagnostics;
 pub mod idle;
 pub mod queue;
 pub mod service;

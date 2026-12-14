@@ -136,7 +136,54 @@ pub fn stop_ids() -> Vec<String> {
     STOPS.with_borrow(|stops| stops.iter().map(|stop| stop.id.clone()).collect())
 }
 
+fn result_stop(id: &str) -> bool {
+    id.starts_with("open ") || id.starts_with("empty destination ")
+}
+
+pub fn first_result() {
+    move_result(1);
+}
+
+// Only headings take arrow navigation. Inline controls retain their own editing keys.
+fn move_result(direction: i32) {
+    let next = STOPS.with_borrow(|stops| {
+        (|| {
+            let mut results = stops.iter().filter(|stop| result_stop(&stop.id));
+            if is_at("search") {
+                return if direction > 0 {
+                    results.next()
+                } else {
+                    results.next_back()
+                };
+            }
+            if direction > 0 {
+                results.find(|stop| is_at(&stop.id))?;
+                results.next()
+            } else {
+                results.rfind(|stop| is_at(&stop.id))?;
+                results.next_back()
+            }
+        })()
+        .map(|stop| stop.id.clone())
+    });
+    if let Some(id) = next {
+        focus_stop(&id);
+    } else {
+        focus_search();
+    }
+}
+
 pub fn key(key: Key) {
+    let on_result = AT.with_borrow(|at| at.as_deref().is_some_and(result_stop));
+    if on_result || is_at("search") {
+        match key {
+            Key::Down => return first_result(),
+            Key::Up => return move_result(-1),
+            Key::Enter if !on_result => return first_result(),
+            Key::Escape if on_result => return focus_search(),
+            _ => {}
+        }
+    }
     match key {
         Key::Tab => travel(1),
         Key::BackTab => travel(-1),
@@ -242,6 +289,34 @@ mod tests {
         focus_stop("switch appearance.tone");
         assert_eq!(at(), Some("switch appearance.tone".to_string()));
         assert!(is_at("switch appearance.tone"));
+    }
+
+    #[test]
+    fn result_navigation_skips_inline_controls_and_returns_to_search() {
+        begin();
+        focus_search();
+        for id in [
+            "search",
+            "pages",
+            "open appearance Tone",
+            "switch x",
+            "open modules ",
+        ] {
+            register(Stop::new(id));
+        }
+        key(Key::Enter);
+        assert!(is_at("open appearance Tone"));
+        key(Key::Down);
+        assert!(is_at("open modules "));
+        key(Key::Up);
+        assert!(is_at("open appearance Tone"));
+        key(Key::Escape);
+        assert!(is_at("search"));
+        key(Key::Up);
+        assert!(is_at("open modules "));
+        key(Key::Down);
+        assert!(is_at("search"));
+        reset();
     }
 
     #[test]

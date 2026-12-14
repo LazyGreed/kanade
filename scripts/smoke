@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Run scripts/smoke [sway|umbriel] [target/debug/kanade] with grim, dbus-daemon and Pillow."""
+
+import argparse
+from contextlib import contextmanager
+from io import BytesIO
+import os
+from pathlib import Path
+import signal
+import subprocess as sp
+from tempfile import TemporaryDirectory
+import time
+
+from PIL import Image, ImageChops
+
+
+@contextmanager
+def service(command, env):
+    process = sp.Popen(command, env=env, start_new_session=True)
+    try:
+        yield process
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=4)
+        except sp.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        except ProcessLookupError:
+            process.wait()
+
+
+def wait_for(label, probe, process):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'{process.args} exited with {process.returncode}')
+        result = probe()
+        if result:
+            return result
+        time.sleep(0.1)
+    raise TimeoutError(label)
+
+
+def setup(home, compositor):
+    # No inherited display, IPC sockets, bus activation directories or desktop config.
+    env = dict(PATH='/usr/bin:/bin', HOME=str(home), LANG='C.UTF-8', TZ='UTC',
+               XDG_RUNTIME_DIR=str(home), XDG_DATA_DIRS=str(home / 'data'),
+               XDG_CONFIG_HOME=str(home / 'config'), XDG_DATA_HOME=str(home / 'data'),
+               XDG_STATE_HOME=str(home / 'state'), XDG_CACHE_HOME=str(home / 'cache'),
+               DBUS_SYSTEM_BUS_ADDRESS=f'unix:path={home}/absent',
+               DBUS_SESSION_BUS_ADDRESS=f'unix:path={home}/bus',
+               WLR_BACKENDS='headless', WLR_HEADLESS_OUTPUTS='1', WLR_RENDERER='pixman',
+               WLR_LIBINPUT_NO_DEVICES='1', KANADE_REDUCED_MOTION='1')
+    (home / 'bus.conf').write_text(f'''<busconfig>
+      <type>session</type><listen>{env['DBUS_SESSION_BUS_ADDRESS']}</listen>
+      <policy context="default"><allow user="*"/><allow own="*"/>
+      <allow send_destination="*"/><allow receive_sender="*"/></policy>
+    </busconfig>''')
+    env['VK_DRIVER_FILES'] = ':'.join(map(str, Path('/usr/share/vulkan/icd.d').glob('*.json')))
+    config = home / 'compositor.conf'
+    if compositor == 'umbriel':
+        env.update(WLR_RENDER_DRM_DEVICE='/dev/dri/renderD128',
+                   __EGL_VENDOR_LIBRARY_FILENAMES='/usr/share/glvnd/egl_vendor.d/50_mesa.json')
+        config.write_text('[general]\nxwayland = false\nautostart = []\n')
+    else:
+        config.write_text('xwayland disable\noutput * mode 1280x720\ndefault_border none\n')
+    apps = home / 'data/applications'
+    apps.mkdir(parents=True)
+    for name in ('Notes', 'Mail', 'Music'):
+        (apps / f'{name}.desktop').write_text(
+            f'[Desktop Entry]\nType=Application\nName={name}\nExec=/usr/bin/true\n')
+    settings = home / 'config/kanade/config.toml'
+    settings.parent.mkdir(parents=True)
+    settings.write_text('''[dock]
+pinned = ["Notes", "Mail", "Music"]
+[modules]
+sddm = false
+idle = false
+lock = false
+session = false
+polkit = false
+brightness = false
+audio = false
+battery = false
+network = false
+bluetooth = false
+power = false
+privacy = false
+weather = false
+night-light = false
+wallpaper = false
+''')
+    return env
+
+
+# RGB baselines for the empty desktop. Blur can be opaque on compositors
+# without background effects. Settings always uses its own neutral palette.
+PALETTE = {
+    'mono': {'dark': (27, 27, 27), 'light': (241, 241, 241)},
+    'paper': {'dark': (23, 25, 27), 'light': (247, 247, 242)},
+    'blur': {'dark': (7, 10, 16), 'light': (180, 181, 184)},
+}
+
+
+def compare(frame, finish, tone, surface):
+    if frame.size != (1280, 720):
+        raise ValueError(f'unexpected output size {frame.size}')
+    # Compare color counts so clock digits and font rasterization may vary.
+    regions = {
+        'island': (520, 0, 760, 64),
+        'dock': (540, 640, 740, 720),
+        'controls': (430, 16, 850, 260),
+        'timer': (430, 16, 850, 240),
+        'notifications': (390, 16, 890, 235),
+        'settings': (210, 100, 430, 600),
+    }
+    crop = frame.crop(regions[surface])
+    if surface in ('controls', 'timer', 'notifications'):
+        # A horizontal slice through the header measures both edges.
+        row = frame.crop((320, 48, 960, 50))
+        bg = Image.new('RGB', row.size, row.getpixel((0, 0)))
+        bounds = ImageChops.difference(row, bg).getbbox()
+        inset = 60 if surface == 'notifications' else 100
+        if not bounds or abs(bounds[0] - inset) > 5 or abs(bounds[2] - (640 - inset)) > 5:
+            raise ValueError(f'panel edges {bounds}, expected inset {inset}')
+    if surface in ('controls', 'timer'):
+        # Controls extends to y=338, Timer ends at y=244.
+        below_timer = frame.getpixel((640, 275)) != frame.getpixel((0, 275))
+        if below_timer != (surface == 'controls'):
+            raise ValueError('unexpected panel height')
+    palette = 'paper' if surface == 'settings' else finish
+    expected = PALETTE[palette][tone]
+    colors = crop.getcolors(crop.width * crop.height)
+
+    def matches(rgb):
+        if palette == 'blur':
+            red, _, blue = rgb
+            return blue > red and expected[0] - 5 <= red <= (20 if tone == 'dark' else 250)
+        return max(abs(a - b) for a, b in zip(rgb, expected)) <= 1
+
+    fill = sum(count for count, rgb in colors if matches(rgb))
+    levels = crop.convert('L').histogram()
+    ink = sum(levels[120:]) if tone == 'dark' else sum(levels[4:120])
+    if fill < crop.width * crop.height * 0.08 or ink < 45:
+        raise ValueError(f'fill={fill}, ink={ink}, top colors={sorted(colors, reverse=True)[:4]}')
+    return crop
+
+
+def exercise(binary, env, shell, finish, tone):
+    def cli(*args, check=True):
+        return sp.run([binary, *args], env=env, timeout=10, check=check, stdout=sp.PIPE)
+
+    wait_for('Kanade status', lambda: cli('status', check=False).returncode == 0, shell)
+    for surface in ('island', 'dock', 'controls', 'timer', 'notifications', 'settings'):
+        label = f'{finish} {tone} {surface}'
+        if surface not in ('island', 'dock'):
+            cli(surface, 'open')
+        deadline = time.monotonic() + 12
+        previous = None
+        problem = 'frames did not settle'
+        while time.monotonic() < deadline:
+            time.sleep(0.15)
+            data = sp.check_output(['grim', '-t', 'ppm', '-'], env=env, timeout=10)
+            frame = Image.open(BytesIO(data)).convert('RGB')
+            try:
+                crop = compare(frame, finish, tone, surface)
+            except ValueError as error:
+                problem = str(error)
+                previous = None
+                continue
+            if previous is not None:
+                delta = ImageChops.difference(crop, previous).convert('L').histogram()
+                if sum(delta[10:]) < crop.width * crop.height * 0.01:
+                    break
+            previous = crop
+        else:
+            raise RuntimeError(f'{label}: {problem}')
+        print(f'PASS {label}', flush=True)
+        if surface not in ('island', 'dock'):
+            cli(surface, 'close')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('compositor', nargs='?', choices=['sway', 'umbriel'], default='sway')
+    parser.add_argument('binary', nargs='?', type=Path, default=Path('target/debug/kanade'))
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    signal.signal(signal.SIGTERM, lambda *_: exit(1))
+    with TemporaryDirectory(dir='/tmp', prefix='kanade-') as directory:
+        home = Path(directory)
+        env = setup(home, args.compositor)
+        with service(['dbus-daemon', '--nofork', f'--config-file={home}/bus.conf'], env) as bus:
+            wait_for('private bus', (home / 'bus').is_socket, bus)
+            with service([args.compositor, '-c', home / 'compositor.conf'], env) as wm:
+                display = wait_for('Wayland socket', lambda: next(
+                    (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
+                env['WAYLAND_DISPLAY'] = display
+                config = home / 'config/kanade/config.toml'
+                defaults = config.read_text()
+                for finish in PALETTE:
+                    for tone in ('dark', 'light'):
+                        config.write_text(defaults + f'[appearance]\nfinish = "{finish}"\ntone = "{tone}"\n')
+                        with service([binary], env) as shell:
+                            exercise(binary, env, shell, finish, tone)
+
+
+if __name__ == '__main__':
+    main()

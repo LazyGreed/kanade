@@ -1,4 +1,4 @@
-//! The compositor strip minimap: every workspace of the focused monitor as a strip of
+//! Workspace overview grouped by monitor, focused monitor first. Each strip shows
 //! columns, each column its windows stacked, widths and heights from the compositor. A viewport
 //! frame marks what the monitor shows of the active workspace's strip; off-screen columns dim.
 //! Clicking a tile focuses that window and collapses the island; arrows move a 2D ring across
@@ -7,8 +7,8 @@
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Image, ImageState, Key, Monitors, Padding, Parent, Rectangle, Row,
-    ScrollArea, Stack, Start, Text, Widget, children,
+    Center, Column, Cursor, Image, ImageState, Key, Monitors, Padding, Parent, Rectangle, Reveal,
+    Row, ScrollArea, Stack, Start, Text, Widget, children,
 };
 
 use super::pad::{self, Focus};
@@ -18,7 +18,7 @@ use crate::island::geometry::DEFAULT_LARGEST;
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
 use crate::sources::icons;
-use crate::sources::niri::{self, FocusedWindow, Niri, StripWindow, WorkspaceInfo};
+use crate::sources::niri::{self, Niri, StripWindow, WorkspaceInfo};
 use crate::sources::umbriel::{self, Umbriel};
 use crate::theme::space::INSET;
 use crate::theme::{self, radius};
@@ -26,7 +26,6 @@ use crate::view;
 
 #[derive(Default)]
 struct Seen {
-    focused_window: Option<FocusedWindow>,
     focused_output: Option<String>,
     workspaces: Vec<WorkspaceInfo>,
     windows: Vec<StripWindow>,
@@ -35,16 +34,20 @@ struct Seen {
 fn seen() -> Seen {
     if crate::sources::compositor::active() == crate::sources::compositor::Compositor::Umbriel {
         let source = Umbriel::read();
+        if !source.connected {
+            return Seen::default();
+        }
         Seen {
-            focused_window: source.seen.focused_window.clone(),
             focused_output: source.seen.focused_output.clone(),
             workspaces: source.seen.workspaces.clone(),
             windows: source.seen.windows.clone(),
         }
     } else {
         let source = Niri::read();
+        if !source.is_connected() {
+            return Seen::default();
+        }
         Seen {
-            focused_window: source.seen.focused_window.clone(),
             focused_output: source.seen.focused_output.clone(),
             workspaces: source.seen.workspaces.clone(),
             windows: source.seen.windows.clone(),
@@ -54,9 +57,6 @@ fn seen() -> Seen {
 
 // the body's width, a list Surface's
 const WIDTH: f32 = DEFAULT_LARGEST.width - 2.0 * INSET;
-
-// a column never draws narrower than this, so a sliver of a tile stays readable
-const MIN_COLUMN: f32 = 60.0;
 
 // a workspace's header, the strip under it, and the gaps between workspaces and columns
 const HEADER: f32 = 22.0;
@@ -75,7 +75,7 @@ fn height_for(workspaces: usize) -> f32 {
     let content =
         workspaces as f32 * WORKSPACE + workspaces.saturating_sub(1) as f32 * WORKSPACE_GAP;
 
-    2.0 * INSET + content.min(room)
+    2.0 * INSET + content.max(HEADER).min(room)
 }
 
 // the same either way, since workspaces change under the Surface wherever it is
@@ -118,21 +118,16 @@ impl Service for Focus<At> {
     fn listen() {}
 }
 
-// the workspaces of the focused monitor, ordered by index; while focus is unknown, all of them
 fn strip_workspaces(seen: &Seen) -> Vec<WorkspaceInfo> {
-    let mine = |output: &Option<String>| match &seen.focused_output {
-        Some(focused) => output.as_deref() == Some(focused),
-        None => true,
-    };
-
-    let mut workspaces: Vec<WorkspaceInfo> = seen
-        .workspaces
-        .iter()
-        .filter(|workspace| mine(&workspace.output))
-        .cloned()
-        .collect();
-
-    workspaces.sort_by_key(|workspace| (workspace.index, workspace.id));
+    let mut workspaces = seen.workspaces.clone();
+    workspaces.sort_by_key(|ws| {
+        (
+            ws.output != seen.focused_output,
+            ws.output.clone(),
+            ws.index,
+            ws.id,
+        )
+    });
 
     workspaces
 }
@@ -149,12 +144,13 @@ fn windows_of<'a>(windows: &'a [StripWindow], workspace: &WorkspaceInfo) -> Vec<
     mine
 }
 
-// the floating windows of one workspace, said in the header
-fn floating_of(windows: &[StripWindow], workspace: &WorkspaceInfo) -> usize {
+// Neither backend reports reliable floating positions. Give these windows their own row.
+fn floating_of(windows: &[StripWindow], workspace: &WorkspaceInfo) -> Vec<u64> {
     windows
         .iter()
-        .filter(|window| window.workspace_id == Some(workspace.id) && window.is_floating)
-        .count()
+        .filter(|w| w.workspace_id == Some(workspace.id) && w.is_floating)
+        .map(|w| w.id)
+        .collect()
 }
 
 // one workspace's strip as the view lays it out: the columns in order, each with its tiles
@@ -171,7 +167,7 @@ struct StripColumn {
 struct Strip {
     workspace: u64,
     columns: Vec<StripColumn>,
-    floating: usize,
+    floating: Vec<u64>,
 }
 
 // the strips of the workspaces given, in their order
@@ -250,29 +246,21 @@ fn viewport(strip: &Strip, focused: Option<u64>, screen_width: f64) -> Option<(f
 fn laid(strip: &Strip) -> Vec<(f32, f32, &StripColumn)> {
     let width_of = |column: &StripColumn| column.width.unwrap_or(1.0).max(1.0);
 
-    let total: f64 = strip
+    let room = WIDTH - 2.0 * TILE_INSET;
+    let total = strip.columns.iter().map(width_of).sum::<f64>()
+        + strip.columns.len().saturating_sub(1) as f64 * COLUMN_GAP as f64;
+    let scale = f64::from(room) / total.max(1.0);
+    let mut across = 0.0;
+    strip
         .columns
         .iter()
-        .map(|column| width_of(column) + COLUMN_GAP as f64)
-        .sum::<f64>()
-        - COLUMN_GAP as f64;
-    let room = WIDTH - 2.0 * TILE_INSET;
-    let scale = f64::from(room) / total.max(1.0);
-
-    let mut laid = Vec::new();
-    let mut across: f32 = 0.0;
-
-    for column in &strip.columns {
-        let remaining = (room - across).max(0.0);
-        let share = ((width_of(column) * scale) as f32)
-            .max(MIN_COLUMN)
-            .min(remaining.max(MIN_COLUMN));
-
-        laid.push((across, share, column));
-        across += share + COLUMN_GAP;
-    }
-
-    laid
+        .map(|column| {
+            let left = across;
+            let width = width_of(column);
+            across += width + f64::from(COLUMN_GAP);
+            ((left * scale) as f32, (width * scale) as f32, column)
+        })
+        .collect()
 }
 
 // the ring's grid: rows across workspaces and stacked tiles in columns
@@ -302,9 +290,44 @@ fn ring_grid(strips: &[Strip]) -> Vec<Vec<(At, f32)>> {
                 grid.push(row);
             }
         }
+        if !strip.floating.is_empty() {
+            grid.push(
+                strip
+                    .floating
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &id)| {
+                        (
+                            At::Window(id),
+                            (i as f32 + 0.5) / strip.floating.len() as f32,
+                        )
+                    })
+                    .collect(),
+            );
+        }
     }
 
     grid
+}
+
+// Reveal the whole workspace, including its header. Empty workspaces take up space but
+// have no keyboard row, and one workspace may have several rows of tiles.
+fn reveal_workspace(strips: &[Strip], ring: Option<At>, visit: u64) -> Option<(usize, u64)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let At::Window(id) = ring?;
+    let index = strips.iter().position(|strip| {
+        strip.floating.contains(&id)
+            || strip
+                .columns
+                .iter()
+                .any(|column| column.windows.contains(&id))
+    })?;
+    // ScrollArea honors each token once. A reordered workspace needs a new request even
+    // when the same window remains selected, while a redraw should allow manual scrolling.
+    let mut token = DefaultHasher::new();
+    (visit, index, id).hash(&mut token);
+    Some((index, token.finish()))
 }
 
 // the view's own read of the visit, so this never reads IslandService again
@@ -319,7 +342,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         .flatten();
 
     let shape = view::largest();
-    let region = || Semantics::new(Role::Region, "strip").label("Strip");
+    let region = || Semantics::new(Role::Region, "strip").label("Workspace overview");
 
     if strips.is_empty() {
         return Rectangle::new()
@@ -329,7 +352,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             .align_child(Start, Start)
             .semantics(region)
             .child(
-                Text::new("No workspaces on this monitor")
+                Text::new("No workspaces available")
                     .size(theme::text::BODY)
                     .color(theme::island().on_surface_variant),
             );
@@ -337,17 +360,30 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
 
     let room = shape.height - 2.0 * INSET;
 
+    let natural = workspaces.len() as f32 * WORKSPACE
+        + workspaces.len().saturating_sub(1) as f32 * WORKSPACE_GAP;
+    let reveal = if natural > room {
+        reveal_workspace(&strips, ring, visit)
+    } else {
+        None
+    };
     let listed = Column::new(
         strips
             .iter()
-            .map(|strip| Box::new(workspace(&seen, strip, ring)) as Box<dyn Widget>)
+            .enumerate()
+            .map(|(index, strip)| -> Box<dyn Widget> {
+                let row = workspace(&seen, strip, ring);
+                match reveal {
+                    Some((selected, token)) if selected == index => {
+                        Box::new(Reveal::new(row, token))
+                    }
+                    _ => Box::new(row),
+                }
+            })
             .collect(),
     )
     .width(WIDTH)
     .gap(WORKSPACE_GAP);
-
-    let natural = workspaces.len() as f32 * WORKSPACE
-        + workspaces.len().saturating_sub(1) as f32 * WORKSPACE_GAP;
 
     // workspaces past the room scroll inside the body
     let body: Box<dyn Widget> = if natural > room {
@@ -382,8 +418,16 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
         .and_then(|info| info.name.clone())
         .unwrap_or_else(|| format!("Workspace {index}"));
 
+    let output = info
+        .and_then(|ws| ws.output.as_deref())
+        .unwrap_or("Unassigned");
+    let status = match info {
+        Some(ws) if ws.is_focused => " · Focused",
+        Some(ws) if ws.is_active => " · Active",
+        _ => "",
+    };
     let mut title_children = children![
-        Text::new(format!("{index} · {name}"))
+        Text::new(format!("{output}{status} · {name}"))
             .size(theme::text::LABEL_SMALL)
             .color(match info {
                 Some(info) if info.is_focused => roles.primary,
@@ -394,9 +438,9 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
             .elide(),
     ];
 
-    if strip.floating > 0 {
+    if !strip.floating.is_empty() {
         title_children.push(Box::new(
-            Text::new(format!("{} floating", strip.floating))
+            Text::new(format!("{} floating", strip.floating.len()))
                 .size(theme::text::LABEL_SMALL)
                 .color(roles.on_surface_variant),
         ));
@@ -418,10 +462,13 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
 // the horizontal strip of one workspace: its columns and the viewport frame over the active one
 fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
     let roles = theme::island();
-    let active = seen
-        .focused_window
-        .as_ref()
-        .is_some_and(|focused| focused.workspace_id == Some(strip.workspace));
+    let workspace = seen.workspaces.iter().find(|ws| ws.id == strip.workspace);
+    let active = workspace.is_some_and(|ws| ws.is_active);
+    let tiled_height = if strip.floating.is_empty() {
+        STRIP
+    } else {
+        STRIP - 32.0
+    };
 
     let focused = seen
         .windows
@@ -430,15 +477,14 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
         .map(|window| window.id);
 
     let monitors = Monitors::read();
-    let screen_width = seen
-        .focused_output
-        .as_ref()
+    let screen_width = workspace
+        .and_then(|ws| ws.output.as_ref())
         .and_then(|output| monitors.all().iter().find(|m| &m.name == output))
-        .map_or(1920.0, |monitor| monitor.width as f64);
+        .map(|monitor| monitor.width as f64);
 
-    let frame = active
-        .then(|| viewport(strip, focused, screen_width))
-        .flatten();
+    let frame = screen_width
+        .filter(|_| active)
+        .and_then(|width| viewport(strip, focused, width));
 
     let width_of = |column: &StripColumn| column.width.unwrap_or(1.0).max(1.0);
     let unscaled_end: f64 = strip.columns.iter().map(width_of).sum::<f64>()
@@ -479,10 +525,10 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
             .collect();
 
         let count = col_windows.len();
-        let tile_gap = 3.0;
-        let inner_height = STRIP - TILE_GAP;
-        let total_gaps = count.saturating_sub(1) as f32 * tile_gap;
-        let usable_height = (inner_height - total_gaps).max(count as f32 * 16.0);
+        let inset = (width / 4.0).min(TILE_GAP / 2.0);
+        let inner_height = tiled_height - 2.0 * inset;
+        let tile_gap = 3.0_f32.min(inner_height / (2 * count.max(1)) as f32);
+        let usable_height = inner_height - count.saturating_sub(1) as f32 * tile_gap;
         let total_th: f64 = col_windows
             .iter()
             .map(|w| w.tile_height.unwrap_or(1.0).max(1.0))
@@ -492,19 +538,23 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
             .iter()
             .map(|window| {
                 let share = (window.tile_height.unwrap_or(1.0).max(1.0) / total_th.max(1.0)) as f32;
-                let tile_h = (usable_height * share).max(16.0);
-                Box::new(tile(window, ring == Some(At::Window(window.id)), tile_h))
-                    as Box<dyn Widget>
+                let tile_h = usable_height * share;
+                Box::new(tile(
+                    window,
+                    ring == Some(At::Window(window.id)),
+                    width - 2.0 * inset,
+                    tile_h,
+                )) as Box<dyn Widget>
             })
             .collect();
 
         layers.push(Box::new(
             Rectangle::new()
                 .width(width)
-                .height(STRIP)
+                .height(tiled_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(roles.surface_container)
-                .padding(TILE_GAP / 2.0)
+                .padding(inset)
                 .align_child(Start, Start)
                 .child(
                     Column::new(tiles)
@@ -525,7 +575,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
         layers.push(Box::new(
             Rectangle::new()
                 .width(frame_width)
-                .height(STRIP)
+                .height(tiled_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .border(1.5, roles.primary)
                 .fill(theme::faded(roles.primary, 0.06))
@@ -533,11 +583,43 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
         ));
     }
 
+    if strip.columns.is_empty() && strip.floating.is_empty() {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(WIDTH)
+                .height(STRIP)
+                .radius(theme::panel_radius(radius::TILE))
+                .fill(roles.surface_container)
+                .align_child(Center, Center)
+                .child(
+                    Text::new("Empty workspace")
+                        .size(theme::text::LABEL_SMALL)
+                        .color(roles.on_surface_variant),
+                ),
+        ));
+    }
+    if !strip.floating.is_empty() {
+        let slot = (WIDTH - 2.0 * TILE_INSET) / strip.floating.len() as f32;
+        let top = if strip.columns.is_empty() {
+            0.0
+        } else {
+            tiled_height + 4.0
+        };
+        for (i, id) in strip.floating.iter().enumerate() {
+            if let Some(window) = windows_by_id.get(id) {
+                let width = slot - COLUMN_GAP.min(slot / 4.0);
+                layers.push(Box::new(
+                    tile(window, ring == Some(At::Window(*id)), width, STRIP - top)
+                        .translate(TILE_INSET + i as f32 * slot, top),
+                ));
+            }
+        }
+    }
     Stack::new(layers).width(WIDTH).height(STRIP)
 }
 
 // a window's tile: its app's icon beside its title, on a card the ring can sit on
-fn tile(window: &StripWindow, ring: bool, height: f32) -> Rectangle {
+fn tile(window: &StripWindow, ring: bool, width: f32, height: f32) -> Rectangle {
     let roles = theme::island();
     let focused = window.is_focused;
 
@@ -591,7 +673,7 @@ fn tile(window: &StripWindow, ring: bool, height: f32) -> Rectangle {
 
     // the ring shows over whatever else the tile says of itself, fill kept under it
     let card = Rectangle::new()
-        .width(Parent)
+        .width(width)
         .height(height)
         .radius(theme::panel_radius(radius::TILE))
         .fill(if focused {
@@ -601,16 +683,23 @@ fn tile(window: &StripWindow, ring: bool, height: f32) -> Rectangle {
         })
         .padding(Padding {
             top: 0.0,
-            right: TILE_INSET,
+            right: TILE_INSET.min(width / 4.0),
             bottom: 0.0,
-            left: TILE_INSET,
+            left: TILE_INSET.min(width / 4.0),
         })
         .align_child(Start, Center)
         .cursor(Cursor::Pointer)
         .identity(("strip tile", window.id))
         .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title))
-        .on_click(on_left(move || click(At::Window(press))))
-        .child(Row::new(row_children).gap(TILE_GAP).align(Center));
+        .on_click(on_left(move || click(At::Window(press))));
+    let card = if width >= 30.0 && height >= 16.0 {
+        if width < 70.0 {
+            row_children.truncate(1);
+        }
+        card.child(Row::new(row_children).gap(TILE_GAP).align(Center))
+    } else {
+        card
+    };
 
     if ring {
         card.border_if(true)
@@ -635,6 +724,9 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
         pad::close();
     }
 
+    if !seen().windows.iter().any(|window| window.id == id) {
+        return;
+    }
     let hex = if crate::sources::compositor::active()
         == crate::sources::compositor::Compositor::Umbriel
     {
@@ -729,6 +821,21 @@ mod tests {
     }
 
     #[test]
+    fn workspace_geometry_fits_dense_columns_and_tracks_resize() {
+        let mut windows: Vec<_> = (0..24).map(|id| window(id, 1, id, 0, 400.0)).collect();
+        windows[1].tile_width = Some(800.0);
+        let layout = strips(&windows, &[info(1, 1)]);
+        let columns = laid(&layout[0]);
+        assert_eq!(columns[1].1, 2.0 * columns[0].1);
+        let (x, w, _) = columns.last().unwrap();
+        assert!((x + w - (WIDTH - 2.0 * TILE_INSET)).abs() < 0.001);
+        windows[1].tile_width = Some(200.0);
+        let resized = strips(&windows, &[info(1, 1)]);
+        assert!(laid(&resized[0])[1].1 < columns[0].1);
+        assert!(height_for(0) > 2.0 * INSET);
+    }
+
+    #[test]
     fn columns_hold_their_stacked_tiles_in_order() {
         let windows = vec![
             window(1, 1, 0, 1, 600.0),
@@ -748,7 +855,7 @@ mod tests {
     }
 
     #[test]
-    fn floating_windows_are_counted_not_placed() {
+    fn workspace_floating_windows_have_a_separate_focus_row() {
         let mut floating = window(9, 1, 0, 0, 600.0);
         floating.is_floating = true;
 
@@ -759,7 +866,8 @@ mod tests {
 
         assert_eq!(strips[0].columns.len(), 1);
         assert_eq!(strips[0].columns[0].windows, vec![1]);
-        assert_eq!(strips[0].floating, 1);
+        assert_eq!(strips[0].floating, vec![9]);
+        assert_eq!(ring_grid(&strips)[1], vec![(At::Window(9), 0.5)]);
     }
 
     #[test]
@@ -801,7 +909,50 @@ mod tests {
     }
 
     #[test]
-    fn the_workspaces_of_the_focused_output_only() {
+    fn workspace_navigation_reveals_the_selected_monitor_beyond_the_viewport() {
+        let mut other = info(5, 1);
+        other.output = Some("HDMI-A-1".into());
+        let seen = Seen {
+            focused_output: Some("eDP-1".into()),
+            workspaces: vec![other, info(1, 1), info(2, 2), info(3, 3), info(4, 4)],
+            ..Seen::default()
+        };
+        let mut floating = window(9, 5, 0, 0, 500.0);
+        floating.is_floating = true;
+        let windows = [
+            window(1, 1, 0, 0, 600.0),
+            window(2, 1, 0, 1, 600.0),
+            floating,
+        ];
+        let mut layout = strips(&windows, &strip_workspaces(&seen));
+        let grid = ring_grid(&layout);
+        let focus = Focus::<At>::default().of(7, true);
+        let (stacked, _) = focus.step(Key::Down, &grid).unwrap();
+        assert_eq!(
+            reveal_workspace(&layout, stacked.ring(&grid), 7).unwrap().0,
+            0
+        );
+        let (last, _) = stacked.step(Key::Down, &grid).unwrap();
+        let ring = last.ring(&grid);
+        let (row, token) = reveal_workspace(&layout, ring, 7).unwrap();
+        assert_eq!(row, 4);
+        assert!(row as f32 * (WORKSPACE + WORKSPACE_GAP) > DEFAULT_LARGEST.height);
+        assert_eq!(
+            last.clone().step(Key::Enter, &grid).unwrap().1,
+            Some(At::Window(9))
+        );
+        assert_ne!(reveal_workspace(&layout, ring, 8).unwrap().1, token);
+        let (back, _) = last.step(Key::Up, &grid).unwrap();
+        assert_eq!(reveal_workspace(&layout, back.ring(&grid), 7).unwrap().0, 0);
+        layout.swap(0, 4);
+        let moved = reveal_workspace(&layout, ring, 7).unwrap();
+        assert_eq!(moved.0, 0);
+        assert_ne!(moved.1, token);
+        assert_eq!(reveal_workspace(&layout, None, 7), None);
+    }
+
+    #[test]
+    fn workspaces_group_by_output_with_focused_first() {
         let mut other = info(3, 1);
         other.output = Some("HDMI-A-1".into());
 
@@ -815,7 +966,7 @@ mod tests {
 
         assert_eq!(
             workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
-            vec![1, 2]
+            vec![1, 2, 3]
         );
     }
 

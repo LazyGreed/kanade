@@ -32,10 +32,9 @@ pub struct Pose {
 impl Stand {
     // a pose, whose shape is what the canvas holds of it
     pub fn pose(self, shape: Shape, out: f32) -> Pose {
-        Pose {
-            shape: geometry::bounded(shape, self.canvas),
-            out,
-        }
+        let mut shape = geometry::bounded(shape, self.canvas);
+        shape.radius = crate::theme::body_radius(shape.radius);
+        Pose { shape, out }
     }
 
     // the body in the canvas, slid `out` of the way out

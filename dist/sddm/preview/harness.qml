@@ -74,6 +74,12 @@ Item {
     readonly property var pictured: ({ backdrop: "data/backdrop.png", face: "data/face.png", shade: "0.33" })
     readonly property var scenarios: [
         { name: "idle" },
+        { name: "mono-dark", phase: "wrong", options: { finish: "mono", tone: "dark", backdrop: "data/backdrop-light.png" } },
+        { name: "mono-light", phase: "wrong", options: { finish: "mono", tone: "light", backdrop: "data/backdrop.png" } },
+        { name: "paper-dark", phase: "wrong", options: { finish: "paper", tone: "dark", backdrop: "data/backdrop-light.png" } },
+        { name: "paper-light", phase: "wrong", options: { finish: "paper", tone: "light", backdrop: "data/backdrop.png" } },
+        { name: "blur-dark", phase: "wrong", options: { finish: "blur", tone: "dark", backdrop: "data/backdrop-light.png" } },
+        { name: "blur-light", phase: "wrong", options: { finish: "blur", tone: "light", backdrop: "data/backdrop.png" } },
         { name: "typing6", typed: 6 },
         { name: "typing30", typed: 30 },
         { name: "caps", typed: 4, host: { capsLock: true } },
@@ -92,7 +98,7 @@ Item {
         { name: "multiuser", host: { users: root.many, defaultUser: 1 }, ring: 1 },
         { name: "chips", host: { users: root.many, canSuspend: true, canReboot: true, canPowerOff: true }, ring: 2 },
         { name: "armed", host: { canSuspend: true, canReboot: true, canPowerOff: true }, ring: 4, armed: "poweroff" },
-        { name: "garbage", options: { backdrop: "../../etc/passwd", face: "/etc/passwd", shade: "banana", font: "((((", clock24: "maybe", scale: "NaN", session: "nonexistent", surface: "#zzzzzz" } },
+        { name: "garbage", options: { backdrop: "../../etc/passwd", face: "/etc/passwd", shade: "banana", font: "((((", clock24: "maybe", scale: "NaN", session: "nonexistent", surface: "#zzzzzz", finish: "../bad", tone: "unknown" } },
         { name: "garbage2", options: { backdrop: "data/missing.png", face: "..\\..\\x", shade: "-5", font: "Nonexistent Font Family", clock24: 7, scale: "99999", surface: "red", session: "" } },
         // Only the fixed mutable data file may be read outside the root-owned theme tree.
         // It is absent in the preview, so its selected path is checked despite the load warning.
@@ -232,8 +238,17 @@ Item {
         id: step
         interval: 700
         running: root.index >= 0
+        property int retries: 0
         onTriggered: {
             var done = root.scenarios[root.index]
+            // Qt may still be decoding the first picture on a busy machine.
+            if (/^data\/backdrop(-light)?\.png$/.test(loader.item.backdropPath)
+                    && !loader.item.pictured && retries < 6) {
+                retries++
+                step.restart()
+                return
+            }
+            retries = 0
             loader.grabToImage(function (result) {
                 var probe = loader.item.probe()
                 probe.scenario = done.name

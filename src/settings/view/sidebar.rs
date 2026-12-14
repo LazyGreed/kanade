@@ -200,7 +200,8 @@ pub(super) fn search_input(width: f32, roles: &Palette) -> Box<dyn Widget> {
                         .width(Parent)
                         .size(theme::text::BODY)
                         .color(roles.ink)
-                        .on_change(search),
+                        .on_change(search)
+                        .on_submit(|_| ring::first_result()),
                     SEARCH,
                     "Search settings",
                     theme::text::BODY,

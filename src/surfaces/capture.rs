@@ -19,6 +19,7 @@ use crate::icon::Icon;
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
 use crate::sources::capture::{self, Mode};
+use crate::sources::compositor::{self, CaptureCapabilities, WindowCapture};
 use crate::sources::live;
 use crate::sources::recording::{self, Audio, Request, Standing, Start, Target};
 
@@ -64,16 +65,23 @@ impl Service for Focus<At> {
 }
 
 // the targets: the tiles, the last one ending the recording while it runs, then the pills
-fn grid(standing: &Standing) -> Vec<Vec<(At, f32)>> {
+fn grid(standing: &Standing, caps: CaptureCapabilities) -> Vec<Vec<(At, f32)>> {
     let recording = standing.path.is_some();
-    let tiles = [
+    let mut tiles = vec![
         At::Shot(Mode::Area),
         At::Shot(Mode::Window),
         At::Shot(Mode::Output),
         At::Color,
         if recording { At::Stop } else { At::Record },
     ];
+    if caps.window == WindowCapture::Unavailable {
+        tiles.retain(|at| *at != At::Shot(Mode::Window));
+    }
+    if !caps.focused_output {
+        tiles.retain(|at| *at != At::Record);
+    }
     let pills = match (recording, standing.pausable, standing.paused) {
+        (false, ..) if caps.window == WindowCapture::Unavailable => vec![At::Area, At::Sound],
         (false, ..) => vec![At::Area, At::Window, At::Sound],
         (true, true, true) => vec![At::Resume],
         (true, true, false) => vec![At::Pause],
@@ -107,7 +115,8 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
         recording::prewarm();
     }
 
-    let mut grid = grid(&standing);
+    let caps = compositor::active().capture();
+    let mut grid = grid(&standing, caps);
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
         .flatten();
@@ -149,7 +158,12 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
             .collect(),
     );
 
-    pad::frame("Capture", pad::tiled(tiles, pills))
+    let title = if standing.path.is_none() && caps.window == WindowCapture::FixedRegion {
+        "Rec Window captures a fixed region"
+    } else {
+        "Capture"
+    };
+    pad::frame(title, pad::tiled(tiles, pills))
 }
 
 // what `kanade ui` names its tile
@@ -201,7 +215,12 @@ pub fn key(monitor: &str, key: Key) -> bool {
         monitor,
         Surface::Capture,
         key,
-        || grid(&recording::standing(&IslandService::read())),
+        || {
+            grid(
+                &recording::standing(&IslandService::read()),
+                compositor::active().capture(),
+            )
+        },
         press,
     )
 }
@@ -307,6 +326,25 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn capture_targets_follow_compositor_capabilities() {
+        use compositor::Compositor;
+        for backend in [Compositor::Niri, Compositor::Umbriel, Compositor::None] {
+            let caps = backend.capture();
+            assert_eq!(caps.niri_actions, backend == Compositor::Niri);
+            assert_eq!(
+                caps.window == WindowCapture::FixedRegion,
+                backend == Compositor::Umbriel
+            );
+            let grid = grid(&Standing::default(), caps);
+            let has = |target| grid.iter().flatten().any(|(at, _)| *at == target);
+            for target in [At::Shot(Mode::Window), At::Window, At::Record] {
+                assert_eq!(has(target), backend != Compositor::None);
+            }
+            assert!(has(At::Color) && has(At::Area));
+        }
+    }
 
     // a press on the audio pill once read and wrote its service in one statement, which waits forever
     #[test]

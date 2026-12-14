@@ -35,30 +35,32 @@ impl Gpu {
 
     pub(super) fn give_back(&mut self, texture: Texture) {
         let usage = texture.usage();
-        let matching = self.spare.iter().filter(|t| t.usage() == usage);
+        let matching = self.spare.iter().filter(|(t, _)| t.usage() == usage);
         if usage == texture::SCRATCH {
             // Keep recent buckets within the previous one-canvas pixel budget.
             let pixels = |t: &Texture| u64::from(t.width()) * u64::from(t.height());
             let budget = u64::from(self.config.width) * u64::from(self.config.height);
-            let mut total = pixels(&texture) + matching.clone().map(pixels).sum::<u64>();
+            let mut total =
+                pixels(&texture) + matching.clone().map(|(t, _)| pixels(t)).sum::<u64>();
             let mut count = matching.count();
             while count >= MAX_SPARE_SCRATCH || total > budget {
-                let Some(old) = self.spare.iter().position(|t| t.usage() == usage) else {
+                let Some(old) = self.spare.iter().position(|(t, _)| t.usage() == usage) else {
                     return;
                 };
-                total -= pixels(&self.spare.remove(old));
+                total -= pixels(&self.spare.remove(old).0);
                 count -= 1;
             }
         } else if usage != texture::CANVAS || matching.count() >= MAX_SPARE_CANVAS {
             return;
         }
-        self.spare.push(texture);
+        let allocation = crate::diagnostics::SPARES.rgba(&texture);
+        self.spare.push((texture, allocation));
     }
 
     // a size the window left is not drawn again; a spare of the size it has now still is
     pub(super) fn evict_other_sizes(&mut self, width: u32, height: u32) {
         self.spare
-            .retain(|texture| texture.width() == width && texture.height() == height);
+            .retain(|(texture, _)| texture.width() == width && texture.height() == height);
     }
 
     // drop retained spares on visit collapse so device.poll can reclaim GPU device memory
@@ -72,9 +74,14 @@ impl Gpu {
             texture.width() == width && texture.height() == height && texture.usage() == usage
         };
 
-        let index = self.spare.iter().position(fits)?;
-
-        Some(self.spare.remove(index))
+        let index = self.spare.iter().position(|(t, _)| fits(t));
+        if let Some(index) = index {
+            crate::diagnostics::SPARES.hit();
+            Some(self.spare.remove(index).0)
+        } else {
+            crate::diagnostics::SPARES.miss();
+            None
+        }
     }
 
     fn clear(&mut self, canvas: &Texture) {

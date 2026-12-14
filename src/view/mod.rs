@@ -353,6 +353,10 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
 
 // one island window per monitor; the window stays put and only the body morphs inside it
 pub fn island(monitor: &Monitor) -> LayerWindow {
+    crate::umbriel_config::rules::with_surface("kanade", || build_island(monitor))
+}
+
+fn build_island(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to island changes
     let island = IslandService::read();
 

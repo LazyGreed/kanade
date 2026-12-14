@@ -175,7 +175,7 @@ impl Quads {
             for run in self.runs.drain(..) {
                 let picture = run
                     .picture
-                    .and_then(|key| self.pictures.get(&key).map(|(_, group)| group))
+                    .and_then(|key| self.pictures.get(&key).map(|(_, group, _)| group))
                     .unwrap_or(&self.blank);
 
                 pass.set_bind_group(1, picture, &[]);

@@ -111,6 +111,9 @@ fn leaf(setting: &Setting, defaults: &config::Config) -> Json {
         | Kind::Kelvin(range, _) => whole(*range),
         Kind::Count(count, _) => whole(count.range),
         Kind::Choice(choices, _) => json!({ "type": "string", "enum": choices.names }),
+        Kind::Text(_) if setting.key == "appearance.custom_accent" => {
+            json!({ "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" })
+        }
         Kind::Path(_) | Kind::Text(_) => json!({ "type": "string", "minLength": 1 }),
         Kind::PamService(_) => {
             json!({ "type": "string", "pattern": "^([a-zA-Z0-9_][a-zA-Z0-9._-]{0,63})?$" })

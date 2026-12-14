@@ -196,6 +196,24 @@ def check(p, wrong_at):
     if p["ui"] != 1:
         return failed
 
+    palettes = {
+        "mono-dark": ("#1b1b1b", "#f1f1f1", "#303030", "#f1f1f1"),
+        "mono-light": ("#f1f1f1", "#1b1b1b", "#e2e2e2", "#1b1b1b"),
+        "paper-dark": ("#17191b", "#f1f1eb", "#202326", "#8896ff"),
+        "paper-light": ("#f7f7f2", "#17191b", "#efefe8", "#485bff"),
+        "blur-dark": ("#090d16", "#f1f2f4", "#c4131823", "#bdcbe8"),
+        "blur-light": ("#f0f2f6", "#0e0f13", "#c4e2e5ea", "#2b3342"),
+    }
+    paint = p["paint"]
+    if name in palettes or name in ("idle", "garbage"):
+        surface, clock, plate, caret = palettes.get(name, palettes["mono-dark"])
+        want = dict(surface=surface, clock=clock, plate=plate, avatar=plate, caret=caret,
+                    pictured=name in palettes, scrim="#a0ffffff" if name.endswith("-light") else "#a0000000")
+        for key, value in want.items():
+            if paint[key] != value:
+                failed.append(f"{name}: {key} {paint[key]} != {value}")
+    near("field radius", paint["radius"], p["field"]["height"] / 2)
+
     if p["height"] < 450:
         gap = max(10, round(20 * p["height"] / 450))
         time_bottom = p["time"]["box"]["y"] + p["time"]["box"]["height"]
@@ -213,6 +231,7 @@ def check(p, wrong_at):
     near("date centered", p["date"]["box"]["x"] + p["date"]["box"]["width"] / 2, middle)
     near("time centered", p["time"]["box"]["x"] + p["time"]["box"]["width"] / 2, middle)
     near("date size", p["date"]["size"], 24, 0)
+    near("clock size", paint["size"], 112, 0)
 
     # the field: 240 by 36, 0.92 of the height up from the foot minus the status and a gap
     near("field top", p["field"]["y"], e["field_top"])
@@ -529,8 +548,8 @@ def main():
             wrong = [problem for probe in probes for problem in check(probe, None)]
             print(f"{label}: {len(probes)} states, {len(faults)} faults, {len(wrong)} geometry misses")
             failed += [f"{label}: {line}" for line in faults + wrong]
-            if len(probes) != 40:
-                failed.append(f"{label}: {len(probes)} of 40 states rendered")
+            if len(probes) != 46:
+                failed.append(f"{label}: {len(probes)} of 46 states rendered")
 
         # the last two: theme.conf.user picks a session by name; and a theme.conf.user of garbage
         picks = "[General]\nsession=Niri\n"

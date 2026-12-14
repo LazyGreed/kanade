@@ -34,9 +34,9 @@ fn jpeg(data: &str) -> Option<(u32, u32, Vec<u8>)> {
     let channels = decoder.output_colorspace()?.num_components();
     let mut rgba = Vec::with_capacity(width * height * 4);
     for pixel in rgb.chunks_exact(channels) {
-        rgba.extend_from_slice(&match pixel {
-            &[r, g, b] => [r, g, b, 255],
-            &[y] => [y, y, y, 255],
+        rgba.extend_from_slice(&match *pixel {
+            [r, g, b] => [r, g, b, 255],
+            [y] => [y, y, y, 255],
             _ => return None,
         });
     }

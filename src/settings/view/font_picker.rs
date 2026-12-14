@@ -333,8 +333,10 @@ mod tests {
 
     #[test]
     fn reset_is_available_for_a_saved_font_override() {
-        let mut settings = Settings::default();
-        settings.file = "[appearance]\nfont = 'Inter'".parse().unwrap();
+        let mut settings = Settings {
+            file: "[appearance]\nfont = 'Inter'".parse().unwrap(),
+            ..Default::default()
+        };
         settings.read.appearance.font = Some("Inter".into());
         let roles = Palette::for_tone(Tone::Dark);
         let appearance = PAGES.iter().find(|p| p.name == "appearance").unwrap();

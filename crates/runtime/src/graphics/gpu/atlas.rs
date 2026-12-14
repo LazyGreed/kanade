@@ -167,6 +167,7 @@ pub struct Atlas {
      * that only reserve room or take gestures, holds no megabyte of it
      */
     texture: Option<Texture>,
+    allocation: Option<crate::diagnostics::Allocation>,
 
     // what an atlas with no texture binds instead: one texel, since a pass binds an atlas anyway
     blank: Texture,
@@ -196,6 +197,7 @@ impl Atlas {
 
         Self {
             texture: None,
+            allocation: None,
             blank,
             letters: HashMap::new(),
             size: INITIAL_SIZE,
@@ -211,6 +213,7 @@ impl Atlas {
         if self.size > INITIAL_SIZE {
             self.size = INITIAL_SIZE;
             self.texture = None;
+            self.allocation = None;
             self.letters.clear();
             self.letters.shrink_to_fit();
             self.rows = Rows::default();
@@ -220,6 +223,7 @@ impl Atlas {
     fn start(&mut self, device: &Device) -> &Texture {
         let size = self.size;
         self.texture.get_or_insert_with(|| {
+            self.allocation = Some(crate::diagnostics::ATLAS.track(u64::from(size).pow(2)));
             device.create_texture(&TextureDescriptor {
                 label: None,
                 size: Extent3d {

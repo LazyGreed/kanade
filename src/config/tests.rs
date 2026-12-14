@@ -27,6 +27,43 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
         .collect()
 }
 
+#[test]
+fn appearance_overrides_and_custom_colors_round_trip() {
+    let (mut cfg, problems) = one(
+        "[appearance]\nprofile='glass'\ntone_mode='sun'\nlight_at='07:15'\ndark_at='18:25'\n[output.DP-1.appearance]\nshape='square'\ntone='light'\naccent='custom'\ncustom_accent='#aAbBcC'\nfinish='paper'",
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(cfg.appearance.tone_mode, ToneMode::Sun);
+    assert_eq!(cfg.appearance.light_at.unwrap().to_string(), "07:15");
+    assert_eq!(cfg.appearance.dark_at.unwrap().to_string(), "18:25");
+    cfg.appearance.apply_profile();
+    let screen = cfg.on("DP-1");
+    assert_eq!(screen.appearance.tone, Tone::Light);
+    assert_eq!(screen.appearance.finish, Finish::Paper);
+    assert_eq!(screen.appearance.shape, Corners::Square);
+    assert_eq!(screen.appearance.accent, Accent::Custom);
+    assert_eq!(
+        setting("appearance.custom_accent")
+            .unwrap()
+            .kind
+            .value(&screen),
+        Some(Value::from("#aAbBcC"))
+    );
+    assert_eq!(cfg.on("DP-2").appearance.shape, Corners::Rounded);
+    assert_eq!(cfg.appearance.finish, Finish::Blur);
+    for invalid in ["#abc", "#1122zz", "#112233ff", "#++1234", "white"] {
+        let (cfg, problems) = layers(
+            &[
+                "appearance.custom_accent='#123456'",
+                &format!("appearance.custom_accent='{invalid}'"),
+            ],
+            MIGRATIONS,
+        );
+        assert_eq!(problems[1].len(), 1);
+        assert_eq!(cfg.appearance.custom_accent.as_deref(), Some("#123456"));
+    }
+}
+
 // the node reaches `wf-recorder -d` and an `ffmpeg` device option: only a render node goes
 #[test]
 fn the_recording_device_is_a_render_node_or_nothing() {
@@ -228,6 +265,13 @@ fn every_key_is_in_the_registry() {
             "shell.align",
             "appearance.tone",
             "appearance.finish",
+            "appearance.tone_mode",
+            "appearance.light_at",
+            "appearance.dark_at",
+            "appearance.profile",
+            "appearance.shape",
+            "appearance.accent",
+            "appearance.custom_accent",
             "appearance.sync",
             "appearance.accessibility",
             "animation.speed",
@@ -325,6 +369,8 @@ fn every_key_is_in_the_registry() {
             "focus.night_light",
             "focus.auto",
             "lock.backdrop",
+            "lock.clock_size",
+            "lock.avatar",
             "lock.media",
             "lock.pam_service",
             "lock.grace",
@@ -371,6 +417,11 @@ fn every_key_is_in_the_registry() {
             .collect::<Vec<_>>(),
         [
             "clock",
+            "appearance.tone",
+            "appearance.finish",
+            "appearance.shape",
+            "appearance.accent",
+            "appearance.custom_accent",
             "appearance.scale",
             "bar.width",
             "rest.clock",
@@ -386,7 +437,9 @@ fn every_key_is_in_the_registry() {
             "desk.agenda_titles",
             "desk.media_titles",
             "desk.notes",
-            "desk.place"
+            "desk.place",
+            "lock.clock_size",
+            "lock.avatar"
         ]
     );
 
@@ -602,6 +655,22 @@ fn a_restart_key_keeps_its_running_value() {
         next.off,
         ["dictation", "idle", "screen-time", "media", "timer"]
     );
+}
+
+#[test]
+fn lock_appearance_respects_output_and_size_limits() {
+    let (config, problems) = one("[output.external.lock]\nclock_size = 64\navatar = false");
+    assert!(problems.is_empty());
+    assert_eq!(config.lock_clock_size, 112);
+    assert!(config.lock_avatar);
+    let external = config.on("external");
+    assert_eq!(external.lock_clock_size, 64);
+    assert!(!external.lock_avatar);
+    for value in ["63", "113", "90.5"] {
+        let (config, problems) = one(&format!("lock.clock_size = {value}"));
+        assert!(!problems.is_empty());
+        assert_eq!(config.lock_clock_size, 112);
+    }
 }
 
 #[test]

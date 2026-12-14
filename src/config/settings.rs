@@ -783,6 +783,7 @@ pub const ISLAND: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("Light or dark for Settings, apps and all finishes"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -798,7 +799,106 @@ pub const ISLAND: &[Setting] = &[
             },
         ),
         tail: Tail {
-            hint: Some("What the Island, Dock and Banners are made of"),
+            hint: Some("Material for the Custom profile"),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.tone_mode",
+        label: "Automatic tone",
+        help: "Manual uses Color tone. Schedule follows local switch times. Sun uses weather.location and falls back to Schedule without a location or daily sunrise and sunset.",
+        kind: Kind::Choice(
+            Choices::named(ToneMode::NAMES),
+            Field {
+                get: |c| c.appearance.tone_mode.name(),
+                set: |c, v| c.appearance.tone_mode = ToneMode::named(v),
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "appearance.light_at",
+        label: "Light at",
+        help: "Local time for light mode, 07:00 if empty",
+        kind: Kind::DayTime(Field {
+            get: |c| c.appearance.light_at,
+            set: |c, v| c.appearance.light_at = v,
+        }),
+        tail: Tail {
+            example: Some("\"07:00\""),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.dark_at",
+        label: "Dark at",
+        help: "Local time for dark mode, 19:00 if empty",
+        kind: Kind::DayTime(Field {
+            get: |c| c.appearance.dark_at,
+            set: |c, v| c.appearance.dark_at = v,
+        }),
+        tail: Tail {
+            example: Some("\"19:00\""),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.profile",
+        label: "Profile",
+        help: "Studio uses balanced Mono, Notebook uses square Paper and Glass uses rounded Blur with wallpaper accents. Custom restores your finish, shape and accent.",
+        kind: Kind::Choice(
+            Choices::named(Profile::NAMES),
+            Field {
+                get: |c| c.appearance.profile.name(),
+                set: |c, v| c.appearance.profile = Profile::named(v),
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "appearance.shape",
+        label: "Corners",
+        help: "In Custom, follow the finish or choose rounded, balanced or square corners",
+        kind: Kind::Choice(
+            Choices::named(Corners::NAMES),
+            Field {
+                get: |c| c.appearance.shape.name(),
+                set: |c, v| c.appearance.shape = Corners::named(v),
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.accent",
+        label: "Accent",
+        help: "In Custom, use the finish, wallpaper or a custom color adjusted for contrast",
+        kind: Kind::Choice(
+            Choices::named(Accent::NAMES),
+            Field {
+                get: |c| c.appearance.accent.name(),
+                set: |c, v| c.appearance.accent = Accent::named(v),
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.custom_accent",
+        label: "Custom color",
+        help: "Enter #RRGGBB for the Custom accent. Leave empty to use the finish",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.custom_accent.clone(),
+            set: |c, v| c.appearance.custom_accent = v,
+        }),
+        tail: Tail {
+            example: Some("\"#485BFF\""),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -2168,6 +2268,38 @@ pub const LOCK: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("What shows behind the lock screen clock"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "lock.clock_size",
+        label: "Clock size",
+        help: "size of the time on the lock screen in logical pixels",
+        kind: Kind::Pixels(
+            Range {
+                least: 64,
+                most: 112,
+            },
+            Field {
+                get: |config| config.lock_clock_size,
+                set: |config, size| config.lock_clock_size = size,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "lock.avatar",
+        label: "Avatar",
+        help: "show the account picture or initial above the lock screen password field",
+        kind: Kind::Switch(Field {
+            get: |config| config.lock_avatar,
+            set: |config, on| config.lock_avatar = on,
+        }),
+        tail: Tail {
+            per_output: true,
             ..Tail::DEFAULT
         },
     },

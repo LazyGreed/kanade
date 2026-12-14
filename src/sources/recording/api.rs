@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::compositor::{self, CaptureCapabilities, WindowCapture};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -178,15 +179,26 @@ pub(super) fn ask_for(request: Request, later: &Later) -> Result<(), String> {
 }
 
 pub(crate) fn resolve_source(target: Target) -> Result<Option<Source>, String> {
+    resolve_for(target, compositor::active().capture())
+}
+
+fn resolve_for(
+    target: Target,
+    capabilities: CaptureCapabilities,
+) -> Result<Option<Source>, String> {
     match target {
+        Target::Screen if !capabilities.focused_output => Err(String::from(
+            "no compositor with a focused output to record",
+        )),
         Target::Screen => Ok(Some(Source::Output(
             focused_output()?.ok_or("no output to record")?,
         ))),
         Target::Area(Some(area)) => Ok(Some(Source::Area(area.fitted()?))),
         Target::Window(id) => {
-            if crate::sources::compositor::active()
-                == crate::sources::compositor::Compositor::Umbriel
-            {
+            if capabilities.window == WindowCapture::Unavailable {
+                return Err(String::from("window recording requires Umbriel or niri"));
+            }
+            if capabilities.window == WindowCapture::FixedRegion {
                 if id.is_some() {
                     return Err(String::from(
                         "recording a specific window by id is not supported under umbriel; focus it first",
@@ -200,7 +212,7 @@ pub(crate) fn resolve_source(target: Target) -> Result<Option<Source>, String> {
                     height,
                 }
                 .fitted()?;
-                return Ok(Some(Source::Area(rect)));
+                return Ok(Some(Source::FixedWindow(rect)));
             }
 
             for program in [ENCODER, MUXER] {
@@ -220,6 +232,21 @@ pub(crate) fn resolve_source(target: Target) -> Result<Option<Source>, String> {
         }
         Target::Area(None) => Ok(None),
     }
+}
+
+#[test]
+fn capture_rejects_unavailable_targets_before_starting_helpers() {
+    use compositor::Compositor;
+    let unavailable = Compositor::None.capture();
+    assert!(resolve_for(Target::Screen, unavailable).is_err());
+    assert!(resolve_for(Target::Window(None), unavailable).is_err());
+    assert_eq!(resolve_for(Target::Area(None), unavailable), Ok(None));
+    let umbriel = Compositor::Umbriel.capture();
+    assert!(
+        resolve_for(Target::Window(Some(7)), umbriel)
+            .unwrap_err()
+            .contains("focus it first")
+    );
 }
 
 // starts recording what `start` says, to a path `later` is answered with

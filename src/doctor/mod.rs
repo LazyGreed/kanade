@@ -145,7 +145,7 @@ fn gather(shell: Check, pid: Option<u32>) -> Vec<Check> {
     checks.extend(modules(&config, running));
     checks.extend(backdrop(&config));
     checks.extend(login_screen(&config));
-    checks.extend(blur.then(blur_check).flatten());
+    checks.extend(protocol_blur.then(blur_check).flatten());
     checks.extend(screencast_check(&config));
     checks.extend(recording_check(&config));
     checks.extend(sounds(&config));
@@ -405,15 +405,7 @@ fn umbriel() -> Vec<Check> {
         Err(error) => Check::warn(format!("umbriel config: {error}")),
     };
 
-    let rules = match fs::read_to_string(&config_path) {
-        Ok(text) if crate::umbriel_config::rules::is_rule_active(&text, "blur-kanade") => {
-            Check::ok(String::from("umbriel layer rule: blur-kanade active"))
-        }
-        Ok(_) => Check::warn(String::from("umbriel layer rule: blur-kanade not active")),
-        Err(_) => Check::warn(String::from("umbriel layer rule: config unavailable")),
-    };
-
-    vec![binary, socket, config_check, rules]
+    vec![binary, socket, config_check, umbriel_blur_check()]
 }
 
 // the compositor Kanade is following: Umbriel when its socket answers, else niri
@@ -696,6 +688,24 @@ fn config_check(problems: Vec<String>) -> Check {
     }
 }
 
+fn module_need(
+    module: &str,
+    need: &modules::Need,
+    window: compositor::WindowCapture,
+) -> Option<&'static str> {
+    if module == "capture" && window == compositor::WindowCapture::FixedRegion {
+        match need.on {
+            Provider::Program(recording::ENCODER) => return None,
+            Provider::Program(recording::JOINER) => return Some("no pausing a recording"),
+            Provider::Program(recording::RECORDER) => {
+                return Some("no screen, area or focused window recording");
+            }
+            _ => {}
+        }
+    }
+    Some(need.without)
+}
+
 // which Modules run with this config, why one is not as asked, and what each that runs needs
 fn modules(config: &Config, running: bool) -> Vec<Check> {
     let resolved = modules::resolve(modules::ALL, |name| config.off(name));
@@ -735,8 +745,12 @@ fn modules(config: &Config, running: bool) -> Vec<Check> {
     let session = bus::reachable(Bus::session());
     let system = bus::reachable(Bus::system());
 
+    let window = compositor::active().capture().window;
     for module in on {
         for need in module.needs {
+            let Some(without) = module_need(module.name, need, window) else {
+                continue;
+            };
             let found = match need.on {
                 Provider::Program(program) => program_found(program, env::var_os("PATH")),
                 Provider::SystemService(name) if system => service_found(Bus::system(), name),
@@ -766,7 +780,7 @@ fn modules(config: &Config, running: bool) -> Vec<Check> {
                 }
             };
 
-            checks.push(found.check(module.name, need.without));
+            checks.push(found.check(module.name, without));
         }
         if module.name == "capture" {
             checks.extend(capture_limits());
@@ -1028,15 +1042,9 @@ const BLURRED: [&str; 5] = binds::PANE_NAMESPACES;
  * whether the compositor blurs the windows behind Kanade's panes, not only the wallpaper: under
  * niri it blurs what a layer asks for xray, the wallpaper alone, unless a layer rule in niri's
  * config (edited by Kanade only on request) sets `background-effect { xray false }`.
- * Under Umbriel the pane is translucent only while its `blur-kanade` layer rule blurs the layer
- * surface; neither compositor takes a region from Kanade for this. Asked only while the finish is
- * `blur`
+ * Umbriel's compositor check already reports layer rules for every finish.
  */
 fn blur_check() -> Option<Check> {
-    if compositor::active() == compositor::Compositor::Umbriel {
-        return Some(umbriel_blur_check());
-    }
-
     let path = binds::config()?;
     let found = binds::xrayed(&path, &BLURRED, &mut |file| fs::read_to_string(file));
 
@@ -1068,6 +1076,52 @@ fn blur_check() -> Option<Check> {
     })
 }
 
+fn umbriel_blur_status(text: &str) -> Check {
+    use crate::umbriel_config::rules::{Coverage, blur_rules};
+    let blur = blur_rules(text);
+    let message = format!("umbriel layer rule: blur-kanade {}", blur.summary());
+    let mut check = if blur.surfaces.into_iter().all(Coverage::enabled) {
+        Check::ok(message)
+    } else {
+        Check::warn(message)
+    };
+    check.detail.extend(
+        blur.surface_statuses()
+            .map(|(id, status)| format!("{id}: {status}")),
+    );
+    if blur.surfaces.contains(&Coverage::Missing) {
+        check.detail.push(
+            "apply missing rules with `kanade umbriel-config rules apply blur-kanade`".into(),
+        );
+    }
+    if blur.surfaces.contains(&Coverage::Custom(false)) {
+        check
+            .detail
+            .push("edit disabled custom rules in Umbriel's config.toml".into());
+    }
+    check
+}
+
+#[test]
+fn umbriel_blur_warns_on_partial_coverage() {
+    let full = crate::umbriel_config::rules::preset("blur-kanade")
+        .unwrap()
+        .toml_body;
+    assert_eq!(umbriel_blur_status(full).verdict, Verdict::Ok);
+    let partial = umbriel_blur_status(&format!(
+        "{full}\n[[layer_rule]]\nmatch.namespace = '^kanade-dock$'\nblur = false\n"
+    ));
+    assert_eq!(partial.verdict, Verdict::Warn);
+    assert!(partial.text.ends_with("partial 4/5"));
+    assert!(
+        partial
+            .detail
+            .iter()
+            .any(|s| s == "blur-dock: custom (off)")
+    );
+    assert!(partial.detail.iter().any(|s| s == "blur-island: managed"));
+}
+
 /*
  * whether Umbriel's own layer rule blurs behind Kanade's panes: with `blur-kanade` the pane's
  * translucent fill shows Umbriel's blur, without it the pane draws an opaque wallpaper tint.
@@ -1086,21 +1140,7 @@ fn umbriel_blur_check() -> Check {
     };
 
     match fs::read_to_string(&path) {
-        Ok(text) if crate::umbriel_config::rules::is_rule_active(&text, "blur-kanade") => {
-            Check::ok(String::from(
-                "umbriel: the blur-kanade layer rule blurs behind Kanade's layers",
-            ))
-        }
-        Ok(_) => Check {
-            detail: vec![String::from(
-                "apply with `kanade umbriel-config rules apply blur-kanade`, or add the layer_rule \
-                 through Settings under Compositor",
-            )],
-            ..Check::warn(format!(
-                "umbriel: no blur-kanade layer rule in {}, so panes draw an opaque wallpaper tint",
-                path.display()
-            ))
-        },
+        Ok(text) => umbriel_blur_status(&text),
         Err(error) => Check::warn(format!(
             "umbriel: cannot read {} ({error}), so panes draw an opaque wallpaper tint",
             path.display()
@@ -1165,9 +1205,21 @@ fn recording_check(config: &Config) -> Option<Check> {
         return None;
     }
 
-    let report = recording::report(&config.recording);
+    Some(recording_result(
+        config,
+        recording::report(&config.recording),
+        compositor::active().capture().window,
+    ))
+}
+
+fn recording_result(
+    config: &Config,
+    report: recording::Report,
+    window: compositor::WindowCapture,
+) -> Check {
     let mut detail = report.notes;
     let window_failed = match &report.window {
+        _ if window != compositor::WindowCapture::Tracked => false,
         Some(Ok(line)) => {
             detail.push(line.clone());
             false
@@ -1219,13 +1271,13 @@ fn recording_check(config: &Config) -> Option<Check> {
     };
 
     // recording a screen or an area does not need GStreamer: only a window's chain is in doubt
-    Some(match check.verdict {
+    match check.verdict {
         Verdict::Ok if window_failed => Check {
             verdict: Verdict::Warn,
             ..check
         },
         _ => check,
-    })
+    }
 }
 
 // the compositor a Module follows: Umbriel's socket, else niri's version
@@ -1240,23 +1292,25 @@ fn compositor_found() -> Found {
     }
 }
 
-// capture under Umbriel uses grim, and slurp for an area; the rest stays niri-only
 fn capture_limits() -> Vec<Check> {
-    if compositor::active() != compositor::Compositor::Umbriel {
+    if compositor::active().capture().window != compositor::WindowCapture::FixedRegion {
         return Vec::new();
     }
 
     let mut checks = Vec::new();
-    for program in ["grim", "slurp"] {
+    for program in ["grim", "slurp", "umbriel"] {
         let found = program_found(program, env::var_os("PATH"));
         let without = match program {
-            "grim" => "no screenshot of an output or an area",
-            _ => "no screenshot of an area",
+            "grim" => {
+                "no output or focused window screenshots, color picking or fallback area shots"
+            }
+            "slurp" => "no color picking or fallback area shots",
+            _ => "no focused window screenshots or window recordings",
         };
         checks.push(found.check("capture", without));
     }
     checks.push(Check::warn(String::from(
-        "module capture: window screenshots, the color picker, dynamic cast targets and Stop sharing need niri; screen and window recording need niri IPC",
+        "module capture: recording the focused window captures a fixed region, including anything covering it. Window IDs, dynamic cast targets and Stop sharing need niri.",
     )));
     checks
 }
@@ -1310,6 +1364,69 @@ fn holder(name: &str, holder: Option<String>, running: bool) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_diagnostics_only_require_gstreamer_for_tracked_windows() {
+        use compositor::WindowCapture::{FixedRegion, Tracked};
+        let capture = modules::ALL
+            .iter()
+            .find(|module| module.name == "capture")
+            .unwrap();
+        let missing = |program: &'static str, window| {
+            let need = capture
+                .needs
+                .iter()
+                .find(|need| matches!(need.on, Provider::Program(name) if name == program))
+                .unwrap();
+            module_need(capture.name, need, window).map(|without| {
+                program_found(program, None::<&str>)
+                    .check(capture.name, without)
+                    .text
+            })
+        };
+        assert!(missing(recording::ENCODER, FixedRegion).is_none());
+        assert!(
+            missing(recording::ENCODER, Tracked)
+                .unwrap()
+                .contains("window")
+        );
+        assert!(
+            !missing(recording::JOINER, FixedRegion)
+                .unwrap()
+                .contains("window")
+        );
+        assert!(
+            missing(recording::JOINER, Tracked)
+                .unwrap()
+                .contains("window")
+        );
+        assert!(
+            missing(recording::RECORDER, FixedRegion)
+                .unwrap()
+                .contains("window")
+        );
+
+        let check = |window| {
+            recording_result(
+                &Config::default(),
+                recording::Report {
+                    encoder: Some(String::from("gpu")),
+                    gpu: true,
+                    quantizer: Some(20),
+                    notes: vec![],
+                    hints: vec![],
+                    window: Some(Err(String::from("GStreamer failed"))),
+                },
+                window,
+            )
+        };
+        let fixed = check(FixedRegion);
+        assert_eq!(fixed.verdict, Verdict::Ok);
+        assert!(fixed.detail.is_empty());
+        let tracked = check(Tracked);
+        assert_eq!(tracked.verdict, Verdict::Warn);
+        assert_eq!(tracked.detail, ["GStreamer failed"]);
+    }
 
     #[test]
     fn doctor_follows_the_selected_compositor_for_windows_dock_and_capture() {
@@ -1377,7 +1494,7 @@ mod tests {
             assert!(limits.iter().any(|check| check.text.contains("grim")));
             assert!(limits.iter().any(|check| check.text.contains("slurp")));
             assert!(limits.iter().any(|check| {
-                check.verdict == Verdict::Warn && check.text.contains("window screenshots")
+                check.verdict == Verdict::Warn && check.text.contains("fixed region")
             }));
             assert!(!limits.iter().any(|check| check.verdict == Verdict::Fail));
             assert!(!layer);
