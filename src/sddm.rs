@@ -328,7 +328,9 @@ fn preserve_user_settings(text: &str) -> String {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-    out.push_str("[General]\n");
+    if lines.last().is_none_or(|line| line.trim() != "[General]") {
+        out.push_str("[General]\n");
+    }
     out.push_str(&format!("backdrop=/{DATA}/backdrop.png\n"));
     out
 }
@@ -552,8 +554,8 @@ fn backdrop(source: &Path, size: (u32, u32), blur: u32, dim: u32) -> Result<Vec<
 
 // ---- the overlay
 
-// the overlay's directory is Kanade's: a directory the user owns, not a link, nobody else writes to
-fn owned(path: &Path) -> Result<(), String> {
+// The desktop user owns the mutable directory and nobody else may write there.
+fn owned(path: &Path) -> Result<fs::Metadata, String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|error| format!("{}: {error}", class::plain(&path.display().to_string())))?;
 
@@ -576,7 +578,7 @@ fn owned(path: &Path) -> Result<(), String> {
         ));
     }
 
-    Ok(())
+    Ok(meta)
 }
 
 fn root_owned_ancestors(trusted_root: &Path, path: &Path) -> Result<(), String> {
@@ -803,16 +805,11 @@ fn recover(overlay: &Path) -> io::Result<()> {
     fs::rename(&old, overlay)
 }
 
-/*
- * the paths under `dir` (and it) that the sddm user cannot read: a directory without o+rx, a file
- * without o+r; links are not followed. With `fix`, those are given 0755 and 0644, the entries it
- * could not are an error. Bounded, as `plan` is: an overlay is a few dozen entries
- */
-fn modes(dir: &Path, fix: bool) -> io::Result<Vec<PathBuf>> {
+// Check greeter access without changing permissions on theme files or unrelated data.
+fn modes(dir: &Path) -> io::Result<Vec<PathBuf>> {
     fn visit(
         path: &Path,
         depth: usize,
-        fix: bool,
         out: &mut Vec<PathBuf>,
         seen: &mut usize,
     ) -> io::Result<()> {
@@ -821,34 +818,21 @@ fn modes(dir: &Path, fix: bool) -> io::Result<Vec<PathBuf>> {
             return Ok(());
         }
 
-        // the top may be a link (an installed theme often is, to a store path), which is followed to be
-        // checked; never when mending, as that would change what it leads to. Inside, links stay
-        // as they are
-        let meta = if depth == 0 && !fix {
+        // Installed themes may link to a store path. Only follow the top link.
+        let meta = if depth == 0 {
             fs::metadata(path)?
         } else {
             fs::symlink_metadata(path)?
         };
         let bits = meta.permissions().mode();
-        let (closed, mended) = if meta.is_dir() {
-            (bits & 0o005 != 0o005, 0o755)
-        } else if meta.is_file() {
-            (bits & 0o004 == 0, 0o644)
-        } else {
-            return Ok(());
-        };
-
-        if closed {
+        if (meta.is_dir() && bits & 0o005 != 0o005) || (meta.is_file() && bits & 0o004 == 0) {
             out.push(path.to_owned());
-            if fix {
-                fs::set_permissions(path, Permissions::from_mode(mended))?;
-            }
         }
         if meta.is_dir()
             && let Ok(entries) = fs::read_dir(path)
         {
             for entry in entries.flatten() {
-                visit(&entry.path(), depth + 1, fix, out, seen)?;
+                visit(&entry.path(), depth + 1, out, seen)?;
             }
         }
 
@@ -856,7 +840,7 @@ fn modes(dir: &Path, fix: bool) -> io::Result<Vec<PathBuf>> {
     }
 
     let mut out = Vec::new();
-    visit(dir, 0, fix, &mut out, &mut 0)?;
+    visit(dir, 0, &mut out, &mut 0)?;
 
     Ok(out)
 }
@@ -1327,18 +1311,47 @@ fn fail(error: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
-// the overlay's `theme` as `status` words it: whether what is there is what `sync` would write
+// A matching key in another group, or a duplicate overridden later, cannot certify the install.
+fn managed_backdrop(path: &Path) -> bool {
+    let Ok(read) = class::read(path) else {
+        return false;
+    };
+    if !read.whole {
+        return false;
+    }
+    let mut found = false;
+    for (group, key, value) in class::pairs(&read.text) {
+        if !group.is_empty() && !group.eq_ignore_ascii_case("General") {
+            continue;
+        }
+        if key.eq_ignore_ascii_case("shade") {
+            return false;
+        }
+        if key.eq_ignore_ascii_case("backdrop") {
+            if found
+                || key != "backdrop"
+                || group != "General"
+                || value != format!("/{DATA}/backdrop.png")
+            {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
+
 fn theme_state(w: &Where, theme: &str) -> String {
     let overlay = w.overlay(theme);
 
     if theme == OWN {
-        if root_owned_read_only(&w.root, &w.prefix().join("themes")).is_err()
-            || root_owned_read_only(&w.root, &overlay).is_err()
+        if root_owned_read_only(&w.root, &w.prefix()).is_err()
+            || root_owned_ancestors(&w.root, &overlay).is_err()
         {
             return String::from("missing or not root-owned");
         }
         let target_qt = target_qt_version(w, &overlay);
-        return match THEME
+        let stale: Vec<_> = THEME
             .iter()
             .filter(|(name, text)| {
                 let expected = if *name == "metadata.desktop" {
@@ -1348,11 +1361,22 @@ fn theme_state(w: &Where, theme: &str) -> String {
                 };
                 class::text(&overlay.join(name)).as_deref() != Some(expected.as_ref())
             })
-            .count()
-        {
-            0 => String::from("current"),
-            stale => format!("{stale} of {} files missing or out of date", THEME.len()),
-        };
+            .map(|(name, _)| *name)
+            .collect();
+        if !stale.is_empty() {
+            return format!(
+                "{} of {} files missing or out of date: {}",
+                stale.len(),
+                THEME.len(),
+                stale.join(", ")
+            );
+        }
+        if !managed_backdrop(&overlay.join(USER)) {
+            return format!(
+                "missing or stale {USER}: expected [General] backdrop=/{DATA}/backdrop.png"
+            );
+        }
+        return String::from("current");
     }
 
     match plan(&w.installed(theme)) {
@@ -1396,7 +1420,7 @@ pub struct Status {
     // makes the theme it names, and guards itself besides
     pub steps: Vec<Step>,
 
-    // a file SDDM reads after Kanade's is in the way, which only editing it helps
+    // A conflicting setting or unsafe target requires manual intervention.
     pub blocked: bool,
 
     // SDDM reads the overlay's theme
@@ -1425,7 +1449,7 @@ impl Status {
 
         if self.steps.is_empty() && self.blocked {
             text.push_str(
-                "as root: edit the file named above, which no command of Kanade's can outdo\n",
+                "Resolve the issue above and run `kanade sddm status` again before logging out.\n",
             );
         } else if self.steps.is_empty() {
             text.push_str(
@@ -1447,6 +1471,45 @@ impl Status {
         }
 
         text
+    }
+}
+
+fn data_ready(path: &Path) -> Result<(), String> {
+    let meta = owned(path)?;
+    if meta.mode() & 0o705 != 0o705 {
+        return Err(format!(
+            "{} needs owner rwx and greeter read and search permissions",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn picture_state(w: &Where, background: SddmBackground) -> Result<(String, bool), String> {
+    let path = w.picture();
+    plain_target(&path)?;
+    match fs::symlink_metadata(&path) {
+        Ok(_) if matches!(background, SddmBackground::None | SddmBackground::Solid) => {
+            Ok(("old backdrop still visible, sync to remove it".into(), true))
+        }
+        Ok(meta)
+            if meta.len() == 0
+                || meta.len() > MOST_BYTES as u64
+                || meta.mode() & 0o026 != 0o004 =>
+        {
+            Ok((
+                "invalid size or permissions, sync to replace it".into(),
+                true,
+            ))
+        }
+        Ok(meta) => Ok((sizes(meta.len()), false)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match background {
+            SddmBackground::Path => {
+                Ok(("missing, sync to publish the configured image".into(), true))
+            }
+            _ => Ok(("none".into(), false)),
+        },
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -1472,7 +1535,7 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         )),
         Err(error) => lines.push(format!("executable themes: {error}")),
     }
-    let data = owned(&w.data());
+    let data = data_ready(&w.data());
     match &data {
         Ok(()) => lines.push(format!(
             "mutable data: {} ready",
@@ -1481,7 +1544,6 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         Err(error) => lines.push(format!("mutable data: {error}")),
     }
 
-    let overlay = w.overlay(&want.theme);
     let class = class_of(w, &want.theme);
     let supported = want.theme == OWN;
 
@@ -1496,7 +1558,7 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
     }
 
     // the sddm user is neither the owner nor in its group
-    match modes(&w.prefix().join("themes"), false) {
+    match modes(&w.prefix().join("themes")) {
         Ok(closed) if closed.is_empty() => {}
         Ok(closed) => lines.push(format!(
             "modes: {} entries sddm cannot read, as {}; root must fix executable theme permissions",
@@ -1506,46 +1568,41 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         Err(error) => lines.push(format!("modes: {error}")),
     }
 
-    lines.push(match fs::metadata(w.picture()) {
-        Ok(meta) => format!("picture: {}", sizes(meta.len())),
-        Err(_) => String::from("picture: none"),
-    });
-
-    let user = class::read(&overlay.join(USER));
-    let names_backdrop = user.as_ref().is_ok_and(|read| {
-        read.whole
-            && class::pairs(&read.text).iter().any(|(_, key, value)| {
-                key == "backdrop" && value == &format!("/{DATA}/backdrop.png")
-            })
-    });
-    let written = if want.theme == OWN {
-        names_backdrop
-    } else {
-        user.is_ok()
-    };
-    lines.push(format!(
-        "{USER}: {}",
-        match &user {
-            Ok(_) if want.theme == OWN && !names_backdrop => {
-                format!("stale: does not name /{DATA}/backdrop.png")
-            }
-            Ok(_) => String::from("written"),
-            Err(_) => String::from("none"),
-        }
-    ));
-
-    // setup is required before SDDM is pointed at the executable theme
-    let current = made && state == "current" && written;
+    let current = made && state == "current";
     if !supported {
         blocked = true;
-    } else if !current || data.is_err() {
+    } else {
+        let mut sync = !current || data.is_err();
         if !current {
             steps.push(Step::Root(String::from("kanade sddm setup")));
         }
         if data.is_err() {
-            steps.push(Step::Root(make_data(w)));
+            if fs::symlink_metadata(w.data()).is_ok_and(|meta| !meta.is_dir()) {
+                lines.push(
+                    "Inspect and move aside the non-directory at the data path, then rerun status."
+                        .into(),
+                );
+                blocked = true;
+            } else {
+                steps.push(Step::Root(make_data(w)));
+            }
+        } else {
+            match picture_state(w, want.background) {
+                Ok((description, needs_sync)) => {
+                    lines.push(format!("picture: {description}"));
+                    sync |= needs_sync;
+                }
+                Err(error) => {
+                    lines.push(format!(
+                        "picture: {error}. Inspect the target and rerun status before syncing."
+                    ));
+                    blocked = true;
+                }
+            }
         }
-        steps.push(Step::Sync);
+        if sync && !blocked {
+            steps.push(Step::Sync);
+        }
     }
 
     let mut enabled = false;
@@ -1564,7 +1621,7 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
             for line in why {
                 lines.push(format!("sddm: {line}"));
             }
-            if writes && supported {
+            if writes && supported && !blocked {
                 steps.push(Step::Root(point_sddm(w, &want.theme)?));
             } else if !writes {
                 blocked = true;
@@ -1585,7 +1642,12 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
 
 // `status` for the Settings page, which shows its lines and the root commands to copy
 pub fn overview(config: &Config) -> Result<Status, String> {
-    gather(&Where::here(), config)
+    let status = gather(&Where::here(), config)?;
+    // Settings otherwise labels every blocked report as a configuration override.
+    if status.blocked && status.steps.is_empty() {
+        return Err(status.render());
+    }
+    Ok(status)
 }
 
 fn report(w: &Where, config: &Config) -> Result<String, String> {
@@ -1644,15 +1706,21 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
     }
     if want.theme == OWN
         && let Ok(status) = gather(w, config)
-        && status.steps.contains(&Step::Sync)
+        && (status.blocked || status.steps.contains(&Step::Sync))
     {
         let issue = if status
             .steps
             .contains(&Step::Root(String::from("kanade sddm setup")))
         {
-            "theme missing, stale or not safely installed"
-        } else {
+            if status.steps.contains(&Step::Root(make_data(w))) {
+                "theme missing, stale or not safely installed and backdrop data directory needs repair"
+            } else {
+                "theme missing, stale or not safely installed"
+            }
+        } else if status.steps.contains(&Step::Root(make_data(w))) {
             "backdrop data directory needs repair"
+        } else {
+            "backdrop or configuration needs attention"
         };
         return vec![Finding::warn(
             format!("sddm: {issue}"),
@@ -1707,7 +1775,6 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
     let mut unchecked: Vec<String> = Vec::new();
     for dir in [
         Some(w.prefix().join("themes")),
-        Some(w.data()),
         // a removed installed theme is said once, above; checking its modes again only adds a
         // warning about a directory that is gone
         (want.theme != OWN && w.installed(&want.theme).exists()).then(|| w.installed(&want.theme)),
@@ -1715,7 +1782,7 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
     .into_iter()
     .flatten()
     {
-        match modes(&dir, false) {
+        match modes(&dir) {
             Ok(found) => closed.extend(found),
             Err(error) => unchecked.push(format!(
                 "{}: {error}",
@@ -1733,8 +1800,6 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
             "sddm: the sddm user can read the theme (modes)",
         ));
     } else {
-        // `apply` mends the overlay's own modes, so this is a command that works, and the doctor
-        // itself writes nothing
         out.push(Finding::warn(
             format!(
                 "sddm: {} entries the sddm user cannot read, as {}",
@@ -1742,7 +1807,7 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
                 class::plain(&closed[0].display().to_string())
             ),
             vec![String::from(
-                "`kanade sddm sync` mends the overlay's; an installed theme's are its package's",
+                "Check the theme package permissions or run `kanade sddm setup` as root for Kanade.",
             )],
         ));
     }
@@ -1762,6 +1827,15 @@ fn stale(w: &Where, config: &Config) -> Option<String> {
     reads(w, &prefix, &want.theme).ok()?;
 
     let state = theme_state(w, &want.theme);
+    if state == "current"
+        && want.theme == OWN
+        && (data_ready(&w.data()).is_err()
+            || !matches!(picture_state(w, want.background), Ok((_, false))))
+    {
+        return Some(String::from(
+            "SDDM reads the Kanade theme, but its backdrop needs attention. Follow `kanade sddm status` as your desktop user before logging out.",
+        ));
+    }
     (state != "current").then(|| {
         format!(
             "SDDM reads the overlay, whose theme {} is {state}. Follow `kanade sddm status` as your desktop user, including setup and data directory steps before `kanade sddm sync`. To disable Kanade's drop-in from a text console, run sudo mv -n /etc/sddm.conf.d/{CONF} /etc/sddm.conf.d/{CONF}.disabled before restarting SDDM.",
@@ -1908,51 +1982,18 @@ pub(super) fn put_picture(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", class::plain(&path.display().to_string())))
 }
 
-/*
- * gives the overlay's own entries the modes the sddm user reads them with, and says which it mended.
- * Only what is Kanade's to write: `setup` runs as root and leaves the tree root-owned, so an entry it
- * cannot set is the user's, and the error says so rather than a mode change that failed halfway
- */
-fn mend(w: &Where) -> Result<Vec<PathBuf>, String> {
-    let mut mended = Vec::new();
-
-    for dir in [w.prefix(), w.prefix().join("themes"), w.data()] {
-        match fs::symlink_metadata(&dir) {
-            Ok(_) => mended.extend(modes(&dir, true).map_err(|error| {
-                format!("{}: {error}", class::plain(&dir.display().to_string()))
-            })?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "{}: {error}",
-                    class::plain(&dir.display().to_string())
-                ));
-            }
-        }
-    }
-
-    Ok(mended)
-}
-
-/*
- * the directories of the overlay `sync` and the shell write into, checked: the data directory is the
- * user's and closed to others, and the executable theme tree is root-owned, with the built-in theme in
- * it. `sync` never writes into the theme tree; `setup`, as root, is what makes it
- */
+// Both wallpaper following and manual sync require the same trusted installation.
 fn ready(w: &Where) -> Result<(), String> {
-    // the executable theme tree must be root-owned and not writable by the desktop user
-    let themes = w.prefix().join("themes");
-    root_owned_read_only(&w.root, &themes)
-        .map_err(|error| format!("{error}; run `kanade sddm setup` as root"))?;
-    if !w.overlay(OWN).join("metadata.desktop").is_file() {
+    let state = theme_state(w, OWN);
+    if state != "current" {
         return Err(format!(
-            "{} is missing; run `kanade sddm setup` as root",
-            class::plain(&w.overlay(OWN).display().to_string())
+            "{}: {state}. Run `kanade sddm setup` as root, then follow `kanade sddm status` as your desktop user",
+            w.prefix().display()
         ));
     }
 
     let data = w.data();
-    if !data.exists()
+    if matches!(fs::symlink_metadata(&data), Err(error) if error.kind() == io::ErrorKind::NotFound)
         && let Err(error) = make_dir(&data)
     {
         return Err(format!(
@@ -1961,7 +2002,9 @@ fn ready(w: &Where) -> Result<(), String> {
             make_data(w)
         ));
     }
-    owned(&data).map_err(|error| format!("{error}; as root: {}", make_data(w)))
+    data_ready(&data)
+        .map_err(|error| format!("{error}; follow `kanade sddm status` as your desktop user"))?;
+    plain_target(&w.picture())
 }
 
 // User sync writes only the backdrop. Setup owns the theme and its configuration.
@@ -1972,30 +2015,14 @@ fn apply(
     size: impl FnOnce() -> (u32, u32),
 ) -> Result<String, String> {
     let want = Wanted::of(config)?;
-    let prefix = w.text()?;
+    w.text()?;
     if want.theme != OWN {
         return Err(String::from(
             "user sync supports only the root-installed kanade theme",
         ));
     }
-    let state = theme_state(w, OWN);
-    if state != "current" {
-        return Err(format!(
-            "{prefix}: {state}. Run `kanade sddm setup` as root, then follow `kanade sddm status` as your desktop user"
-        ));
-    }
     ready(w)?;
-
     let mut text = String::new();
-    match mend(w) {
-        Ok(mended) if mended.is_empty() => {}
-        Ok(mended) => {
-            let _ = writeln!(text, "modes: mended {} entries", mended.len());
-        }
-        Err(error) => {
-            let _ = writeln!(text, "modes: not mended ({error})");
-        }
-    }
 
     let bytes = match want.background {
         SddmBackground::Wallpaper => source(&want)
@@ -2472,6 +2499,53 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn data_repairs_do_not_reinstall_a_current_theme() {
+        let root =
+            std::env::temp_dir().join(format!("kanade-sddm-data-repair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let w = Where::under(root.clone());
+        install_own(&w).unwrap();
+        make_dir(w.ours().parent().unwrap()).unwrap();
+        fs::write(
+            w.ours(),
+            format!(
+                "[Theme]\nThemeDir={}/themes\nCurrent=kanade\n",
+                w.text().unwrap()
+            ),
+        )
+        .unwrap();
+        let config = Config {
+            sddm_background: SddmBackground::None,
+            ..Config::default()
+        };
+        assert!(stale(&w, &config).unwrap().contains("backdrop"));
+        make_dir(&w.data()).unwrap();
+        fs::set_permissions(w.data(), Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            gather(&w, &config).unwrap().steps,
+            [Step::Root(make_data(&w)), Step::Sync]
+        );
+        fs::set_permissions(w.data(), Permissions::from_mode(0o755)).unwrap();
+        fs::write(w.picture(), b"old").unwrap();
+        assert_eq!(gather(&w, &config).unwrap().steps, [Step::Sync]);
+        assert!(!diagnose(&w, &config)[0].ok);
+        apply(&w, &config, |_| None, || (16, 16)).unwrap();
+        assert!(gather(&w, &config).unwrap().ready);
+        let explicit = Config {
+            sddm_background: SddmBackground::Path,
+            ..config.clone()
+        };
+        assert_eq!(gather(&w, &explicit).unwrap().steps, [Step::Sync]);
+        symlink(w.ours(), w.picture()).unwrap();
+        let status = gather(&w, &config).unwrap();
+        assert!(status.blocked && !status.ready && status.steps.is_empty());
+        assert!(status.render().contains("symbolic link"));
+        assert!(apply(&w, &config, |_| None, || (16, 16)).is_err());
+        assert!(w.ours().is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // SDDM pointed at the overlay with the theme gone is said at start, with the way out
     #[test]
     fn a_stale_overlay_that_sddm_reads_is_said() {
@@ -2517,37 +2591,24 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    // the doctor said `kanade sddm sync` mends modes, so it does: the overlay's own entries are given
-    // the bits the sddm user reads them with, and what is not Kanade's is said, not changed
     #[test]
-    fn sync_mends_the_overlay_modes_it_says_it_does() {
-        let root = std::env::temp_dir().join(format!("kanade-sddm-mend-{}", std::process::id()));
+    fn sync_never_changes_permissions_on_unrelated_files() {
+        let root = std::env::temp_dir().join(format!("kanade-sddm-modes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let w = Where::under(root.clone());
-        fs::create_dir_all(w.prefix()).unwrap();
-        fs::set_permissions(w.prefix(), Permissions::from_mode(0o755)).unwrap();
-        fs::create_dir_all(w.prefix().join("themes")).unwrap();
-        fs::set_permissions(w.prefix().join("themes"), Permissions::from_mode(0o755)).unwrap();
         install_own(&w).unwrap();
-
-        let script = w.overlay(OWN).join("Main.qml");
-        fs::set_permissions(&script, Permissions::from_mode(0o600)).unwrap();
-        assert_eq!(modes(&w.prefix(), false).unwrap().len(), 1, "closed first");
-
-        let mended = mend(&w).unwrap();
-        assert_eq!(mended, vec![script.clone()]);
-        assert_eq!(
-            fs::metadata(&script).unwrap().permissions().mode() & 0o777,
-            0o644
-        );
-        assert!(modes(&w.prefix(), false).unwrap().is_empty());
-
-        // a second run has nothing to mend
-        assert!(mend(&w).unwrap().is_empty());
-
+        make_dir(&w.data()).unwrap();
+        let private = w.data().join("private");
+        fs::write(&private, "private").unwrap();
+        fs::set_permissions(&private, Permissions::from_mode(0o600)).unwrap();
+        let config = Config {
+            sddm_background: SddmBackground::None,
+            ..Config::default()
+        };
+        apply(&w, &config, |_| None, || (16, 16)).unwrap();
+        assert_eq!(fs::metadata(private).unwrap().mode() & 0o777, 0o600);
         fs::remove_dir_all(root).unwrap();
     }
-
     // an installed theme that is a link is checked through it, and one that cannot be reached is
     // an error rather than a pass; a pipe where a file should be is never read
     #[test]
@@ -2562,14 +2623,10 @@ mod tests {
         symlink(root.join("nowhere"), root.join("dangling")).unwrap();
 
         assert_eq!(
-            modes(&root.join("linked"), false).unwrap(),
+            modes(&root.join("linked")).unwrap(),
             vec![root.join("linked/Main.qml")]
         );
-        assert!(modes(&root.join("dangling"), false).is_err());
-
-        // mending never reaches through the top link
-        let mended = modes(&root.join("linked"), true);
-        assert!(mended.is_err() || mended.unwrap().is_empty());
+        assert!(modes(&root.join("dangling")).is_err());
         assert_eq!(
             fs::metadata(root.join("real/Main.qml"))
                 .unwrap()
@@ -2800,6 +2857,7 @@ mod tests {
 
         install_own(&w).unwrap();
         let written = fs::read_to_string(overlay.join(USER)).unwrap();
+        assert_eq!(preserve_user_settings(&written), written);
         assert!(written.contains("font=Fira"));
         assert!(written.contains("font=BeforeSection"));
         assert!(written.contains("finish=paper\ntone=light"));
@@ -2878,6 +2936,7 @@ mod tests {
             Some(5),
             "preserves user-configured QtVersion=5"
         );
+        fs::write(overlay.join(USER), preserve_user_settings("")).unwrap();
         assert_eq!(theme_state(&w, OWN), "current");
 
         let _ = fs::remove_dir_all(&root);

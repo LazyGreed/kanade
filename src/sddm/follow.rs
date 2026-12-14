@@ -155,8 +155,7 @@ fn fresh() -> Config {
 
 /*
  * writes the login screen picture under flock, rechecking config so a concurrent disable is not
- * undone. Writes only the picture if the overlay already names it; otherwise writes the full look
- * or reports when the overlay is missing
+ * undone. The root-installed theme and its backdrop setting must both be current.
  */
 pub fn refresh(
     w: &Where,
@@ -190,28 +189,13 @@ pub fn refresh(
         }
         ready(w)?;
 
-        let key = "backdrop";
-        let named = format!("/{}/backdrop.png", super::DATA);
-        let names = class::read(&w.overlay(&want.theme).join(super::USER)).is_ok_and(|read| {
-            class::pairs(&read.text)
-                .iter()
-                .any(|(_, set, value)| set == key && *value == named)
-        });
-
-        if names {
-            let bytes = backdrop(source, known.unwrap_or_else(size), want.blur, want.dim)?;
-            put_picture(&w.picture(), &bytes)?;
-
-            Ok(format!(
-                "picture: {} from {}",
-                class::plain(&w.picture().display().to_string()),
-                class::plain(&source.display().to_string())
-            ))
-        } else {
-            Err(String::from(
-                "the root-installed kanade theme does not name the backdrop data file; run `kanade sddm setup` as root",
-            ))
-        }
+        let bytes = backdrop(source, known.unwrap_or_else(size), want.blur, want.dim)?;
+        put_picture(&w.picture(), &bytes)?;
+        Ok(format!(
+            "picture: {} from {}",
+            class::plain(&w.picture().display().to_string()),
+            class::plain(&source.display().to_string())
+        ))
     })
 }
 
@@ -358,46 +342,8 @@ mod tests {
         assert!(missing.contains("kanade sddm setup"), "{missing}");
         assert!(!w.prefix().exists());
 
-        // data is user-writable, while the built-in theme and config are root-owned
-        fs::create_dir_all(w.prefix()).unwrap();
-        fs::set_permissions(
-            w.prefix(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::create_dir_all(w.data()).unwrap();
-        fs::create_dir_all(w.prefix().join("themes")).unwrap();
-        fs::set_permissions(
-            w.prefix().join("themes"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::create_dir_all(w.overlay(OWN)).unwrap();
-        fs::set_permissions(
-            w.data(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.prefix().join("themes"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.overlay(OWN),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join("metadata.desktop"),
-            "[SddmGreeterTheme]\nQtVersion=6\n",
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join(super::super::USER),
-            format!("[General]\nbackdrop=/{}/backdrop.png\n", super::super::DATA),
-        )
-        .unwrap();
+        super::super::install_own(&w).unwrap();
+        super::super::make_dir(&w.data()).unwrap();
         let theme_code = fs::read(w.overlay(OWN).join("metadata.desktop")).unwrap();
         let conf = fs::read(w.overlay(OWN).join(super::super::USER)).unwrap();
         let first = refresh(&w, follows, &source, || (16, 16)).unwrap();
@@ -445,34 +391,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kanade-sddm-bom-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let w = Where::under(root.clone());
-        fs::create_dir_all(w.data()).unwrap();
-        fs::create_dir_all(w.prefix().join("themes")).unwrap();
-        fs::create_dir_all(w.overlay(OWN)).unwrap();
-        fs::set_permissions(
-            w.prefix().join("themes"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.overlay(OWN),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.data(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join("metadata.desktop"),
-            "[SddmGreeterTheme]\nQtVersion=6\n",
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join(super::super::USER),
-            format!("[General]\nbackdrop=/{}/backdrop.png\n", super::super::DATA),
-        )
-        .unwrap();
+        super::super::install_own(&w).unwrap();
+        super::super::make_dir(&w.data()).unwrap();
         let source = root.join("wall.png");
         fs::write(&source, png(90)).unwrap();
 
@@ -487,40 +407,44 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn following_refuses_stale_theme_code_and_conflicting_settings() {
+        let root =
+            std::env::temp_dir().join(format!("kanade-sddm-follow-stale-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let w = Where::under(root.clone());
+        super::super::install_own(&w).unwrap();
+        super::super::make_dir(&w.data()).unwrap();
+        let source = root.join("wall.png");
+        fs::write(&source, png(40)).unwrap();
+        fs::write(w.picture(), b"previous").unwrap();
+        let user = w.overlay(OWN).join(super::super::USER);
+        let valid = fs::read_to_string(&user).unwrap();
+        for invalid in [
+            valid.replace("[General]", "[Other]"),
+            format!("{valid}backdrop=old.png\n"),
+        ] {
+            fs::write(&user, invalid).unwrap();
+            let error = refresh(&w, follows, &source, || (16, 16)).unwrap_err();
+            assert!(error.contains("theme.conf.user"), "{error}");
+            assert_eq!(fs::read(w.picture()).unwrap(), b"previous");
+        }
+        fs::write(&user, valid).unwrap();
+        fs::write(w.overlay(OWN).join("Main.qml"), "obsolete").unwrap();
+        let error = refresh(&w, follows, &source, || (16, 16)).unwrap_err();
+        assert!(error.contains("Main.qml"), "{error}");
+        assert_eq!(fs::read(w.picture()).unwrap(), b"previous");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // a disable that wins the race for the lock leaves no picture to be written again
     #[test]
     fn a_follow_that_was_turned_off_while_it_waited_writes_nothing() {
         let root = std::env::temp_dir().join(format!("kanade-sddm-off-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let w = Where::under(root.clone());
-        fs::create_dir_all(w.data()).unwrap();
-        fs::create_dir_all(w.prefix().join("themes")).unwrap();
-        fs::create_dir_all(w.overlay(OWN)).unwrap();
-        fs::set_permissions(
-            w.prefix().join("themes"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.overlay(OWN),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.data(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join("metadata.desktop"),
-            "[SddmGreeterTheme]\nQtVersion=6\n",
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join(super::super::USER),
-            format!("[General]\nbackdrop=/{}/backdrop.png\n", super::super::DATA),
-        )
-        .unwrap();
+        super::super::install_own(&w).unwrap();
+        super::super::make_dir(&w.data()).unwrap();
         let source = root.join("wall.png");
         fs::write(&source, png(40)).unwrap();
 
@@ -616,34 +540,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("kanade-sddm-wall-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let w = Where::under(root.clone());
-        fs::create_dir_all(w.data()).unwrap();
-        fs::create_dir_all(w.prefix().join("themes")).unwrap();
-        fs::create_dir_all(w.overlay(OWN)).unwrap();
-        fs::set_permissions(
-            w.prefix().join("themes"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.overlay(OWN),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            w.data(),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join("metadata.desktop"),
-            "[SddmGreeterTheme]\nQtVersion=6\n",
-        )
-        .unwrap();
-        fs::write(
-            w.overlay(OWN).join(super::super::USER),
-            format!("[General]\nbackdrop=/{}/backdrop.png\n", super::super::DATA),
-        )
-        .unwrap();
+        super::super::install_own(&w).unwrap();
+        super::super::make_dir(&w.data()).unwrap();
         let real = root.join("real.png");
         fs::write(&real, png(120)).unwrap();
         let link = root.join("current.png");
