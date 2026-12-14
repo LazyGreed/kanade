@@ -1,7 +1,4 @@
-//! A pane: what the Island's body, the Dock and the Banners are drawn on, as the finish says. The
-//! solid finishes fill the body's outline, one rounded rect or two united, with the fill a hair
-//! lighter at the top, a top light edge and a rim. Blur is the tinted solid, translucent, over what
-//! the compositor blurs behind it.
+//! The Island, Dock and Banners share one outline for matte widgets, Paper and Blur.
 
 mod blob;
 mod blur;
@@ -103,7 +100,7 @@ fn shader_values_for(
         ];
     }
 
-    // Blur's panes are the tinted solid's, translucent over what the compositor blurs behind them
+    // Only compositor-backed Blur uses a translucent fill.
     let mut fill = rgba(surface);
 
     if translucent {
@@ -122,7 +119,9 @@ fn shader_values_for(
     outer_rgba[3] *= OUTER_SEPARATION_SCALE;
 
     values[FILL_ROW] = fill;
-    values[LIT_ROW] = rgba(theme::tint::lit(surface));
+    if translucent || rim.alpha() != 0 {
+        values[LIT_ROW] = rgba(theme::tint::lit(surface));
+    }
     values[EDGE_ROW] = rgba(edge);
     values[RIM_ROW] = rgba(rim);
     values[OUTER_ROW] = outer_rgba;
@@ -185,6 +184,24 @@ mod tests {
         let glass = shader_values_for(&pane, roles, true, edge, rim, outer);
         assert_eq!(glass[0], [20.0, 1.0, blur::INSET, 0.0]);
         assert!((glass[FILL_ROW][3] - blur::FILL).abs() < 1e-6);
+    }
+
+    #[test]
+    fn matte_panes_skip_lighting_and_keep_the_opaque_surface() {
+        let pane = Pane {
+            width: 320.0,
+            height: 64.0,
+            radius: 20.0,
+            united: None,
+        };
+        let clear = Color::rgba(0, 0, 0, 0);
+        for tone in [crate::look::Tone::Light, crate::look::Tone::Dark] {
+            let roles = theme::widget(tone, |_| None);
+            let values = shader_values_for(&pane, roles, false, clear, clear, clear);
+            assert_eq!(values[FILL_ROW], rgba(roles.surface));
+            assert_eq!(values[RIM_ROW][3], 0.0);
+            assert_eq!(values[LIT_ROW], [0.0; 4]);
+        }
     }
 
     #[test]

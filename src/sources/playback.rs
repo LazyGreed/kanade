@@ -10,6 +10,7 @@ use kanade_runtime::service::Service;
 use crate::island::activity::Track;
 use crate::island::fade::Dissolve;
 use crate::island::motion::{Mode, Spring};
+use crate::look::Finish;
 use crate::theme::{self, channels, contrast, mix, saturation};
 
 // the timeline and volume fills stand on the theme's dot, so an accent must stand out from it
@@ -171,18 +172,22 @@ impl Tint {
 
     // fitted to the island's ramp as it is now
     pub fn at(&self, now: Instant) -> Color {
-        let [r, g, b, vivid] = self.value_at(now);
-        let accent = fit(Some(Color::rgb(
-            r.round().clamp(0.0, 255.0) as u8,
-            g.round().clamp(0.0, 255.0) as u8,
-            b.round().clamp(0.0, 255.0) as u8,
-        )));
+        self.at_for(now, theme::finish(), theme::island())
+    }
 
-        mix(
-            theme::island().on_surface,
-            accent,
-            (vivid / 255.0).clamp(0.0, 1.0),
-        )
+    fn at_for(&self, now: Instant, finish: Finish, island: theme::ThemeRoles) -> Color {
+        let [r, g, b, vivid] = self.value_at(now);
+        let accent = fit_for(
+            finish,
+            island,
+            Some(Color::rgb(
+                r.round().clamp(0.0, 255.0) as u8,
+                g.round().clamp(0.0, 255.0) as u8,
+                b.round().clamp(0.0, 255.0) as u8,
+            )),
+        );
+
+        mix(island.on_surface, accent, (vivid / 255.0).clamp(0.0, 1.0))
     }
 
     pub fn settled(&self, now: Instant) -> bool {
@@ -352,8 +357,13 @@ pub fn accent(colors: &[Color]) -> Option<Color> {
 // an accent lightened until it stands out from the island's bar track, as the finish has it now;
 // the neutral foreground for none, or for one no lightening gets there
 pub fn fit(accent: Option<Color>) -> Color {
-    let island = theme::island();
+    fit_for(theme::finish(), theme::island(), accent)
+}
 
+fn fit_for(finish: Finish, island: theme::ThemeRoles, accent: Option<Color>) -> Color {
+    if finish == Finish::TintedSolid {
+        return island.on_surface;
+    }
     accent
         .and_then(|vivid| {
             (0..=10)
@@ -366,6 +376,21 @@ pub fn fit(accent: Option<Color>) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_artwork_follows_widget_tone_without_a_track_update() {
+        let now = Instant::now();
+        let green = Color::rgb(0, 255, 0);
+        let tint = Tint::new(Some(green), Mode::Spring);
+        for tone in [crate::look::Tone::Dark, crate::look::Tone::Light] {
+            let roles = theme::widget(tone, |_| None);
+            assert_eq!(
+                tint.at_for(now, Finish::TintedSolid, roles),
+                roles.on_surface
+            );
+        }
+        assert_eq!(tint.at_for(now, Finish::Blur, theme::ISLAND_DARK), green);
+    }
 
     // a player reports its own rate, and one near zero, a NaN or an enormous one would panic the
     // tick it asks for: it is none then, so the caller polls instead

@@ -41,6 +41,7 @@ pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
 pub(super) fn finish_preview(option: &str) -> Box<dyn Widget> {
     let finish = Finish::named(option);
     let shell = crate::appearance::island_roles(finish);
+    let widget = finish == Finish::TintedSolid;
     let glass = finish == Finish::Blur;
     let surface = if glass {
         theme::faded(shell.surface, crate::pane::BLUR_FILL)
@@ -56,8 +57,19 @@ pub(super) fn finish_preview(option: &str) -> Box<dyn Widget> {
         block(86.0, 0.0, 30.0, 54.0, desktop.edge()),
         block(9.0, 12.0, 98.0, 30.0, surface)
             .radius(15.0)
-            .border(1.0, shell.outline),
-        block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(3.0),
+            .border(if widget { 0.0 } else { 1.0 }, shell.outline),
+        block(
+            18.0,
+            20.0,
+            14.0,
+            14.0,
+            if widget {
+                theme::WIDGET_ACTION.0
+            } else {
+                shell.primary
+            }
+        )
+        .radius(if widget { 7.0 } else { 3.0 }),
         block(37.0, 22.0, 32.0, 4.0, shell.on_surface),
         block(37.0, 29.0, 22.0, 3.0, shell.on_surface_variant),
     ];

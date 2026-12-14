@@ -67,6 +67,10 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     let base_fill = values[4];
+    // Matte widgets use the same outline coverage with no lighting or dither.
+    if values[7].a == 0.0 && !glass {
+        return vec4<f32>(base_fill.rgb, base_fill.a * inside);
+    }
     var color = mix(values[5].rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
 
     // Subtle overhead sheen near the top edge on translucent glass; opaque finishes stay calm.

@@ -181,7 +181,7 @@ fn header(
             .elide(),
     ];
 
-    // the synced lyric line, in the artwork's accent, under the artist
+    // the synced lyric line below the artist uses the same ink as the timeline
     if let Some((lyric, deck)) = deck.and_then(|deck| Some((deck.lyric.as_deref()?, deck))) {
         lines.push(Box::new(
             Text::new(lyric)
@@ -281,6 +281,12 @@ fn choices(
 }
 
 fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -> Box<dyn Widget> {
+    let roles = theme::island();
+    let (fill, ink) = if selected && theme::finish() == crate::look::Finish::TintedSolid {
+        theme::WIDGET_ACTION
+    } else {
+        (roles.surface_container_high, roles.on_surface)
+    };
     let chip = Rectangle::new()
         .width(width)
         .height(CHIP)
@@ -309,18 +315,18 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
             Text::new(label)
                 .size(theme::text::LABEL_SMALL)
                 .color(if selected {
-                    theme::island().on_surface
+                    ink
                 } else {
-                    theme::island().on_surface_variant
+                    roles.on_surface_variant
                 })
                 .weight(theme::text::SEMIBOLD)
                 .elide(),
         );
 
     let chip = if selected {
-        chip.fill(theme::island().surface_container_high)
+        chip.fill(fill)
     } else {
-        chip.border(1.0, theme::island().surface_container_high)
+        chip.border(1.0, roles.surface_container_high)
     };
 
     Box::new(chip.border_if(ring))
@@ -517,7 +523,7 @@ fn controls(
             button(
                 glyph,
                 PLAY,
-                Some(theme::island().primary),
+                Some(media_action()),
                 control,
                 ring == Some(&At::Play),
             )
@@ -609,16 +615,20 @@ fn play_pause(deck: Option<&Deck>) -> (Transport, Option<Control>) {
     }
 }
 
-/*
- * a round button; filled ones carry their glyph in the body's color. None to do leaves it faded,
- * at the same place, not pressable. Faded part by part, not as a whole: a faded group costs the
- * gpu a canvas of its own every frame. The body-colored glyph on a fill stays solid, it
- * shows the body through either way
- */
+fn media_action() -> (Color, Color) {
+    if theme::finish() == crate::look::Finish::TintedSolid {
+        theme::WIDGET_ACTION
+    } else {
+        let roles = theme::island();
+        (roles.primary, roles.on_primary)
+    }
+}
+
+// Fade disabled controls without putting the whole button on a separate canvas.
 fn button(
     glyph: Transport,
     side: f32,
-    fill: Option<Color>,
+    fill: Option<(Color, Color)>,
     control: Option<Control>,
     ring: bool,
 ) -> Rectangle {
@@ -627,8 +637,8 @@ fn button(
         None => faded(color),
     };
 
-    let tone = if fill.is_some() {
-        theme::island().on_primary
+    let tone = if let Some((_, ink)) = fill {
+        ink
     } else {
         fade(theme::island().on_surface)
     };
@@ -651,7 +661,7 @@ fn button(
         .child(glyph.draw(side * 0.5, tone));
 
     let button = match fill {
-        Some(fill) => button.fill(fade(fill)),
+        Some((fill, _)) => button.fill(fade(fill)),
         None => button,
     }
     .border_if(ring);
