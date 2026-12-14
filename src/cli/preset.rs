@@ -1,0 +1,225 @@
+//! Local presets only carry global visual preferences. New settings stay private by default.
+
+use std::fs::File;
+use std::io::{Read, Write};
+
+use toml::{Table, Value};
+
+use crate::config::{self, Config};
+use crate::settings::file::{self, Entry};
+
+const LIMIT: usize = 16 * 1024;
+const KEYS: &[&str] = &[
+    "profile",
+    "tone",
+    "finish",
+    "shape",
+    "accent",
+    "custom_accent",
+    "font",
+    "scale",
+    "opacity",
+    "spacing",
+    "radius",
+    "blur_enabled",
+    "icon_theme",
+    "cursor_theme",
+];
+
+fn checked(document: &Table) -> Result<&Table, String> {
+    if document.get("version").and_then(Value::as_integer) != Some(1) {
+        return Err("expected preset version 1".into());
+    }
+    let name = document
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if name.trim().is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err("expected a preset name of 1 to 80 characters on one line".into());
+    }
+    let appearance = document
+        .get("appearance")
+        .and_then(Value::as_table)
+        .filter(|table| !table.is_empty())
+        .ok_or("expected preferences in [appearance]")?;
+    if document.len() != 3 {
+        return Err("a preset may only contain version, name and [appearance]".into());
+    }
+    for (key, value) in appearance {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(format!("appearance.{key:?} is not a preset preference"));
+        }
+        if let Some(text) = value.as_str() {
+            if text.len() > 256 || text.chars().any(char::is_control) {
+                return Err(format!(
+                    "appearance.{key}: expected one line up to 256 bytes"
+                ));
+            }
+            if matches!(key.as_str(), "font" | "icon_theme" | "cursor_theme")
+                && (!text.chars().any(char::is_alphanumeric)
+                    || !text
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || " ._+-()".contains(c)))
+            {
+                return Err(format!(
+                    "appearance.{key}: expected an installed name without a path"
+                ));
+            }
+        }
+    }
+    let settings = Table::from_iter([("appearance".to_owned(), Value::Table(appearance.clone()))]);
+    if let Some(problem) = config::apply_table(&mut Config::default(), &settings)
+        .into_iter()
+        .next()
+    {
+        return Err(problem);
+    }
+    Ok(appearance)
+}
+
+fn snapshot(name: &str, config: &Config) -> Result<String, String> {
+    let mut appearance = Table::new();
+    for key in KEYS {
+        let setting = config::setting(&format!("appearance.{key}"))?;
+        if let Some(value) = setting.kind.value(config) {
+            appearance.insert((*key).to_owned(), value);
+        }
+    }
+    let document = Table::from_iter([
+        ("version".to_owned(), Value::Integer(1)),
+        ("name".to_owned(), Value::String(name.to_owned())),
+        ("appearance".to_owned(), Value::Table(appearance)),
+    ]);
+    checked(&document)?;
+    toml::to_string(&document).map_err(|error| error.to_string())
+}
+
+pub(super) fn export(name: &str, path: Option<&str>) -> Result<String, String> {
+    let text = snapshot(name, &config::layers(true).0)?;
+    let Some(path) = path else { return Ok(text) };
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|error| format!("{path}: {error}"))?;
+    Ok(format!("Exported {name} to {path}\n"))
+}
+
+fn read(input: impl Read) -> Result<Table, String> {
+    let mut text = String::new();
+    input
+        .take(LIMIT as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| error.to_string())?;
+    if text.len() > LIMIT {
+        return Err("preset exceeds 16 KiB".into());
+    }
+    text.parse::<Table>()
+        .map_err(|error| format!("invalid preset TOML: {}", error.message()))
+}
+
+fn load(path: &str) -> Result<Table, String> {
+    if !std::path::Path::new(path).is_file() {
+        return Err(format!("{path}: expected a local file"));
+    }
+    read(File::open(path).map_err(|error| format!("{path}: {error}"))?)
+}
+
+pub(super) fn inspect(path: &str) -> Result<String, String> {
+    let document = load(path)?;
+    checked(&document)?;
+    toml::to_string(&document).map_err(|error| error.to_string())
+}
+
+fn edits(document: &Table) -> Result<Vec<Entry>, String> {
+    Ok(checked(document)?
+        .iter()
+        .map(|(key, value)| {
+            (
+                vec!["appearance".to_owned(), key.clone()],
+                Some(value.clone()),
+            )
+        })
+        .collect())
+}
+
+pub(super) fn import(path: &str) -> Result<String, String> {
+    let document = load(path)?;
+    let changes = file::set_all(edits(&document)?, &[]).map_err(|refusal| refusal.why)?;
+    let restart = changes
+        .iter()
+        .any(|change| change.was != change.now && change.path[1] == "font");
+    let note = if restart {
+        " Restart Kanade for the font change."
+    } else {
+        ""
+    };
+    Ok(format!("Applied preset {}.{note}\n", document["name"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_only_exports_visual_preferences() {
+        let mut config = Config::default();
+        config.appearance.font = Some("Open Sauce One".into());
+        config.appearance.opacity = 75;
+        config.appearance.icon_theme = Some("Papirus-Dark".into());
+        config.clipboard_exclude = Some("secret".into());
+        let text = snapshot("Morning", &config).unwrap();
+        assert!(!text.contains("secret"));
+        let document = read(text.as_bytes()).unwrap();
+        let appearance = checked(&document).unwrap();
+        assert_eq!(appearance["font"].as_str(), Some("Open Sauce One"));
+        assert_eq!(appearance["icon_theme"].as_str(), Some("Papirus-Dark"));
+        assert_eq!(appearance["opacity"].as_integer(), Some(75));
+        assert!(!appearance.contains_key("sync"));
+        assert_eq!(edits(&document).unwrap().len(), appearance.len());
+    }
+
+    #[test]
+    fn partial_preset_touches_only_the_listed_key() {
+        let document = read(b"version=1\nname='Small'\nappearance.spacing=90".as_slice()).unwrap();
+        assert_eq!(
+            edits(&document).unwrap(),
+            vec![(
+                vec!["appearance".to_owned(), "spacing".to_owned()],
+                Some(Value::Integer(90))
+            )]
+        );
+    }
+
+    #[test]
+    fn one_invalid_key_refuses_the_whole_batch() {
+        for extra in [
+            "appearance.opacity=49",
+            "appearance.radius=49",
+            "appearance.scale='large'",
+            "appearance.blur_enabled=1",
+            "appearance.finish='unknown'",
+            "appearance.custom_accent='red'",
+            "appearance.font='../local'",
+            "appearance.cursor_theme='a;b'",
+            "appearance.sync=true",
+            "clipboard.exclude='secret'",
+            "hooks.command=['sh']",
+            "[output.panel]",
+        ] {
+            let text = format!("version=1\nname='Evening'\nappearance.spacing=90\n{extra}");
+            assert!(edits(&read(text.as_bytes()).unwrap()).is_err(), "{extra}");
+        }
+    }
+
+    #[test]
+    fn refuses_invalid_metadata_and_large_or_malformed_input() {
+        for text in [
+            "version=2\nname='A'\nappearance.scale=100",
+            "version=1\nname=' '\nappearance.scale=100",
+            "version=1\nname='A'\n[appearance]",
+        ] {
+            assert!(edits(&read(text.as_bytes()).unwrap()).is_err());
+        }
+        assert!(read(vec![b' '; LIMIT + 1].as_slice()).is_err());
+        assert!(read(b"name =".as_slice()).is_err());
+    }
+}
