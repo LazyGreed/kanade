@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use super::canvas::snap;
 use super::*;
 
 // ---- a niri that remembers what it is told ----
@@ -1196,6 +1197,20 @@ fn text_being_typed_is_not_taken_by_a_countdown_or_a_poll() {
 }
 
 #[test]
+fn displays_trial_stays_until_leaving_searching_or_closing() {
+    for page in [
+        "displays",
+        crate::settings::niri::PAGE,
+        crate::settings::umbriel::PAGE,
+    ] {
+        assert!(!work::trial_page_gone(page, false, false));
+        assert!(work::trial_page_gone(page, true, false));
+        assert!(work::trial_page_gone(page, false, true));
+    }
+    assert!(work::trial_page_gone("modules", false, false));
+}
+
+#[test]
 fn a_countdown_does_not_ask_for_the_inputs_to_be_set_again() {
     let mut state = work::State::default();
     let trial = |seconds| work::Trial {
@@ -1206,9 +1221,12 @@ fn a_countdown_does_not_ask_for_the_inputs_to_be_set_again() {
         stuck: None,
     };
 
+    state.selected = Some("HDMI-A-5".into());
     state.set_trial(Some(trial(15)));
+    assert_eq!(state.selected.as_deref(), Some("eDP-1"));
     state.set_trial(Some(trial(14)));
     state.set_trial(None);
+    assert_eq!(state.selected.as_deref(), Some("eDP-1"));
     assert_eq!(state.generation, 0);
 
     // a change of theirs that ended does

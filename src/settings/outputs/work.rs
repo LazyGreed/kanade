@@ -215,6 +215,11 @@ impl State {
 
     // the countdown moves every second; no input is set again for it
     pub(super) fn set_trial(&mut self, trial: Option<Trial>) {
+        if let Some(active) = &trial
+            && self.trial.as_ref().map(|t| t.id) != Some(active.id)
+        {
+            self.selected = Some(active.output.clone());
+        }
         self.trial = trial;
     }
 
@@ -705,9 +710,11 @@ fn run(receiver: &Receiver<Job>) {
         let gone = {
             let settings = Settings::read();
 
-            (settings.page != PAGE && settings.page != crate::settings::umbriel::PAGE)
-                || settings.searching()
-                || (!open && (opened || last_job.elapsed() >= GRACE))
+            trial_page_gone(
+                settings.page,
+                settings.searching(),
+                !open && (opened || last_job.elapsed() >= GRACE),
+            )
         };
 
         let tick_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -723,6 +730,10 @@ fn run(receiver: &Receiver<Job>) {
             publish();
         }
     }
+}
+
+pub(super) fn trial_page_gone(page: &str, searching: bool, closed: bool) -> bool {
+    closed || searching || !matches!(page, super::PAGE | PAGE | crate::settings::umbriel::PAGE)
 }
 
 // the clock of a trial: reverts when its time is out or the page it was made on is gone, and

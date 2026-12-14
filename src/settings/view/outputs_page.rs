@@ -8,7 +8,7 @@ use crate::settings::outputs::{
     Transform, Vrr, canvas::drop_position,
 };
 
-pub const PAGE: &str = "displays";
+pub use outputs::PAGE;
 
 const CANVAS_HEIGHT: f32 = 184.0;
 const CANVAS_PADDING: f32 = 20.0;
