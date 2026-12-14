@@ -39,6 +39,7 @@ use crate::{appearance, config, modules, supervise};
 
 #[path = "wallpaper_seed.rs"]
 mod seed;
+pub(crate) mod transition;
 
 // fills an empty wallpaper folder once, from the Favorites list; a later emptying is left empty
 pub fn seed() {
@@ -165,6 +166,7 @@ impl fmt::Display for Unset {
 }
 
 struct Job {
+    ticket: transition::Ticket,
     path: PathBuf,
     output: Output,
 
@@ -367,6 +369,7 @@ pub fn set(
 
     // the receiver lives in the static, so sending never fails
     QUEUE.send(Job {
+        ticket: transition::Ticket::new(&output),
         path,
         output,
         driver: focused(),
@@ -548,6 +551,7 @@ pub fn serve() {
 
         // the sender lives in the static, so the queue never closes
         let Ok(Job {
+            ticket,
             path,
             output,
             driver,
@@ -557,6 +561,13 @@ pub fn serve() {
         else {
             return;
         };
+
+        if !ticket.current() {
+            if let Some(done) = done {
+                done(Err(transition::superseded()));
+            }
+            continue;
+        }
 
         // before awww writes its cache, which `watch` looks at to choose the palette's image
         let drives = {
@@ -595,6 +606,7 @@ pub fn serve() {
             config::get().transition,
             from,
             LIMIT,
+            &ticket,
         );
 
         if let Err(why) = &shown {
@@ -647,6 +659,7 @@ fn show(
     transition: config::Transition,
     from: Option<From>,
     limit: Duration,
+    ticket: &transition::Ticket,
 ) -> Result<(), Unset> {
     let text = path.to_str().ok_or_else(|| {
         Unset::Refused(format!("{} is not UTF-8, which awww needs", path.display()))
@@ -658,21 +671,38 @@ fn show(
         wake::act_within(program, &args, limit)
     };
 
-    // a query that fails is left to the set, which then says why
-    if let Output::Named(name) = output {
+    let effect = transition::effect(transition);
+    let mut previous = HashMap::new();
+    if matches!(output, Output::Named(_)) || effect {
         let args: Vec<&str> = before.iter().copied().chain(["query"]).collect();
-
-        if let Ok(said) = wake::query_within(program, &args, limit)
-            && !listed(&said).any(|(listed, _)| listed == *name)
-        {
-            return Err(Unset::NoOutput(name.clone()));
+        if let Ok(said) = wake::query_within(program, &args, limit) {
+            if let Output::Named(name) = output
+                && !listed(&said).any(|(listed, _)| listed == *name)
+            {
+                return Err(Unset::NoOutput(name.clone()));
+            }
+            previous = shown(&said);
         }
     }
 
-    let img = img(text, output, transition, from);
+    let prepared = effect && ticket.prepare(output, &previous, path, transition, from);
+    let transition = transition::backend(transition, prepared);
+    let fps = if transition.kind == "none" {
+        None
+    } else {
+        Some(transition::fps(output))
+    };
+    if !ticket.current() {
+        return Err(transition::superseded());
+    }
+    let img = img(text, output, transition, from, fps);
     let img: Vec<&str> = img.iter().map(String::as_str).collect();
 
-    act(&img).map_err(|failed| match failed {
+    let result = act(&img);
+    if prepared {
+        ticket.finish(result.is_ok());
+    }
+    result.map_err(|failed| match failed {
         wake::Failed::Overran(limit) => Unset::Stuck(limit),
         wake::Failed::Said(why) => match act(&["query"]) {
             Ok(()) => Unset::Refused(why),
@@ -691,6 +721,7 @@ fn img(
     output: &Output,
     transition: config::Transition,
     from: Option<From>,
+    fps: Option<u32>,
 ) -> Vec<String> {
     let mut img = vec![
         String::from("img"),
@@ -699,6 +730,11 @@ fn img(
         String::from("--transition-duration"),
         format!("{:.3}", transition.duration.as_secs_f32()),
     ];
+
+    if let Some(fps) = fps {
+        img.push(String::from("--transition-fps"));
+        img.push(fps.to_string());
+    }
 
     // awww sets every output unless told which
     if let Output::Named(name) = output {
@@ -1755,7 +1791,17 @@ mod tests {
         let transition = config::get().transition;
         let sent = || fs::read_to_string(&log.0).unwrap();
 
-        let show = |output| show(&awww, &image.0, &output, transition, None, LIMIT);
+        let show = |output| {
+            show(
+                &awww,
+                &image.0,
+                &output,
+                transition,
+                None,
+                LIMIT,
+                &transition::Ticket::default(),
+            )
+        };
 
         show(Output::Named(String::from("HDMI-A-5"))).unwrap();
         assert!(sent().split(' ').any(|word| word == "--outputs=HDMI-A-5"));
@@ -1874,7 +1920,16 @@ mod tests {
         let awww: Vec<&str> = awww.iter().map(String::as_str).collect();
         let transition = config::get().transition;
 
-        show(&awww, &still, &Output::All, transition, None, LIMIT).unwrap();
+        show(
+            &awww,
+            &still,
+            &Output::All,
+            transition,
+            None,
+            LIMIT,
+            &transition::Ticket::default(),
+        )
+        .unwrap();
 
         let sent = fs::read_to_string(&log.0).unwrap();
 
