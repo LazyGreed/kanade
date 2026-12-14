@@ -111,6 +111,22 @@ fn umbriel_rule() -> BlurRules {
     rules
 }
 
+pub(crate) fn banner_shadows() -> bool {
+    banner_shadows_with(
+        config::get().appearance.finish,
+        compositor::active(),
+        umbriel_rule,
+    )
+}
+
+fn banner_shadows_with(
+    finish: Finish,
+    compositor: Compositor,
+    rules: impl FnOnce() -> BlurRules,
+) -> bool {
+    finish != Finish::Paper && (compositor != Compositor::Umbriel || !rules().blurs_banner_shadow)
+}
+
 // Older Umbriel presets blur the translucent shadow itself, leaving a rim around solid panes.
 pub(crate) fn island_shadows() -> bool {
     shadows_with(
@@ -365,10 +381,41 @@ mod tests {
     use crate::look::Finish;
 
     #[test]
+    fn banners_skip_shadows_for_paper_and_legacy_umbriel_blur() {
+        use super::banner_shadows_with;
+        let legacy = || BlurRules {
+            active: true,
+            blurs_banner_shadow: true,
+            ..BlurRules::default()
+        };
+        for finish in [Finish::Mono, Finish::Blur] {
+            assert!(!banner_shadows_with(finish, Compositor::Umbriel, legacy));
+            assert!(banner_shadows_with(
+                finish,
+                Compositor::Niri,
+                || unreachable!()
+            ));
+            assert!(banner_shadows_with(
+                finish,
+                Compositor::Umbriel,
+                BlurRules::default
+            ));
+        }
+        for compositor in [Compositor::Niri, Compositor::Umbriel] {
+            assert!(!banner_shadows_with(
+                Finish::Paper,
+                compositor,
+                || unreachable!()
+            ));
+        }
+    }
+
+    #[test]
     fn paper_never_casts_shadows_and_mono_skips_them_under_legacy_blur() {
         let legacy = || BlurRules {
             active: true,
             blurs_island_shadow: true,
+            ..BlurRules::default()
         };
         for compositor in [Compositor::Niri, Compositor::Umbriel] {
             assert!(!shadows_with(Finish::Paper, compositor, || unreachable!()));
@@ -384,7 +431,7 @@ mod tests {
             ));
             assert!(shadows_with(finish, Compositor::Umbriel, || BlurRules {
                 active: true,
-                blurs_island_shadow: false
+                ..BlurRules::default()
             }));
         }
         assert!(shadows_with(

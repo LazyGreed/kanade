@@ -656,6 +656,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             map.clone()
         };
 
+        let shadows = pane::banner_shadows();
         for placed in &placed {
             let card_height = heights
                 .get(&placed.banner.id)
@@ -675,7 +676,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             let age = relative_age(arrived.get(&placed.banner.id).copied(), now);
 
             let mut shadow = Vec::new();
-            if theme::paper().is_some() {
+            if !shadows {
                 shadow::none(&mut shadow);
             } else {
                 shadow::draw(&mut shadow, at, now_look.radius);
