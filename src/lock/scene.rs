@@ -119,7 +119,7 @@ fn scened(monitor: &Monitor) -> Scene {
     let fonts = fonts_for(&who.name, &layout, status, &date, media.as_ref());
 
     Scene {
-        preferences: preferences(&config),
+        preferences: preferences(&config, appearance),
         backdrop,
         date,
         time,
@@ -155,24 +155,25 @@ fn background(
     }
 }
 
-fn preferences(config: &config::Config) -> kanade_lock::Preferences {
+fn preferences(
+    config: &config::Config,
+    appearance: &config::Appearance,
+) -> kanade_lock::Preferences {
+    let shape = appearance.shape;
     kanade_lock::Preferences {
         clock_px: config.lock_clock_size.clamp(64, 112) as u8,
         avatar: config.lock_avatar,
-        radius: match config.appearance.shape {
-            Corners::Finish | Corners::Rounded => None,
-            Corners::Balanced => Some(10),
-            Corners::Square => Some(0),
-        },
+        radius: (shape != Corners::Finish)
+            .then(|| shape.radius(appearance.finish, f32::from(u8::MAX)) as u8),
     }
 }
 
 pub(crate) fn preview(
     config: &config::Config,
+    a: &config::Appearance,
     roles: theme::ThemeRoles,
     size: (u32, u32),
 ) -> Option<Picture> {
-    let a = &config.appearance;
     let wallpaper = (config.lock_backdrop != LockBackdrop::Solid).then(|| {
         (
             Image {
@@ -195,19 +196,15 @@ pub(crate) fn preview(
             progress: None,
         }),
     });
-    palette(a.finish, a.tone, roles).preview(backdrop, preferences(config), media, size)
+    palette(a.finish, a.tone, roles).preview(backdrop, preferences(config, a), media, size)
 }
 
 fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
     use kanade_lock::Finish as Material;
-    let (finish, action, on_action) = match finish {
-        Finish::Mono => (
-            Material::Mono,
-            theme::WIDGET_ACTION.0,
-            theme::WIDGET_ACTION.1,
-        ),
-        Finish::Paper => (Material::Paper, roles.primary, roles.on_primary),
-        Finish::Blur => (Material::Blur, roles.primary, roles.on_primary),
+    let finish = match finish {
+        Finish::Mono => Material::Mono,
+        Finish::Paper => Material::Paper,
+        Finish::Blur => Material::Blur,
     };
     let mut critical = theme::Palette::notebook(tone).critical;
     let mut plate = color(roles.surface_container);
@@ -223,8 +220,8 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
         critical: color(critical),
         plate,
         rim: color(roles.outline),
-        action: color(action),
-        on_action: color(on_action),
+        action: color(roles.primary),
+        on_action: color(roles.on_primary),
     }
 }
 
@@ -264,7 +261,7 @@ fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
                 if prefs.radius == Some(0) {
                     cfg.appearance.shape = Corners::Square;
                 }
-                preview(&cfg, roles, (640, 800)).unwrap()
+                preview(&cfg, &cfg.appearance, roles, (640, 800)).unwrap()
             };
             let frame = draw(Preferences::default());
             assert_eq!(
@@ -292,9 +289,13 @@ fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
             assert_eq!(ink(&compact, 535..570), 0);
             // Compare the curved and square corners relative to each field's top.
             assert_ne!(pixel(&frame, 179, 651), pixel(&compact, 179, 613));
-            assert_ne!(pixel(&frame, 243, 355), pixel(&compact, 243, 355));
+            assert_eq!(
+                pixel(&frame, 243, 355) == pixel(&compact, 243, 355),
+                finish == Finish::Paper
+            );
             assert_eq!(pixel(&frame, 190, 671), pixel(&compact, 190, 633));
-            assert!(preview(&config::Config::default(), roles, (320, 0)).is_none());
+            let cfg = config::Config::default();
+            assert!(preview(&cfg, &cfg.appearance, roles, (320, 0)).is_none());
         }
     }
 }
@@ -322,14 +323,8 @@ fn lock_colors_cover_both_wallpaper_extremes_and_the_solid_fallback() {
                 assert_eq!(p.critical, color(notebook.critical));
             }
             assert_eq!(p.rim, color(roles.outline));
-            assert_eq!(
-                p.action,
-                color(if finish == Finish::Mono {
-                    theme::WIDGET_ACTION.0
-                } else {
-                    roles.primary
-                })
-            );
+            assert_eq!(p.action, color(roles.primary));
+            assert_eq!(p.on_action, color(roles.on_primary));
             assert_eq!(p.plate.alpha < 255, finish == Finish::Blur);
             assert!(contrast(rgb(p.action), rgb(p.on_action)) >= 4.5);
             for background in [Color::BLACK, Color::WHITE, roles.surface] {

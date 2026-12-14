@@ -190,7 +190,7 @@ pub enum Input {
 pub struct Preferences {
     pub clock_px: u8,
     pub avatar: bool,
-    /// Maximum corner radius of the field, status and media plates. None keeps each default.
+    /// Maximum radius for field, status and media. None uses the finish's plates and a round field.
     pub radius: Option<u8>,
 }
 
