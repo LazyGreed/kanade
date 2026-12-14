@@ -178,7 +178,7 @@ pub fn surface(open: bool, visit: u64) -> Rectangle {
             left: 12.0,
             right: 12.0,
         })
-        .radius(13.0)
+        .radius(theme::panel_radius(13.0))
         .fill(theme::island().primary)
         .cursor(Cursor::Pointer)
         .align_child(Center, Center)
@@ -208,7 +208,7 @@ pub fn surface(open: bool, visit: u64) -> Rectangle {
             left: 12.0,
             right: 12.0,
         })
-        .radius(13.0)
+        .radius(theme::panel_radius(13.0))
         .fill(theme::island().surface_container_high)
         .cursor(Cursor::Pointer)
         .align_child(Center, Center)

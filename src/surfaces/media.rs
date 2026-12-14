@@ -699,7 +699,7 @@ fn volume(width: f32, accent: Color, ring: bool) -> Rectangle {
         Rectangle::new()
             .width(TARGET + 10.0 + width)
             .height(TARGET)
-            .radius(TARGET / 2.0)
+            .radius(theme::panel_radius(TARGET / 2.0))
             .align_child(Start, Center)
             .child(row.gap(VOLUME_GAP).align(Center))
     };

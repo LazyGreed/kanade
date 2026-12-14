@@ -478,7 +478,7 @@ fn row(item: &Item, height: f32, ring: bool) -> Rectangle {
     let line = Rectangle::new()
         .width(width())
         .height(height)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET,
@@ -612,7 +612,7 @@ fn cap(key: &str) -> Box<dyn Widget> {
         Rectangle::new()
             .width((wide + 2.0 * CAP_INSET).max(CAP_LEAST))
             .height(CAP)
-            .radius(radius::ICON)
+            .radius(theme::panel_radius(radius::ICON))
             .fill(theme::island().surface_container_high)
             .align_child(Center, Center)
             .child(label),

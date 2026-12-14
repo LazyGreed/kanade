@@ -308,7 +308,7 @@ fn button(
     let mut rect = Rectangle::new()
         .width(width)
         .height(34.0)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: 8.0,
@@ -379,7 +379,7 @@ fn workspace_pill(
             bottom: 0.0,
             left: 12.0,
         })
-        .radius(14.0)
+        .radius(theme::panel_radius(14.0))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, node).label(label))

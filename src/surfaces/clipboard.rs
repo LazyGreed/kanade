@@ -758,7 +758,7 @@ fn row(monitor: &str, visit: u64, entry: &Entry, ring: Option<Stop>) -> Rectangl
     let row = Rectangle::new()
         .width(width())
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
             right: ROW_INSET,
@@ -905,7 +905,7 @@ fn footer(search: &Search, found: usize, all: usize, pinned: usize) -> Row {
     let pill = Rectangle::new()
         .width(PILL)
         .height(FOOTER)
-        .radius(FOOTER / 2.0)
+        .radius(theme::panel_radius(FOOTER / 2.0))
         .clip()
         .child(confirm::behind(
             CLEAR,

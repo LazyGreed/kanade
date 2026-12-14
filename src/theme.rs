@@ -832,15 +832,28 @@ pub(crate) struct Palette {
 
 impl Palette {
     pub(crate) fn notebook(tone: Tone) -> Self {
-        let palette = Self::for_tone(tone);
         match tone {
-            Tone::Light => palette,
+            Tone::Light => Self {
+                paper: Color::rgb(247, 247, 242),
+                inset: Color::rgb(239, 239, 232),
+                ink: Color::rgb(23, 25, 27),
+                graphite: Color::rgb(101, 106, 103),
+                cobalt: Color::rgb(72, 91, 255),
+                link: Color::rgb(53, 72, 213),
+                rule: Color::rgb(220, 221, 213),
+                warning: SIGNALS_LIGHT.warning,
+                critical: SIGNALS_LIGHT.critical,
+            },
             Tone::Dark => Self {
-                paper: Color::rgb(28, 27, 25),
-                inset: Color::rgb(40, 39, 36),
-                graphite: Color::rgb(189, 185, 175),
-                rule: Color::rgb(68, 66, 61),
-                ..palette
+                paper: Color::rgb(23, 25, 27),
+                inset: Color::rgb(32, 35, 38),
+                ink: Color::rgb(241, 241, 235),
+                graphite: Color::rgb(169, 174, 170),
+                cobalt: Color::rgb(136, 150, 255),
+                link: Color::rgb(166, 176, 255),
+                rule: Color::rgb(55, 60, 59),
+                warning: SEMANTIC.warning,
+                critical: Color::rgb(255, 129, 116),
             },
         }
     }
@@ -860,17 +873,7 @@ impl Palette {
 
     pub fn for_tone(tone: crate::look::Tone) -> Self {
         match tone {
-            crate::look::Tone::Light => Self {
-                paper: Color::rgb(247, 247, 242),
-                inset: Color::rgb(239, 239, 232),
-                ink: Color::rgb(23, 25, 27),
-                graphite: Color::rgb(101, 106, 103),
-                cobalt: Color::rgb(72, 91, 255),
-                link: Color::rgb(53, 72, 213),
-                rule: Color::rgb(220, 221, 213),
-                warning: SIGNALS_LIGHT.warning,
-                critical: SIGNALS_LIGHT.critical,
-            },
+            crate::look::Tone::Light => Self::notebook(Tone::Light),
             crate::look::Tone::Dark => Self {
                 paper: Color::rgb(23, 25, 27),
                 inset: Color::rgb(34, 37, 40),
@@ -945,6 +948,32 @@ mod tests {
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");
             }
         }
+    }
+
+    #[test]
+    fn paper_matches_the_living_notebook_tokens() {
+        let tokens = |tone| {
+            let p = Palette::notebook(tone);
+            [
+                p.paper, p.inset, p.ink, p.cobalt, p.link, p.graphite, p.rule,
+            ]
+            .map(|color| {
+                assert_eq!(color.alpha(), 255);
+                u32::from_be_bytes([0, color.red(), color.green(), color.blue()])
+            })
+        };
+        assert_eq!(
+            tokens(Tone::Light),
+            [
+                0xf7f7f2, 0xefefe8, 0x17191b, 0x485bff, 0x3548d5, 0x656a67, 0xdcddd5
+            ]
+        );
+        assert_eq!(
+            tokens(Tone::Dark),
+            [
+                0x17191b, 0x202326, 0xf1f1eb, 0x8896ff, 0xa6b0ff, 0xa9aeaa, 0x373c3b
+            ]
+        );
     }
 
     #[test]

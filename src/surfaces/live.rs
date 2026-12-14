@@ -88,7 +88,7 @@ pub fn card(
                 let pill = Rectangle::new()
                     .width(pill)
                     .height(PILL)
-                    .radius(PILL / 2.0)
+                    .radius(theme::panel_radius(PILL / 2.0))
                     .continuous()
                     .padding(Padding {
                         top: 0.0,
@@ -134,7 +134,7 @@ pub fn card(
     let card = Rectangle::new()
         .width(width)
         .height(HEIGHT)
-        .radius(radius::CARD)
+        .radius(theme::panel_radius(radius::CARD))
         .continuous()
         .fill(roles.surface_container)
         .padding(INSET);

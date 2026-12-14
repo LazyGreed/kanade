@@ -413,7 +413,7 @@ fn row(day: &Day, units: Units, today: NaiveDate, scale: (f64, f64)) -> Rectangl
     Rectangle::new()
         .width(DAYS)
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .fill(theme::island().surface_container)
         .padding(Padding {
             top: 0.0,

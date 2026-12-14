@@ -1010,7 +1010,7 @@ fn sign_in_pill(monitor: &str) -> Rectangle {
         Rectangle::new()
             .width(SIGN_IN_WIDTH)
             .height(ADD_HEIGHT)
-            .radius(ADD_HEIGHT / 2.0),
+            .radius(theme::panel_radius(ADD_HEIGHT / 2.0)),
     )
     .border(1.0, ink)
     .align_child(Center, Center)
@@ -1033,7 +1033,7 @@ fn add_pill(monitor: &str) -> Rectangle {
         Rectangle::new()
             .width(ADD_WIDTH)
             .height(ADD_HEIGHT)
-            .radius(ADD_HEIGHT / 2.0),
+            .radius(theme::panel_radius(ADD_HEIGHT / 2.0)),
     )
     .align_child(Center, Center)
     .cursor(Cursor::Pointer)
@@ -1105,7 +1105,7 @@ fn chip(label: &str, node: &'static str, ink: kanade_runtime::Color) -> Rectangl
     Rectangle::new()
         .width(CHIP_WIDTH)
         .height(CHIP_HEIGHT)
-        .radius(CHIP_HEIGHT / 2.0)
+        .radius(theme::panel_radius(CHIP_HEIGHT / 2.0))
         .border(1.0, ink)
         .clip()
         .align_child(Center, Center)
@@ -1206,7 +1206,7 @@ fn row(monitor: &str, event: &Occurrence, day: NaiveDate, ring: bool) -> Rectang
     Rectangle::new()
         .width(AGENDA)
         .height(ROW)
-        .radius(radius::ROW)
+        .radius(theme::panel_radius(radius::ROW))
         .fill(theme::island().surface_container)
         .clip()
         .child(confirm::behind(
