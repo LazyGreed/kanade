@@ -168,7 +168,17 @@ impl OpenWindow {
             presented: shown,
         };
 
-        timing::log(name, self.width, self.height, self.last_frame, &timing);
+        if presented {
+            crate::diagnostics::record(shown.duration_since(started));
+        }
+        timing::log(
+            name,
+            self.width,
+            self.height,
+            self.last_frame,
+            &timing,
+            presented,
+        );
 
         self.last_frame = Some(started);
 

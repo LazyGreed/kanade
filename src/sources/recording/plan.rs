@@ -180,6 +180,7 @@ pub enum Source {
     Output(String),
 
     Area(Rect),
+    FixedWindow(Rect),
 
     /*
      * a window of niri, by the id it had when the recording began, which no other window is given
@@ -219,6 +220,9 @@ impl Source {
         match self {
             Source::Output(name) => name.clone(),
             Source::Area(rect) => format!("area {}x{}", rect.width, rect.height),
+            Source::FixedWindow(rect) => {
+                format!("fixed region {rect} (does not follow the window)")
+            }
             Source::Window { app: Some(app), .. } => format!("window {app}"),
             Source::Window { id, .. } => format!("window {id}"),
         }
@@ -235,7 +239,9 @@ pub fn recorder(source: &Source, audio: Audio, file: &str, encoding: &Encoding) 
 
     match source {
         Source::Output(name) => arguments.extend([String::from("-o"), name.clone()]),
-        Source::Area(rect) => arguments.extend([String::from("-g"), rect.to_string()]),
+        Source::Area(rect) | Source::FixedWindow(rect) => {
+            arguments.extend([String::from("-g"), rect.to_string()])
+        }
         // a window is not the recorder's: `encoder` and `muxer` record it
         Source::Window { .. } => {}
     }
@@ -554,6 +560,17 @@ mod tests {
             assert!(trial.iter().any(|word| word == "watchdog"), "{trial:?}");
             assert!(trial.contains(&format!("timeout={}", QUIET.as_millis())));
         }
+    }
+
+    #[test]
+    fn capture_fixed_window_records_the_same_geometry_and_warns_about_motion() {
+        let rect = Rect::parse("-10,20 640x480").unwrap();
+        let fixed = Source::FixedWindow(rect);
+        assert!(fixed.said().contains("does not follow"));
+        assert_eq!(
+            recorder(&fixed, Audio::None, "test.mp4", &vaapi()),
+            recorder(&Source::Area(rect), Audio::None, "test.mp4", &vaapi())
+        );
     }
 
     #[test]

@@ -83,7 +83,7 @@ pub struct Gpu {
     shaders: Rc<RefCell<HashMap<PathBuf, Rc<Shader>>>>,
 
     // finished canvas and scratch textures waiting to be reused
-    spare: Vec<Texture>,
+    spare: Vec<(Texture, crate::diagnostics::Allocation)>,
 
     // last frame's vello results in the order they were painted, and how far this frame got
     painted: Vec<Option<painted::Painted>>,

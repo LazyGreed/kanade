@@ -2,6 +2,8 @@
 
 Run [scripts/memory](../scripts/memory) from the repository root. It reads Linux process, GPU and cgroup counters for a running systemd user unit.
 
+For a renderer outside systemd, use [scripts/perf](wiki/Performance.md) with its PID to sample idle CPU and RSS. It also analyzes frame logs.
+
 ## Take one sample
 
 For the [niri user service](wiki/Niri.md#startup), wait until the Island shows the clock. Take a baseline, open Controls, then sample again while Controls is still visible. The last word labels each row.

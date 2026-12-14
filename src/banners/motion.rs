@@ -3,16 +3,11 @@
 //! does, and shrinks back into it as it goes. The others slide to make room or close the gap. Time
 //! is an input; this never reads a clock.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::stack::Banner;
 use crate::config;
-use crate::island::motion::{CRITICAL, Spring};
-
-// macOS notification spring response timings: crisp entrance, snappy critical exit, fluid stack reflow
-const COME: Duration = Duration::from_millis(420);
-const GO: Duration = Duration::from_millis(240);
-const SLIDE: Duration = Duration::from_millis(320);
+use crate::island::motion::{CRITICAL, Mode, Spring};
 
 // how far out of the Island, 0 in it to 100 its card, past it as the spring swings
 const OUT: f32 = 100.0;
@@ -67,8 +62,12 @@ impl Motion {
         config: &config::Config,
         now: Instant,
     ) {
-        let motion = config.island.motion;
-        let damping = config.island.damping;
+        let timings = config.animation_timings();
+        let motion = timings.motion;
+        let damping = timings.damping;
+        if motion == Mode::Reduced {
+            self.cards.clear();
+        }
 
         // a reload may have changed the motion: each taken from where it stands
         for card in &mut self.cards {
@@ -87,7 +86,7 @@ impl Motion {
 
                 // going, it never swings back out of the Island
                 card.out.damp(CRITICAL);
-                card.out.to([0.0], config.animation_duration(GO), now);
+                card.out.to([0.0], timings.collapse, now);
             }
         }
 
@@ -117,18 +116,17 @@ impl Motion {
 
                     // and one taken from where it stood by a reload heads on out
                     if card.out.target() != [OUT] {
-                        card.out.to([OUT], config.animation_duration(COME), now);
+                        card.out.to([OUT], timings.expand, now);
                     }
 
                     if card.slot.target() != [slot] {
                         card.slot.damp(damping);
-                        card.slot.to([slot], config.animation_duration(SLIDE), now);
+                        card.slot.to([slot], timings.surface_change, now);
                     }
 
                     if card.depth.target() != [depth_target] {
                         card.depth.damp(CRITICAL);
-                        card.depth
-                            .to([depth_target], config.animation_duration(SLIDE), now);
+                        card.depth.to([depth_target], timings.surface_change, now);
                     }
 
                     card.banner = banner.clone();
@@ -137,7 +135,11 @@ impl Motion {
                 None => {
                     let mut out = Spring::new([0.0], motion);
                     out.damp(damping);
-                    out.to([OUT], config.animation_duration(COME), now);
+                    if motion == Mode::Spring {
+                        out.to([OUT], timings.expand, now);
+                    } else {
+                        out = Spring::new([OUT], motion);
+                    }
 
                     // it comes out where it goes, the rest make room
                     Card {
@@ -178,10 +180,6 @@ impl Motion {
         self.cards.iter().map(|card| card.banner.id)
     }
 
-    /*
-     * whether any still moves, so the view wants frames: under reduced motion too, until one gone
-     * has settled and can be let go
-     */
     pub fn moving(&self, now: Instant) -> bool {
         self.cards.iter().any(|card| {
             [&card.out, &card.slot, &card.depth]
@@ -194,8 +192,8 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::island::motion::Mode;
     use crate::sources::notifications::Urgency;
+    use std::time::Duration;
 
     fn sample_banner(id: u32) -> Banner {
         Banner {
@@ -210,6 +208,28 @@ mod tests {
             bypass_dnd: false,
             timeout: None,
         }
+    }
+
+    #[test]
+    fn banner_speed_scales_entry_and_reduced_motion_snaps() {
+        let mut config = config::Config::default();
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        let mut fast = Motion::default();
+        let shown = [sample_banner(1)];
+        motion.follow(&shown, |_| 80.0, 8.0, &config, now);
+        config.animation_speed = 200;
+        fast.follow(&shown, |_| 80.0, 8.0, &config, now);
+        assert_eq!(
+            motion.placed(now + Duration::from_millis(60)),
+            fast.placed(now + Duration::from_millis(30))
+        );
+        config.island.motion = Mode::Reduced;
+        motion.follow(&shown, |_| 80.0, 8.0, &config, now);
+        assert_eq!(motion.placed(now)[0].out, 1.0);
+        assert!(!motion.moving(now));
+        motion.follow(&[], |_| 80.0, 8.0, &config, now);
+        assert!(motion.is_empty());
     }
 
     #[test]
@@ -237,7 +257,7 @@ mod tests {
         // Second banner arrives at front; b1 reflows to slot 88 and depth 1
         let b2 = sample_banner(2);
         motion.follow(&[b2.clone(), b1.clone()], |_| 80.0, 8.0, &config, t1);
-        let t_mid = t1 + Duration::from_millis(120);
+        let t_mid = t1 + config.animation_timings().surface_change / 4;
         let p_mid = motion.placed(t_mid);
         let b1_mid = p_mid.iter().find(|p| p.banner.id == 1).unwrap();
         assert!(b1_mid.slot > 0.0 && b1_mid.slot < 88.0);

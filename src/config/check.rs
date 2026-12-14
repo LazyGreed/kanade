@@ -172,6 +172,16 @@ pub(super) fn apply(
                 }
                 Node::Value(_) => problems.push((entry.line, format!("{path}: expected a table"))),
             },
+            Some(setting)
+                if setting.key == "appearance.custom_accent"
+                    && !entry.node.value().as_str().is_some_and(|s| {
+                        s.strip_prefix('#').is_some_and(|hex| {
+                            hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    }) =>
+            {
+                problems.push((entry.line, format!("{shown}: expected a color as #RRGGBB")));
+            }
             Some(setting) => match setting.kind.set(config, &entry.node.value(), home) {
                 Ok(()) => {
                     if let Scope::Output { keys, .. } = scope

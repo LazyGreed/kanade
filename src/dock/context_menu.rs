@@ -329,6 +329,11 @@ pub fn forget_gone(monitors: &Monitors) {
 }
 
 pub fn window(monitor: &Monitor) -> LayerWindow {
+    let _output = crate::theme::Output::enter(&monitor.name);
+    crate::umbriel_config::rules::with_surface("kanade-dock-menu", || build_window(monitor))
+}
+
+fn build_window(monitor: &Monitor) -> LayerWindow {
     let (open, tooltip) = {
         let menu = Menu::read();
         (

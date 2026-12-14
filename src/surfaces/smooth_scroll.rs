@@ -1,4 +1,4 @@
-//! Smooth exponential scroll interpolation for scrollable Island lists.
+//! Spring-based scroll interpolation for scrollable Island lists.
 //!
 //! Keeps authoritative `Service` scroll offsets untouched while gliding the rendered visual
 //! offset smoothly toward the target at display refresh rate, snapping cleanly on first draw,
@@ -11,10 +11,7 @@ use std::time::{Duration, Instant};
 use kanade_runtime::MutexExt;
 
 use crate::config;
-use crate::island::motion::Mode;
-
-// Frame-rate-independent exponential smoothing time constant (~45ms snappy macOS glide).
-const TAU_SECS: f32 = 0.045;
+use crate::island::motion::{Mode, Spring};
 
 // Snap to target once within 0.35 logical pixels so we stop requesting frames cleanly.
 const SETTLE_PX: f32 = 0.35;
@@ -22,10 +19,8 @@ const SETTLE_PX: f32 = 0.35;
 // If a list has not been drawn for longer than this gap, snap immediately with no fly-in.
 const STALE_GAP: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Copy)]
 struct State {
-    current: f32,
-    last_target: f32,
+    spring: Spring<1>,
     last_at: Instant,
 }
 
@@ -43,11 +38,18 @@ fn clamp_bounds(target: f32, most: f32) -> (f32, f32) {
     (clamped, max)
 }
 
-fn step(key: &'static str, target: f32, most: f32, now: Instant, reduced: bool) -> (f32, bool) {
+fn step(
+    key: &'static str,
+    target: f32,
+    most: f32,
+    now: Instant,
+    mode: Mode,
+    response: Duration,
+) -> (f32, bool) {
     let (target, max) = clamp_bounds(target, most);
     let mut states = STATES.locked();
 
-    let snap = reduced
+    let snap = mode == Mode::Reduced
         || states
             .get(key)
             .is_none_or(|state| now.saturating_duration_since(state.last_at) > STALE_GAP);
@@ -56,8 +58,7 @@ fn step(key: &'static str, target: f32, most: f32, now: Instant, reduced: bool) 
         states.insert(
             key,
             State {
-                current: target,
-                last_target: target,
+                spring: Spring::new([target], mode),
                 last_at: now,
             },
         );
@@ -65,30 +66,31 @@ fn step(key: &'static str, target: f32, most: f32, now: Instant, reduced: bool) 
     }
 
     let state = states.get_mut(key).expect("state checked above");
-    state.current = state.current.clamp(0.0, max);
-
-    let dt = now.saturating_duration_since(state.last_at).as_secs_f32();
-    if dt > 0.0 {
-        let alpha = 1.0 - (-dt / TAU_SECS).exp();
-        state.current = (state.current + (target - state.current) * alpha).clamp(0.0, max);
+    if state.spring.target() != [target] {
+        state.spring.aim([target], response, mode, state.last_at);
     }
-
-    state.last_target = target;
     state.last_at = now;
-
-    if (target - state.current).abs() <= SETTLE_PX {
-        state.current = target;
+    let current = state.spring.at(now)[0].clamp(0.0, max);
+    if (target - current).abs() <= SETTLE_PX {
+        state.spring = Spring::new([target], mode);
         (target, false)
     } else {
-        (state.current, true)
+        (current, true)
     }
 }
 
 /// Returns the smoothed visual scroll offset for `key`, clamped to `[0.0, most]`, and requests
 /// another frame while still gliding toward `target`.
 pub(crate) fn visual(key: &'static str, target: f32, most: f32, now: Instant) -> f32 {
-    let reduced = config::get().island.motion == Mode::Reduced;
-    let (offset, moving) = step(key, target, most, now, reduced);
+    let timings = config::get().animation_timings();
+    let (offset, moving) = step(
+        key,
+        target,
+        most,
+        now,
+        timings.motion,
+        timings.surface_change,
+    );
 
     if moving {
         kanade_runtime::request_frame();
@@ -100,6 +102,36 @@ pub(crate) fn visual(key: &'static str, target: f32, most: f32, now: Instant) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step(key: &'static str, target: f32, most: f32, now: Instant, reduced: bool) -> (f32, bool) {
+        let mode = if reduced { Mode::Reduced } else { Mode::Spring };
+        super::step(
+            key,
+            target,
+            most,
+            now,
+            mode,
+            config::Config::default().animation_timings().surface_change,
+        )
+    }
+
+    #[test]
+    fn faster_scroll_reaches_the_same_offset_in_half_the_time() {
+        let now = Instant::now();
+        let glide = |key, speed, ms| {
+            let response = config::scale_animation(Duration::from_millis(180), speed);
+            super::step(key, 0.0, 500.0, now, Mode::Spring, response);
+            super::step(
+                key,
+                200.0,
+                500.0,
+                now + Duration::from_millis(ms),
+                Mode::Spring,
+                response,
+            )
+        };
+        assert_eq!(glide("test::normal", 100, 60), glide("test::fast", 200, 30));
+    }
 
     #[test]
     fn first_call_snaps_to_target() {

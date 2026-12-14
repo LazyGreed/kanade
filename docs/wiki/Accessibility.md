@@ -27,9 +27,13 @@ Clients must reread the tree to notice changes. Kanade caches it for up to a sec
 
 The default `ui.describe = "structure"` hides user content. Switching to `"content"` exposes that content to both AT-SPI clients and `kanade ui describe`. Password text stays hidden in both modes. While locked, Kanade exposes no child windows.
 
+## Navigate with the keyboard
+
+Use Ctrl+F to search [Settings](Settings.md) or [Notifications](Notifications.md). In [Calendar](Calendar.md), press Tab to focus the day’s events. See [Keyboard](Keyboard.md) for more controls.
+
 ## Reduce motion and increase contrast
 
-With `appearance.accessibility = true`, Kanade follows the desktop settings portal. Higher contrast makes the Island, Dock and banner backgrounds opaque.
+With `appearance.accessibility = true`, Kanade follows the desktop settings portal. Higher contrast makes the Island, Dock and banner backgrounds opaque, even with [Glass or a monitor-specific Blur finish](Appearance.md).
 
 To reduce motion just in Kanade, set `reduced_motion = true` at the top of your [configuration](Configuration.md). A value of `false` still honors the desktop preference. To force either choice at startup, set `KANADE_REDUCED_MOTION=1` or `0`.
 

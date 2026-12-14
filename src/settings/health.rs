@@ -5,6 +5,7 @@
 use std::thread;
 use std::time::Duration;
 
+use kanade_runtime::diagnostics::{self, Snapshot};
 use kanade_runtime::service::Service;
 
 use crate::atomic::{self, Mode};
@@ -55,7 +56,49 @@ pub fn load() {
     }
 }
 
-fn finish(checks: Vec<Check>) {
+pub(crate) fn runtime_metrics() -> Vec<String> {
+    metrics(diagnostics::snapshot())
+}
+
+fn metrics(snapshot: Snapshot) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(frames) = snapshot.frames {
+        let ms = |time: Duration| time.as_secs_f64() * 1000.0;
+        lines.push(format!(
+            "CPU submission time ({} redraws): p50 {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms",
+            frames.samples, ms(frames.p50), ms(frames.p95), ms(frames.p99), ms(frames.max)
+        ));
+        let budgets = frames.misses.map(|(hz, count)| format!("{hz} Hz: {count}"));
+        lines.push(format!(
+            "CPU submission budget misses: {}",
+            budgets.join(", ")
+        ));
+    } else {
+        lines.push(String::from("CPU submission time: no redraw samples yet"));
+    }
+    lines.push(format!(
+        "Estimated GPU texture bytes: {} (glyph atlas: {})",
+        snapshot.estimated_gpu_bytes(),
+        snapshot.glyph_atlas_bytes
+    ));
+    for (name, cache) in [
+        ("Picture cache", snapshot.pictures),
+        ("Spare texture pool", snapshot.spares),
+    ] {
+        lines.push(format!(
+            "{name}: {} entries, {} bytes, {} hits, {} misses",
+            cache.entries, cache.bytes, cache.hits, cache.misses
+        ));
+    }
+    lines
+}
+
+fn finish(mut checks: Vec<Check>) {
+    checks.push(Check {
+        verdict: Verdict::Ok,
+        text: String::from("Shell rendering statistics"),
+        detail: runtime_metrics(),
+    });
     let mut settings = Settings::write();
     settings.health = checks;
     settings.health_loading = false;
@@ -104,4 +147,58 @@ fn marker() -> Option<std::path::PathBuf> {
 
     config::base("XDG_STATE_HOME", ".local/state", home.as_deref())
         .map(|dir| dir.join("kanade").join("health-notice"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diagnostics::{FrameTimes, TextureCache};
+
+    #[test]
+    fn rendering_metrics_include_caches_even_before_the_first_redraw() {
+        let pictures = TextureCache {
+            entries: 2,
+            bytes: 128,
+            hits: 3,
+            misses: 4,
+        };
+        let mut snapshot = Snapshot {
+            frames: None,
+            pictures,
+            spares: TextureCache {
+                bytes: 64,
+                ..pictures
+            },
+            glyph_atlas_bytes: 32,
+        };
+        let cold = metrics(snapshot);
+        assert!(cold[0].contains("no redraw samples"));
+        assert!(cold[1].contains("Estimated GPU texture bytes: 224 (glyph atlas: 32)"));
+        assert_eq!(
+            cold[2],
+            "Picture cache: 2 entries, 128 bytes, 3 hits, 4 misses"
+        );
+        assert_eq!(
+            cold[3],
+            "Spare texture pool: 2 entries, 64 bytes, 3 hits, 4 misses"
+        );
+
+        snapshot.frames = Some(FrameTimes {
+            samples: 100,
+            p50: Duration::from_micros(1250),
+            p95: Duration::from_millis(7),
+            p99: Duration::from_millis(9),
+            max: Duration::from_millis(20),
+            misses: [(60, 1), (120, 2), (144, 6)],
+        });
+        let warm = metrics(snapshot);
+        assert_eq!(
+            warm[0],
+            "CPU submission time (100 redraws): p50 1.25 ms, p95 7.00 ms, p99 9.00 ms, max 20.00 ms"
+        );
+        assert_eq!(
+            warm[1],
+            "CPU submission budget misses: 60 Hz: 1, 120 Hz: 2, 144 Hz: 6"
+        );
+    }
 }

@@ -46,6 +46,8 @@ Item {
         clock24: setting("clock24"),
         scale: setting("scale"),
         session: setting("session"),
+        finish: setting("finish"),
+        tone: setting("tone"),
         surface: setting("surface")
     })
 

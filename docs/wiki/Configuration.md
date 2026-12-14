@@ -21,6 +21,8 @@ The default finish is **Mono** (`appearance.finish = "mono"`). Existing files an
 
 The lock screen uses the same finish and color tone for its clock, password field, status and media controls. `lock.backdrop` independently selects what appears behind them. Blur frosts the controls locally, so a sharp wallpaper stays sharp outside the controls. If the wallpaper cannot load, the current finish supplies the solid background.
 
+Settings → Lock screen previews changes with a sample account, wallpaper and player. Set `lock.clock_size` from 64 to 112 logical pixels and `lock.avatar = false` to hide the picture or initial. The account name stays visible. Both keys accept per-output overrides.
+
 ## How Kanade reads it
 
 Later layers win. Kanade merges tables by key and replaces lists in full.
@@ -159,10 +161,24 @@ edge = "top"
 align = "center"
 
 [appearance]
-# selects light or dark for Settings, apps and all three finishes. Matugen derives app colors and the Mono and Blur palettes from the wallpaper awww shows at startup or Kanade sets
+# selects light or dark for Settings, apps and all three finishes. Matugen derives app colors and the Mono and Blur palettes from the wallpaper awww shows at startup or Kanade sets, per output
 tone = "dark"
-# "mono" uses wallpaper neutrals or gray with red media controls. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque
+# "mono" uses wallpaper neutrals or gray with red media controls. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque, per output
 finish = "mono"
+# Manual uses Color tone. Schedule follows local switch times. Sun uses weather.location and falls back to Schedule without a location or daily sunrise and sunset.
+tone_mode = "manual"
+# Local time for light mode, 07:00 if empty
+# light_at = "07:00"
+# Local time for dark mode, 19:00 if empty
+# dark_at = "19:00"
+# Studio uses balanced Mono, Notebook uses square Paper and Glass uses rounded Blur with wallpaper accents. Custom restores your finish, shape and accent.
+profile = "custom"
+# In Custom, follow the finish or choose rounded, balanced or square corners, per output
+shape = "finish"
+# In Custom, use the finish, wallpaper or a custom color adjusted for contrast, per output
+accent = "finish"
+# Enter #RRGGBB for the Custom accent. Leave empty to use the finish, per output
+# custom_accent = "#485BFF"
 # sets the desktop color preference and paired GTK theme; writes the wallpaper colors for GTK, qt5ct/qt6ct, KDE apps, niri, kitty and Pywalfox. Kvantum gives way to Darkly or Fusion; GTK and Qt apps need restart. Other apps are unchanged
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
@@ -424,6 +440,10 @@ night_light = false
 [lock]
 # what the lock screen shows behind the clock: the wallpaper awww shows on that output "blurred", sharp as "wallpaper", "dimmed", or "solid"; solid also stands in for a wallpaper that is not png, jpeg, webp, gif or svg
 backdrop = "blurred"
+# size of the time on the lock screen in logical pixels, px 64-112, per output
+clock_size = 112
+# show the account picture or initial above the lock screen password field, per output
+avatar = true
 # what anyone can see and use while locked: "controls" for playback buttons, "details" to also show title, artist, artwork and progress with seeking, or "off" to hide the player
 media = "controls"
 # the PAM service that checks the password, a file of that name in /etc/pam.d; unset uses login. Letters, digits, dots, dashes and underscores. Only the first hidden prompt gets the password; an echoed or later one fails the check, and PAM's own messages show under the field. A name with no file refuses every lock
@@ -498,6 +518,10 @@ timeout = 10
 [output."eDP-1"]
 # for the output of this name only, over the keys above from any file
 # clock = "24h"
+# appearance.tone = "dark"
+# appearance.finish = "mono"
+# appearance.shape = "finish"
+# appearance.accent = "finish"
 # appearance.scale = 100
 # bar.width = 100
 # rest.clock = true
@@ -513,4 +537,6 @@ timeout = 10
 # desk.agenda_titles = false
 # desk.media_titles = false
 # desk.notes = false
+# lock.clock_size = 112
+# lock.avatar = true
 ```

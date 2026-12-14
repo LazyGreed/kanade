@@ -22,15 +22,19 @@ fn size(monitor: &Monitor) -> (f32, f32) {
 }
 
 // The same radius drives the spring target, clipping and input geometry.
-fn requested() -> Shape {
-    let mut shape = config::get().largest.shape();
-    shape.radius = theme::panel_radius(shape.radius);
+fn requested(config: &config::Config) -> Shape {
+    let mut shape = config.largest.shape();
+    let appearance = &config.appearance;
+    shape.radius = appearance.shape.radius(appearance.finish, shape.radius);
     shape
 }
 
 // the largest body `monitor` holds
 fn largest_on(monitor: &Monitor) -> Shape {
-    geometry::fitted(requested(), [size(monitor)].into_iter())
+    geometry::fitted(
+        requested(&config::on(&monitor.name)),
+        [size(monitor)].into_iter(),
+    )
 }
 
 // the output whose Island is drawn (`On`), else where a Surface is open
@@ -62,7 +66,7 @@ pub(crate) fn largest() -> Shape {
 
     match drawn(&monitors) {
         Some(monitor) => largest_on(monitor),
-        None => geometry::fitted(requested(), monitors.all().iter().map(size)),
+        None => geometry::fitted(requested(&config::get()), monitors.all().iter().map(size)),
     }
 }
 
@@ -71,7 +75,7 @@ pub(crate) fn largest() -> Shape {
  * output, and what each connected output holds of them
  */
 pub(crate) fn holds() -> ((Shape, TimePeek), HashMap<String, Holds>) {
-    let wanted = requested();
+    let wanted = requested(&config::get());
     let fits: HashMap<String, Shape> = Monitors::read()
         .all()
         .iter()
@@ -266,17 +270,23 @@ thread_local! {
 }
 
 // the output whose Island is drawn while it is held, which `largest()` and `shape()` follow
-pub(super) struct On(Option<String>);
+pub(super) struct On {
+    previous: Option<String>,
+    _theme: theme::Output,
+}
 
 impl On {
     pub(super) fn take(monitor: &Monitor) -> On {
-        On(ON.replace(Some(monitor.name.clone())))
+        On {
+            previous: ON.replace(Some(monitor.name.clone())),
+            _theme: theme::Output::enter(&monitor.name),
+        }
     }
 }
 
 impl Drop for On {
     fn drop(&mut self) {
-        ON.set(self.0.take());
+        ON.set(self.previous.take());
     }
 }
 

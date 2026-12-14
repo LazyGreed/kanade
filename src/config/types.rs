@@ -125,6 +125,8 @@ pub struct Config {
     // `lock.backdrop`
     pub lock_backdrop: LockBackdrop,
     pub lock_media: LockMedia,
+    pub lock_clock_size: u32,
+    pub lock_avatar: bool,
 
     // `lock.pam_service`, none being the default service (`lock::PAM`)
     pub lock_pam: Option<String>,
@@ -257,6 +259,16 @@ pub struct Config {
 pub struct Appearance {
     // Settings' and apps' tone; the Island, Dock and Banners follow `finish` whatever it is
     pub tone: Tone,
+    pub tone_mode: ToneMode,
+    pub light_at: Option<DayTime>,
+    pub dark_at: Option<DayTime>,
+    pub profile: Profile,
+    pub shape: Corners,
+    pub accent: Accent,
+    pub custom_accent: Option<String>,
+    pub high_contrast: bool,
+    // Manual choice and material before time and accessibility overrides.
+    pub(super) requested: Option<(Tone, Finish)>,
 
     // what the Island, Dock and Banners are made of
     pub finish: Finish,
@@ -285,6 +297,15 @@ impl Default for Appearance {
     fn default() -> Self {
         Self {
             tone: Tone::default(),
+            tone_mode: ToneMode::default(),
+            light_at: None,
+            dark_at: None,
+            profile: Profile::default(),
+            shape: Corners::default(),
+            accent: Accent::default(),
+            custom_accent: None,
+            high_contrast: false,
+            requested: None,
             finish: Finish::default(),
             sync: false,
             font: None,
@@ -465,10 +486,14 @@ impl Config {
         };
 
         let mut config = self.clone();
+        if let Some((_, finish)) = self.appearance.requested {
+            config.appearance.finish = finish;
+        }
         for setting in settings().filter(|setting| over.keys.contains(&setting.key)) {
             setting.kind.copy(&over.values, &mut config);
         }
 
+        config.appearance.apply_contrast();
         Cow::Owned(config)
     }
 }
@@ -604,6 +629,8 @@ impl Default for Config {
             ui_describe: UiDescribe::default(),
             lock_backdrop: LockBackdrop::default(),
             lock_media: LockMedia::default(),
+            lock_clock_size: u32::from(kanade_lock::Preferences::default().clock_px),
+            lock_avatar: true,
             lock_pam: None,
             lock_grace: 0,
             sddm_theme: None,

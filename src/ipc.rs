@@ -283,6 +283,7 @@ fn status() -> Vec<String> {
         std::process::id()
     )];
 
+    lines.extend(crate::settings::health::runtime_metrics());
     lines.extend(crate::recovery::status());
     lines.extend(reload::status());
     lines.extend(modules::status());

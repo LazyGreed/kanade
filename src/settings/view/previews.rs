@@ -1,6 +1,95 @@
 //! Miniatures share a coordinate system so only the chosen property changes between options.
 use super::*;
-use crate::look::{Finish, Tone};
+use crate::config::Config;
+use crate::look::{Corners, Finish, LockBackdrop, LockMedia, Tone};
+use kanade_runtime::{Bitmap, Image};
+use std::sync::Arc;
+
+#[derive(PartialEq)]
+struct LockSample {
+    roles: theme::ThemeRoles,
+    finish: Finish,
+    tone: Tone,
+    shape: Corners,
+    backdrop: LockBackdrop,
+    media: LockMedia,
+    clock: u32,
+    avatar: bool,
+}
+
+fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
+    thread_local! {
+        static LAST: RefCell<Option<(LockSample, Arc<Bitmap>)>> = const { RefCell::new(None) };
+    }
+    let a = &config.appearance;
+    let key = LockSample {
+        roles: theme::island(),
+        finish: a.finish,
+        tone: a.tone,
+        shape: a.shape,
+        backdrop: config.lock_backdrop,
+        media: config.lock_media,
+        clock: config.lock_clock_size,
+        avatar: config.lock_avatar,
+    };
+    LAST.with_borrow_mut(|last| {
+        if let Some((sample, bitmap)) = last
+            && *sample == key
+        {
+            return Some(Arc::clone(bitmap));
+        }
+        let picture = crate::lock::preview(config, key.roles, (960, 600))?;
+        let bitmap = Arc::new(Bitmap::from_rgba(
+            picture.width,
+            picture.height,
+            picture.rgba,
+        ));
+        *last = Some((key, Arc::clone(&bitmap)));
+        Some(bitmap)
+    })
+}
+
+pub(super) fn lock_preview(config: &Config, roles: &Palette) -> Box<dyn Widget> {
+    let Some(bitmap) = lock_bitmap(config) else {
+        return Box::new(notice("Lock screen preview unavailable", roles.warning));
+    };
+    let height = (content() / 1.6).min(if short_window() { 144.0 } else { 232.0 });
+    Box::new(
+        Column::new(children![
+            Rectangle::new()
+                .width(height * 1.6)
+                .height(height)
+                .fill(Image::contain_bitmap(bitmap))
+                .border(1.0, roles.rule)
+        ])
+        .width(content())
+        .align(Center),
+    )
+}
+
+#[test]
+fn lock_preview_reuses_pixels_until_visible_settings_change() {
+    let mut cfg = Config::default();
+    let first = lock_bitmap(&cfg).unwrap();
+    assert!(Arc::ptr_eq(&first, &lock_bitmap(&cfg).unwrap()));
+    let mut previous = first;
+    for mode in [LockMedia::Off, LockMedia::Details, LockMedia::Controls] {
+        cfg.lock_media = mode;
+        let next = lock_bitmap(&cfg).unwrap();
+        assert!(previous.pixels != next.pixels);
+        previous = next;
+    }
+    for mode in [
+        LockBackdrop::Wallpaper,
+        LockBackdrop::Dimmed,
+        LockBackdrop::Solid,
+    ] {
+        cfg.lock_backdrop = mode;
+        let next = lock_bitmap(&cfg).unwrap();
+        assert!(previous.pixels != next.pixels);
+        previous = next;
+    }
+}
 
 fn block(x: f32, y: f32, w: f32, h: f32, color: Color) -> Rectangle {
     Rectangle::new()
@@ -11,7 +100,7 @@ fn block(x: f32, y: f32, w: f32, h: f32, color: Color) -> Rectangle {
 }
 
 pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
-    let p = Palette::for_tone(Tone::named(option));
+    let p = Palette::preview(Tone::named(option));
     let mut layers = children![
         block(0.0, 0.0, 116.0, 54.0, p.paper).border(1.0, p.graphite),
         block(1.0, 1.0, 33.0, 52.0, p.inset),
@@ -75,6 +164,19 @@ fn finish_picker_and_live_shell_follow_tone() {
         assert_eq!(theme::panel_radius(32.0), 0.0);
         assert!(theme::contrast(theme::signals().critical, expected.track()) >= 4.5);
     }
+    let overrides = "[output.external.appearance]\nshape='balanced'\nfinish='mono'\naccent='custom'\ncustom_accent='#fe4521'\ntone='dark'".parse::<toml::Table>().unwrap();
+    assert!(config::apply_table(&mut cfg, &overrides).is_empty());
+    config::install(cfg);
+    {
+        let _output = theme::Output::enter("external");
+        assert_eq!(theme::finish(), Finish::Mono);
+        assert_eq!(theme::panel_radius(32.0), 10.0);
+        assert_eq!(theme::body_radius(16.0), 10.0);
+        assert_ne!(theme::island().primary, theme::island().on_surface);
+    }
+    assert_eq!(theme::finish(), Finish::Paper);
+    assert_eq!(theme::panel_radius(32.0), 0.0);
+    assert_eq!(theme::body_radius(16.0), 16.0);
 }
 
 pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {

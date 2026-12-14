@@ -653,10 +653,11 @@ pub(crate) fn root_owned_read_only(trusted_root: &Path, path: &Path) -> Result<(
     visit(path, expected_owner)
 }
 
-// the root commands that make the overlay, which only the user may run
-fn make_prefix(prefix: &str) -> String {
+// Only setup may replace an untrusted executable tree. Never chown it in place.
+fn make_data(w: &Where) -> String {
     format!(
-        "install -d -o root -g root -m 755 {prefix} {prefix}/themes && install -d -o {} -g {} -m 755 /{DATA}",
+        "test ! -L {0} && install -d -o {1} -g {2} -m 755 {0}",
+        w.data().display(),
         getuid().as_raw(),
         getgid().as_raw()
     )
@@ -1437,9 +1438,12 @@ impl Status {
                     Step::Root(command) => {
                         let _ = writeln!(text, "  as root: {command}");
                     }
-                    Step::Sync => text.push_str("  kanade sddm sync\n"),
+                    Step::Sync => text.push_str("  as your desktop user: kanade sddm sync\n"),
                 }
             }
+            text.push_str(
+                "Verify as your desktop user with `kanade sddm status` before logging out.\n",
+            );
         }
 
         text
@@ -1459,23 +1463,17 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         want.background.name()
     ));
 
-    match root_owned_read_only(&w.root, &w.prefix()).and_then(|()| {
-        if w.prefix().join("themes").is_dir() && w.overlay(OWN).is_dir() {
-            root_owned_read_only(&w.root, &w.prefix().join("themes"))
-                .and_then(|()| root_owned_read_only(&w.root, &w.overlay(OWN)))
-        } else {
-            Ok(())
-        }
-    }) {
+    let executable = root_owned_read_only(&w.root, &w.prefix())
+        .and_then(|()| root_owned_ancestors(&w.root, &w.overlay(OWN)));
+    let made = executable.is_ok();
+    match executable {
         Ok(()) => lines.push(format!(
             "executable themes: {prefix}/themes root-owned and read-only"
         )),
-        Err(error) => {
-            lines.push(format!("executable themes: {error}"));
-            steps.push(Step::Root(make_prefix(&prefix)));
-        }
+        Err(error) => lines.push(format!("executable themes: {error}")),
     }
-    match owned(&w.data()) {
+    let data = owned(&w.data());
+    match &data {
         Ok(()) => lines.push(format!(
             "mutable data: {} ready",
             class::plain(&w.data().display().to_string())
@@ -1486,13 +1484,6 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
     let overlay = w.overlay(&want.theme);
     let class = class_of(w, &want.theme);
     let supported = want.theme == OWN;
-    let made = if want.theme == OWN {
-        root_owned_read_only(&w.root, &w.prefix()).is_ok()
-            && root_owned_read_only(&w.root, &w.prefix().join("themes")).is_ok()
-            && root_owned_read_only(&w.root, &overlay).is_ok()
-    } else {
-        false
-    };
 
     let state = theme_state(w, &want.theme);
     lines.push(format!("theme class: {}", class.brief()));
@@ -1545,22 +1536,16 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
 
     // setup is required before SDDM is pointed at the executable theme
     let current = made && state == "current" && written;
-    if !current {
-        if (root_owned_read_only(&w.root, &w.prefix()).is_err()
-            || (w.prefix().join("themes").is_dir()
-                && root_owned_read_only(&w.root, &w.prefix().join("themes")).is_err()))
-            && !steps
-                .iter()
-                .any(|step| matches!(step, Step::Root(command) if command == &make_prefix(&prefix)))
-        {
-            steps.push(Step::Root(make_prefix(&prefix)));
-        }
-        if want.theme == OWN {
+    if !supported {
+        blocked = true;
+    } else if !current || data.is_err() {
+        if !current {
             steps.push(Step::Root(String::from("kanade sddm setup")));
-            steps.push(Step::Sync);
-        } else {
-            blocked = true;
         }
+        if data.is_err() {
+            steps.push(Step::Root(make_data(w)));
+        }
+        steps.push(Step::Sync);
     }
 
     let mut enabled = false;
@@ -1570,7 +1555,7 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
             lines.push(format!("sddm: reads the overlay, theme {}", want.theme));
             if !current {
                 lines.push(format!(
-                    "sddm: WARNING it reads the overlay, whose theme {} is not current; run `kanade sddm setup` as root, then `kanade sddm sync`, or the login screen may fall back to SDDM's default",
+                    "sddm: WARNING the selected theme {} is not current. Repair it before logging out or SDDM may fall back to its default.",
                     want.theme
                 ));
             }
@@ -1587,7 +1572,7 @@ fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         }
     }
 
-    let ready = steps.is_empty() && !blocked && state == "current" && owned(&w.data()).is_ok();
+    let ready = steps.is_empty() && !blocked && current && data.is_ok();
 
     Ok(Status {
         lines,
@@ -1648,7 +1633,9 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
     let shown = prefix.as_str();
 
     match fs::symlink_metadata(w.prefix()) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound && reads(w, shown, &want.theme).is_err() =>
+        {
             return vec![Finding::ok(format!(
                 "sddm: no overlay at {shown}, so the login screen keeps SDDM's own theme (`kanade sddm status` prints the root command to make it)"
             ))];
@@ -1656,13 +1643,20 @@ fn diagnose(w: &Where, config: &Config) -> Vec<Finding> {
         _ => {}
     }
     if want.theme == OWN
-        && let Err(error) = root_owned_read_only(&w.root, &w.prefix())
-            .and_then(|()| root_owned_read_only(&w.root, &w.prefix().join("themes")))
-            .and_then(|()| root_owned_read_only(&w.root, &w.overlay(OWN)))
+        && let Ok(status) = gather(w, config)
+        && status.steps.contains(&Step::Sync)
     {
+        let issue = if status
+            .steps
+            .contains(&Step::Root(String::from("kanade sddm setup")))
+        {
+            "theme missing, stale or not safely installed"
+        } else {
+            "backdrop data directory needs repair"
+        };
         return vec![Finding::warn(
-            format!("sddm: executable themes are not safely installed: {error}"),
-            vec![format!("as root: {}", make_prefix(shown))],
+            format!("sddm: {issue}"),
+            status.render().lines().map(String::from).collect(),
         )];
     }
 
@@ -1765,13 +1759,12 @@ fn stale(w: &Where, config: &Config) -> Option<String> {
     let want = Wanted::of(config).ok()?;
     let prefix = w.text().ok()?;
 
-    fs::symlink_metadata(w.prefix()).ok()?;
     reads(w, &prefix, &want.theme).ok()?;
 
     let state = theme_state(w, &want.theme);
     (state != "current").then(|| {
         format!(
-            "SDDM reads the overlay, whose theme {} is {state}; run `kanade sddm setup` as root, then `kanade sddm sync`. If the login screen is already broken, from a text console: sudo rm /etc/sddm.conf.d/{CONF}, then restart sddm",
+            "SDDM reads the overlay, whose theme {} is {state}. Follow `kanade sddm status` as your desktop user, including setup and data directory steps before `kanade sddm sync`. To disable Kanade's drop-in from a text console, run sudo mv -n /etc/sddm.conf.d/{CONF} /etc/sddm.conf.d/{CONF}.disabled before restarting SDDM.",
             want.theme
         )
     })
@@ -1855,7 +1848,7 @@ pub fn setup() -> ExitCode {
     let w = Where::here();
     match install_own(&w) {
         Ok(()) => cli::print(
-            "kanade SDDM theme installed root-owned and read-only to the desktop user\n",
+            "Kanade SDDM theme installed root-owned. Run `kanade sddm status` as your desktop user to check the data directory and SDDM configuration, then `kanade sddm sync` to refresh the backdrop.\n",
             ExitCode::SUCCESS,
         ),
         Err(error) => fail(&error),
@@ -1946,19 +1939,7 @@ fn mend(w: &Where) -> Result<Vec<PathBuf>, String> {
  * user's and closed to others, and the executable theme tree is root-owned, with the built-in theme in
  * it. `sync` never writes into the theme tree; `setup`, as root, is what makes it
  */
-fn ready(w: &Where, prefix: &str) -> Result<(), String> {
-    let data = w.data();
-    if !data.exists() {
-        make_dir(&data)
-            .map_err(|error| format!("{}: {error}", class::plain(&data.display().to_string())))?;
-    }
-    if let Err(error) = owned(&data) {
-        return Err(format!(
-            "{error}; as root: {}\nthen run this again (`kanade sddm status` says more)",
-            make_prefix(prefix)
-        ));
-    }
-
+fn ready(w: &Where) -> Result<(), String> {
     // the executable theme tree must be root-owned and not writable by the desktop user
     let themes = w.prefix().join("themes");
     root_owned_read_only(&w.root, &themes)
@@ -1970,21 +1951,20 @@ fn ready(w: &Where, prefix: &str) -> Result<(), String> {
         ));
     }
 
-    // a link in the way would send a write somewhere else
-    if !data.exists() {
-        make_dir(&data)
-            .map_err(|error| format!("{}: {error}", class::plain(&data.display().to_string())))?;
+    let data = w.data();
+    if !data.exists()
+        && let Err(error) = make_dir(&data)
+    {
+        return Err(format!(
+            "{}: {error}; as root: {}",
+            data.display(),
+            make_data(w)
+        ));
     }
-    owned(&data)?;
-
-    Ok(())
+    owned(&data).map_err(|error| format!("{error}; as root: {}", make_data(w)))
 }
 
-/*
- * writes the picture in the data directory and `theme.conf.user` in the overlay. Security
- * constraint: sync never writes QML, theme code, or executable paths; only data picture and overlay
- * config, mending overlay file modes so the sddm user can read them
- */
+// User sync writes only the backdrop. Setup owns the theme and its configuration.
 fn apply(
     w: &Where,
     config: &Config,
@@ -1998,7 +1978,13 @@ fn apply(
             "user sync supports only the root-installed kanade theme",
         ));
     }
-    ready(w, &prefix)?;
+    let state = theme_state(w, OWN);
+    if state != "current" {
+        return Err(format!(
+            "{prefix}: {state}. Run `kanade sddm setup` as root, then follow `kanade sddm status` as your desktop user"
+        ));
+    }
+    ready(w)?;
 
     let mut text = String::new();
     match mend(w) {
@@ -2373,7 +2359,10 @@ mod tests {
             sddm_background: SddmBackground::None,
             ..config
         };
-        assert_eq!(shape(&gather(&w, &config).unwrap()), ["conf"]);
+        assert_eq!(
+            shape(&gather(&w, &config).unwrap()),
+            ["prefix", "sync", "conf"]
+        );
 
         // synced
         apply(&w, &config, |_| None, || (16, 16)).unwrap();
@@ -2427,6 +2416,62 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn repair_an_active_overlay_without_trusting_legacy_files() {
+        let root = std::env::temp_dir().join(format!("kanade-sddm-repair-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let w = Where::under(root.clone());
+        let config = Config {
+            sddm_background: SddmBackground::None,
+            ..Config::default()
+        };
+        make_dir(w.ours().parent().unwrap()).unwrap();
+        fs::write(
+            w.ours(),
+            format!(
+                "[Theme]\nThemeDir={}/themes\nCurrent=kanade\n",
+                w.text().unwrap()
+            ),
+        )
+        .unwrap();
+        assert!(stale(&w, &config).is_some());
+        assert!(!diagnose(&w, &config)[0].ok);
+        make_dir(&w.overlay(OWN)).unwrap();
+        fs::set_permissions(w.prefix(), Permissions::from_mode(0o777)).unwrap();
+        let status = gather(&w, &config).unwrap();
+        assert!(status.enabled && !status.ready);
+        assert_eq!(
+            status.steps,
+            [
+                Step::Root("kanade sddm setup".into()),
+                Step::Root(make_data(&w)),
+                Step::Sync
+            ]
+        );
+        assert!(make_data(&w).ends_with(w.data().to_str().unwrap()));
+        assert!(!make_data(&w).contains("-o root"));
+        let detail = diagnose(&w, &config)[0].detail.join("\n");
+        assert!(detail.contains(status.then().trim()));
+        install_own(&w).unwrap();
+        assert!(beside(&w.prefix(), ".legacy").is_dir());
+        assert_eq!(
+            gather(&w, &config).unwrap().steps,
+            [Step::Root(make_data(&w)), Step::Sync]
+        );
+        make_dir(&w.data()).unwrap();
+        fs::write(w.overlay(OWN).join("Main.qml"), "obsolete").unwrap();
+        assert!(
+            apply(&w, &config, |_| None, || (16, 16))
+                .unwrap_err()
+                .contains("kanade sddm setup")
+        );
+        install_own(&w).unwrap();
+        apply(&w, &config, |_| None, || (16, 16)).unwrap();
+        assert!(gather(&w, &config).unwrap().ready);
+        assert!(diagnose(&w, &config).iter().all(|finding| finding.ok));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // SDDM pointed at the overlay with the theme gone is said at start, with the way out
     #[test]
     fn a_stale_overlay_that_sddm_reads_is_said() {
@@ -2465,7 +2510,7 @@ mod tests {
         let note = stale(&w, &config).unwrap();
         assert!(
             note.contains("kanade sddm sync")
-                && note.contains("rm /etc/sddm.conf.d/zz-kanade.conf"),
+                && note.contains("mv -n /etc/sddm.conf.d/zz-kanade.conf"),
             "{note}"
         );
 
@@ -2734,7 +2779,7 @@ mod tests {
         fs::set_permissions(&overlay, Permissions::from_mode(0o755)).unwrap();
         fs::write(
             overlay.join(USER),
-            "font=BeforeSection\nbackdrop=/tmp/unsafe-before-section.png\n[General]\nfont=Fira\nBACKDROP=/tmp/unsafe.png\nshade=1\n[Other]\nbackdrop=keep-this\n",
+            "font=BeforeSection\nbackdrop=/tmp/unsafe-before-section.png\n[General]\nfont=Fira\nfinish=paper\ntone=light\nBACKDROP=/tmp/unsafe.png\nshade=1\n[Other]\nbackdrop=keep-this\n",
         )
         .unwrap();
         fs::set_permissions(overlay.join(USER), Permissions::from_mode(0o644)).unwrap();
@@ -2757,6 +2802,7 @@ mod tests {
         let written = fs::read_to_string(overlay.join(USER)).unwrap();
         assert!(written.contains("font=Fira"));
         assert!(written.contains("font=BeforeSection"));
+        assert!(written.contains("finish=paper\ntone=light"));
         assert!(written.contains("[Other]\nbackdrop=keep-this"));
         assert!(!written.contains("unsafe-before-section.png"));
         assert!(!written.contains("BACKDROP=/tmp/unsafe.png"));

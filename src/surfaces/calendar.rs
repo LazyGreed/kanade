@@ -18,7 +18,7 @@ use chrono::{Datelike, Days, Months, NaiveDate, NaiveTime};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, Key, Padding, Parent, Rectangle, Row, Scroll, SpaceBetween, Start,
-    Text, Widget, children,
+    Text, TextInput, Widget, children,
 };
 use kanade_runtime::{
     MutexExt,
@@ -61,6 +61,7 @@ const DOT: f32 = 4.0;
 
 // the agenda, right of the month
 const SIDE_GAP: f32 = 20.0;
+const EVENT_FIELD: &str = "calendar-event";
 const EVENT_EXAMPLE: &str = "14:30 Dentist";
 const AGENDA: f32 = geometry::CALENDAR.width - 2.0 * INSET - MONTH - SIDE_GAP;
 const FOOTER: f32 = 16.0;
@@ -190,7 +191,7 @@ impl Visited for Adding {
 }
 
 impl Adding {
-    // the text after `key`, none for a key that edits nothing
+    // Keys can reach the window before the first frame installs the native input.
     fn typed(&self, key: Key) -> Option<String> {
         let mut text = self.text.clone()?;
 
@@ -245,7 +246,7 @@ impl Browse {
             // an empty agenda has nothing to ring, but the key is still the Surface's
             Key::Tab | Key::Enter => Some(Browse {
                 agenda: events > 0,
-                ..self.select(0, events)
+                ..self.select(self.selected, events)
             }),
             _ => None,
         }
@@ -264,6 +265,22 @@ impl Browse {
             selected,
             first,
             ..self
+        }
+    }
+
+    fn scrolled(self, lines: f32, events: usize) -> Browse {
+        let browse = self.bounded(events);
+        let first = if lines > 0.0 {
+            (browse.first + 1).min(events.saturating_sub(ROWS))
+        } else if lines < 0.0 {
+            browse.first.saturating_sub(1)
+        } else {
+            return browse;
+        };
+        Browse {
+            first,
+            selected: browse.selected.clamp(first, first + ROWS - 1),
+            ..browse
         }
     }
 
@@ -635,6 +652,8 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
 
     let agenda: Box<dyn Widget> = if let Some(text) = &adding.text {
         Box::new(entry(
+            monitor,
+            visit,
             day,
             today,
             text,
@@ -1052,6 +1071,8 @@ fn add_pill(monitor: &str) -> Rectangle {
  * under it what the text can say, or what the last Enter could not save
  */
 fn entry(
+    monitor: &str,
+    visit: u64,
     day: NaiveDate,
     today: NaiveDate,
     text: &str,
@@ -1077,9 +1098,12 @@ fn entry(
     };
     let quiet = theme::island().on_surface_variant;
 
-    let mut lines = vec![
-        Box::new(search::field(Icon::Calendar, text, EVENT_EXAMPLE, AGENDA)) as Box<dyn Widget>,
-    ];
+    let field = if saving {
+        search::field(Icon::Calendar, text, EVENT_EXAMPLE, AGENDA)
+    } else {
+        event_field(monitor, visit, text)
+    };
+    let mut lines = vec![Box::new(field) as Box<dyn Widget>];
     if saving {
         lines.push(hint("Saving", quiet));
     } else if let Some(problem) = problem {
@@ -1093,6 +1117,51 @@ fn entry(
     .width(AGENDA)
     .height(HEIGHT)
     .gap(GAP)
+}
+
+fn event_field(monitor: &str, visit: u64, text: &str) -> Rectangle {
+    // A changed file can replace the draft. Ordinary redraws must preserve the selection.
+    if TextInput::text(EVENT_FIELD) != text {
+        TextInput::set_text(EVENT_FIELD, text);
+    }
+    let output = monitor.to_owned();
+    let submit = monitor.to_owned();
+    let input = TextInput::new(EVENT_FIELD)
+        .width(search::text_room(AGENDA))
+        .size(theme::text::TITLE)
+        .color(theme::island().on_surface)
+        .placeholder(EVENT_EXAMPLE)
+        .focused()
+        .on_change(move |text| revise(&output, visit, text))
+        .on_submit(move |_| {
+            let adding = Adding::read().of(visit);
+            if adding.text.is_some() && IslandService::read().visit() == visit {
+                typing(&submit, adding, Key::Enter);
+            }
+        });
+    let icon = Rectangle::new()
+        .width(TARGET)
+        .height(TARGET)
+        .align_child(Center, Center)
+        .child(Icon::Calendar.on(16.0, theme::island().on_surface_variant));
+    Rectangle::new()
+        .width(AGENDA)
+        .height(search::FIELD)
+        .radius(theme::panel_radius(search::FIELD / 2.0))
+        .fill(theme::island().surface_container)
+        .align_child(Center, Center)
+        .child(Row::new(children![icon, input]).gap(12.0).align(Center))
+}
+
+fn revise(monitor: &str, visit: u64, text: String) {
+    let mut adding = Adding::write();
+    if adding.visit != visit || adding.saving.is_some() || adding.text.is_none() {
+        return;
+    }
+    adding.text = Some(text);
+    adding.problem = None;
+    drop(adding);
+    IslandService::write().attend(monitor, Instant::now());
 }
 
 // the room an owned event's Edit and Remove pills take at the end of its row
@@ -1367,6 +1436,9 @@ fn typing(monitor: &str, adding: Adding, key: Key) -> bool {
         },
     };
 
+    if next.text.is_none() || next.saving.is_some() {
+        clear_field();
+    }
     store(next);
     if let Some(write) = write {
         write.start();
@@ -1500,17 +1572,29 @@ pub fn start() {
  * showing, any open field, its text and its baseline are over, so reopening starts fresh
  */
 fn follow() {
-    let open = IslandService::read().surface() == Some(Surface::Calendar);
+    let visit = {
+        let island = IslandService::read();
+        (island.surface() == Some(Surface::Calendar)).then(|| island.visit())
+    };
     let adding = Adding::read();
 
-    if !open && (adding.text.is_some() || adding.replacing.is_some() || adding.problem.is_some()) {
+    if visit != Some(adding.visit)
+        && (adding.text.is_some() || adding.replacing.is_some() || adding.problem.is_some())
+    {
         drop(adding);
+        clear_field();
         store(Adding::default());
     }
 }
 
+fn clear_field() {
+    TextInput::blur_if_focused(EVENT_FIELD);
+    TextInput::set_text(EVENT_FIELD, "");
+}
+
 // `text` to type on the visit open now, in place of the event `replacing`, if any
 fn change(monitor: &str, text: String, replacing: Option<Replacing>) {
+    TextInput::set_text(EVENT_FIELD, &text);
     store(Adding {
         visit: IslandService::read().visit(),
         text: Some(text),
@@ -1673,27 +1757,7 @@ fn wheel(lines: f32) {
     let day = browse.day(today);
     let calendars = Calendars::read().clone();
     let count = month_of(&calendars, grid_start(day)).month.on(day).len();
-    let browse = browse.bounded(count);
-
-    let browse = if lines > 0.0 {
-        let first = (browse.first + 1).min(count.saturating_sub(ROWS));
-        Browse {
-            first,
-            selected: browse.selected.clamp(first, first + ROWS - 1),
-            ..browse
-        }
-    } else if lines < 0.0 {
-        let first = browse.first.saturating_sub(1);
-        Browse {
-            first,
-            selected: browse.selected.clamp(first, first + ROWS - 1),
-            ..browse
-        }
-    } else {
-        browse
-    };
-
-    store(browse);
+    store(browse.scrolled(lines, count));
 }
 
 #[cfg(test)]
@@ -1705,6 +1769,50 @@ mod tests {
 
     use super::*;
     use crate::sources::calendar::Added;
+
+    #[test]
+    fn entering_the_agenda_keeps_the_scrolled_event_visible() {
+        let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let count = ROWS + 3;
+        let browse = Browse::default().scrolled(1.0, count).scrolled(1.0, count);
+        assert!(!browse.agenda);
+        for key in [Key::Tab, Key::Enter] {
+            let focused = browse.step(key, today, count).unwrap();
+            assert!(focused.agenda);
+            assert_eq!((focused.first, focused.selected), (2, 2));
+            assert_eq!(focused.step(key, today, count), Some(browse));
+            assert_eq!(
+                browse.bounded(0).step(key, today, 0),
+                Some(Browse::default())
+            );
+        }
+    }
+
+    #[test]
+    fn native_input_accepts_the_full_unicode_draft_and_ignores_stale_callbacks() {
+        let _lock = field_tests();
+        IslandService::write().open(TEST, Surface::Calendar, Instant::now());
+        let visit = IslandService::read().visit();
+        let initial = "14:30 Cafx 東京";
+        change(TEST, initial.into(), None);
+        assert_eq!(TextInput::text(EVENT_FIELD), initial);
+        Adding::write().problem = Some("Invalid time".into());
+        let corrected = "14:30 Café 東京";
+        revise(TEST, visit, corrected.into());
+        assert_eq!(Adding::read().text.as_deref(), Some(corrected));
+        assert_eq!(Adding::read().problem, None);
+        revise(TEST, visit + 1, "stale".into());
+        assert_eq!(Adding::read().text.as_deref(), Some(corrected));
+        Adding::write().saving = Some(1);
+        revise(TEST, visit, "late".into());
+        assert_eq!(Adding::read().text.as_deref(), Some(corrected));
+        Adding::write().saving = None;
+        let adding = Adding::read().clone();
+        typing(TEST, adding, Key::Escape);
+        revise(TEST, visit, "closed".into());
+        assert_eq!(Adding::read().text, None);
+        assert!(TextInput::text(EVENT_FIELD).is_empty());
+    }
 
     #[test]
     fn agenda_labels_fit_beside_controls() {

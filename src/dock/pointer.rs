@@ -252,12 +252,12 @@ impl Pointer {
         }
     }
 
-    pub(super) fn grow(&self, now: Instant) -> f32 {
-        (self.grow.at(now)[0] / 100.0).clamp(0.0, 1.0)
+    pub(super) fn grow(&self, mode: Mode, now: Instant) -> f32 {
+        (self.grow.at_in(mode, now)[0] / 100.0).clamp(0.0, 1.0)
     }
 
-    pub(super) fn shown(&self, now: Instant) -> f32 {
-        (self.shown.at(now)[0] / 100.0).max(0.0)
+    pub(super) fn shown(&self, mode: Mode, now: Instant) -> f32 {
+        (self.shown.at_in(mode, now)[0] / 100.0).max(0.0)
     }
 
     /*
@@ -348,7 +348,7 @@ pub(super) fn hover(monitor: &str, inside: bool) {
 
         // back in before it hid, it is out or coming out already
         if autohide && pointer.shown.target() != [100.0] {
-            if pointer.shown(now) <= 0.02 {
+            if pointer.shown(config.island.motion, now) <= 0.02 {
                 // hidden at rest: require brief edge-dwell hysteresis to suppress accidental brushes
                 pointer.entered = Some(now);
                 let monitor = monitor.to_owned();
@@ -551,16 +551,16 @@ pub(super) fn pointed(monitor: &str, x: f32) {
 }
 
 // smoothed pointer position along this output's Dock at `now`
-pub(super) fn pointer_at(monitor: &str, now: Instant) -> Option<f32> {
+pub(super) fn pointer_at(monitor: &str, mode: Mode, now: Instant) -> Option<f32> {
     POINTED
         .locked()
         .get(monitor)
-        .map(|entry| entry.spring.at(now)[0])
+        .map(|entry| entry.spring.at_in(mode, now)[0])
 }
 
-pub(super) fn pointer_moving(monitor: &str, now: Instant) -> bool {
+pub(super) fn pointer_moving(monitor: &str, mode: Mode, now: Instant) -> bool {
     POINTED
         .locked()
         .get(monitor)
-        .is_some_and(|entry| moving(&entry.spring, now))
+        .is_some_and(|entry| moving(&entry.spring, mode, now))
 }

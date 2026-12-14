@@ -411,6 +411,11 @@ pub fn silence(now: Instant) {
  * draws nothing else
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
+    let _output = crate::theme::Output::enter(&monitor.name);
+    crate::umbriel_config::rules::with_surface("kanade-banners", || build_window(monitor))
+}
+
+fn build_window(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to the Banners
     let (shown, queued, hovered, mut keep) = {
         let banners = Banners::read();

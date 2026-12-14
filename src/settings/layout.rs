@@ -224,17 +224,29 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "appearance",
         title: "Appearance",
-        summary: "Choose light or dark mode, a shell finish and a font.",
+        summary: "Choose a profile, schedule light and dark mode, or set your own colors and corners.",
         group: "Shell",
         icon: Icon::Palette,
         sections: &[
             Section {
                 title: "Tone",
-                rows: &[Row::Key("appearance.tone"), Row::Key("appearance.sync")],
+                rows: &[
+                    Row::Key("appearance.tone"),
+                    Row::Key("appearance.tone_mode"),
+                    Row::Key("appearance.light_at"),
+                    Row::Key("appearance.dark_at"),
+                    Row::Key("appearance.sync"),
+                ],
             },
             Section {
-                title: "Finish",
-                rows: &[Row::Key("appearance.finish")],
+                title: "Shell",
+                rows: &[
+                    Row::Key("appearance.profile"),
+                    Row::Key("appearance.finish"),
+                    Row::Key("appearance.shape"),
+                    Row::Key("appearance.accent"),
+                    Row::Key("appearance.custom_accent"),
+                ],
             },
             Section {
                 title: "Type",
@@ -584,13 +596,18 @@ pub const PAGES: &[Page] = &[
     Page {
         name: "lock",
         title: "Lock screen",
-        summary: "Choose a background and set when the screen locks automatically.",
+        summary: "Preview uses a sample account, wallpaper and player.",
         group: "System",
         icon: Icon::Lock,
         sections: &[
             Section {
                 title: "",
-                rows: &[Row::Key("lock.backdrop"), Row::Key("lock.media")],
+                rows: &[
+                    Row::Key("lock.backdrop"),
+                    Row::Key("lock.clock_size"),
+                    Row::Key("lock.avatar"),
+                    Row::Key("lock.media"),
+                ],
             },
             Section {
                 title: "Unlocking",

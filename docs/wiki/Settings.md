@@ -8,6 +8,10 @@ kanade settings open displays
 kanade settings open compositor
 ```
 
+Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Try `transparency` or `appearance.finish`. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Tab reaches inline controls.
+
+See [Appearance](Appearance.md) for profiles, automatic tone and per-monitor overrides, or [Umbriel](Umbriel.md#blur-behind-kanade) to switch blur for individual surfaces.
+
 | What you change | When it takes effect |
 |---|---|
 | Kanade settings | Immediately, unless marked Restart. Kanade stores overrides in `$XDG_STATE_HOME/kanade/settings.toml`. |
@@ -19,7 +23,7 @@ Open Health and press Check again for the same diagnostics as `kanade doctor`. T
 
 ## Notifications and sounds
 
-Under Notifications & privacy, enable Sound and pick a file or a freedesktop sound name. Volume changes only the notification stream. For each urgency (Low, Normal or Critical), enter a sound, leave the field empty to inherit the default or use `off`. Do Not Disturb mutes even Critical notifications.
+For history search and filters see [Notifications](Notifications.md). Under Notifications & privacy, enable Sound and pick a file or a freedesktop sound name. Volume changes only the notification stream. For each urgency (Low, Normal or Critical), enter a sound, leave the field empty to inherit the default or use `off`. Do Not Disturb mutes even Critical notifications.
 
 To mute Slack, enter `Slack = off` in the last field under Rules. To change an existing rule, press **sound** beside it.
 

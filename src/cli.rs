@@ -239,8 +239,8 @@ umbriel-config rules
 umbriel-config rules apply|remove <id>
   <path>: dotted key in Umbriel's config, like layout.gap, appearance.blur.radius, or keybinds.\"Mod+comma\"
   <value>: true, false, a number or text; text as TOML value or plain string
-  rules: list recommended layer rules (blur-kanade, overview-wallpaper, screencast-banners) and status
-  rules apply|remove <id>: apply or remove a recommended layer rule by its id
+  rules: list recommended rules (blur-kanade, overview-wallpaper) and status
+  rules apply|remove <id>: apply or remove a recommended rule by its id
   --config <file>: right after umbriel-config, another file than Umbriel's own (UMBRIEL_CONFIG is read too)
   set, remove: change the key in the file, ask Umbriel validation first, keep a backup
   undo: puts back the last change while the file is as it left it
@@ -292,7 +292,10 @@ fn commands() -> Vec<Entry> {
             Some(command) => command.usage.push((verb.usage)()),
             None => commands.push(Entry {
                 name: verb.name,
-                about: verb.about,
+                about: match verb.name {
+                    "strip" | "minimap" => "Open the workspace strip minimap on niri or Umbriel",
+                    _ => verb.about,
+                },
                 usage: vec![(verb.usage)()],
             }),
         }
@@ -406,11 +409,11 @@ fn help(style: Style) -> String {
         .collect();
 
     format!(
-        "Kanade - a niri shell around an adaptive activity island
+        "Kanade - a desktop shell for niri and Umbriel
 
 {usage} kanade [COMMAND]
 
-With no command, runs the shell. A command asks the running one.
+With no command, starts the shell. Runtime commands ask the running shell.
 
 {commands}
 {rows}
@@ -842,10 +845,18 @@ fn umbriel_config(words: &[&str]) -> ExitCode {
 }
 
 fn print_umbriel_rules(editor: &crate::umbriel_config::Editor) -> Result<String, String> {
-    let rules = editor.rules()?;
+    let (rules, blur) = editor.rules_with_blur()?;
     let mut lines = Vec::new();
     lines.push(format!("{:<22} STATUS", "RULE"));
     for rule in rules {
+        if rule.id == "blur-kanade" {
+            lines.push(format!("{:<22} {}", rule.id, blur.summary()));
+            lines.extend(
+                blur.surface_statuses()
+                    .map(|(id, status)| format!("{id:<22} {status}")),
+            );
+            continue;
+        }
         let status = match rule.status {
             crate::umbriel_config::RuleStatus::Active => String::from("active"),
             crate::umbriel_config::RuleStatus::Missing => String::from("missing"),
@@ -1493,6 +1504,53 @@ mod tests {
                  still have done it"
             )))
         );
+    }
+
+    #[test]
+    fn umbriel_blur_partial_custom_rules_survive_removal() {
+        let dir = std::env::temp_dir().join(format!("kanade-blur-cli-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let editor = crate::umbriel_config::Editor {
+            file: dir.join("config.toml"),
+            state: dir.join("state"),
+            validate: &|_| Ok(()),
+            now_ms: || 1,
+        };
+        let custom: String = ["kanade", "kanade-dock", "kanade-banners"]
+            .map(|name| format!("[[layer_rule]]\nmatch.namespace = '^{name}$'\nblur = true\n"))
+            .concat();
+        std::fs::write(&editor.file, &custom).unwrap();
+        let listing = print_umbriel_rules(&editor).unwrap();
+        let message = editor.remove_rule("blur-kanade").unwrap();
+        assert_eq!(std::fs::read_to_string(&editor.file).unwrap(), custom);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(listing.contains("partial 3/5"), "{listing}");
+        assert_eq!(listing.matches("custom (on)").count(), 3);
+        assert!(
+            listing
+                .lines()
+                .any(|line| line.starts_with("blur-dock-menu") && line.ends_with("missing"))
+        );
+        assert!(
+            message.contains("no managed") && message.contains("custom"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn compositor_help_lists_supported_strip_backends_and_umbriel_rules() {
+        let commands = commands();
+        let usage = |name| {
+            let command = commands.iter().find(|entry| entry.name == name).unwrap();
+            help_for(command, Style(false))
+        };
+        for name in ["strip", "minimap"] {
+            let strip = usage(name);
+            assert!(strip.contains("niri") && strip.contains("Umbriel"));
+        }
+        let rules = usage("umbriel-config");
+        assert!(rules.contains("blur-kanade") && rules.contains("overview-wallpaper"));
+        assert!(!rules.contains("screencast-banners"));
     }
 
     // `niri-config bindings` and `rebind`, and no form of either missing or with a word too many

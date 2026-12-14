@@ -25,6 +25,7 @@ pub mod annotate;
 pub mod region;
 
 use super::clipboard;
+use super::compositor::{self, WindowCapture};
 use super::json::{self, Json};
 use super::live;
 use super::niri::{self, Acted, Niri, Retarget};
@@ -71,7 +72,7 @@ impl Mode {
     }
 }
 
-// whether niri's picker is on screen: it takes one pick at a time
+// Only one interactive color picker at a time.
 static PICKING: AtomicBool = AtomicBool::new(false);
 
 // what came of asking niri for a screenshot
@@ -97,6 +98,11 @@ pub fn screenshot(mode: Mode) -> Result<Asked, String> {
         return Err(String::from("the session is locked"));
     }
 
+    let caps = compositor::active().capture();
+    if mode == Mode::Window && caps.window == WindowCapture::Unavailable {
+        return Err(String::from("window screenshots require Umbriel or niri"));
+    }
+
     let dir = directory().ok_or("no screenshot folder: HOME is not set")?;
 
     std::fs::create_dir_all(&dir)
@@ -113,7 +119,7 @@ pub fn screenshot(mode: Mode) -> Result<Asked, String> {
         return Err(String::from("the session is locked"));
     }
 
-    if super::compositor::active() == super::compositor::Compositor::Niri {
+    if caps.niri_actions {
         through_niri(mode, &dir)
     } else {
         screenshot_external(mode, &dir)
@@ -403,6 +409,25 @@ pub(crate) fn umbriel_focused_window_rect() -> Result<(i32, i32, u32, u32), Stri
         .ok_or_else(|| format!("cannot parse focused window geometry from: {}", line.trim()))
 }
 
+fn select_geometry(args: &[&str]) -> Result<Option<String>, String> {
+    let output = Command::new("slurp")
+        .args(args)
+        .output()
+        .map_err(|error| format!("slurp failed to run: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let error = stderr.trim();
+        if output.status.code() == Some(1)
+            && matches!(error, "" | "selection cancelled" | "selection canceled")
+        {
+            return Ok(None);
+        }
+        return Err(format!("slurp failed ({}): {error}", output.status));
+    }
+    let geometry = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    Ok((!geometry.is_empty()).then_some(geometry))
+}
+
 fn screenshot_external(mode: Mode, dir: &Path) -> Result<Asked, String> {
     match mode {
         Mode::Window => {
@@ -430,22 +455,9 @@ fn screenshot_external(mode: Mode, dir: &Path) -> Result<Asked, String> {
             Ok(Asked::Taken(path_str.to_owned()))
         }
         Mode::Area => {
-            let output = Command::new("slurp")
-                .output()
-                .map_err(|error| format!("slurp failed to run: {error}"))?;
-
-            if !output.status.success() {
-                let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-                if !err.is_empty() {
-                    return Err(format!("slurp error: {err}"));
-                }
-                return Err(String::from("capture canceled"));
-            }
-
-            let geometry = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if geometry.is_empty() {
-                return Err(String::from("no region selected"));
-            }
+            let Some(geometry) = select_geometry(&[])? else {
+                return Ok(Asked::Cancelled);
+            };
 
             let path = name(dir, clock::stamp());
             let path_str = path
@@ -541,28 +553,81 @@ pub fn request(mode: Mode, reply: IpcReply) {
 }
 
 /*
- * lets the user pick a pixel of the screen with niri's own picker, which this waits on, so never
+ * lets the user pick a pixel of the screen with niri or slurp, which this waits on, so never
  * on the draw thread. The color goes on the clipboard as `#rrggbb` and is shown by a Transient
  * Activity; none when the user leaves the picker. Plain text, unlike a password manager's copy, so
  * the sensitive hint is not set and the clipboard history may keep it
  */
 pub fn color() -> Result<Option<String>, String> {
+    if crate::lock::holds() {
+        return Err(String::from("the session is locked"));
+    }
     if PICKING.swap(true, Ordering::AcqRel) {
         return Err(String::from("a color is already being picked"));
     }
 
-    let picked = niri::pick().map_err(backend);
+    let picked = if compositor::active().capture().niri_actions {
+        niri::pick()
+            .map_err(backend)
+            .and_then(|answer| hex(&answer))
+    } else {
+        pick_external()
+    };
 
     PICKING.store(false, Ordering::Release);
 
-    let Some(hex) = picked.and_then(|answer| hex(&answer))? else {
+    let Some(hex) = picked? else {
         return Ok(None);
     };
 
+    if crate::lock::holds() {
+        return Err(String::from("the session is locked"));
+    }
     clipboard::put(&hex).map_err(|error| format!("copying the color: {error}"))?;
     live::color_picked(&hex);
 
     Ok(Some(hex))
+}
+
+fn pick_external() -> Result<Option<String>, String> {
+    let Some(point) = select_geometry(&["-p", "-f", "%x,%y 1x1"])? else {
+        return Ok(None);
+    };
+    let rect = recording::Rect::parse(&point)
+        .filter(|r| r.width == 1 && r.height == 1)
+        .ok_or("slurp did not return a pixel")?;
+    if crate::lock::holds() {
+        return Err(String::from("the session is locked"));
+    }
+    let output = Command::new("grim")
+        .args(["-s", "1", "-g", &rect.to_string(), "-t", "png", "-"])
+        .output()
+        .map_err(|error| format!("grim failed to run: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "grim failed to capture a pixel: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    pixel_hex(&output.stdout).map(Some)
+}
+
+fn pixel_hex(bytes: &[u8]) -> Result<String, String> {
+    let invalid = |error| format!("cannot decode grim pixel: {error}");
+    let mut reader = png::Decoder::new(io::Cursor::new(bytes))
+        .read_info()
+        .map_err(invalid)?;
+    let info = reader.info();
+    if (info.width, info.height) != (1, 1)
+        || info.bit_depth != png::BitDepth::Eight
+        || !matches!(info.color_type, png::ColorType::Rgb | png::ColorType::Rgba)
+    {
+        return Err(String::from("expected one RGB pixel from grim"));
+    }
+    let mut pixel = [0; 4];
+    reader.next_frame(&mut pixel).map_err(invalid)?;
+    let [r, g, b, _] = pixel;
+    Ok(format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
 /*
@@ -688,6 +753,9 @@ pub fn parse_cast(words: &[&str]) -> Option<Retarget> {
  * the draw thread
  */
 pub fn cast(to: &Retarget) -> Result<Acted, String> {
+    if !compositor::active().capture().niri_actions {
+        return Err(String::from("dynamic cast targets require niri"));
+    }
     if !Niri::read().seen.dynamic {
         return Err(String::from(
             "no screen cast with a dynamic target is running",
@@ -842,10 +910,27 @@ mod tests {
             std::fs::write(&path, script).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
         };
-        helper("slurp", "#!/bin/sh\nprintf '0,0 10x10'\n");
+        helper(
+            "slurp",
+            r#"#!/bin/sh
+case "$CAPTURE_TEST_MODE" in
+    cancel) printf 'selection cancelled\n' >&2; exit 1 ;;
+    error) printf 'no display\n' >&2; exit 1 ;;
+    pixel) [ "$*" = '-p -f %x,%y 1x1' ] || exit 2; printf '%s' '-7,2 1x1' ;;
+    *) printf '0,0 10x10' ;;
+esac
+"#,
+        );
         helper(
             "grim",
-            "#!/bin/sh\nfor arg do path=$arg; done\nprintf 'fake png bytes' > \"$path\"\n",
+            r#"#!/bin/sh
+if [ "$CAPTURE_TEST_MODE" = pixel ]; then
+    [ "$*" = '-s 1 -g -7,2 1x1 -t png -' ] || exit 2
+    exec /bin/cat "$CAPTURE_TEST_DIR/pixel.png"
+fi
+for arg do path=$arg; done
+printf 'fake png bytes' > "$path"
+"#,
         );
         for copy in ["success", "failure", "missing"] {
             if copy == "missing" {
@@ -860,7 +945,10 @@ mod tests {
                     },
                 );
             }
-            for mode in ["area", "output"] {
+            for mode in ["area", "output", "pixel", "cancel", "error"] {
+                if copy != "success" && !matches!(mode, "area" | "output") {
+                    continue;
+                }
                 let dir = root.join(format!("{copy}-{mode}"));
                 std::fs::create_dir(&dir).unwrap();
                 let status = Command::new(std::env::current_exe().unwrap())
@@ -889,7 +977,27 @@ mod tests {
             return;
         };
         let dir = PathBuf::from(dir);
-        let mode = Mode::parse(&std::env::var("CAPTURE_TEST_MODE").unwrap()).unwrap();
+        let mode = match std::env::var("CAPTURE_TEST_MODE").unwrap().as_str() {
+            "pixel" => {
+                std::fs::write(
+                    dir.join("pixel.png"),
+                    encode(1, 1, &[3, 171, 255, 255]).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(pick_external().unwrap().as_deref(), Some("#03abff"));
+                return;
+            }
+            "cancel" => {
+                assert_eq!(pick_external(), Ok(None));
+                assert_eq!(screenshot_external(Mode::Area, &dir), Ok(Asked::Cancelled));
+                return;
+            }
+            "error" => {
+                assert!(pick_external().unwrap_err().contains("no display"));
+                return;
+            }
+            mode => Mode::parse(mode).unwrap(),
+        };
         let Asked::Taken(path) = screenshot_external(mode, &dir).unwrap() else {
             panic!("not saved");
         };
@@ -928,6 +1036,7 @@ mod tests {
         }
 
         crate::lock::pending_fixture();
+        assert_eq!(color(), Err(String::from("the session is locked")));
         assert_eq!(
             screenshot(Mode::Area),
             Err(String::from("the session is locked"))

@@ -3,6 +3,7 @@
 mod adapters;
 pub mod child;
 mod matugen;
+pub(crate) use matugen::{hex, wallpaper_accent};
 pub mod pywalfox;
 
 use crate::config::Config;

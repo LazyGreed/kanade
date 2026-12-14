@@ -1,6 +1,9 @@
 //! Recommended rules and presets for Umbriel TOML configuration.
 
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
+use toml_edit::{DocumentMut, Item, Table};
+mod blur;
+pub use blur::matches_preset;
+pub(crate) use blur::{BlurRules, Coverage, SURFACES, blur_rules, with_surface};
 
 use crate::umbriel_config::Editor;
 use crate::umbriel_config::edit;
@@ -54,7 +57,7 @@ workspace_wallpaper = true
 ];
 
 pub fn preset(id: &str) -> Option<&'static RulePreset> {
-    PRESETS.iter().find(|p| p.id == id)
+    PRESETS.iter().chain(SURFACES.iter()).find(|p| p.id == id)
 }
 
 fn namespace(table: &Table) -> Option<&str> {
@@ -73,64 +76,13 @@ fn namespace(table: &Table) -> Option<&str> {
         })
 }
 
-/// Checks if a layer_rule table matches a given preset id.
-pub fn matches_preset(table: &Table, id: &str) -> bool {
-    let ns = namespace(table);
-    match id {
-        "blur-kanade" => {
-            let has_blur = table.get("blur").and_then(|b| b.as_bool()).unwrap_or(false);
-            // the recommended pattern, and the narrower ones earlier releases wrote (their names
-            // all contain "kanade"), so an existing rule still reads active
-            let matches_ns = ns
-                .is_some_and(|n| n == crate::sources::binds::PANE_PATTERN || n.contains("kanade"));
-            has_blur && matches_ns
-        }
-        _ => false,
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-pub(crate) struct BlurRules {
-    pub active: bool,
-    pub blurs_island_shadow: bool,
-    pub blurs_banner_shadow: bool,
-}
-
-pub(crate) fn blur_rules(text: &str) -> BlurRules {
-    let mut rules = BlurRules::default();
-    let Ok(doc) = edit::unbom(text).1.parse::<DocumentMut>() else {
-        return rules;
-    };
-    let mut inspect = |table: &Table| {
-        if !matches_preset(table, "blur-kanade") {
-            return;
-        }
-        rules.active = true;
-        let threshold = table.get("blur_ignore_alpha").and_then(|value| {
-            value
-                .as_float()
-                .or_else(|| value.as_integer().map(|n| n as f64))
-        });
-        if threshold.is_some_and(|alpha| alpha < 0.5)
-            && let Some(ns) = namespace(table)
-        {
-            rules.blurs_island_shadow |= crate::sources::binds::covers(ns, "kanade") == Some(true);
-            rules.blurs_banner_shadow |=
-                crate::sources::binds::covers(ns, "kanade-banners") == Some(true);
-        }
-    };
-    match doc.get("layer_rule") {
-        Some(Item::ArrayOfTables(tables)) => tables.iter().for_each(inspect),
-        Some(Item::Table(table)) => inspect(table),
-        _ => {}
-    }
-    rules
-}
-
 /// Checks whether a rule preset is active in the given TOML text.
 pub fn is_rule_active(text: &str, id: &str) -> bool {
     if id == "blur-kanade" {
-        return blur_rules(text).active;
+        return blur_rules(text).surfaces.into_iter().any(Coverage::enabled);
+    }
+    if let Some(i) = SURFACES.iter().position(|p| p.id == id) {
+        return blur_rules(text).surfaces[i].enabled();
     }
     let (_, body) = edit::unbom(text);
     let Ok(doc) = body.parse::<DocumentMut>() else {
@@ -154,93 +106,32 @@ pub fn is_rule_active(text: &str, id: &str) -> bool {
 
 /// Appends a rule preset to the TOML document.
 pub fn apply_rule_to_text(text: &str, id: &str) -> Result<String, String> {
-    let preset = preset(id).ok_or_else(|| format!("unknown rule: {id}"))?;
-    if is_rule_active(text, id) {
-        return Ok(text.to_owned());
-    }
-
-    if id == "overview-wallpaper" {
-        return edit::set(text, "overview.workspace_wallpaper", "true")
-            .map(|opt| opt.unwrap_or_else(|| text.to_owned()));
-    }
-
-    let (bom, body) = edit::unbom(text);
-    let mut doc = body
-        .parse::<DocumentMut>()
-        .map_err(|e| format!("cannot parse TOML: {e}"))?;
-
-    let snippet_doc = preset
-        .toml_body
-        .parse::<DocumentMut>()
-        .map_err(|e| format!("cannot parse rule snippet: {e}"))?;
-
-    let snippet_table = match snippet_doc.get("layer_rule") {
-        Some(Item::ArrayOfTables(aot)) => aot.get(0).cloned(),
-        Some(Item::Table(t)) => Some(t.clone()),
-        _ => None,
-    }
-    .ok_or_else(|| String::from("rule preset has invalid structure"))?;
-
-    if !doc.contains_key("layer_rule") {
-        let mut aot = ArrayOfTables::new();
-        aot.push(snippet_table);
-        doc.insert("layer_rule", Item::ArrayOfTables(aot));
-    } else {
-        match doc.get_mut("layer_rule") {
-            Some(Item::ArrayOfTables(aot)) => {
-                aot.push(snippet_table);
-            }
-            Some(Item::Table(existing_table)) => {
-                let mut aot = ArrayOfTables::new();
-                aot.push(existing_table.clone());
-                aot.push(snippet_table);
-                doc.insert("layer_rule", Item::ArrayOfTables(aot));
-            }
-            _ => return Err(String::from("cannot append layer_rule to non-table")),
+    preset(id).ok_or_else(|| format!("unknown rule: {id}"))?;
+    let result = if id == "overview-wallpaper" {
+        if is_rule_active(text, id) {
+            return Ok(text.to_owned());
         }
-    }
-
-    Ok(format!("{bom}{doc}"))
+        edit::set(text, "overview.workspace_wallpaper", "true")?
+    } else {
+        blur::change(text, id, true)?
+    };
+    Ok(result.unwrap_or_else(|| text.to_owned()))
 }
 
 /// Removes a rule preset from the TOML document.
 pub fn remove_rule_from_text(text: &str, id: &str) -> Result<Option<String>, String> {
-    if !is_rule_active(text, id) {
-        return Ok(None);
-    }
-
     if id == "overview-wallpaper" {
-        return edit::remove(text, "overview.workspace_wallpaper");
+        return if is_rule_active(text, id) {
+            edit::remove(text, "overview.workspace_wallpaper")
+        } else {
+            Ok(None)
+        };
     }
-
-    let (bom, body) = edit::unbom(text);
-    let mut doc = body
-        .parse::<DocumentMut>()
-        .map_err(|e| format!("cannot parse TOML: {e}"))?;
-
-    let Some(Item::ArrayOfTables(aot)) = doc.get_mut("layer_rule") else {
-        return Ok(None);
-    };
-
-    let mut remove_idx = None;
-    for (i, table) in aot.iter().enumerate() {
-        if matches_preset(table, id) {
-            remove_idx = Some(i);
-            break;
-        }
-    }
-
-    if let Some(i) = remove_idx {
-        aot.remove(i);
-        Ok(Some(format!("{bom}{doc}")))
-    } else {
-        Ok(None)
-    }
+    blur::change(text, id, false)
 }
 
 impl Editor<'_> {
-    /// Reports the status of the recommended rules.
-    pub fn rules(&self) -> Result<Vec<RuleInfo>, String> {
+    pub(crate) fn rules_with_blur(&self) -> Result<(Vec<RuleInfo>, BlurRules), String> {
         let text = match std::fs::read_to_string(&self.file) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -262,7 +153,7 @@ impl Editor<'_> {
             });
         }
 
-        Ok(results)
+        Ok((results, blur_rules(&text)))
     }
 
     /// Applies a recommended rule preset.
@@ -272,13 +163,12 @@ impl Editor<'_> {
             let text =
                 std::str::from_utf8(bytes).map_err(|_| String::from("the config is not UTF-8"))?;
 
-            if is_rule_active(text, id) {
+            let new_text = apply_rule_to_text(text, id)?;
+            if new_text == text {
                 return Ok(crate::umbriel_config::Plan::Same(format!(
-                    "{id} is active already"
+                    "{id} unchanged (active or custom)"
                 )));
             }
-
-            let new_text = apply_rule_to_text(text, id)?;
             Ok(crate::umbriel_config::Plan::Write(
                 new_text.into_bytes(),
                 format!("applied {}", p.id),
@@ -293,17 +183,24 @@ impl Editor<'_> {
             let text =
                 std::str::from_utf8(bytes).map_err(|_| String::from("the config is not UTF-8"))?;
 
-            if !is_rule_active(text, id) {
-                return Ok(crate::umbriel_config::Plan::Same(format!(
-                    "{id} is not set"
-                )));
-            }
-
-            match remove_rule_from_text(text, id)? {
+            let blur = id.starts_with("blur-");
+            let change = if is_rule_active(text, id) {
+                remove_rule_from_text(text, id)?
+            } else {
+                None
+            };
+            match change {
                 Some(new_text) => Ok(crate::umbriel_config::Plan::Write(
                     new_text.into_bytes(),
-                    format!("removed {id}"),
+                    if blur {
+                        format!("removed managed {id} rules only (custom rules unchanged)")
+                    } else {
+                        format!("removed {id}")
+                    },
                 )),
+                None if blur => Ok(crate::umbriel_config::Plan::Same(format!(
+                    "{id} unchanged (no managed rules removed, custom rules preserved)"
+                ))),
                 None => Ok(crate::umbriel_config::Plan::Same(format!(
                     "{id} is not set"
                 ))),
@@ -335,7 +232,7 @@ blur_popups = true
             include_str!("../../dist/umbriel/config.toml"),
         ] {
             let rules = blur_rules(text);
-            assert!(rules.active);
+            assert!(rules.surfaces.into_iter().all(Coverage::enabled));
             assert!(!rules.blurs_island_shadow);
             assert!(!rules.blurs_banner_shadow);
             assert!(text.contains("blur_ignore_alpha = 0.5"));
@@ -368,6 +265,145 @@ blur_popups = true
             assert_eq!(legacy.blurs_island_shadow, island, "{pattern}");
             assert_eq!(legacy.blurs_banner_shadow, banner, "{pattern}");
             assert!(!blur_rules(&text).blurs_banner_shadow, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn split_custom_rules_survive_filling_gaps_and_removing_managed_rules() {
+        let custom = r#"[[layer_rule]]
+match.namespace = "^kanade$"
+blur = true
+blur_ignore_alpha = 0.5
+[[layer_rule]]
+match.namespace = "^kanade-dock(-menu)?$"
+blur = true
+[[layer_rule]]
+match = { namespace = "^kanade-banners$" }
+blur = true
+blur_ignore_alpha = 0.08
+[[layer_rule]]
+match.namespace = "^not-kanade$"
+blur = true
+"#;
+        let rules = blur_rules(custom);
+        assert_eq!(
+            rules.surfaces,
+            [
+                Coverage::Custom(true),
+                Coverage::Custom(true),
+                Coverage::Custom(true),
+                Coverage::Custom(true),
+                Coverage::Missing
+            ]
+        );
+        assert!(!rules.blurs_island_shadow && rules.blurs_banner_shadow);
+        assert!(with_surface("kanade-banners", || rules.current_surface_enabled()));
+        assert!(!with_surface("kanade-launcher", || rules.current_surface_enabled()));
+        assert_eq!(remove_rule_from_text(custom, "blur-kanade").unwrap(), None);
+        let applied = apply_rule_to_text(custom, "blur-kanade").unwrap();
+        assert_eq!(blur_rules(&applied).surfaces[4], Coverage::Managed);
+        assert_eq!(
+            apply_rule_to_text(&applied, "blur-kanade").unwrap(),
+            applied
+        );
+        assert_eq!(
+            remove_rule_from_text(&applied, "blur-kanade")
+                .unwrap()
+                .as_deref(),
+            Some(custom)
+        );
+    }
+
+    #[test]
+    fn unmarked_split_rules_with_preset_values_remain_user_owned() {
+        for surface in SURFACES {
+            let custom = surface.toml_body.replace(" # Managed by Kanade", "");
+            assert_eq!(remove_rule_from_text(&custom, surface.id).unwrap(), None);
+            let applied = apply_rule_to_text(&custom, "blur-kanade").unwrap();
+            assert_eq!(
+                remove_rule_from_text(&applied, "blur-kanade").unwrap(),
+                Some(custom)
+            );
+        }
+    }
+
+    #[test]
+    fn splitting_combined_blur_preserves_dock_rule_precedence() {
+        let combined = preset("blur-kanade").unwrap().toml_body;
+        for enabled in [false, true] {
+            let custom =
+                format!("[[layer_rule]]\nmatch.namespace = \"^kanade-dock$\"\nblur = {enabled}\n");
+            for (text, dock) in [
+                (format!("{custom}{combined}"), Coverage::Managed),
+                (format!("{combined}{custom}"), Coverage::Custom(enabled)),
+            ] {
+                let mut expected = [Coverage::Managed; 5];
+                expected[1] = dock;
+                assert_eq!(blur_rules(&text).surfaces, expected);
+                let off = remove_rule_from_text(&text, "blur-banners")
+                    .unwrap()
+                    .unwrap();
+                expected[3] = Coverage::Missing;
+                assert_eq!(blur_rules(&off).surfaces, expected, "{text}");
+                assert_eq!(off.matches(&custom).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_regex_keeps_precedence_after_split_and_apply() {
+        let combined = preset("blur-kanade").unwrap().toml_body;
+        let custom =
+            "[[layer_rule]]\nmatch.namespace = '^kanade-(dock|banners)$'\nblur = false # keep\n";
+        let off = remove_rule_from_text(&format!("{combined}{custom}"), "blur-launcher")
+            .unwrap()
+            .unwrap();
+        let doc = off.parse::<DocumentMut>().unwrap();
+        let names: Vec<_> = doc["layer_rule"]
+            .as_array_of_tables()
+            .unwrap()
+            .iter()
+            .map(|table| namespace(table).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "^kanade$",
+                "^kanade-dock$",
+                "^kanade-dock-menu$",
+                "^kanade-banners$",
+                "^kanade-(dock|banners)$"
+            ]
+        );
+        assert!(off.ends_with(custom));
+        assert!(
+            apply_rule_to_text(custom, "blur-kanade")
+                .unwrap()
+                .ends_with(custom)
+        );
+    }
+
+    #[test]
+    fn removing_banner_from_combined_preset_preserves_other_surfaces() {
+        let original = preset("blur-kanade").unwrap().toml_body;
+        let off = remove_rule_from_text(original, "blur-banners")
+            .unwrap()
+            .unwrap();
+        for surface in SURFACES {
+            assert_eq!(
+                is_rule_active(&off, surface.id),
+                surface.id != "blur-banners"
+            );
+        }
+        let restored = apply_rule_to_text(&off, "blur-banners").unwrap();
+        assert_eq!(blur_rules(&restored).surfaces, [Coverage::Managed; 5]);
+        for custom in [
+            format!("{original}extra = true\n"),
+            original.replace("0.5", "0.1"),
+            original.replace("blur = true", "blur = false"),
+        ] {
+            assert_eq!(remove_rule_from_text(&custom, "blur-kanade").unwrap(), None);
+            assert_eq!(apply_rule_to_text(&custom, "blur-kanade").unwrap(), custom);
         }
     }
 

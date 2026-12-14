@@ -14,7 +14,7 @@ Drag to select an area, or capture the focused window or output. The command pri
 
 On [Umbriel](Umbriel.md#capture-and-windows), `grim` captures the visible rectangle of the focused window, including anything covering it. Kanade also tries to copy the PNG with `wl-copy`. On [niri](Niri.md#capture-and-windows), use the saved file.
 
-On niri, run `kanade capture color` and click a pixel to print and copy its `#rrggbb` value. Cancelling exits with status 1.
+Run `kanade capture color` and click a pixel to print and copy its `#rrggbb` value. Both compositors need `wl-copy`. Umbriel also needs `slurp` and `grim`. Cancelling exits with status 1.
 
 ## Mark up a screenshot
 
@@ -35,11 +35,11 @@ kanade capture record start area '100,200 800x600' mix
 kanade capture record start window mic
 ```
 
-- `system` records the default output, `mic` the default input, and `mix` or `both` combines them through a temporary `kanade-record-mix` sink. Audio can lag the picture, especially after resuming. The Capture menu forgets microphone choices on restart.
-- Screen and area recording need `wf-recorder`. Omit the area coordinates to draw a rectangle. Kanade rounds each dimension down to an even number.
+- `system` records the default output, `mic` the default input, and `mix` or `both` combines them through a temporary `kanade-record-mix` sink. Mixing requires `pactl` and a PulseAudio-compatible server. Audio can lag the picture, especially after resuming. The Capture menu forgets microphone choices on restart.
+- Screen and area recording need `wf-recorder`. Install `ffmpeg` for encoder probes and pause/resume. Omit the area coordinates to draw a rectangle. Kanade rounds each dimension down to an even number.
 - On niri, run `niri msg windows` to find a window ID. For example, `kanade capture record start window 12 mic` records window 12 and the microphone. Install `ffmpeg` and `gst-launch-1.0` with PipeWire and encoder plugins. Check the encoder with `kanade doctor`.
 - Keep the niri window visible. The recording keeps its initial logical size and adds bars when you resize. Moving the window off screen can interrupt the stream. Closing it ends the recording.
-- On Umbriel, focus the window first and omit the ID. `wf-recorder` records a fixed rectangle. **Moving the window exposes whatever is underneath.**
+- On Umbriel, focus the window first and omit the ID. The `umbriel` executable supplies the rectangle and `wf-recorder` records it in place. This path needs no GStreamer. **Moving the window exposes whatever is underneath.**
 
 ## Pause, stop or recover a recording
 

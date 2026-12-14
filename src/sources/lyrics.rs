@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use kanade_runtime::MutexExt;
 use kanade_runtime::queue::Queue;
+use kanade_runtime::service::Service;
 use ring::digest;
 use ureq::Agent;
 
@@ -153,10 +154,96 @@ fn hash(parts: &[&str], length: Duration) -> String {
 // the lyrics found, for the track whose key this is
 struct Loaded {
     key: String,
+    mode: LyricsSource,
     lines: Arc<[Line]>,
 }
 
-static CURRENT: Mutex<Option<Loaded>> = Mutex::new(None);
+// A miss or an intro can leave Deck::lyric unchanged. Wake the view on those results too.
+struct Current(Option<Loaded>);
+
+impl Service for Current {
+    fn new() -> Self {
+        Self(None)
+    }
+}
+
+impl Current {
+    fn lines(&self, wanted: &Wanted) -> Option<&[Line]> {
+        self.0
+            .as_ref()
+            .filter(|loaded| loaded.key == wanted.key && loaded.mode == wanted.mode)
+            .map(|loaded| loaded.lines.as_ref())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum View {
+    Status(&'static str),
+    Lines {
+        rows: Vec<Line>,
+        active: Option<usize>,
+    },
+}
+
+pub fn view(title: &str, artist: &str, length: Duration, position: Duration) -> Option<View> {
+    let mode = config::get().lyrics;
+    if mode == LyricsSource::Off {
+        return None;
+    }
+    let asked = ASKED.locked();
+    let Some((wanted, playing)) = asked.as_ref().filter(|(wanted, _)| {
+        wanted.mode == mode
+            && wanted.length == length
+            && wanted.artist == artist.trim()
+            && (wanted.title.is_empty() || wanted.title == title.trim())
+    }) else {
+        return Some(View::Status("Loading lyrics…"));
+    };
+    Some(context(
+        Current::read().lines(wanted),
+        position,
+        !playing && mode == LyricsSource::Lrclib,
+    ))
+}
+
+fn context(lines: Option<&[Line]>, position: Duration, paused: bool) -> View {
+    let Some(lines) = lines else {
+        return View::Status(if paused {
+            "Play to look up lyrics"
+        } else {
+            "Loading lyrics…"
+        });
+    };
+    let passed = lines.partition_point(|line| line.at <= position);
+    let mut rows: Vec<_> = lines[passed..]
+        .iter()
+        .filter(|l| !l.text.trim().is_empty())
+        .take(2)
+        .cloned()
+        .collect();
+    let current = passed
+        .checked_sub(1)
+        .filter(|&i| !lines[i].text.trim().is_empty());
+    if let Some(i) = current {
+        rows.truncate(1);
+        rows.insert(0, lines[i].clone());
+    }
+    let mut active = current.map(|_| 0);
+    for line in lines[..current.unwrap_or(passed)]
+        .iter()
+        .rev()
+        .filter(|l| !l.text.trim().is_empty())
+        .take(2 - rows.len())
+    {
+        rows.insert(0, line.clone());
+        active = active.map(|i| i + 1);
+    }
+    if rows.is_empty() {
+        View::Status("Synced lyrics unavailable")
+    } else {
+        View::Lines { rows, active }
+    }
+}
 
 // how the last look-up ended, for `status`; no word of it names a track
 static OUTCOME: Mutex<&'static str> = Mutex::new("nothing looked up yet");
@@ -223,12 +310,9 @@ pub struct Shown {
 
 // the line of `wanted` at `position`
 pub fn line(wanted: &Wanted, position: Duration) -> Shown {
-    let current = CURRENT.locked();
-
-    match current.as_ref() {
-        Some(loaded) if loaded.key == wanted.key => at(&loaded.lines, position),
-        _ => Shown::default(),
-    }
+    Current::read()
+        .lines(wanted)
+        .map_or_else(Shown::default, |lines| at(lines, position))
 }
 
 fn at(lines: &[Line], position: Duration) -> Shown {
@@ -643,7 +727,7 @@ struct Worker {
     current: Option<Wanted>,
     playing: bool,
 
-    // its lyrics are in `CURRENT`, or known not to exist
+    // its lyrics are in `Current`, or known not to exist
     resolved: bool,
 
     // when to try a failed look-up again
@@ -702,7 +786,7 @@ impl Worker {
                 self.resolved = false;
                 self.retry = None;
                 self.backoff.reset();
-                *CURRENT.locked() = None;
+                Current::write().0 = None;
             }
         }
     }
@@ -772,6 +856,11 @@ impl Worker {
                     };
 
                 self.retry = Some(until);
+                Current::write().0 = Some(Loaded {
+                    mode: wanted.mode,
+                    key: wanted.key.clone(),
+                    lines: Arc::from([]),
+                });
                 self.penalty = Some((wanted.key, until));
 
                 if outcome == RATE_LIMITED {
@@ -811,7 +900,8 @@ impl Worker {
         self.resolved = true;
         *OUTCOME.locked() = outcome;
 
-        *CURRENT.locked() = Some(Loaded {
+        Current::write().0 = Some(Loaded {
+            mode: self.current.as_ref().expect("shown track").mode,
             key,
             lines: lines.into(),
         });
@@ -900,7 +990,7 @@ mod tests {
 
     use super::*;
 
-    // `CURRENT` is the process's: a worker that resolves puts its lyrics there, and `line` reads
+    // `Current` is the process's: a worker that resolves puts its lyrics there, and `line` reads
     // them back, so the tests that do both take turns
     static LOADED_TURN: Mutex<()> = Mutex::new(());
 
@@ -987,6 +1077,46 @@ mod tests {
         assert_eq!(at(25).text, None);
         assert_eq!(at(31).text.as_deref(), Some("c"));
         assert_eq!(at(31).until, None);
+    }
+
+    #[test]
+    fn lyrics_context_follows_seeks_and_silence() {
+        let lines = parse("[00:01.25]one\n[00:02]two\n[00:03]\n[00:04]four");
+        let check = |ms, expected, active| {
+            let View::Lines {
+                rows,
+                active: selected,
+            } = context(Some(&lines), Duration::from_millis(ms), false)
+            else {
+                panic!("expected lyrics")
+            };
+            assert_eq!(
+                rows.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(selected, active);
+        };
+        check(0, ["one", "two"], None);
+        check(2000, ["two", "four"], Some(0));
+        check(3500, ["two", "four"], None);
+        check(4000, ["two", "four"], Some(1));
+        check(1250, ["one", "two"], Some(0));
+    }
+
+    #[test]
+    fn lyrics_unavailable_is_distinct_from_loading_and_paused() {
+        let state = |lines, paused| context(lines, Duration::ZERO, paused);
+        let blank = parse("[00:01] ");
+        assert_eq!(state(None, false), View::Status("Loading lyrics…"));
+        assert_eq!(state(None, true), View::Status("Play to look up lyrics"));
+        assert_eq!(
+            state(Some(&[]), false),
+            View::Status("Synced lyrics unavailable")
+        );
+        assert_eq!(
+            state(Some(&blank), true),
+            View::Status("Synced lyrics unavailable")
+        );
     }
 
     #[test]

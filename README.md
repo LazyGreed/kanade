@@ -8,12 +8,13 @@
   <a href="docs/wiki/Installation.md">Installation</a> ·
   <a href="docs/wiki/Keyboard.md">Keybindings</a> ·
   <a href="docs/wiki/Configuration.md">Configuration</a> ·
+  <a href="docs/wiki/Appearance.md">Appearance</a> ·
   <a href="docs/wiki/Home.md">Wiki</a>
 </p>
 
 Each monitor has an Island where a status bar would go. Start a timer and the clock gives way to a countdown. Hover to reveal the pause button, or click the Island to open the timer. If you play music, the countdown can sit beside the track title.
 
-Kanade also runs the Dock, notification server and lock screen. The [CLI](docs/wiki/CLI.md) opens the Launcher, controls the shell and lets [scripts show progress](docs/wiki/Live-Activities.md) on the Island.
+Kanade also runs the Dock, [notification server](docs/wiki/Notifications.md) and lock screen. The [CLI](docs/wiki/CLI.md) opens the Launcher, controls the shell and lets [scripts show progress](docs/wiki/Live-Activities.md) on the Island.
 
 > [!WARNING]
 > Expect bugs and breaking changes.

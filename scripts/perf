@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Measure an idle renderer PID or analyze one KANADE_FRAMES=1 run.
+
+scripts/perf idle PID [--seconds 30] [--max-cpu PERCENT] [--max-rss MIB]
+scripts/perf frames LOG [--hz 120 --max-misses COUNT]
+Exit 1 for a budget overrun, 2 for invalid or unavailable measurements.
+"""
+
+import argparse
+import math
+import os
+from pathlib import Path
+import sys
+import time
+
+
+def limit(value):
+    value = float(value)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError('expected a finite nonnegative number')
+    return value
+
+
+def sample(pid):
+    # comm may contain spaces and parentheses. Fields after ')' begin at state (3).
+    fields = Path(f'/proc/{pid}/stat').read_bytes().rsplit(b')', 1)[1].split()
+    if fields[0] in (b'Z', b'X'):
+        raise ValueError('renderer exited')
+    return time.monotonic(), fields[19], int(fields[11]) + int(fields[12]), int(fields[21])
+
+
+def idle(args):
+    start, identity, ticks, peak = sample(args.pid)
+    for second in range(1, args.seconds + 1):
+        time.sleep(max(0, start + second - time.monotonic()))
+        end, current, total, pages = sample(args.pid)
+        if current != identity or total < ticks:
+            raise ValueError('renderer PID changed')
+        peak = max(peak, pages)
+    cpu = 100 * (total - ticks) / os.sysconf('SC_CLK_TCK') / (end - start)
+    rss = peak * os.sysconf('SC_PAGE_SIZE') / 2**20
+    print(f'pid={args.pid} elapsed_s={end-start:.3f} mean_cpu_pct={cpu:.4f} peak_sampled_rss_mib={rss:.3f}')
+    return ((args.max_cpu is not None and cpu > args.max_cpu) or
+            (args.max_rss is not None and rss > args.max_rss))
+
+
+def frames(args):
+    work = []
+    with args.log.open(errors='replace') as log:
+        for line in log:
+            if not line.startswith('frame '):
+                continue
+            fields = line.split()
+            if fields[-4:-1] == ['submitted', 'true', 'work_ns']:
+                ns = int(fields[-1])
+                if ns < 0:
+                    raise ValueError('negative frame duration')
+                work.append(ns)
+            elif fields[-4:-1] != ['submitted', 'false', 'work_ns']:
+                raise ValueError('missing frame submission data, capture a fresh KANADE_FRAMES=1 log')
+    if not work:
+        raise ValueError('no submitted frames')
+    work.sort()
+    n = len(work)
+    print(f'submitted={n}', *(f'p{p}_ms={work[(n*p-1)//100]/1e6:.6f}' for p in (50, 95, 99)))
+    failed = False
+    for hz in (60, 120, 144):
+        misses = sum(ns * hz > 1_000_000_000 for ns in work)
+        print(f'hz={hz} budget_ms={1000/hz:.6f} work_misses={misses}')
+        if hz == args.hz and misses > args.max_misses:
+            failed = True
+    return failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(required=True)
+    proc = commands.add_parser('idle', help='Linux renderer only, one CPU core = 100%%, RSS sampled each second')
+    proc.add_argument('pid', type=int)
+    proc.add_argument('--seconds', type=int, default=30)
+    proc.add_argument('--max-cpu', type=limit, metavar='PERCENT')
+    proc.add_argument('--max-rss', type=limit, metavar='MIB')
+    proc.set_defaults(run=idle)
+    log = commands.add_parser('frames', help='CPU redraw through submission across all windows')
+    log.add_argument('log', type=Path)
+    log.add_argument('--hz', type=int, choices=(60, 120, 144), help='check this rate, zero overruns allowed by default')
+    log.add_argument('--max-misses', type=int)
+    log.set_defaults(run=frames)
+    args = parser.parse_args()
+    if args.run == idle:
+        if args.pid <= 0 or args.seconds <= 0:
+            parser.error('PID and seconds must be positive')
+    elif args.max_misses is None:
+        args.max_misses = 0
+    elif args.hz is None or args.max_misses < 0:
+        parser.error('--max-misses requires --hz and a nonnegative count')
+    try:
+        return int(args.run(args))
+    except (OSError, ValueError, IndexError, OverflowError) as error:
+        parser.error(str(error))
+
+
+if __name__ == '__main__':
+    sys.exit(main())

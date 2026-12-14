@@ -7,7 +7,33 @@ pub enum Compositor {
     None,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WindowCapture {
+    Tracked,
+    FixedRegion,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CaptureCapabilities {
+    pub window: WindowCapture,
+    pub niri_actions: bool,
+    pub focused_output: bool,
+}
+
 impl Compositor {
+    pub(crate) fn capture(self) -> CaptureCapabilities {
+        CaptureCapabilities {
+            window: match self {
+                Self::Niri => WindowCapture::Tracked,
+                Self::Umbriel => WindowCapture::FixedRegion,
+                Self::None => WindowCapture::Unavailable,
+            },
+            niri_actions: self == Self::Niri,
+            focused_output: self != Self::None,
+        }
+    }
+
     pub fn current() -> Self {
         active()
     }

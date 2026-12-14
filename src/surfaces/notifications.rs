@@ -38,7 +38,8 @@ fn width() -> f32 {
     view::largest().width - 2.0 * INSET
 }
 
-const HEADER: f32 = 20.0;
+const SEARCH: &str = "notification history search";
+const HEADER: f32 = 34.0;
 const FOOTER: f32 = 28.0;
 const GAP: f32 = 10.0;
 
@@ -112,12 +113,36 @@ const SLOT_NAMES: [&str; SLOTS] = [
 pub struct Focus {
     // none is the first part: the newest card, or Do Not Disturb with none
     ring: Ring<At>,
+    filter: Filter,
 
     // the stacks open, by `group`
     open: Vec<u64>,
 
     // how far the cards scrolled, in pixels
     offset: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Filter {
+    query: String,
+    critical: bool,
+}
+
+impl Filter {
+    fn active(&self) -> bool {
+        self.critical || !self.query.is_empty()
+    }
+
+    fn apply(&self, cards: &mut Vec<Card>) {
+        let query = self.query.trim().to_lowercase();
+        cards.retain(|card| {
+            (!self.critical || card.critical)
+                && (query.is_empty()
+                    || [&card.app, &card.toast.summary, &card.toast.body]
+                        .iter()
+                        .any(|field| field.to_lowercase().contains(&query)))
+        });
+    }
 }
 
 impl Service for Focus {
@@ -129,6 +154,12 @@ impl Service for Focus {
 }
 
 impl Focus {
+    fn restart(&mut self, shown: bool) {
+        self.ring.at = None;
+        self.ring.shown = shown;
+        self.offset = 0.0;
+    }
+
     // this visit's focus; one kept from an earlier visit is over
     fn of(&self, visit: u64, held: bool) -> Focus {
         if self.ring.current(visit) {
@@ -239,18 +270,18 @@ impl Shape {
 
 // the footer has Clear all only while there is a notification to clear; a live Activity alone
 // leaves Do Not Disturb
-fn footer_columns(cards: &[Shape]) -> usize {
-    if cards.iter().all(|card| card.look == Look::Live) {
+fn footer_columns(cards: &[Shape], filtered: bool) -> usize {
+    if !filtered && cards.iter().all(|card| card.look == Look::Live) {
         1
     } else {
         2
     }
 }
 
-fn columns(cards: &[Shape], row: usize) -> usize {
+fn columns(cards: &[Shape], row: usize, filtered: bool) -> usize {
     cards
         .get(row)
-        .map_or_else(|| footer_columns(cards), Shape::columns)
+        .map_or_else(|| footer_columns(cards, filtered), Shape::columns)
 }
 
 impl At {
@@ -258,7 +289,7 @@ impl At {
      * where the ring is in the grid; a card gone leaves it on the one that took its row, or on the
      * footer, on the same kind of part
      */
-    fn place(at: Option<At>, cards: &[Shape]) -> Place {
+    fn place(at: Option<At>, cards: &[Shape], filtered: bool) -> Place {
         let footer = cards.len();
 
         let Some(at) = at else {
@@ -271,7 +302,7 @@ impl At {
                     .iter()
                     .position(|card| card.item == item)
                     .unwrap_or(row.min(footer));
-                let last = columns(cards, row) - 1;
+                let last = columns(cards, row, filtered) - 1;
 
                 let column = match (cards.get(row), part) {
                     (Some(card), Part::Action(index)) if card.look == Look::Live => {
@@ -298,7 +329,7 @@ impl At {
             },
             At::Footer(Footer::Clear) => Place {
                 row: footer,
-                column: footer_columns(cards) - 1,
+                column: footer_columns(cards, filtered) - 1,
             },
         }
     }
@@ -341,16 +372,20 @@ impl Place {
      * one, so the ring never lands on an action it did not come from; left and right stop at the
      * row's ends; Tab reads on through every part and back to the first
      */
-    fn moved(self, key: Key, cards: &[Shape]) -> Option<Place> {
+    fn moved(self, key: Key, cards: &[Shape], filtered: bool) -> Option<Place> {
         let footer = cards.len();
-        let last = columns(cards, self.row) - 1;
+        let last = columns(cards, self.row, filtered) - 1;
 
         let to_row = |row: usize| {
             let edge = self.column == last && last > 0;
 
             Place {
                 row,
-                column: if edge { columns(cards, row) - 1 } else { 0 },
+                column: if edge {
+                    columns(cards, row, filtered) - 1
+                } else {
+                    0
+                },
             }
         };
 
@@ -422,7 +457,7 @@ fn listed(cards: &[Shape]) -> f32 {
 pub fn fit() {
     let _ordered = super::fitting();
     let visit = IslandService::read().visit();
-    let open = Focus::read().of(visit, false).open;
+    let focus = Focus::read().of(visit, false);
 
     /*
      * the notifications are read and turned into cards once, and the rows are grouped from those:
@@ -431,15 +466,14 @@ pub fn fit() {
      */
     let (fresh, now) = match *Daemon::read() {
         Daemon::Running => {
-            let cards = cards();
-            let now = shapes(&cards, &open);
-
-            let fresh = match open.is_empty() {
-                true => asks(&now),
-                false => asks(&shapes(&cards, &[])),
-            };
-
-            (fresh, asks(&now))
+            let mut cards = cards();
+            let fresh = asks(&shapes(&cards, &[]));
+            if focus.open.is_empty() && !focus.filter.active() {
+                (fresh, fresh)
+            } else {
+                focus.filter.apply(&mut cards);
+                (fresh, asks(&shapes(&cards, &focus.open)))
+            }
         }
         Daemon::Starting | Daemon::Conflict(_) | Daemon::NoBus => {
             let none = Vec::new();
@@ -522,6 +556,8 @@ enum Press {
     // a stack: open it or close it, or dismiss all it holds
     Toggle(u64),
     DismissAll(Vec<u32>),
+    Critical,
+    Reset,
     Dnd,
     Clear,
 }
@@ -677,8 +713,8 @@ fn group(app: &str) -> u64 {
  * history never shows here, only as its Banner. An app's notifications are a stack, placed by its
  * newest, or a head and each of them while its key is in `open`; one alone is a card
  */
-fn rows(open: &[u64]) -> Vec<Entry> {
-    let mut rows: Vec<Entry> = if crate::modules::on("live") {
+fn rows(focus: &Focus) -> Vec<Entry> {
+    let mut rows: Vec<Entry> = if !focus.filter.active() && crate::modules::on("live") {
         super::live::rows(Instant::now())
             .into_iter()
             .map(Entry::Live)
@@ -687,7 +723,9 @@ fn rows(open: &[u64]) -> Vec<Entry> {
         Vec::new()
     };
 
-    rows.extend(rows_of(&cards(), open));
+    let mut history = cards();
+    focus.filter.apply(&mut history);
+    rows.extend(rows_of(&history, &focus.open));
     rows
 }
 
@@ -755,11 +793,12 @@ fn cards() -> Vec<Card> {
  */
 pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> Rectangle {
     let focus = Focus::read().of(visit, held);
-    let cards = rows(&focus.open);
+    let cards = rows(&focus);
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
     let daemon = Daemon::read().clone();
 
-    let ring = (open && focus.ring.shown).then(|| At::place(focus.ring.at, &shapes));
+    let ring = (open && focus.ring.shown && !TextInput::is_focused(SEARCH))
+        .then(|| At::place(focus.ring.at, &shapes, focus.filter.active()));
     let offset = focus.offset.clamp(0.0, most(&shapes));
     let fields = reply_fields(
         monitor,
@@ -780,6 +819,11 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
         Daemon::Starting | Daemon::NoBus => {
             Box::new(Rectangle::new().width(width()).height(STATE.min(room())))
         }
+        Daemon::Running if cards.is_empty() && focus.filter.active() => Box::new(state(
+            Icon::Search.draw(28.0),
+            "No matching notifications",
+            "Try another search or reset filters",
+        )),
         Daemon::Running if cards.is_empty() => Box::new(state(
             Icon::Bell.draw(28.0),
             "No notifications",
@@ -806,11 +850,11 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
         .semantics(|| Semantics::new(Role::Region, "notifications"))
         .child(
             Column::new(vec![
-                Box::new(view::rise(0, header(count(&cards)))) as Box<dyn Widget>,
+                Box::new(view::rise(0, header(monitor, visit, &focus.filter))) as Box<dyn Widget>,
                 Box::new(view::rise(1, list)),
                 Box::new(view::rise(
                     2,
-                    footer(monitor, dnd, count(&cards) > 0, footer_ring),
+                    footer(monitor, dnd, count(&cards) > 0, &focus.filter, footer_ring),
                 )),
             ])
             .width(width())
@@ -830,20 +874,87 @@ fn count(rows: &[Entry]) -> usize {
         .sum()
 }
 
-// the title and how many there are
-fn header(count: usize) -> Row {
-    let mut words = children![
-        Text::new("Notifications")
-            .size(theme::text::TITLE)
-            .color(theme::island().on_surface)
-            .weight(theme::text::SEMIBOLD)
-    ];
-
-    if count > 0 {
-        words.push(Box::new(badge(count)));
+fn header(monitor: &str, visit: u64, filter: &Filter) -> Row {
+    if TextInput::text(SEARCH) != filter.query {
+        TextInput::set_text(SEARCH, &filter.query);
     }
-
-    Row::new(words)
+    let roles = theme::island();
+    let output = monitor.to_owned();
+    let submit = monitor.to_owned();
+    let field_width = width() - 112.0;
+    let input = TextInput::new(SEARCH)
+        .width((field_width - 42.0).max(1.0))
+        .size(theme::text::BODY)
+        .color(roles.on_surface)
+        .placeholder("Search notifications")
+        .on_change(move |query| {
+            let mut focus = focus(&output);
+            if focus.ring.current(visit) {
+                focus.filter.query = query;
+                focus.restart(false);
+                store(focus);
+                typing(&output);
+            }
+        })
+        .on_submit(move |_| {
+            let mut focus = focus(&submit);
+            if focus.ring.current(visit) {
+                TextInput::blur();
+                focus.restart(true);
+                store(focus);
+                typing(&submit);
+            }
+        });
+    let focused = TextInput::is_focused(SEARCH);
+    let search = Rectangle::new()
+        .width(field_width)
+        .height(HEADER)
+        .radius(theme::panel_radius(HEADER / 2.0))
+        .fill(roles.surface_container)
+        .border(
+            if focused { RING } else { 1.0 },
+            if focused {
+                roles.primary
+            } else {
+                theme::faded(roles.outline, 0.30)
+            },
+        )
+        .cursor(Cursor::Text)
+        .on_click(super::on_left(|| TextInput::focus(SEARCH)))
+        .align_child(Center, Center)
+        .semantics(|| {
+            Semantics::new(Role::TextInput, "search")
+                .text(filter.query.as_str())
+                .focused(focused)
+        })
+        .child(
+            Row::new(children![
+                Icon::Search.on(16.0, roles.on_surface_variant),
+                input
+            ])
+            .gap(6.0)
+            .align(Center),
+        );
+    let critical = pill(
+        monitor,
+        Text::new(if filter.critical {
+            "Critical only"
+        } else {
+            "All priorities"
+        })
+        .size(theme::text::LABEL_SMALL)
+        .weight(theme::text::SEMIBOLD)
+        .color(if filter.critical {
+            roles.primary
+        } else {
+            roles.on_surface
+        }),
+        (104.0, HEADER),
+        false,
+        Some(Press::Critical),
+    )
+    .semantics(|| Semantics::new(Role::Toggle, "critical only").checked(filter.critical));
+    Row::new(children![search, critical])
         .width(width())
         .height(HEADER)
         .gap(8.0)
@@ -1498,7 +1609,7 @@ fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
 }
 
 // Do Not Disturb with a switch that says whether it is on, and Clear all while there is any
-fn footer(monitor: &str, dnd: bool, any: bool, ring: Option<usize>) -> Row {
+fn footer(monitor: &str, dnd: bool, any: bool, filter: &Filter, ring: Option<usize>) -> Row {
     let switch = {
         let (track, knob, at) = if dnd {
             (theme::island().primary, theme::island().on_primary, 12.0)
@@ -1549,17 +1660,32 @@ fn footer(monitor: &str, dnd: bool, any: bool, ring: Option<usize>) -> Row {
     )
     .semantics(|| Semantics::new(Role::Toggle, "dnd").checked(dnd));
 
+    let filtered = filter.active();
     let clear = pill(
         monitor,
-        Text::new("Clear all")
-            .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface)
-            .weight(theme::text::SEMIBOLD),
-        (84.0, FOOTER),
+        Text::new(if filtered {
+            "Reset filters"
+        } else {
+            "Clear all"
+        })
+        .size(theme::text::LABEL_SMALL)
+        .color(theme::island().on_surface)
+        .weight(theme::text::SEMIBOLD),
+        (104.0, FOOTER),
         ring == Some(1),
-        any.then_some(Press::Clear),
+        if filtered {
+            Some(Press::Reset)
+        } else {
+            any.then_some(Press::Clear)
+        },
     )
-    .semantics(|| Semantics::new(Role::Button, "clear").disabled(!any));
+    .semantics(|| {
+        Semantics::new(
+            Role::Button,
+            if filtered { "reset filters" } else { "clear" },
+        )
+        .disabled(!any && !filtered)
+    });
 
     Row::new(children![dnd, clear])
         .width(width())
@@ -1627,8 +1753,34 @@ pub fn key(monitor: &str, key: Key) -> bool {
         (island.visit(), island.held(monitor))
     };
 
-    let focus = Focus::read().of(visit, held);
-    let cards = rows(&focus.open);
+    let mut focus = Focus::read().of(visit, held);
+    let searching = TextInput::is_focused(SEARCH);
+    match key {
+        Key::Shortcut('f') | Key::Character('/') | Key::BackTab => {
+            TextInput::focus(SEARCH);
+            typing(monitor);
+            return true;
+        }
+        Key::Shortcut('k') => {
+            run(monitor, Press::Critical);
+            typing(monitor);
+            return true;
+        }
+        Key::Shortcut('r') if focus.filter.active() => {
+            run(monitor, Press::Reset);
+            typing(monitor);
+            return true;
+        }
+        Key::Tab | Key::Down if searching => {
+            TextInput::blur();
+            focus.restart(true);
+            store(focus);
+            typing(monitor);
+            return true;
+        }
+        _ => {}
+    }
+    let cards = rows(&focus);
     let shapes: Vec<Shape> = cards.iter().map(Entry::shape).collect();
 
     // a key the field does not take leaves it, so the ring moves instead of typing on
@@ -1665,11 +1817,11 @@ impl Focus {
         cards: &[Entry],
         shapes: &[Shape],
     ) -> Option<(Focus, Option<Press>)> {
-        let place = At::place(self.ring.at, shapes);
+        let place = At::place(self.ring.at, shapes, self.filter.active());
         let at = At::on(place, shapes);
 
         let press = match key {
-            Key::Enter | Key::Space => Some(press(cards, shapes, place)),
+            Key::Enter | Key::Space => Some(press(cards, shapes, place, self.filter.active())),
             // a backspace on the reply field would close the notification before it is typed in
             Key::Backspace
                 if !matches!(
@@ -1685,7 +1837,7 @@ impl Focus {
             _ => None,
         };
 
-        let moved = place.moved(key, shapes);
+        let moved = place.moved(key, shapes, self.filter.active());
 
         if press.is_none() && moved.is_none() {
             return None;
@@ -1706,10 +1858,11 @@ impl Focus {
     }
 }
 
-fn press(cards: &[Entry], shapes: &[Shape], place: Place) -> Press {
+fn press(cards: &[Entry], shapes: &[Shape], place: Place, filtered: bool) -> Press {
     match At::on(place, shapes) {
         At::Card { part, .. } => cards[place.row].press(part),
         At::Footer(Footer::Dnd) => Press::Dnd,
+        At::Footer(Footer::Clear) if filtered => Press::Reset,
         At::Footer(Footer::Clear) => Press::Clear,
     }
 }
@@ -1768,7 +1921,22 @@ fn run(monitor: &str, press: Press) {
 
             notifications::set_dnd(!dnd, Instant::now());
         }
-        Press::Clear => Notifications::clear(),
+        Press::Critical | Press::Reset => {
+            let mut focus = focus(monitor);
+            if press == Press::Reset {
+                focus.filter = Filter::default();
+                TextInput::set_text(SEARCH, "");
+            } else {
+                focus.filter.critical = !focus.filter.critical;
+            }
+            focus.restart(focus.ring.shown);
+            store(focus);
+        }
+        Press::Clear => {
+            if !focus(monitor).filter.active() {
+                Notifications::clear();
+            }
+        }
     }
 }
 
@@ -1776,7 +1944,7 @@ fn run(monitor: &str, press: Press) {
 fn wheel(monitor: &str, lines: f32) {
     let mut focus = focus(monitor);
 
-    let shapes: Vec<Shape> = rows(&focus.open).iter().map(Entry::shape).collect();
+    let shapes: Vec<Shape> = rows(&focus).iter().map(Entry::shape).collect();
     let most = most(&shapes);
 
     focus.offset = (focus.offset.clamp(0.0, most) + lines * WHEEL).clamp(0.0, most);
@@ -2051,6 +2219,78 @@ mod tests {
         relative_timestamp,
     };
 
+    fn message(id: u32, critical: bool) -> super::Card {
+        super::Card {
+            id,
+            app: "Mail".into(),
+            critical,
+            default: false,
+            desktop: String::new(),
+            toast: super::Toast {
+                app: "Mail".into(),
+                summary: "Résumé".into(),
+                body: "Invoice due".into(),
+                image: None,
+            },
+            actions: vec![("pay".into(), "Pay".into())],
+            reply: None,
+            received: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn history_matches_displayed_fields_and_groups_only_matches() {
+        use super::{Filter, Press, group, rows_of};
+        for query in ["mAiL", " RÉSUMÉ ", "voice DUE"] {
+            let mut cards = vec![message(3, false), message(2, true), message(1, true)];
+            Filter {
+                query: query.into(),
+                critical: true,
+            }
+            .apply(&mut cards);
+            let closed = rows_of(&cards, &[]);
+            assert_eq!(super::count(&closed), 2);
+            assert_eq!(
+                closed[0].press(Part::Dismiss),
+                Press::DismissAll(vec![2, 1])
+            );
+            let open = rows_of(&cards, &[group("Mail")]);
+            assert_eq!(open[0].press(Part::Dismiss), Press::DismissAll(vec![2, 1]));
+            assert_eq!(
+                open[1].press(Part::Action(0)),
+                Press::Action {
+                    id: 2,
+                    key: "pay".into()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn no_matches_still_allows_keyboard_reset_and_visits_start_fresh() {
+        use super::{Filter, Focus, Press, Ring};
+        let mut focus = Focus {
+            ring: Ring::start(1, true),
+            filter: Filter {
+                query: "absent".into(),
+                critical: false,
+            },
+            offset: 95.0,
+            ..Focus::default()
+        };
+        let mut cards = vec![message(1, true)];
+        focus.filter.apply(&mut cards);
+        assert!(cards.is_empty());
+        focus.restart(true);
+        assert_eq!(focus.offset, 0.0);
+        let (focus, _) = focus.step(Key::Right, &[], &[]).unwrap();
+        assert!(!focus.of(2, true).filter.active());
+        assert_eq!(
+            focus.step(Key::Enter, &[], &[]).unwrap().1,
+            Some(Press::Reset)
+        );
+    }
+
     #[test]
     fn a_live_activity_rings_its_body_and_pills() {
         let live = Shape {
@@ -2076,6 +2316,7 @@ mod tests {
                 part: Part::Action(2),
             }),
             &cards,
+            false,
         );
 
         assert_eq!(place, Place { row: 0, column: 3 });
@@ -2097,9 +2338,9 @@ mod tests {
         );
 
         // the body and the pills are the row, so left and right stay on them
-        assert_eq!(place.moved(Key::Right, &cards), Some(place));
+        assert_eq!(place.moved(Key::Right, &cards, false), Some(place));
         assert_eq!(
-            place.moved(Key::Left, &cards),
+            place.moved(Key::Left, &cards, false),
             Some(Place { row: 0, column: 2 })
         );
     }
@@ -2113,7 +2354,7 @@ mod tests {
             reply: false,
         };
 
-        assert_eq!(footer_columns(&[live]), 1);
+        assert_eq!(footer_columns(&[live], false), 1);
     }
 
     #[test]

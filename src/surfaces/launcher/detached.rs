@@ -154,6 +154,11 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
  * by a computed margin, taking the pointer and the keyboard until it closes
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
+    let _output = crate::theme::Output::enter(&monitor.name);
+    crate::umbriel_config::rules::with_surface("kanade-launcher", || build_window(monitor))
+}
+
+fn build_window(monitor: &Monitor) -> LayerWindow {
     let island = IslandService::read();
     let open = open_on(&island).filter(|(name, _)| *name == monitor.name);
     let keyboard = hold(&island);

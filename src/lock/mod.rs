@@ -42,6 +42,7 @@ pub use self::keyboard::heard as keyboard;
 use self::password::{PAM, PAM_DIRS, submit};
 pub use self::password::{pam, pam_file, service, service_of, valid};
 use self::scene::decode;
+pub(crate) use self::scene::preview;
 pub use self::scene::scene;
 use self::who::look_up;
 

@@ -164,7 +164,7 @@ pub fn refresh(
     source: &Path,
     size: impl Fn() -> (u32, u32),
 ) -> Result<String, String> {
-    let prefix = w.text()?;
+    w.text()?;
 
     // the size is asked of niri before the lock, so a `kanade sddm sync` waiting on it is not kept
     // waiting for an IPC round trip; when the config as it reads now says no picture is written,
@@ -188,7 +188,7 @@ pub fn refresh(
                 "wallpaper following supports only the root-installed kanade theme",
             ));
         }
-        ready(w, &prefix)?;
+        ready(w)?;
 
         let key = "backdrop";
         let named = format!("/{}/backdrop.png", super::DATA);

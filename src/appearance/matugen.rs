@@ -670,7 +670,11 @@ fn parse_roles(json: &Json, tone: Tone) -> Result<ThemeRoles, String> {
     })
 }
 
-fn hex(text: &str) -> Option<Color> {
+pub(crate) fn wallpaper_accent(tone: Tone) -> Option<Color> {
+    Generated::read().palettes.map(|p| p.for_tone(tone).primary)
+}
+
+pub(crate) fn hex(text: &str) -> Option<Color> {
     let digits = text.strip_prefix('#')?;
     if digits.len() != 6 || !digits.is_ascii() {
         return None;

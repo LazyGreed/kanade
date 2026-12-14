@@ -422,12 +422,8 @@ pub fn open(page: Option<&'static str>) {
     // read again for the rows a search finds as well as the page
     niri::load();
     umbriel::load();
-    if matches!(
-        Settings::read().page,
-        "displays" | niri::PAGE | umbriel::PAGE
-    ) {
-        outputs::refresh();
-    }
+    // Global search also matches connector names and monitor models.
+    outputs::refresh();
     kanade_runtime::open_window(WINDOW, view::window);
 }
 
@@ -624,9 +620,7 @@ pub fn turn_to_setting(page: &'static str, stop_id: &str) {
         TextInput::set_text(MODULE_FILTER, "");
     }
     turn_to(page);
-    if !stop_id.is_empty() {
-        ring::focus_stop(stop_id);
-    }
+    ring::focus_stop(if stop_id.is_empty() { "pages" } else { stop_id });
 }
 
 pub(crate) fn search(query: String) {

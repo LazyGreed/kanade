@@ -8,7 +8,7 @@ use kanade_runtime::{
 };
 use toml::Value;
 
-use super::previews::{finish_preview, tone_preview};
+use super::previews::{finish_preview, lock_preview, tone_preview};
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
@@ -165,6 +165,9 @@ pub(crate) fn section_view(
 ) -> Column {
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
 
+    if matches!(rows.first(), Some(Line::Key("lock.backdrop"))) {
+        items.push(lock_preview(&settings.read, roles));
+    }
     if !title.is_empty() && rows.len() > 1 {
         items.push(Box::new(section_heading(title, roles)));
     }
@@ -1068,7 +1071,11 @@ pub(crate) fn control(
             let steps = Steps {
                 least: u64::from(range.least),
                 most: u64::from(range.most),
-                step: PIXEL_STEP,
+                step: if setting.key == "lock.clock_size" {
+                    4
+                } else {
+                    PIXEL_STEP
+                },
                 unit: "px",
                 expected: "whole pixels",
             };

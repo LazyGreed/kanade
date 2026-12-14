@@ -42,6 +42,25 @@ function bool(value, fallback) {
     return fallback
 }
 
+// Lock palette from src/lock/scene.rs, with the neutral tint for Blur.
+function palette(finish, tone) {
+    var light = str(tone, "").toLowerCase() === "light"
+    switch (str(finish, "").toLowerCase()) {
+    case "paper":
+        return light
+            ? { surface: "#f7f7f2", text: "#17191b", muted: "#656a67", plate: "#efefe8", rim: "#dcddd5", caret: "#485bff", critical: "#b3261e" }
+            : { surface: "#17191b", text: "#f1f1eb", muted: "#a9aeaa", plate: "#202326", rim: "#373c3b", caret: "#8896ff", critical: "#ff8174" }
+    case "blur":
+        return light
+            ? { surface: "#f0f2f6", text: "#0e0f13", muted: "#36383c", plate: "#c4e2e5ea", rim: "#591e1e32", caret: "#2b3342", critical: "#8b201b" }
+            : { surface: "#090d16", text: "#f1f2f4", muted: "#c1c4c9", plate: "#c4131823", rim: "#4affffff", caret: "#bdcbe8", critical: "#fc9c93" }
+    default:
+        return light
+            ? { surface: "#f1f1f1", text: "#1b1b1b", muted: "#474747", plate: "#e2e2e2", rim: "#c6c6c6", caret: "#1b1b1b", critical: "#b3261e" }
+            : { surface: "#1b1b1b", text: "#f1f1f1", muted: "#c6c6c6", plate: "#303030", rim: "#5e5e5e", caret: "#f1f1f1", critical: "#ff8174" }
+    }
+}
+
 function hex(value, fallback) {
     var text = str(value, "")
     return /^#[0-9a-fA-F]{6}$/.test(text) ? text.toLowerCase() : fallback

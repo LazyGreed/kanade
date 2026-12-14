@@ -144,10 +144,12 @@ pub fn read_applied() -> (Config, Vec<String>, Vec<PathBuf>) {
             config.island.motion = Mode::Reduced;
         }
 
-        if desktop.higher_contrast {
-            config.appearance.finish = config.appearance.finish.solid(config.appearance.tone);
-        }
+        config.appearance.high_contrast = desktop.higher_contrast;
     }
+
+    config.appearance.apply_profile();
+    config.appearance.requested = Some((config.appearance.tone, config.appearance.finish));
+    config.refresh_tone(crate::clock::unix_seconds());
 
     if let Some(motion) = motion(env::var_os("KANADE_REDUCED_MOTION").as_deref()) {
         config.island.motion = motion;

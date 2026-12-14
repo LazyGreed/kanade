@@ -12,6 +12,7 @@
 mod client;
 mod paint;
 mod picture;
+mod preview;
 pub mod stage;
 mod text;
 mod wake;
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
 
 pub use picture::Picture;
+pub use preview::preview;
 pub use text::FontFile;
 
 // a color with plain alpha
@@ -184,9 +186,29 @@ pub enum Input {
     Media(MediaControl),
 }
 
+/// Logical pixels. The clock stays within the space reserved above the player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preferences {
+    pub clock_px: u8,
+    pub avatar: bool,
+    /// Maximum corner radius of the field, status and media plates. None keeps each default.
+    pub radius: Option<u8>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            clock_px: 112,
+            avatar: true,
+            radius: None,
+        }
+    }
+}
+
 // what one output's lock screen shows
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
+    pub preferences: Preferences,
     pub backdrop: Backdrop,
     pub date: String,
     pub time: String,

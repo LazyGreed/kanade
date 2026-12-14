@@ -4,11 +4,11 @@ import "Sanitize.js" as S
 
 /*
  * Kanade's login screen, drawn as its lock screen is (crates/lock/src/paint.rs): the date over a
- * large time near the top; the signed-in user, a black pill to type the password in and what became
+ * large time near the top; the signed-in user, a rounded field to type the password in and what became
  * of the last one near the bottom. Sizes are in logical pixels.
  *
  * It touches no SDDM global: everything comes from `host`, an object that has
- *   options           object: backdrop, face, shade, font, clock24, scale, session, surface (strings)
+ *   options           object: backdrop, face, shade, font, clock24, scale, session, finish, tone, surface (strings)
  *   users             [{name, realName, icon}]
  *   defaultUser       index of the user to start on
  *   sessions          [string], and defaultSession, the index to start on
@@ -65,7 +65,8 @@ Item {
     readonly property real ui: S.num(cfg.scale, 1, 0.5, 4)
     readonly property real shade: S.num(cfg.shade, 0.33, 0, 1)
     readonly property bool clock24: S.bool(cfg.clock24, true)
-    readonly property string surface: S.hex(cfg.surface, "#0c0d11")
+    readonly property var colors: S.palette(cfg.finish, cfg.tone)
+    readonly property string surface: S.hex(cfg.surface, colors.surface)
     readonly property string backdropPath: S.backdrop(cfg.backdrop)
     readonly property string facePath: S.path(cfg.face)
 
@@ -75,11 +76,10 @@ Item {
     readonly property string face: installed ? S.pick([chosen, "Inter"], installed, "sans-serif") : (chosen !== "" ? chosen : "Inter")
     readonly property string display: installed ? S.pick([chosen, "Inter Display", "Inter"], installed, "sans-serif") : (chosen !== "" ? chosen : "Inter Display")
 
-    // over a wallpaper the island's own light text; over the solid color the slate's
     readonly property bool pictured: backdrop.status === Image.Ready
-    readonly property color text: pictured ? "#f2f2f7" : "#f1f2f3"
-    readonly property color muted: pictured ? Qt.rgba(235 / 255, 235 / 255, 245 / 255, 184 / 255) : "#c2c4c7"
-    readonly property color critical: "#ff453a"
+    readonly property color text: colors.text
+    readonly property color muted: colors.muted
+    readonly property color critical: colors.critical
 
     readonly property bool busy: phase === "checking"
 
@@ -306,6 +306,9 @@ Item {
             time: { box: box(timeLine), baseline: timeLine.y + timeLine.ascent, cap: timeLine.cap, text: timeLine.text },
             status: { box: box(statusLine), baseline: statusLine.y + statusLine.baselineOffset, cap: statusLine.cap, text: statusLine.text, visible: statusLine.visible },
             field: box(field),
+            paint: { surface: surface, clock: String(timeLine.ink), plate: String(field.fill),
+                     avatar: String(avatarItem.fill), radius: field.radius, caret: String(caret.color),
+                     scrim: String(scrim.tint), pictured: pictured, size: timeLine.size },
             name: { box: box(nameLine), baseline: nameLine.y + nameLine.baselineOffset, ascent: nameLine.ascent, descent: nameLine.descent, text: nameLine.text },
             avatar: box(avatarItem),
             focus: entry.focus || manualUser.activeFocus, writable: !entry.readOnly, dots: dots, typed: entry.text.length, caps: caps, shaken: shaken,
@@ -416,6 +419,25 @@ Item {
         color: Qt.rgba(0, 0, 0, root.shade)
     }
 
+    // Match kanade-lock's contrast bands, leaving the center of the wallpaper clear.
+    Rectangle {
+        id: scrim
+        anchors.fill: parent
+        visible: root.pictured
+        readonly property color tint: S.str(root.cfg.tone, "").toLowerCase() === "light" ? "#a0ffffff" : "#a0000000"
+        readonly property real clockEnd: 0.09 + 168 / Math.max(1, root.viewHeight)
+        readonly property real nameStart: 0.92 - 126 / Math.max(1, root.viewHeight)
+        readonly property real fade: Math.min(0.12, (nameStart - clockEnd) / 2)
+        color: tint
+        gradient: fade > 0 ? bands : null
+        property Gradient bands: Gradient {
+            GradientStop { position: scrim.clockEnd; color: scrim.tint }
+            GradientStop { position: scrim.clockEnd + scrim.fade; color: "transparent" }
+            GradientStop { position: scrim.nameStart - scrim.fade; color: "transparent" }
+            GradientStop { position: scrim.nameStart; color: scrim.tint }
+        }
+    }
+
     MouseArea {
         anchors.fill: parent
         onPressed: {
@@ -457,6 +479,8 @@ Item {
         // the avatar, and the user switcher under a click on it or the name
         Avatar {
             id: avatarItem
+            fill: root.colors.plate
+            rim: root.colors.rim
             width: root.avatarSize
             height: root.avatarSize
             x: root.middle - width / 2
@@ -492,6 +516,8 @@ Item {
         // a username field in the same place and typography as the name, for manual entry
         Pill {
             id: manualPill
+            fill: root.colors.plate
+            rim: root.colors.rim
             visible: root.manual
             x: root.middle - root.fieldWidth / 2
             y: root.nameTop - (root.fieldHeight - root.nameHeight) / 2
@@ -556,6 +582,8 @@ Item {
         // the field, shaken aside after a password is refused
         Pill {
             id: field
+            fill: root.colors.plate
+            rim: root.colors.rim
             x: root.middle - root.fieldWidth / 2 + root.shaken
             y: root.fieldTop
             width: root.fieldWidth
@@ -592,7 +620,7 @@ Item {
                 height: 18
                 x: root.dots === 0 ? root.inset : root.inset + (root.dots - 1) * root.pitch + root.dot * 2 + 3
                 y: field.height / 2 - 9
-                color: root.text
+                color: root.colors.caret
                 visible: root.ring === 0 && !root.busy && entry.activeFocus && (root.still || blink.on)
             }
 
@@ -681,6 +709,16 @@ Item {
             }
         }
 
+        Rectangle {
+            visible: root.pictured && statusLine.visible
+            color: root.colors.plate
+            radius: height / 2
+            width: statusLine.width + 24
+            height: 28
+            x: root.middle - width / 2
+            y: root.statusTop + (root.statusHeight - height) / 2
+        }
+
         // what became of the last password
         Line {
             id: statusLine
@@ -695,6 +733,13 @@ Item {
             maxWidth: Math.min(560, root.viewWidth - 48)
             x: root.middle - width / 2
             base: root.statusTop + root.statusHeight / 2 + cap / 2
+        }
+
+        Rectangle {
+            visible: root.pictured && chipRow.width > 0
+            color: root.colors.plate
+            radius: height / 2
+            anchors.fill: chipRow
         }
 
         // the quiet controls below it

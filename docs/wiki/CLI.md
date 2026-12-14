@@ -37,6 +37,10 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 - `settings open [<page>]` opens [Settings](Settings.md). Omit the page to return to the last one. Use `settings close` to close it.
 - `gesture record <name>` records a stroke three times. `gesture list` shows mappings, `gesture` starts recognition and `gesture forget <name>` removes a recording. See [Gestures](Gestures.md).
 
+### Switch windows by workspace
+
+On niri, run `kanade strip open` or `kanade minimap open`. The focused monitor comes first. Tiles use compositor metadata, app icons and window titles. Kanade takes no screenshots for this view. The frame marks the visible area and off-screen columns dim. Click a tile or use the arrows and Enter to focus a window. Escape closes the view.
+
 ### Choose a line from stdin
 
 ```sh
@@ -47,7 +51,7 @@ printf '%s\n' Work Personal Archive | kanade dmenu --prompt 'Folder'
 
 ## Notifications and clipboard
 
-`kanade notifications clear` dismisses all notifications. To silence interruptions for a meeting, pick a duration or a local end time.
+`kanade notifications clear` dismisses all notifications, including those hidden by [search filters](Notifications.md). To silence interruptions for a meeting, pick a duration or a local end time.
 
 ```sh
 kanade notifications dnd on 1h30m
@@ -77,7 +81,9 @@ kanade capture record stop
 
 `capture record status` reports progress. `pause` and `resume` need `ffmpeg`. After resuming, wait for `stop` to finish joining the segments before using the file in `~/Videos/Screencasts`. Locking stops and saves the recording. See [Capture](Capture.md) for dependencies and audio sync.
 
-On niri, `capture color` copies and prints a hex color. `capture cast window [<id>]` or `capture cast monitor [<output>]` switches an existing dynamic share to the selected target. Omit the argument to use the focused one. `capture cast clear` clears the target.
+`capture color` copies and prints a hex color with `wl-copy`. Umbriel also needs `slurp` and `grim`.
+
+On niri, `capture cast window [<id>]` or `capture cast monitor [<output>]` switches an existing dynamic share to the selected target. Omit the argument to use the focused one. `capture cast clear` clears the target.
 
 ## Dictation
 
@@ -111,14 +117,20 @@ Success means Kanade accepted the request. Check the Island for authentication p
 | `wifi on\|off\|toggle\|status` | Control the NetworkManager radio. Turning it off disconnects Wi-Fi. |
 | `bluetooth on\|off\|toggle\|status` | Control the BlueZ adapter. |
 | `power-profile set <profile>` | Choose an available profile. Use `power-profile status` to list them or `power-profile cycle` to advance. |
-| `battery limit on\|off\|status` | Use UPower's charge threshold when the hardware supports it. |
+| `battery limit on\|off\|status` | Check or toggle the [charge limit](#charge-limit). |
 | `brightness set <percent>` | Set 1 to 100. `brightness up` and `down` step by five. `brightness status` shows the level. |
 | `volume set <percent>` | Set 0 to 100. `volume up [<step>]` and `down [<step>]` default to five points. |
 | `volume mute` or `volume mic-mute` | Toggle speaker or microphone mute. Append `on` or `off` for a specific state. `volume status` shows both. |
 | `osd volume\|brightness` | Show the current level after an external shortcut changes it. |
-| `media play-pause\|next\|previous` | Control the playing or last selected player. |
+| `media play-pause\|next\|previous` | Control the playing or last selected player. Open [Media](Media.md) for seeking and lyrics. |
 
 `wallpaper set <path>` sets all monitors by default. `wallpaper shuffle` normally changes the focused monitor. Append `--output eDP-1` or `--output all` to select a target. `wallpaper status` shows current images and the palette source. See [Wallpapers](Wallpapers.md).
+
+### Charge limit
+
+Run `kanade battery limit status` before switching the limit `on` or `off`. UPower uses the device’s threshold. If UPower is unavailable or lacks a supported battery, Kanade tries IdeaPad conservation mode, then the kernel’s `charge_control_end_threshold`.
+
+The numeric fallback writes **80% on and 100% off**, replacing any previous limit. IdeaPad mode uses a hardware switch. A protected write may prompt through `pkexec`. The command accepts no percentage.
 
 ## Calendar, weather and timer
 
@@ -175,7 +187,7 @@ To undo an edit, run `kanade niri-config undo` or `kanade umbriel-config undo` w
 - `status` reports the last configuration load, errors and pending restarts. `doctor` runs read-only diagnostics and exits 1 on failure.
 - `completions bash|fish|zsh` prints a completion script. See [Installation](Installation.md).
 - `update` builds GitHub's `main` with Cargo, replaces `~/.cargo/bin/kanade`, refreshes the user unit and restarts it if active. A failed build leaves the installed binary intact.
-- `sddm status` prints the required administrator steps. `sddm setup` requires root. `sync` updates backdrop data. See [SDDM](SDDM.md) before using `sddm enable`, `disable` or `theme list|info|use`.
+- `sddm status` prints [repair steps](SDDM.md#repair-before-logging-out) for root and the desktop user. Check the report even on exit 0. `sddm setup` requires root. `sync` updates backdrop data. See [SDDM](SDDM.md) before using `sddm enable`, `disable` or `theme list|info|use`.
 
 ## Inspection
 

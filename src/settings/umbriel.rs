@@ -1032,6 +1032,7 @@ pub struct State {
     pub config_missing: bool,
     values: HashMap<&'static str, Reading>,
     pub rules: Vec<RuleInfo>,
+    pub(crate) blur: umbriel_config::rules::BlurRules,
     bindings: Vec<Binding>,
     pub not_editable: Option<String>,
     pub unreadable: Option<String>,
@@ -1315,6 +1316,7 @@ impl State {
         self.config_missing = done.read.config_missing;
         self.values = done.read.values;
         self.rules = done.read.rules;
+        self.blur = done.read.blur;
         self.bindings = done.read.bindings;
         self.not_editable = done.read.not_editable;
         self.unreadable = done.read.unreadable;
@@ -1596,6 +1598,7 @@ enum Job {
 struct Read {
     values: HashMap<&'static str, Reading>,
     rules: Vec<RuleInfo>,
+    blur: umbriel_config::rules::BlurRules,
     bindings: Vec<Binding>,
     not_editable: Option<String>,
     unreadable: Option<String>,
@@ -1898,7 +1901,7 @@ fn read_all(editor: &Editor) -> Read {
         read.values.insert(item.path, editor.read(item.path));
     }
 
-    read.rules = editor.rules().unwrap_or_default();
+    (read.rules, read.blur) = editor.rules_with_blur().unwrap_or_default();
     read.bindings = editor.list_bindings().unwrap_or_default();
 
     read

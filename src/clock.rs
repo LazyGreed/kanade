@@ -334,6 +334,7 @@ pub fn spawn() {
     };
 
     let timer = TIMER.get_or_init(|| fd);
+    arm_appearance();
 
     match timer.try_clone() {
         Ok(timer) => {
@@ -415,8 +416,20 @@ fn follow(timer: &mut File) {
 
             *ARMED.locked() = None;
             drop(WallClock::write());
+            if arm_appearance() {
+                crate::reload::refresh_tone();
+            }
         }
     });
+}
+
+// Keep the minute timer armed even when no visible window shows a clock.
+pub(crate) fn arm_appearance() -> bool {
+    let automatic = crate::config::get().appearance.tone_mode != crate::look::ToneMode::Manual;
+    if automatic {
+        minute();
+    }
+    automatic
 }
 
 // the local time now, asking for a redraw when the minute turns

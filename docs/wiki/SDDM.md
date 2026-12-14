@@ -15,6 +15,12 @@ If you’re switching display managers, read the [installer options](Installatio
 
 `kanade sddm theme list` and `kanade sddm theme info kanade` inspect themes. Only the root-installed `kanade` theme supports selection and backdrop sync.
 
+## Repair before logging out
+
+Run `kanade sddm status` as your desktop user after an upgrade. Read the report even if the command succeeds. SDDM can read the overlay while the selected theme is missing or outdated.
+
+Follow the printed steps in order. Run any requested `kanade sddm setup` and directory repairs as root before `kanade sddm sync` as your desktop user. If another config overrides the theme, edit the file the report names. Recheck status before logging out.
+
 ## Change the backdrop
 
 To use a separate picture, add this to your [configuration](Configuration.md) and run `kanade sddm sync`.
@@ -36,6 +42,6 @@ Run `kanade sddm disable` as your normal user. It stops wallpaper sync, removes 
 If you can't reach the graphical login, switch to a text console with Ctrl+Alt+F3 and log in. **Restarting SDDM logs out everyone using the graphical desktop.** Save any open work before running these commands.
 
 ```sh
-sudo rm /etc/sddm.conf.d/zz-kanade.conf
+sudo mv -n /etc/sddm.conf.d/zz-kanade.conf /etc/sddm.conf.d/zz-kanade.conf.disabled
 sudo systemctl restart sddm
 ```

@@ -12,9 +12,8 @@ use toml::Value;
 
 use super::class::{self, Class, plain};
 use super::{
-    Config, OWN, USER, Wanted, Where, apply, cli, config, fail, largest_output, locked,
-    make_prefix, modes, owned, plain_target, pointed, pointing, root_owned_read_only, source_of,
-    theme_ok, theme_state,
+    Config, OWN, USER, Wanted, Where, apply, cli, config, fail, gather, largest_output, locked,
+    modes, owned, plain_target, pointed, pointing, source_of, theme_ok, theme_state,
 };
 
 // the most themes listed: an install holds a few dozen
@@ -311,28 +310,12 @@ fn bring(w: &Where, config: &Config) -> Result<String, String> {
         ));
     }
 
-    let prefix = w.text()?;
-    let executable_ready = root_owned_read_only(&w.root, &w.prefix()).is_ok()
-        && root_owned_read_only(&w.root, &w.prefix().join("themes")).is_ok()
-        && root_owned_read_only(&w.root, &w.overlay(OWN)).is_ok()
-        && w.overlay(OWN).join("metadata.desktop").is_file();
-    let data_ready = owned(&w.data()).is_ok();
-    let mut text = String::new();
-
-    if !executable_ready || !data_ready {
-        let make = make_prefix(&prefix);
-        if !data_ready || root_owned_read_only(&w.root, &w.prefix()).is_err() {
-            let _ = writeln!(text, "as root: {make}");
-        }
-        if !executable_ready {
-            text.push_str("as root: kanade sddm setup\n");
-        }
-        text.push_str("then run `kanade sddm sync`\n");
-    } else {
-        text.push_str(&locked(w, || apply(w, config, source_of, largest_output))?);
+    let status = gather(w, config)?;
+    if status.steps.contains(&super::Step::Sync) {
+        return Ok(status.then());
     }
+    let mut text = locked(w, || apply(w, config, source_of, largest_output))?;
     text.push_str(&pointing(w, &theme)?);
-
     Ok(text)
 }
 

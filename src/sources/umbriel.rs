@@ -181,6 +181,7 @@ pub struct Umbriel {
     // seen.focused_output intentionally retains navigation's remembered/first-output fallback.
     confirmed_output: Option<String>,
     output_names: BTreeSet<String>,
+    outputs_known: bool,
 }
 
 impl Umbriel {
@@ -565,9 +566,7 @@ pub fn follow() {
         let mut backoff = Backoff::new(FIRST_RETRY, LAST_RETRY);
 
         loop {
-            if socket_path().is_none() {
-                return;
-            }
+            // A restarting compositor may temporarily remove its socket.
             let started = std::time::Instant::now();
             let reached = run_stream();
 
@@ -620,17 +619,18 @@ fn run_stream() -> bool {
 // the Dock even though the socket is already gone, so `active()` would no longer say Umbriel.
 fn end_stream() {
     let mut state = Umbriel::write();
-    state.connected = false;
-    state.seen = Seen::default();
-    state.raw_windows.clear();
-    state.raw_workspaces.clear();
-    state.output_widths.clear();
-    state.output_origins.clear();
-    state.output_names.clear();
-    state.confirmed_output = None;
-    state.workspace_bridge.targets.clear();
+    reset_connection(&mut state);
     drop(state);
     super::windows::hear_umbriel();
+}
+
+// Never reuse an ID held by a frame from the previous connection.
+fn reset_connection(state: &mut Umbriel) {
+    let window_id = state.window_bridge.next_id;
+    let workspace_id = state.workspace_bridge.next_id;
+    *state = Umbriel::default();
+    state.window_bridge.next_id = window_id;
+    state.workspace_bridge.next_id = workspace_id;
 }
 
 struct ParsedWindow {
@@ -987,9 +987,7 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
     parsed_workspaces.sort_by_key(|w| (w.output.clone(), w.index, w.id));
     state.seen.workspaces = parsed_workspaces;
 
-    if !state.raw_windows.is_empty() {
-        update_windows_from_raw(state);
-    }
+    update_windows_from_raw(state);
 }
 
 pub(crate) fn handle_event(event: &Json) {
@@ -1038,6 +1036,15 @@ pub(crate) fn publish_dock() {
     }
 }
 
+fn live_output(state: &Umbriel, item: &Json) -> bool {
+    !state.outputs_known
+        || (!state.output_names.is_empty()
+            && item
+                .get("output")
+                .and_then(Json::as_str)
+                .is_none_or(|name| state.output_names.contains(name)))
+}
+
 fn apply_event(state: &mut Umbriel, event: &Json) {
     let Some(event_type) = event.get("event").and_then(Json::as_str) else {
         return;
@@ -1067,7 +1074,11 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                 {
                     state.confirmed_output = Some(output.to_owned());
                 }
-                state.raw_windows = windows.to_vec();
+                state.raw_windows = windows
+                    .iter()
+                    .filter(|w| live_output(state, w))
+                    .cloned()
+                    .collect();
                 update_windows_from_raw(state);
             }
         }
@@ -1089,7 +1100,12 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                 {
                     state.confirmed_output = Some(output.to_owned());
                 }
-                update_workspaces(state, workspaces);
+                let live: Vec<_> = workspaces
+                    .iter()
+                    .filter(|ws| live_output(state, ws))
+                    .cloned()
+                    .collect();
+                update_workspaces(state, &live);
             }
         }
         "keyboard_layout" => {
@@ -1120,7 +1136,14 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                 let mut focused = None;
                 let mut first = None;
                 for out in outputs {
-                    if let Some(name) = out.get("name").and_then(Json::as_str) {
+                    if out.get("enabled").and_then(Json::as_bool) == Some(false) {
+                        continue;
+                    }
+                    if let Some(name) = out
+                        .get("name")
+                        .and_then(Json::as_str)
+                        .filter(|name| !name.is_empty())
+                    {
                         state.output_names.insert(name.to_owned());
                         if first.is_none() {
                             first = Some(name.to_string());
@@ -1156,14 +1179,30 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                         }
                     }
                 }
+                state.outputs_known = true;
                 state.confirmed_output = focused.clone();
-                if let Some(out) = focused {
-                    state.seen.focused_output = Some(out);
-                } else if state.seen.focused_output.is_none() {
-                    state.seen.focused_output = first;
-                }
-                if !state.raw_windows.is_empty() {
-                    update_windows_from_raw(state);
+                state.seen.focused_output = focused
+                    .clone()
+                    .or_else(|| {
+                        state
+                            .seen
+                            .focused_output
+                            .take()
+                            .filter(|name| state.output_names.contains(name))
+                    })
+                    .or(first);
+                // Discard removed outputs before recomputing focus from cached snapshots.
+                state.raw_windows = std::mem::take(&mut state.raw_windows)
+                    .into_iter()
+                    .filter(|w| live_output(state, w))
+                    .collect();
+                let workspaces: Vec<_> = std::mem::take(&mut state.raw_workspaces)
+                    .into_iter()
+                    .filter(|ws| live_output(state, ws))
+                    .collect();
+                update_workspaces(state, &workspaces);
+                if focused.is_some() {
+                    state.seen.focused_output = focused;
                 }
             }
         }
@@ -1174,6 +1213,36 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_reconnect_and_empty_outputs_drop_old_previews() {
+        let mut state = Umbriel::default();
+        let ws = serde_json::json!({"event":"workspaces","data":[{"id":"A:1","output":"A","focused":true}]});
+        let win = serde_json::json!({"event":"windows","data":[{"id":"abc","workspace":"A:1","output":"A","active":true}]});
+        apply_event(&mut state, &ws);
+        apply_event(&mut state, &win);
+        let old = state.seen.windows[0].id;
+        let old_ws = state.seen.workspaces[0].id;
+        apply_event(
+            &mut state,
+            &serde_json::json!({"event":"outputs","data":[]}),
+        );
+        apply_event(&mut state, &win);
+        apply_event(&mut state, &ws);
+        assert!(state.seen.windows.is_empty() && state.seen.workspaces.is_empty());
+        assert!(state.seen.focused_output.is_none() && state.seen.focused_window.is_none());
+        assert!(state.workspace_bridge.target(old_ws).is_none());
+        reset_connection(&mut state);
+        apply_event(&mut state, &win);
+        apply_event(&mut state, &ws);
+        assert_ne!(state.seen.windows[0].id, old);
+        assert_ne!(state.seen.workspaces[0].id, old_ws);
+        assert_eq!(state.window_bridge.hex(old), None);
+        assert_eq!(
+            state.seen.windows[0].workspace_id,
+            Some(state.seen.workspaces[0].id)
+        );
+    }
 
     #[test]
     fn outputs_parse_live_schema_and_skip_bad_modes_without_shifting_current() {
@@ -1247,11 +1316,11 @@ mod tests {
         apply_event(&mut state, &outputs_json);
         assert_eq!(state.seen.focused_output.as_deref(), Some("eDP-1"));
 
-        // When no output has focus, existing focused_output is preserved
+        // A removed output cannot retain navigation focus.
         let outputs_unfocused =
             json::parse(r#"{"event":"outputs","data":[{"name":"DP-2","focused":false}]}"#).unwrap();
         apply_event(&mut state, &outputs_unfocused);
-        assert_eq!(state.seen.focused_output.as_deref(), Some("eDP-1"));
+        assert_eq!(state.seen.focused_output.as_deref(), Some("DP-2"));
 
         // When no output has focus and focused_output is None, fallback to first output
         state.seen.focused_output = None;

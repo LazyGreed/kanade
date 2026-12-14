@@ -3,6 +3,7 @@ use crate::{FontFile, Fonts, Image, Media};
 
 fn scene(palette: Palette, otherwise: Color, scrim: Color) -> Scene {
     Scene {
+        preferences: Default::default(),
         palette,
         backdrop: Backdrop::Wallpaper {
             image: Image {
@@ -73,6 +74,51 @@ fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
     let mut frame = paint(&look, size).unwrap();
     draw_caret(&mut frame, &look, caret(&look).unwrap());
     frame
+}
+
+#[test]
+fn lock_preview_matches_the_prepared_lock_frame() {
+    let (fonts, faces) = crate::preview::embedded_faces().unwrap();
+    let light = Color::rgba(247, 247, 242, 255);
+    let dark = Color::rgba(23, 25, 27, 255);
+    for (surface, text) in [(light, dark), (dark, light)] {
+        for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+            let palette = Palette {
+                finish,
+                text,
+                muted: text,
+                critical: text,
+                plate: surface.faded(if finish == Finish::Blur { 0.77 } else { 1.0 }),
+                rim: text,
+                action: text,
+                on_action: surface,
+            };
+            let mut sample = scene(palette, surface, surface);
+            sample.backdrop = Backdrop::Solid(surface);
+            sample.fonts = fonts.clone();
+            sample.status.clear();
+            sample.critical = false;
+            let size = (640, 400);
+            let prepared = picture::prepare(&sample.backdrop, None, size, 0.5).unwrap();
+            let look = Look {
+                scene: &sample,
+                position: None,
+                faces: Some(&faces),
+                prepared: Some(&prepared),
+                face: None,
+                field: Field {
+                    typed: 0,
+                    caps_lock: false,
+                },
+                shaken: 0.0,
+                size: (1280.0, 800.0),
+                scale: 0.5,
+            };
+            let expected = paint(&look, size).unwrap();
+            let preview = crate::preview(palette, surface, sample.preferences, size).unwrap();
+            assert!(preview.rgba == expected.data(), "{finish:?} {surface:?}");
+        }
+    }
 }
 
 #[test]

@@ -1,6 +1,5 @@
-//! The Displays page lists the connected monitors, its controls trying a
-//! change in niri at once and the footer asking to keep it (`settings::outputs`). A press posts to
-//! the worker; nothing here asks niri or touches the config.
+//! Displays tries hardware changes through the compositor and asks to keep them (`settings::outputs`). A press posts to
+//! the worker. Appearance changes go directly through Kanade's settings and Undo.
 
 use super::*;
 
@@ -217,6 +216,7 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &Palette) -> Box<
         rows.push(vrr_row(monitor, acts && on, settings, roles));
     }
     rows.push(position_row(monitor, acts && on, settings, roles));
+    rows.push(appearance(&name, settings, roles));
 
     let selected = settings.outputs.selected.as_deref() == Some(&name);
     if selected {
@@ -235,6 +235,101 @@ fn monitor_view(monitor: &Monitor, settings: &Settings, roles: &Palette) -> Box<
         .width(content())
         .gap(HEADING),
     )
+}
+
+fn appearance_path(name: &str, field: &str) -> Vec<String> {
+    vec![
+        "output".into(),
+        name.into(),
+        "appearance".into(),
+        field.into(),
+    ]
+}
+
+fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    use crate::config::Kind;
+    use toml::Value;
+
+    let read = settings.read.on(name);
+    let mut rows = children![
+        Text::new("Kanade appearance")
+            .size(theme::text::BODY_LARGE)
+            .weight(theme::text::SEMIBOLD)
+            .color(roles.ink)
+    ];
+    for field in ["finish", "tone", "shape", "accent", "custom_accent"] {
+        let path = appearance_path(name, field);
+        let saved = settings.set_here(&path);
+        let setting = crate::config::setting(&format!("appearance.{field}")).unwrap();
+        let id = format!("output {name} appearance {field}");
+        let write = path.clone();
+        let control = match &setting.kind {
+            Kind::Choice(options, value) => segmented(
+                id.clone(),
+                options,
+                (value.get)(&read),
+                settings,
+                roles,
+                true,
+                move |choice| change(write.clone(), Some(Value::String(choice.into()))),
+            ),
+            Kind::Text(_) if saved || read.appearance.accent == crate::look::Accent::Custom => {
+                let input = outputs::input(name, 'c');
+                let color = read
+                    .appearance
+                    .custom_accent
+                    .as_deref()
+                    .unwrap_or("#RRGGBB");
+                text_field(input, 116.0, color, roles, move |text| {
+                    let color = text.trim();
+                    change(
+                        write.clone(),
+                        (!color.is_empty()).then(|| Value::String(color.into())),
+                    );
+                    if Settings::read().refused.is_none() {
+                        TextInput::set_text(input, "");
+                    }
+                })
+            }
+            _ => continue,
+        };
+        let mut items = children![
+            Rectangle::new()
+                .width(110.0)
+                .height(30.0)
+                .align_child(Start, Center)
+                .child(
+                    Text::new(setting.label)
+                        .size(theme::text::LABEL)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(roles.ink)
+                )
+        ];
+        items.push(control);
+        if saved {
+            items.push(link(
+                format!("inherit {id}"),
+                "inherit",
+                "Inherit",
+                settings,
+                roles,
+                move || change(path.clone(), None),
+            ));
+        } else {
+            let origin = if settings.set_in_config(&path) {
+                "From config"
+            } else {
+                "Inherited"
+            };
+            items.push(Box::new(
+                Text::new(origin)
+                    .size(theme::text::LABEL_SMALL)
+                    .color(roles.graphite),
+            ));
+        }
+        rows.push(Box::new(flow(items, content(), 10.0)));
+    }
+    Box::new(Column::new(rows).width(content()).gap(8.0))
 }
 
 fn row_label(
