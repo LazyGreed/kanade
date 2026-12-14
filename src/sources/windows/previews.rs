@@ -92,7 +92,13 @@ impl Source {
                 }
                 // ScreenshotWindow always changes the clipboard. Use the recorder's
                 // ledger and private per-window PipeWire node instead.
-                let cast = recording::Cast::open(*window).ok()?;
+                let cast = recording::Cast::open_checked(*window)
+                    .inspect_err(|error| {
+                        if error.stop_failed {
+                            STOP_FAILED.store(true, Ordering::Relaxed);
+                        }
+                    })
+                    .ok()?;
                 let image = self.niri_frame(cast.node, *window);
                 if !cast.stop() {
                     STOP_FAILED.store(true, Ordering::Relaxed);
