@@ -17,6 +17,7 @@ use crate::sources::battery::BatteryLevel;
 use crate::sources::notifications::Notifications;
 use crate::sources::playback::{Keys, NowPlaying, Remote};
 use crate::sources::wallpaper;
+use crate::sources::weather::Weather;
 use crate::{clock, config, theme};
 
 use super::keyboard::Keyboard;
@@ -91,12 +92,20 @@ fn scened(monitor: &Monitor) -> Scene {
     let layout = Keyboard::read().label.clone();
 
     // the battery, and how many notifications wait: numbers only, never a notification's words
-    let battery = {
+    let preferences = preferences(&config, appearance);
+    let battery = if preferences.battery {
         let level = BatteryLevel::read();
         level.percent.map(|percent| kanade_lock::Battery {
             percent,
             charging: level.charging,
         })
+    } else {
+        None
+    };
+    let temperature = if preferences.weather && crate::modules::on("weather") {
+        temperature(&config, &Weather::read(), clock::unix_seconds())
+    } else {
+        None
     };
     let waiting = Notifications::read().list().len();
 
@@ -116,10 +125,17 @@ fn scened(monitor: &Monitor) -> Scene {
         Default::default()
     };
 
-    let fonts = fonts_for(&who.name, &layout, status, &date, media.as_ref());
+    let fonts = fonts_for(
+        &who.name,
+        &layout,
+        status,
+        &date,
+        temperature.as_deref(),
+        media.as_ref(),
+    );
 
     Scene {
-        preferences: preferences(&config, appearance),
+        preferences,
         backdrop,
         date,
         time,
@@ -130,11 +146,20 @@ fn scened(monitor: &Monitor) -> Scene {
         refused: said.wrong,
         layout,
         battery,
+        temperature,
         waiting,
         media,
         palette: palette(appearance.finish, appearance.tone, roles),
         fonts,
     }
+}
+
+fn temperature(config: &config::Config, weather: &Weather, now: i64) -> Option<String> {
+    let forecast = weather.forecast.as_ref()?;
+    if config.location.as_ref() != Some(&forecast.location) || weather.stale(now) {
+        return None;
+    }
+    Some(config.units.temperature(forecast.current.temperature))
 }
 
 fn background(
@@ -162,6 +187,13 @@ fn preferences(
     let shape = appearance.shape;
     kanade_lock::Preferences {
         clock_px: config.lock_clock_size.clamp(64, 112) as u8,
+        clock_layout: match config.lock_clock_layout {
+            "stacked" => kanade_lock::ClockLayout::Stacked,
+            "compact" => kanade_lock::ClockLayout::Compact,
+            _ => kanade_lock::ClockLayout::Classic,
+        },
+        battery: matches!(config.lock_widgets, "battery" | "both"),
+        weather: matches!(config.lock_widgets, "weather" | "both"),
         avatar: config.lock_avatar,
         radius: (shape != Corners::Finish)
             .then(|| shape.radius(appearance.finish, f32::from(u8::MAX)) as u8),
@@ -226,6 +258,79 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
 }
 
 #[test]
+fn lock_weather_only_shows_a_fresh_temperature_for_the_selected_location() {
+    use crate::sources::weather::{Condition, Current, Forecast, State, Units};
+    let location = config::Location::new(10.0, 20.0).unwrap();
+    let mut config = config::Config {
+        location: Some(location),
+        units: Units::Imperial,
+        ..Default::default()
+    };
+    assert_eq!(temperature(&config, &Weather::default(), 100), None);
+    let weather = Weather {
+        state: State::Fetched,
+        forecast: Some(Forecast {
+            location,
+            at: 100,
+            offset: 0,
+            current: Current {
+                temperature: 10.0,
+                feels: None,
+                humidity: None,
+                wind: None,
+                condition: Condition::Clear,
+                day: true,
+            },
+            days: vec![],
+        }),
+    };
+    assert_eq!(temperature(&config, &weather, 100).as_deref(), Some("50°"));
+    assert_eq!(temperature(&config, &weather, 86_500), None);
+    config.location = Some(config::Location::new(30.0, 40.0).unwrap());
+    assert_eq!(temperature(&config, &weather, 100), None);
+}
+
+#[test]
+fn lock_preview_options_change_only_the_clock_and_corner() {
+    let roles = theme::Palette::notebook(Tone::Light).shell();
+    let draw = |layout, widgets| {
+        let config = config::Config {
+            lock_clock_layout: layout,
+            lock_widgets: widgets,
+            lock_backdrop: LockBackdrop::Solid,
+            ..Default::default()
+        };
+        preview(&config, &config.appearance, roles, (160, 400))
+            .unwrap()
+            .rgba
+    };
+    let classic = draw("classic", "none");
+    let stacked = draw("stacked", "none");
+    let compact = draw("compact", "none");
+    let corner = 24 * 160 * 4;
+    let below = 130 * 160 * 4;
+    for (a, b) in [
+        (&classic, &stacked),
+        (&stacked, &compact),
+        (&compact, &classic),
+    ] {
+        assert!(a[..corner] == b[..corner]);
+        assert!(a[corner..below] != b[corner..below]);
+        assert!(a[below..] == b[below..]);
+    }
+    let battery = draw("classic", "battery");
+    let weather = draw("classic", "weather");
+    let both = draw("classic", "both");
+    let frames = [&classic, &battery, &weather, &both];
+    for (i, frame) in frames.iter().enumerate() {
+        assert!(frame[corner..] == classic[corner..]);
+        for previous in &frames[..i] {
+            assert!(frame[..corner] != previous[..corner]);
+        }
+    }
+}
+
+#[test]
 fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
     use kanade_lock::Preferences;
     let pixel = |frame: &Picture, x: usize, y: usize| {
@@ -284,6 +389,7 @@ fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
                 clock_px: 64,
                 avatar: false,
                 radius: Some(0),
+                ..Preferences::default()
             });
             assert!(ink(&compact, 140..246) < ink(&frame, 140..246) / 2);
             assert_eq!(ink(&compact, 535..570), 0);
@@ -473,6 +579,7 @@ fn fonts_for(
     layout: &str,
     status: &str,
     date: &str,
+    temperature: Option<&str>,
     media: Option<&kanade_lock::Media>,
 ) -> Fonts {
     static LAST: Mutex<Option<(u64, Vec<FontFile>)>> = Mutex::new(None);
@@ -480,6 +587,7 @@ fn fonts_for(
     let details = media.and_then(|media| media.details.as_ref());
     let mut chars: Vec<_> = [name, layout, status, date]
         .into_iter()
+        .chain(temperature)
         .chain(
             details
                 .into_iter()
@@ -555,7 +663,7 @@ fn lock_fallback_covers_visible_cjk_with_a_latin_account_and_mixed_labels() {
         }),
     };
     assert!(
-        fonts_for("Alex", "US", "", "Monday", None)
+        fonts_for("Alex", "US", "", "Monday", None, None)
             .fallbacks
             .is_empty()
     );
@@ -573,13 +681,19 @@ fn lock_fallback_covers_visible_cjk_with_a_latin_account_and_mixed_labels() {
     };
     for (fonts, required) in [
         (
-            fonts_for("Alex", "US", "", "Monday", Some(&media)),
+            fonts_for("Alex", "US", "", "Monday", None, Some(&media)),
             "夜明け中文가수",
         ),
-        (fonts_for("林 Alex 김", "US", "", "Monday", None), "林김"),
-        (fonts_for("Alex", "한", "", "Monday", None), "한"),
-        (fonts_for("Alex", "US", "再試行", "Monday", None), "再試行"),
-        (fonts_for("Alex", "US", "", "月曜日", None), "月曜日"),
+        (
+            fonts_for("林 Alex 김", "US", "", "Monday", None, None),
+            "林김",
+        ),
+        (fonts_for("Alex", "한", "", "Monday", None, None), "한"),
+        (
+            fonts_for("Alex", "US", "再試行", "Monday", None, None),
+            "再試行",
+        ),
+        (fonts_for("Alex", "US", "", "月曜日", None, None), "月曜日"),
     ] {
         let mut missing: Vec<_> = required.chars().filter(|&ch| installed(ch)).collect();
         for file in fonts.fallbacks {
