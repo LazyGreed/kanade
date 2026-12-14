@@ -18,6 +18,10 @@
 //! look like the shell's own controls (`RESERVED`), best effort: invisible characters and edge
 //! punctuation are ignored in the comparison, a look-alike in other scripts can still pass.
 
+mod plugins;
+
+pub use plugins::{DeskWidget, WidgetRequest, desk_widgets};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
@@ -151,6 +155,7 @@ pub enum Request {
     },
 
     List,
+    Widget(WidgetRequest),
 
     // the client's own: starts it, runs the command, ends it by its exit status
     Run {
@@ -167,6 +172,26 @@ impl Request {
         let title = |words: &[&str]| Some(line(words, TITLE)).filter(|title| !title.is_empty());
 
         match arguments {
+            ["plugin", "v1", "island", args @ ..]
+                if matches!(
+                    args.first().copied(),
+                    Some(
+                        "start"
+                            | "detail"
+                            | "progress"
+                            | "touch"
+                            | "actions"
+                            | "pressed"
+                            | "wait"
+                            | "end"
+                            | "fail"
+                            | "list"
+                    )
+                ) =>
+            {
+                Self::parse(args)
+            }
+            ["plugin", "v1", "widget", args @ ..] => WidgetRequest::parse(args).map(Self::Widget),
             ["start", key, words @ ..] => Some(Request::Start {
                 id: id(key)?,
                 title: title(words)?,
@@ -257,7 +282,11 @@ activity actions <id> [<key>=<label>]...
 activity pressed <id>
 activity wait <id> [--timeout <seconds>]
 activity list
+activity plugin v1 island <verb> [<args>...]
+activity plugin v1 widget show|update <id> <seconds> <text> [<value> [<amount>]]
+activity plugin v1 widget remove <id>
 activity run <id> <title> [--action <key>=<label>]... -- <command>...
+  plugin v1: island accepts the activity verbs above except run. Desk widgets expire in 1 to 3600 seconds. Quote text and value separately
   <id>: 1 to {ID} letters, digits, '.', '_' or '-', not starting with '{NOTIFICATION}' or '{LAUNCHER}'; it names one live Activity until it ends
   <title>: what it is, one line, cut to {TITLE} characters
   <amount>: a percent like 40 or 40%, or a fraction like 0.4
@@ -485,6 +514,7 @@ fn share(id: &str) -> Option<(&'static str, usize)> {
 #[derive(Debug, Default)]
 pub struct Board {
     live: BTreeMap<String, Entry>,
+    widgets: plugins::Widgets,
 
     // the last start's `Job::serial`; no two starts of an id share one
     serial: u32,
@@ -494,6 +524,7 @@ impl Board {
     const fn new() -> Board {
         Board {
             live: BTreeMap::new(),
+            widgets: plugins::Widgets::new(),
             serial: 0,
         }
     }
@@ -884,6 +915,14 @@ pub fn request(request: Request) -> Result<String, String> {
             (id, job)
         }
         Request::Pressed { id } => return board.pressed(&id, now),
+        Request::Widget(change) => {
+            if !crate::modules::on("desk") {
+                return Err(crate::cli::module_off("desk"));
+            }
+            board.widgets.apply(change, Instant::now())?;
+            CHANGED.notify_one();
+            return Ok(String::new());
+        }
         Request::List => return Ok(board.list().join("\n")),
         // these run in the client; a `pressed-wait` is answered by `held`, before `run`
         Request::Run { .. } | Request::Wait { .. } | Request::PressedWait { .. } => {
@@ -1094,7 +1133,8 @@ pub fn follow() {
             }
         }
 
-        board = match [board.due(stale), board.held_until()]
+        let widgets_due = board.widgets.publish(now);
+        board = match [board.due(stale), board.held_until(), widgets_due]
             .into_iter()
             .flatten()
             .min()
