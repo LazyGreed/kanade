@@ -159,6 +159,10 @@ struct Part {
     fade: f32,
 }
 
+pub(super) fn current_shot(name: &str) -> Option<Arc<Bitmap>> {
+    Moving::read().part(name).map(|part| part.shot)
+}
+
 impl Service for Moving {
     fn new() -> Self {
         Self::default()
@@ -294,6 +298,14 @@ fn showing(name: &str) -> Option<Showing> {
  * hidden while no shot is set there, so the wallpaper is awww's alone again
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
+    if let Some(image) = super::wallpaper::transition::frame(&monitor.name, None) {
+        return shell().visible(true).child(
+            Rectangle::new()
+                .width(Size::Parent)
+                .height(Size::Parent)
+                .fill(image),
+        );
+    }
     let part = Moving::read_part(&monitor.name).part(&monitor.name);
 
     let Some(part) = part else {
@@ -340,10 +352,12 @@ fn shell() -> LayerWindow {
  */
 #[derive(Default)]
 struct Asked {
-    newest: Option<(PathBuf, Output)>,
+    pending: VecDeque<(PathBuf, Output)>,
 }
 
-static ASKED: Mutex<Asked> = Mutex::new(Asked { newest: None });
+static ASKED: Mutex<Asked> = Mutex::new(Asked {
+    pending: VecDeque::new(),
+});
 
 // every waker takes the lock first, so a wake is never lost between a look and a wait
 static WAKE: Condvar = Condvar::new();
@@ -355,7 +369,13 @@ static STARTED: Once = Once::new();
 
 // asks for `path` to be drawn on `output` in place of what was drawn before
 pub fn play(path: PathBuf, output: Output) {
-    ASKED.locked().newest = Some((path, output));
+    {
+        let mut asked = ASKED.locked();
+        asked
+            .pending
+            .retain(|(_, prior)| output != Output::All && prior != &output);
+        asked.pending.push_back((path, output));
+    }
 
     STARTED.call_once(|| {
         crate::supervise::spawn("wallpaper-moving", run);
@@ -381,23 +401,25 @@ pub fn run() {
     let mut due: Option<Instant> = None;
 
     loop {
-        if let Some((path, output)) = ASKED.locked().newest.take() {
+        // Release ASKED before a fade checks it for cancellation.
+        let request = ASKED.locked().pending.pop_front();
+        if let Some((path, output)) = request {
+            let targets = named(&output);
+            let next = Playing::start(path, output.clone());
+            if next.is_none() {
+                leave(&targets);
+                if let Some(old) = &mut playing
+                    && old.keep_after_still(&output)
+                {
+                    continue;
+                }
+            }
             if let Some(old) = &playing {
                 old.ring.stop();
             }
-
+            playing = next;
             due = None;
-
-            // the outputs the request names, whether or not the new file is a moving one
-            let targets = named(&output);
-
-            playing = Playing::start(path, output);
-
-            // a still, a refused file or one that cannot be decoded leaves awww's picture, so the
-            // shots of the file before it fade out instead of vanishing
-            if playing.is_none() {
-                leave(&targets);
-            }
+            continue;
         }
 
         let Some(current) = &mut playing else {
@@ -407,7 +429,8 @@ pub fn run() {
         };
 
         // the outputs this file was set on that are advancing now
-        let live = advancing(&current.output);
+        let mut live = advancing(&current.output);
+        live.retain(|name| !current.excluded.contains(name));
 
         if live.is_empty() {
             wait(None);
@@ -424,7 +447,8 @@ pub fn run() {
         }
 
         let Some(shot) = current.ring.next() else {
-            let targets = named(&current.output);
+            let mut targets = named(&current.output);
+            targets.retain(|name| !current.excluded.contains(name));
 
             leave(&targets);
             failed(&current.path);
@@ -453,6 +477,9 @@ pub fn run() {
 // waits on the wake until `until`, or for any waker when there is none; every waker takes the lock first
 fn wait(until: Option<Instant>) {
     let asked = ASKED.locked();
+    if !asked.pending.is_empty() {
+        return;
+    }
 
     // the guard each wait hands back is dropped by the map, with the lock it holds, at once
     let _woken: Result<(), ()> = match until {
@@ -469,6 +496,7 @@ fn wait(until: Option<Instant>) {
 struct Playing {
     path: PathBuf,
     output: Output,
+    excluded: Vec<String>,
     ring: Arc<Ring>,
 
     // no shot of it has been shown yet, so the first arrives over what was there
@@ -476,6 +504,21 @@ struct Playing {
 }
 
 impl Playing {
+    fn keep_after_still(&mut self, output: &Output) -> bool {
+        let Output::Named(name) = output else {
+            return false;
+        };
+        if let Output::Named(current) = &self.output {
+            return current != name;
+        }
+        if !self.excluded.contains(name) {
+            self.excluded.push(name.clone());
+        }
+        named(&self.output)
+            .iter()
+            .any(|other| other != name && !self.excluded.contains(other))
+    }
+
     // none for a file that is a still, is past the caps or cannot be decoded, and for one that is
     // asked for with `wallpaper.moving` off: awww keeps showing it
     fn start(path: PathBuf, output: Output) -> Option<Playing> {
@@ -526,6 +569,7 @@ impl Playing {
                 Some(Playing {
                     path,
                     output,
+                    excluded: Vec::new(),
                     ring,
                     first: true,
                 })
@@ -650,7 +694,7 @@ fn arrive(outputs: &[String], shot: Shot) {
         .collect();
 
     for step in 0..=steps {
-        if step > 0 && ASKED.locked().newest.is_some() {
+        if step > 0 && !ASKED.locked().pending.is_empty() {
             return;
         }
 
@@ -696,7 +740,8 @@ fn leave(outputs: &[String]) {
     }
 
     for step in 1..=steps {
-        if ASKED.locked().newest.is_some() {
+        if !ASKED.locked().pending.is_empty() {
+            hide(outputs);
             return;
         }
 
@@ -1715,6 +1760,20 @@ mod tests {
     #[test]
     fn a_moving_wallpaper_is_off_by_default() {
         assert!(!crate::config::Config::default().wallpaper_moving);
+    }
+
+    #[test]
+    fn a_still_on_another_monitor_keeps_the_live_stream() {
+        let mut playing = Playing {
+            path: PathBuf::new(),
+            output: Output::Named("a".into()),
+            excluded: Vec::new(),
+            ring: Arc::new(Ring::default()),
+            first: true,
+        };
+        assert!(playing.keep_after_still(&Output::Named("b".into())));
+        assert!(!playing.keep_after_still(&Output::Named("a".into())));
+        assert!(!playing.keep_after_still(&Output::All));
     }
 
     // a file past the caps is refused rather than read

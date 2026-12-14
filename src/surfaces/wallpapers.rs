@@ -585,6 +585,9 @@ pub fn reload() {
 pub fn preview(monitor: &Monitor) -> LayerWindow {
     let focused = Preview::read().by.get(&monitor.name).cloned();
     let focused = focused.filter(|_| !lock::holds());
+    let transition = focused
+        .as_ref()
+        .and_then(|(_, path)| wallpaper::transition::frame(&monitor.name, Some(path)));
     let previous = SHOWN.locked().get(&monitor.name).cloned();
     let (next_shown, path) = resolve_preview(previous, focused, |path| Image::cover(path).state());
 
@@ -600,13 +603,14 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let visible = path.is_some();
-    let child: Box<dyn Widget> = match path {
-        Some(path) => Box::new(
+    let image = transition.or_else(|| path.map(|path| Image::cover(path)));
+    let visible = image.is_some();
+    let child: Box<dyn Widget> = match image {
+        Some(image) => Box::new(
             Rectangle::new()
                 .width(Size::Parent)
                 .height(Size::Parent)
-                .fill(Image::cover(path)),
+                .fill(image),
         ),
         None => Box::new(Rectangle::new().width(0.0).height(0.0)),
     };
