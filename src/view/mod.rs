@@ -285,7 +285,10 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
     let island = IslandService::read();
     let covered = covered(monitor, || island.overview());
     let active = !island.overview()
-        && island.presentation(&monitor.name) != Presentation::Expanded(Surface::Auth)
+        && !matches!(
+            island.presentation(&monitor.name),
+            Presentation::Expanded(Surface::Auth | Surface::Session)
+        )
         && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
     let name = monitor.name.clone();
 
@@ -351,7 +354,26 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         )
 }
 
-// one island window per monitor; the window stays put and only the body morphs inside it
+// Own the output from the first frame, including the crossfade's blank interval.
+// A new Surface (especially Auth) takes the window back immediately.
+fn session_opacity(
+    presentation: Presentation,
+    content: &[Option<(Content, f32)>; 2],
+) -> Option<f32> {
+    let session = Presentation::Expanded(Surface::Session);
+    let fade = content
+        .iter()
+        .flatten()
+        .find(|(shown, _)| shown.presentation == session)
+        .map(|(_, opacity)| *opacity);
+    match presentation {
+        Presentation::Expanded(Surface::Session) => Some(fade.unwrap_or(0.0)),
+        Presentation::Expanded(_) => None,
+        _ => fade,
+    }
+}
+
+// One island window per monitor.
 pub fn island(monitor: &Monitor) -> LayerWindow {
     crate::umbriel_config::rules::with_surface("kanade", || build_island(monitor))
 }
@@ -435,6 +457,49 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     // the spring is ours, so the view asks for frames until it rests
     if !island.settled(&monitor.name, now) {
         request_frame();
+    }
+
+    if let Some(opacity) = session_opacity(presentation, &content) {
+        let open = presentation == Presentation::Expanded(Surface::Session);
+        let _entrance = Entrance::take(island.arrival(&monitor.name, now), opacity);
+        let menu = surfaces::session::surface(
+            monitor.width as f32,
+            open,
+            island.visit(),
+            island.held(&monitor.name),
+        );
+        let hovered = monitor.name.clone();
+        let clicked = monitor.name.clone();
+        let lost = monitor.name.clone();
+        let pressed = monitor.name.clone();
+        let live = open && opacity >= LIVE;
+        let window = LayerWindow::new()
+            .width(WindowSize::Full)
+            .height(WindowSize::Full)
+            .anchor_vertical(Vertical::Top)
+            .anchor_horizontal(Horizontal::Left)
+            .layer(Layer::Overlay)
+            .space(Zone::Ignore)
+            .namespace("kanade")
+            .keyboard(keyboard)
+            .on_key(move |key| {
+                if live || key == kanade_runtime::Key::Escape {
+                    self::key(&pressed, key);
+                }
+            })
+            .on_lost(move || input::dismiss(&lost))
+            .child(
+                Rectangle::new()
+                    .width(Parent)
+                    .height(Parent)
+                    .align_child(Center, Center)
+                    .fill(theme::island().surface)
+                    .opacity(opacity)
+                    .on_hover(move |inside| hover(&hovered, inside, false))
+                    .on_click(move |_| input::dismiss(&clicked))
+                    .child(menu.inert(!live)),
+            );
+        return if open { window } else { window.click_through() };
     }
 
     // what captures stays shown, wherever the Island goes, but not over a fullscreen window
@@ -1010,6 +1075,25 @@ fn hover_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_owns_the_output_through_the_fade_but_yields_to_auth() {
+        let session = Presentation::Expanded(Surface::Session);
+        let content = Content {
+            presentation: session,
+            ..Content::default()
+        };
+        let entering = [None, Some((content.clone(), 0.75))];
+        let leaving = [Some((content, 0.25)), None];
+        assert_eq!(session_opacity(session, &[None, None]), Some(0.0));
+        assert_eq!(session_opacity(session, &entering), Some(0.75));
+        assert_eq!(session_opacity(Presentation::Rest, &leaving), Some(0.25));
+        assert_eq!(
+            session_opacity(Presentation::Expanded(Surface::Auth), &leaving),
+            None
+        );
+        assert_eq!(session_opacity(Presentation::Rest, &[None, None]), None);
+    }
 
     #[test]
     fn outside_areas_punches_exact_island_hole_without_overlap() {
