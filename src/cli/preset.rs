@@ -57,9 +57,10 @@ pub(super) fn checked(document: &Table) -> Result<&Table, String> {
             return Err(format!("appearance.{key:?} is not a preset preference"));
         }
         if let Some(text) = value.as_str() {
-            if text.len() > 256 || text.chars().any(char::is_control) {
+            let limit = if key == "app_overrides" { LIMIT } else { 256 };
+            if text.len() > limit || text.chars().any(char::is_control) {
                 return Err(format!(
-                    "appearance.{key}: expected one line up to 256 bytes"
+                    "appearance.{key}: expected one line up to {limit} bytes"
                 ));
             }
             if matches!(key.as_str(), "font" | "icon_theme" | "cursor_theme")
@@ -98,7 +99,9 @@ fn snapshot(name: &str, config: &Config) -> Result<String, String> {
         ("appearance".to_owned(), Value::Table(appearance)),
     ]);
     checked(&document)?;
-    toml::to_string(&document).map_err(|error| error.to_string())
+    let text = toml::to_string(&document).map_err(|error| error.to_string())?;
+    check_size(&text)?;
+    Ok(text)
 }
 
 pub(super) fn export(name: &str, path: Option<&str>) -> Result<String, String> {
@@ -108,10 +111,15 @@ pub(super) fn export(name: &str, path: Option<&str>) -> Result<String, String> {
     Ok(format!("Exported {name} to {path}\n"))
 }
 
-pub(super) fn save(path: &str, text: &str) -> Result<(), String> {
+fn check_size(text: &str) -> Result<(), String> {
     if text.len() > LIMIT {
         return Err("community file exceeds 16 KiB".into());
     }
+    Ok(())
+}
+
+pub(super) fn save(path: &str, text: &str) -> Result<(), String> {
+    check_size(text)?;
     File::create_new(path)
         .and_then(|mut file| file.write_all(text.as_bytes()))
         .map_err(|error| format!("{path}: {error}"))
@@ -123,9 +131,7 @@ pub(super) fn read(input: impl Read) -> Result<Table, String> {
         .take(LIMIT as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|error| error.to_string())?;
-    if text.len() > LIMIT {
-        return Err("community file exceeds 16 KiB".into());
-    }
+    check_size(&text)?;
     text.parse::<Table>()
         .map_err(|error| format!("invalid TOML: {}", error.message()))
 }
@@ -209,6 +215,24 @@ mod tests {
         );
         assert!(!appearance.contains_key("sync"));
         assert_eq!(edits(&document).unwrap().len(), appearance.len());
+    }
+
+    #[test]
+    fn padded_app_overrides_round_trip_up_to_the_document_limit() {
+        let mut config = Config::default();
+        config.appearance.app_overrides = "kitty=dark".into();
+        let padding = LIMIT - snapshot("Padded", &config).unwrap().len();
+        config.appearance.app_overrides = format!("kitty={}dark", " ".repeat(padding));
+        let text = snapshot("Padded", &config).unwrap();
+        assert_eq!(text.len(), LIMIT);
+        let document = read(text.as_bytes()).unwrap();
+        assert_eq!(
+            checked(&document).unwrap()["app_overrides"].as_str(),
+            Some(config.appearance.app_overrides.as_str())
+        );
+
+        config.appearance.app_overrides.insert("kitty=".len(), ' ');
+        assert!(snapshot("Padded", &config).is_err());
     }
 
     #[test]
