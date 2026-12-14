@@ -12,8 +12,13 @@ impl IslandService {
 
     // the config's timings, at start and on each reload; a motion under way keeps its own
     pub fn retime(&mut self, timings: Timings) {
+        let changed_mode = self.timings.motion != timings.motion;
         self.timings = timings;
         let now = Instant::now();
+        let old_layout = self.layout;
+        if !self.isolated {
+            (self.layout, self.wheel) = preferences();
+        }
 
         // a reload across reduced motion puts the swell at rest rather than carrying a target the
         // new mode cannot show, so turning motion on or off never jumps
@@ -22,7 +27,11 @@ impl IslandService {
                 .aim([1.0], timings.for_motion(PRESS), timings.motion, now);
         }
 
-        self.follow_progress(now);
+        if old_layout != self.layout || changed_mode {
+            self.sync(now);
+        } else {
+            self.follow_progress(now);
+        }
     }
 
     /*
@@ -312,23 +321,18 @@ impl IslandService {
 
     // what the Arbiter shows on this island at `now`
     pub fn frame(&self, monitor: &str, now: Instant) -> Frame {
-        self.arbiter.frame_on(
-            now,
-            arbiter::Island {
-                focused: self.focused(monitor),
-            },
-            monitor,
-        )
+        self.stack(monitor, now, false)
+            .select(self.get(monitor).selected.as_ref())
     }
 
-    // what a raised island keeps showing under the OSD (`Arbiter::beneath`)
-    pub(super) fn beneath(&self, monitor: &str, now: Instant) -> Frame {
-        self.arbiter.beneath_on(
+    pub(super) fn stack(&self, monitor: &str, now: Instant, beneath: bool) -> Frame {
+        self.arbiter.stack_on(
             now,
             arbiter::Island {
                 focused: self.focused(monitor),
             },
             monitor,
+            beneath,
         )
     }
 
@@ -550,8 +554,11 @@ impl IslandService {
         self.get(monitor).segment
     }
 
-    // the Activity the pointer is over on `monitor`'s island, if any (`Presentations::under`)
+    // The wheel belongs to the stack before the view's speaker shortcut.
     pub fn pointed(&self, monitor: &str) -> Option<&Id> {
+        if self.get(monitor).can_browse {
+            return None;
+        }
         self.presentations.under(monitor, self.segment(monitor))
     }
 

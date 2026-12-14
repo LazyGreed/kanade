@@ -187,6 +187,13 @@ impl<T: InPlace> Dissolve<T> {
         &self.to
     }
 
+    pub(super) fn set_mode(&mut self, mode: Mode) {
+        if self.rise.mode() != mode {
+            self.from = None;
+            self.rise = Spring::new([1.0], mode);
+        }
+    }
+
     /*
      * a new rise toward `next`: content changed in place is swapped where it stands. A change of mind before the rise is halfway keeps its old one
      * beneath and its rise, so the old one still fades as it did; past halfway, the one mostly
