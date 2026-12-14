@@ -76,6 +76,12 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
             match *key {
                 "appearance.tone" => aliases.extend(&["dark mode", "light mode", "theme", "color"]),
                 "appearance.finish" => aliases.extend(&["transparency", "blur", "matte", "glass"]),
+                "appearance.custom_accent"
+                | "appearance.surface"
+                | "appearance.foreground"
+                | "appearance.gradient_end" => {
+                    aliases.extend(&["palette", "color", "swatches", "theme editor"])
+                }
                 "appearance.font" => aliases.extend(&["font", "typography", "text", "typeface"]),
                 "island.autohide" => aliases.extend(&["hide", "autohide", "collapse"]),
                 "lock.lock-after" => {

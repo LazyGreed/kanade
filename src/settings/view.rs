@@ -27,6 +27,7 @@ mod footer;
 mod modules_page;
 mod niri_page;
 mod outputs_page;
+mod palette;
 mod place_page;
 mod previews;
 mod search;
