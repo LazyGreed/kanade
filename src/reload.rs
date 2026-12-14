@@ -135,7 +135,7 @@ pub fn reload() -> Outcome {
                     kanade_runtime::set_ui_scales(scale, outputs);
                 }
 
-                if appearance::sync_changed(&running.appearance, &next.appearance) {
+                if sync_changed(&running.appearance, &next.appearance) {
                     appearance::sync(&next);
                 }
 
@@ -203,11 +203,16 @@ pub fn reload() -> Outcome {
     outcome
 }
 
+fn sync_changed(old: &config::Appearance, new: &config::Appearance) -> bool {
+    appearance::sync_changed(old, new)
+        || new.sync && (old.icon_theme != new.icon_theme || old.cursor_theme != new.cursor_theme)
+}
+
 // Use the last accepted settings even if the file currently contains an error.
 pub(crate) fn refresh_tone() {
-    let _state = STATE.locked();
+    let state = STATE.locked();
     let running = config::get();
-    if running.appearance.tone_mode == crate::look::ToneMode::Manual {
+    if !running.appearance.automatic() {
         return;
     }
     let mut next = (*running).clone();
@@ -216,13 +221,19 @@ pub(crate) fn refresh_tone() {
     }
     let tone = next.appearance.tone;
     config::install(next);
-    appearance::tone_changed(tone);
-    hooks::fire_with(Event::Tone, tone.name());
+    if tone != running.appearance.tone {
+        appearance::tone_changed(tone);
+        hooks::fire_with(Event::Tone, tone.name());
+    }
     if running.appearance.sync {
         appearance::sync(&config::get());
     }
     view::resize(&mut IslandService::write());
     config::announce();
+    drop(state);
+    if modules::on("settings") {
+        settings::refresh();
+    }
 }
 
 // the last reload's problems, none once one applies
@@ -531,6 +542,20 @@ fn relevant(watches: &HashMap<WatchDescriptor, Vec<Want>>, event: &inotify::Even
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sync_tracks_installed_theme_choices_only_when_enabled() {
+        let mut old = config::Appearance::default();
+        let mut next = old.clone();
+        next.icon_theme = Some("Papirus".into());
+        assert!(!sync_changed(&old, &next));
+        old.sync = true;
+        next.sync = true;
+        assert!(sync_changed(&old, &next));
+        old = next.clone();
+        next.cursor_theme = Some("Adwaita".into());
+        assert!(sync_changed(&old, &next));
+    }
+
     #[test]
     fn reload_runs_module_hooks_when_weather_location_is_unchanged() {
         use std::process::Command;
