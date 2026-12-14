@@ -66,11 +66,11 @@ fn files(recent: &[Recent], term: &str) -> Vec<Answer> {
         .iter()
         .filter_map(|file| {
             let path = file.path.to_str().filter(|path| path.starts_with('/'))?;
-            if !file.matches(term) {
-                return None;
-            }
+            // A filename can match by initials even when no literal term occurs in the path.
+            let fit = provider::fit(term, &file.name)
+                .or_else(|| file.matches(term).then_some(Fit::Anywhere))?;
             Some(Answer {
-                fit: provider::fit(term, &file.name).unwrap_or(Fit::Anywhere),
+                fit,
                 filler: false,
                 title: file.name.clone(),
                 detail: format!("File · {}", file.folder),
@@ -127,6 +127,30 @@ mod tests {
         assert_eq!(answers.len(), 2);
         assert_eq!(answers[0].action, Action::File("/work/Notes".into()));
         assert_eq!(answers[1].fit, Fit::Anywhere);
+    }
+
+    #[test]
+    fn abbreviated_filenames_follow_literal_names_and_keep_folder_search() {
+        let recent = ["Quarterly Budget Report.pdf", "QBR.pdf", "QBR"].map(|name| Recent {
+            name: name.into(),
+            folder: "Finance".into(),
+            path: format!("/Finance/{name}").into(),
+            modified: 0,
+        });
+        let Some(Scope::Files(term)) = Scope::parse("files: qbr") else {
+            panic!("expected a file query");
+        };
+        let answers = provider::ordered(files(&recent, term), term);
+        assert_eq!(
+            answers.iter().map(|a| a.fit).collect::<Vec<_>>(),
+            [Fit::Exact, Fit::Prefix, Fit::Terms]
+        );
+        assert_eq!(
+            answers[2].action,
+            Action::File("/Finance/Quarterly Budget Report.pdf".into())
+        );
+        assert_eq!(files(&recent, "finance budget")[0].fit, Fit::Anywhere);
+        assert!(files(&recent, "rbq").is_empty());
     }
 
     #[test]
