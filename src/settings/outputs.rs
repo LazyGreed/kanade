@@ -924,9 +924,17 @@ pub trait Port {
     /// `Unanswered` when the command timed out or could not be checked (niri may have applied it).
     fn run(&self, output: &str, args: &[String]) -> Result<(), RunError>;
 
+    fn position_request(&self, request: &str) -> Result<Json, String>;
+    fn has_saved_position(&self, output: &str) -> Result<bool, String>;
+
     /// Writes `edits` to the output's block in one validated change: what to say of it, and the
     /// hash the change left, which the page's Undo goes by (`Editor::last_change_hash`).
-    fn write(&self, output: &Output, edits: &[&Edit]) -> Result<(String, Option<String>), String>;
+    fn write(
+        &self,
+        output: &Output,
+        edits: &[&Edit],
+        pin: Option<&(String, [i32; 2])>,
+    ) -> Result<(String, Option<String>), String>;
 
     /// Restores what the last `write` replaced.
     fn undo_write(&self) -> Result<String, String>;
@@ -963,6 +971,8 @@ pub struct Session {
     pub output: String,
     pub previous: Previous,
     pub edits: BTreeMap<Field, Edit>,
+    // Umbriel config overrides owned by this trial, target then optional sibling.
+    positions: Vec<(String, [i32; 2])>,
 
     // when the user's window to Keep ends, and restarts at each change; it never moves back
     pub deadline: u64,
@@ -1005,6 +1015,7 @@ pub enum Kept {
 
     // niri has not said: the trial is over, its file kept as a record of a change already written
     Unconfirmed,
+    CleanupFailed(String),
 }
 
 pub struct Controller {
@@ -1102,7 +1113,7 @@ impl Controller {
             let previous = Previous::of(output, hint);
             let taken = port.unix_ms();
 
-            write_pending(&self.file, name, &previous, &[], taken, false)?;
+            write_pending(&self.file, name, &previous, &[], taken, false, &[])?;
             self.next_session_id += 1;
             let id = self.next_session_id;
             self.session = Some(Session {
@@ -1110,6 +1121,7 @@ impl Controller {
                 output: name.to_owned(),
                 previous,
                 edits: BTreeMap::new(),
+                positions: Vec::new(),
                 deadline: now + TRIAL_MS,
                 retry_at: now + TRIAL_MS,
                 kept: false,
@@ -1118,7 +1130,34 @@ impl Controller {
             });
         }
 
-        match port.run(name, &edit.args()) {
+        let session = self.session.as_mut().unwrap();
+        let result = if !session.positions.is_empty() {
+            match edit {
+                Edit::Position(x, y) => {
+                    umbriel::try_position(port, session, &self.file, &outputs, [x, y])
+                }
+                _ => Err(RunError::Refused(
+                    "Keep or revert the position first".into(),
+                )),
+            }
+        } else {
+            match (port.run(name, &edit.args()), &edit) {
+                (Err(RunError::Refused(why)), Edit::Position(x, y))
+                    if why == umbriel::UNSUPPORTED && session.edits.is_empty() =>
+                {
+                    umbriel::try_position(port, session, &self.file, &outputs, [*x, *y])
+                }
+                (result, _) => result,
+            }
+        };
+        if let Err(RunError::Unanswered(why)) = &result
+            && !session.positions.is_empty()
+        {
+            self.revert(port)
+                .map_err(|cleanup| format!("{why}. Could not clear the trial: {cleanup}"))?;
+            return Err(why.clone());
+        }
+        match result {
             Ok(()) => {}
             Err(RunError::Refused(why)) => {
                 if self.session.as_ref().is_some_and(|s| s.edits.is_empty()) {
@@ -1144,6 +1183,7 @@ impl Controller {
                         &applied,
                         session.taken,
                         false,
+                        &session.positions,
                     );
                 }
 
@@ -1166,6 +1206,7 @@ impl Controller {
                 &applied,
                 session.taken,
                 false,
+                &session.positions,
             );
         }
 
@@ -1209,10 +1250,20 @@ impl Controller {
             .find(|output| output.name == session.output)
             .ok_or_else(|| format!("{} is no longer connected", session.output))?;
         let edits: Vec<&Edit> = session.edits.values().collect();
-        let (said, after) = port.write(output, &edits)?;
+        umbriel::verify_positions(port, &session.positions)?;
+        if !session.positions.is_empty() && session.stuck.is_some() {
+            return Err("Waiting for the temporary positions to be cleared".into());
+        }
+        let pin = session.positions.get(1);
+        if let Some((name, _)) = pin
+            && !outputs.iter().any(|o| o.name == *name && o.enabled())
+        {
+            return Err(format!("{name} is no longer active"));
+        }
+        let (said, after) = port.write(output, &edits, pin)?;
+        let positions = session.positions.clone();
 
-        // Once config is written, prevent startup recovery from reverting it; if saving the record
-        // fails, clear the pending file. The borrow of `session` ends here.
+        // Keep the old journal on a failed save if recovery still needs to clear overrides.
         let previous = session.previous.clone();
         let name = session.output.clone();
         let taken = session.taken;
@@ -1224,7 +1275,12 @@ impl Controller {
             session.kept = true;
         }
 
-        if write_pending(&self.file, &name, &previous, &applied, taken, true).is_err() {
+        if write_pending(
+            &self.file, &name, &previous, &applied, taken, true, &positions,
+        )
+        .is_err()
+            && positions.is_empty()
+        {
             delete_pending(&self.file);
         }
 
@@ -1263,6 +1319,12 @@ impl Controller {
                 }
             },
             Some(_) => {
+                if let Some(session) = &self.session
+                    && let Err(why) = umbriel::clear_positions(port, &session.positions)
+                {
+                    self.abandon_keep();
+                    return Kept::CleanupFailed(why);
+                }
                 self.confirm_keep();
 
                 Kept::Confirmed
@@ -1281,6 +1343,9 @@ impl Controller {
         let Some(session) = &self.session else {
             return Ok(());
         };
+        if !session.positions.is_empty() {
+            return umbriel::clear_positions(port, &session.positions);
+        }
         let force: Vec<Field> = session.edits.keys().copied().collect();
 
         let shown = port.outputs().ok().filter(|outputs| !outputs.is_empty());
@@ -1318,6 +1383,18 @@ impl Controller {
     /// Puts the output back as niri showed it before the trial. When it cannot (niri refuses),
     /// the trial and the file stay and it is tried again in a few seconds.
     pub fn revert(&mut self, port: &dyn Port) -> Result<Ended, String> {
+        if let Some(session) = &mut self.session
+            && !session.positions.is_empty()
+        {
+            if let Err(why) = umbriel::clear_positions(port, &session.positions) {
+                session.retry_at = port.now() + RETRY_MS;
+                session.stuck = Some(why.clone());
+                session.kept = false;
+                return Err(why);
+            }
+            self.confirm_keep();
+            return Ok(Ended::Reverted);
+        }
         let Some(mut session) = self.session.take() else {
             return Ok(Ended::Reverted);
         };
@@ -1424,15 +1501,27 @@ impl Controller {
                 .map(|arr| arr.iter().filter_map(Edit::from_json).collect())
                 .unwrap_or_default();
             let saved = json.get("saved").and_then(Json::as_bool).unwrap_or(false);
-            Some((output, taken, previous, applied, saved))
+            let positions = match json.get("positions") {
+                Some(value) => {
+                    serde_json::from_value::<Vec<(String, [i32; 2])>>(value.clone()).ok()?
+                }
+                None => Vec::new(),
+            };
+            Some((output, taken, previous, applied, saved, positions))
         });
-        let Some((name, taken, previous, applied, saved)) = parsed else {
+        let Some((name, taken, previous, applied, saved, positions)) = parsed else {
             delete_pending(&self.file);
 
             return Ok(Some(String::from(
                 "Dropped an unreadable pending-output file",
             )));
         };
+
+        if !positions.is_empty() {
+            umbriel::clear_positions(port, &positions)?;
+            delete_pending(&self.file);
+            return Ok(Some(format!("Cleared the temporary positions for {name}")));
+        }
 
         // a saved file is a record of a change already in the config, not a trial to put back
         if saved {
@@ -1534,6 +1623,7 @@ fn write_pending(
     applied: &[Edit],
     taken: u64,
     saved: bool,
+    positions: &[(String, [i32; 2])],
 ) -> Result<(), String> {
     let json = serde_json::json!({
         "output": name,
@@ -1541,6 +1631,7 @@ fn write_pending(
         "previous": previous.to_json(),
         "applied": applied.iter().map(Edit::to_json).collect::<Vec<_>>(),
         "saved": saved,
+        "positions": positions,
     });
 
     atomic::write(file, json.to_string().as_bytes(), FileMode::Private).map_err(|error| {
@@ -1567,7 +1658,8 @@ fn is_foreign(file: &Path, now: u64) -> bool {
         return false;
     };
 
-    !saved && now.saturating_sub(taken) <= RECOVERY_MS
+    json["positions"].as_array().is_some_and(|p| !p.is_empty())
+        || (!saved && now.saturating_sub(taken) <= RECOVERY_MS)
 }
 
 fn delete_pending(file: &Path) {

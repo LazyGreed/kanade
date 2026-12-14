@@ -11,6 +11,10 @@ struct Fake {
     written: RefCell<Vec<(String, Vec<Edit>)>>,
     refuse: RefCell<Option<String>>,
     cannot_write: Cell<bool>,
+    overrides: RefCell<BTreeMap<String, Json>>,
+    fail_set: RefCell<Option<String>>,
+    saved_position: RefCell<Option<String>>,
+    pin: RefCell<Option<(String, [i32; 2])>>,
     cannot_undo: Cell<bool>,
     cannot_ask: Cell<bool>,
     clock: Cell<u64>,
@@ -39,6 +43,10 @@ impl Fake {
             written: RefCell::default(),
             refuse: RefCell::default(),
             cannot_write: Cell::new(false),
+            overrides: RefCell::default(),
+            fail_set: RefCell::default(),
+            saved_position: RefCell::default(),
+            pin: RefCell::default(),
             cannot_undo: Cell::new(false),
             cannot_ask: Cell::new(false),
             clock: Cell::new(1_000),
@@ -153,11 +161,50 @@ impl Port for Fake {
         Ok(())
     }
 
-    fn write(&self, output: &Output, edits: &[&Edit]) -> Result<(String, Option<String>), String> {
+    fn has_saved_position(&self, output: &str) -> Result<bool, String> {
+        Ok(self.saved_position.borrow().as_deref() == Some(output))
+    }
+
+    fn position_request(&self, request: &str) -> Result<Json, String> {
+        let message: Json = serde_json::from_str(request).unwrap();
+        let key = message["args"][0].as_str().unwrap();
+        let mut map = self.overrides.borrow_mut();
+        match message["cmd"].as_str().unwrap() {
+            "config-get" => {
+                return Ok(match map.get(key) {
+                    Some(value) => serde_json::json!({"ok":{"override":true,"value":value}}),
+                    None => serde_json::json!({"err":format!("unknown config key: {key}")}),
+                });
+            }
+            "config-set" => {
+                assert!(self.file.exists());
+                if self.fail_set.borrow().as_deref() == Some(key) {
+                    return Err("set failed".into());
+                }
+                map.insert(
+                    key.into(),
+                    serde_json::from_str(message["args"][1].as_str().unwrap()).unwrap(),
+                );
+            }
+            "config-unset" => {
+                map.remove(key);
+            }
+            _ => panic!("unexpected IPC {request}"),
+        }
+        Ok(serde_json::json!({"ok":null}))
+    }
+
+    fn write(
+        &self,
+        output: &Output,
+        edits: &[&Edit],
+        pin: Option<&(String, [i32; 2])>,
+    ) -> Result<(String, Option<String>), String> {
         if self.cannot_write.get() {
             return Err(String::from("niri refuses the config"));
         }
 
+        *self.pin.borrow_mut() = pin.cloned();
         self.written.borrow_mut().push((
             output.name.clone(),
             edits.iter().map(|edit| (*edit).clone()).collect(),
@@ -2081,7 +2128,7 @@ fn canvas_drag_lifecycle_and_safe_drag_end() {
     );
 
     // drag_end with non-matching output name guards against stranding/clearing active drag
-    drag_end("HDMI-A-1");
+    drag_end("HDMI-A-1", true);
     assert!(Settings::read().outputs.drag.is_some());
     assert_eq!(
         Settings::read().outputs.drag.as_ref().unwrap().output,
@@ -2090,8 +2137,136 @@ fn canvas_drag_lifecycle_and_safe_drag_end() {
 
     // drag_end when position changed back to original clears drag without edit
     drag_update("DP-1", (0, 0));
-    drag_end("DP-1");
+    drag_end("DP-1", true);
     assert!(Settings::read().outputs.drag.is_none());
+    drag_start("DP-1", (0., 0.), (0, 0));
+    drag_update("DP-1", (-1920, 0));
+    drag_end("DP-1", false);
+    assert!(Settings::read().outputs.drag.is_none());
+}
+
+#[test]
+fn umbriel_auto_sibling_is_pinned_and_saved_then_overrides_are_cleared() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), dell()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+        .unwrap();
+    assert_eq!(
+        port.overrides.borrow()[&umbriel::path("HDMI-A-5", "position")],
+        serde_json::json!([1920, 0])
+    );
+    control
+        .try_edit(&port, "eDP-1", Edit::Position(3200, 20), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    assert_eq!(*port.pin.borrow(), Some(("HDMI-A-5".into(), [1920, 0])));
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: false
+            })
+        ),
+        Kept::Confirmed
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_saved_sibling_is_not_overridden_or_written() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), dell()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    *port.saved_position.borrow_mut() = Some("HDMI-A-5".into());
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+        .unwrap();
+    assert_eq!(port.overrides.borrow().len(), 1);
+    control.keep_request(&port, 1, port.now()).unwrap();
+    assert!(port.pin.borrow().is_none());
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true
+            })
+        ),
+        Kept::Undone(Ok(Ended::Reverted))
+    );
+    assert!(port.overrides.borrow().is_empty());
+}
+
+#[test]
+fn umbriel_timeout_and_recovery_clear_only_owned_overrides() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), dell()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Position(-1280, 0), None)
+        .unwrap();
+    assert_eq!(port.overrides.borrow().len(), 1);
+    port.at(port.now() + TRIAL_MS);
+    assert_eq!(control.expire(&port), Some(Ok(Ended::Reverted)));
+    assert!(port.overrides.borrow().is_empty());
+    for saved in [false, true] {
+        let mut control = Controller::new(dir.file());
+        control
+            .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+            .unwrap();
+        if saved {
+            control.keep_request(&port, 1, port.now()).unwrap();
+        }
+        let key = umbriel::path("HDMI-A-5", "position");
+        port.overrides
+            .borrow_mut()
+            .insert(key.clone(), serde_json::json!([900, 0]));
+        Controller::new(dir.file()).recover(&port).unwrap();
+        assert_eq!(port.overrides.borrow().len(), 1);
+        assert_eq!(
+            port.overrides.borrow_mut().remove(&key),
+            Some(serde_json::json!([900, 0]))
+        );
+    }
+}
+
+#[test]
+fn umbriel_partial_failure_rolls_back_pin_and_foreign_position_is_protected() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), dell()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let mut control = Controller::new(dir.file());
+    let key = umbriel::path("eDP-1", "position");
+    *port.fail_set.borrow_mut() = Some(key.clone());
+    assert_eq!(
+        control
+            .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+            .unwrap_err(),
+        "set failed"
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+    *port.fail_set.borrow_mut() = None;
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!([0, 0]));
+    assert!(
+        control
+            .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+            .is_err()
+    );
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Position(2000, 0), None)
+        .unwrap();
+    control.revert(&port).unwrap();
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!([0, 0]));
 }
 
 #[test]

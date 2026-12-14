@@ -508,7 +508,7 @@ pub fn request_action(action: &str) -> Result<(), String> {
     decode_response(&reply.to_string())
 }
 
-fn request(request: &str) -> Result<Json, String> {
+pub(crate) fn request(request: &str) -> Result<Json, String> {
     let socket = socket_path().ok_or_else(|| String::from("umbriel socket not found"))?;
     let mut stream =
         UnixStream::connect(&socket).map_err(|e| format!("connecting to umbriel socket: {e}"))?;

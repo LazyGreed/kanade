@@ -291,10 +291,26 @@ impl Port for Real {
         }
     }
 
-    fn write(&self, output: &Output, edits: &[&Edit]) -> Result<(String, Option<String>), String> {
+    fn has_saved_position(&self, output: &str) -> Result<bool, String> {
+        super::umbriel::has_saved_position(&super::umbriel::editor()?, output)
+    }
+
+    fn position_request(&self, request: &str) -> Result<super::Json, String> {
+        if !is_umbriel() {
+            return Err("Umbriel is unavailable".into());
+        }
+        crate::sources::umbriel::request(request)
+    }
+
+    fn write(
+        &self,
+        output: &Output,
+        edits: &[&Edit],
+        pin: Option<&(String, [i32; 2])>,
+    ) -> Result<(String, Option<String>), String> {
         if is_umbriel() {
             let editor = super::umbriel::editor()?;
-            let said = super::umbriel::write(&editor, &output.name, edits)?;
+            let said = super::umbriel::write(&editor, &output.name, edits, pin)?;
             return Ok((said, editor.last_change_hash().ok()));
         }
         let editor = editor()?;
@@ -571,7 +587,7 @@ pub fn drag_update(name: &str, current: (i32, i32)) {
 }
 
 /// Ends a canvas drag, calling edit if the position changed.
-pub fn drag_end(name: &str) {
+pub fn drag_end(name: &str, released: bool) {
     let mut settings = Settings::write();
     if settings.outputs.drag.as_ref().map(|d| d.output.as_str()) != Some(name) {
         return;
@@ -580,7 +596,7 @@ pub fn drag_end(name: &str) {
         .outputs
         .drag
         .take()
-        .filter(|d| d.current_logical != d.original_logical)
+        .filter(|d| released && d.current_logical != d.original_logical)
     {
         drop(settings);
         edit(
@@ -908,6 +924,14 @@ fn handle(job: Job) {
                                     true,
                                 ),
                             });
+                        }
+                        Kept::CleanupFailed(why) => {
+                            Settings::write().outputs.notice = Some((
+                                format!(
+                                    "Saved, but temporary positions could not be cleared: {why}"
+                                ),
+                                true,
+                            ));
                         }
                         Kept::Confirmed => {
                             // disagreements (a scale niri rounded) are purely informational
