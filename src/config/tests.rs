@@ -205,9 +205,26 @@ fn surface_effects_and_layout_preserve_defaults_and_valid_layers() {
 }
 
 #[test]
+fn app_tones_accept_sync_targets_and_clear_on_empty_string() {
+    let overrides = "kitty=dark,foot=light,luciole=inherit,browser=off,niri=light,umbriel=off";
+    let text = format!("appearance.app_overrides='{overrides}'");
+    let (cfg, problems) = one(&text);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(cfg.appearance.app_overrides, overrides);
+
+    let (cfg, problems) = layers(&[&text, "appearance.app_overrides=''"], MIGRATIONS);
+    assert!(problems.iter().all(Vec::is_empty), "{problems:?}");
+    assert!(cfg.appearance.app_overrides.is_empty());
+}
+
+#[test]
 fn app_tones_reject_malformed_or_ambiguous_entries() {
     for invalid in [
+        " ",
         "kitty",
+        "unknown=dark",
+        "kitty=auto",
+        "kitty=inherit, kitty = off",
         "=dark",
         "kitty=dark,",
         "bad/name=dark",
