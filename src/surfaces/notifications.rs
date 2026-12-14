@@ -1849,6 +1849,26 @@ impl Focus {
             return Some((self, None));
         }
 
+        // Left from a child returns to its stack, even deep in a long group.
+        if key == Key::Left
+            && place.column == 0
+            && let Some(entry) = cards.get(place.row)
+        {
+            let head = match entry {
+                Entry::Head(_) => Some(place.row),
+                Entry::Card(card) => cards[..place.row].iter().rposition(
+                    |row| matches!(row, Entry::Head(group) if group.ids.contains(&card.id)),
+                ),
+                _ => None,
+            };
+            if let Some(row) = head {
+                self.ring = self.ring.onto(At::on(Place { row, column: 0 }, shapes));
+                let top = top(shapes, row);
+                self.offset = self.offset.min(top).max(top + CARD + STACK - room());
+                return Some((self, Some(cards[row].press(Part::Body))));
+            }
+        }
+
         if let Some(moved) = moved {
             self.ring = self.ring.onto(At::on(moved, shapes));
             self.offset = reveal(self.offset.clamp(0.0, most(shapes)), shapes, moved.row);
@@ -2264,6 +2284,37 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn left_from_a_child_collapses_only_its_stack_and_keeps_focus_on_it() {
+        use super::{Entry, Focus, Press, Ring, group, rows_of};
+        let mut cards = vec![
+            message(4, false),
+            message(3, false),
+            message(2, true),
+            message(1, true),
+        ];
+        for card in &mut cards[..2] {
+            card.app = "Chat".into();
+        }
+        let open = vec![group("Chat"), group("Mail")];
+        let rows = rows_of(&cards, &open);
+        let shapes: Vec<_> = rows.iter().map(Entry::shape).collect();
+        let focus = Focus {
+            ring: Ring::start(1, true).onto(At::on(Place { row: 5, column: 1 }, &shapes)),
+            open,
+            ..Focus::default()
+        };
+        let (focus, press) = focus.step(Key::Left, &rows, &shapes).unwrap();
+        assert_eq!(press, None);
+        let (focus, press) = focus.step(Key::Left, &rows, &shapes).unwrap();
+        assert_eq!(press, Some(Press::Toggle(group("Mail"))));
+        let collapsed = super::shapes(&cards, &[group("Chat")]);
+        assert_eq!(
+            At::place(focus.ring.at, &collapsed, false),
+            Place { row: 3, column: 0 }
+        );
     }
 
     #[test]
