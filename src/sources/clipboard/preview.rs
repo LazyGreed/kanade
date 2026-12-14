@@ -366,7 +366,7 @@ pub fn reconcile() {
     let Some(dir) = dir() else { return };
 
     let live: HashSet<u64> = Clipboard::read()
-        .entries()
+        .entries
         .iter()
         .map(|entry| entry.id)
         .collect();

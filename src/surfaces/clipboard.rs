@@ -1121,6 +1121,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn search_matches_all_words_in_text_or_image_kind() {
+        let text = Content::Text("two lines\nONE".into());
+        assert!(matches(&text, "one TWO"));
+        assert!(!matches(&text, "one three"));
+        let image = Content::Image {
+            mime: "image/png".into(),
+            bytes: Arc::from(&b"hidden"[..]),
+        };
+        assert!(matches(&image, "PNG image"));
+        assert!(!matches(&image, "hidden"));
+    }
+
     // the Launcher asks on every redraw: an unchanged history and query are not scanned again, and
     // what the history forgot loses its summary
     #[test]
