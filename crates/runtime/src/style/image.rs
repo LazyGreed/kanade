@@ -35,6 +35,15 @@ pub(crate) enum Effect {
     Contagion = 1,
     Outline = 2,
     Ripple = 3,
+    Liquid = 4,
+    Ink = 5,
+    Pixelate = 6,
+    Burn = 7,
+    Depth = 8,
+    Wipe = 9,
+    Grow = 10,
+    Outer = 11,
+    Simple = 12,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +118,15 @@ impl Image {
             "contagion" => Effect::Contagion,
             "outline" => Effect::Outline,
             "ripple" => Effect::Ripple,
+            "liquid" => Effect::Liquid,
+            "ink" => Effect::Ink,
+            "pixelate" => Effect::Pixelate,
+            "burn" => Effect::Burn,
+            "depth" => Effect::Depth,
+            "wipe" => Effect::Wipe,
+            "grow" => Effect::Grow,
+            "outer" => Effect::Outer,
+            "simple" => Effect::Simple,
             _ => Effect::Fade,
         };
         let unit = |v: f32| if v.is_nan() { 0.5 } else { v.clamp(0.0, 1.0) };
@@ -195,11 +213,28 @@ impl Fit {
 mod tests {
     use super::*;
 
+    const EFFECTS: &[(&str, u8)] = &[
+        ("contagion", 1),
+        ("outline", 2),
+        ("ripple", 3),
+        ("liquid", 4),
+        ("ink", 5),
+        ("pixelate", 6),
+        ("burn", 7),
+        ("depth", 8),
+        ("wipe", 9),
+        ("grow", 10),
+        ("outer", 11),
+        ("simple", 12),
+        ("fade", 0),
+        ("unknown", 0),
+    ];
+
     #[test]
     fn transition_endpoints_draw_the_original_bitmaps_directly() {
         let from = Arc::new(Bitmap::empty());
         let to = Arc::new(Bitmap::empty());
-        for kind in ["contagion", "outline", "ripple"] {
+        for &(kind, _) in EFFECTS {
             for (t, expected) in [
                 (f32::NAN, &from),
                 (-1.0, &from),
@@ -218,12 +253,7 @@ mod tests {
 
     #[test]
     fn transition_params_are_ready_for_the_gpu() {
-        for (kind, code) in [
-            ("contagion", 1),
-            ("outline", 2),
-            ("ripple", 3),
-            ("unknown", 0),
-        ] {
+        for &(kind, code) in EFFECTS {
             let image = Image::transition(
                 Arc::new(Bitmap::empty()),
                 Arc::new(Bitmap::empty()),
