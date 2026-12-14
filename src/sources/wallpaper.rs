@@ -693,7 +693,13 @@ fn show(
         Some(transition::fps(output))
     };
     if !ticket.current() {
+        if prepared {
+            ticket.cancel();
+        }
         return Err(transition::superseded());
+    }
+    if !prepared {
+        transition::clear(output);
     }
     let img = img(text, output, transition, from, fps);
     let img: Vec<&str> = img.iter().map(String::as_str).collect();
