@@ -1,5 +1,8 @@
 //! What each output's lock screen shows, as `kanade-lock` draws it: fonts, face and wallpaper.
 
+mod reveal;
+pub(super) use reveal::transition;
+
 use std::cell::OnceCell;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -8,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 
 use fontconfig::{CharSet, FC_FAMILY, FC_WEIGHT, Fontconfig, Pattern};
 use kanade_lock::{Backdrop, FontFile, Fonts, Image, Locker, Palette, Picture, Scene};
-use kanade_runtime::{Color, LayerWindow, Monitor, Monitors, Rectangle};
+use kanade_runtime::{Color, LayerWindow, Monitor, Monitors};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
@@ -25,24 +28,24 @@ use super::who::Who;
 use super::{Said, Status, locker};
 
 /*
- * give `kanade-lock` each monitor's scene through a hidden window, even while unlocked, so locking
+ * give `kanade-lock` each monitor's scene even while unlocked, so locking
  * has a first frame ready; refresh it when its inputs change, including each minute
  */
 pub fn scene(monitor: &Monitor) -> LayerWindow {
-    if let Ok(locker) = locker() {
+    // Lock requests hand over a fresh scene synchronously, even during the fade.
+    let opacity = reveal::opacity();
+    if opacity == 0.0
+        && let Ok(locker) = locker()
+    {
         locker.scene(&monitor.name, scened(monitor));
     }
 
-    LayerWindow::new()
-        .width(1.0)
-        .height(1.0)
-        .visible(false)
-        .namespace("kanade-lock")
-        .child(Rectangle::new().width(0.0).height(0.0))
+    reveal::window(monitor, opacity)
 }
 
 // the scene of every output as it stands, for a lock about to be asked for
 pub(super) fn hand(locker: &Locker) {
+    reveal::cancel();
     for monitor in Monitors::read().all() {
         locker.scene(&monitor.name, scened(monitor));
     }
@@ -186,6 +189,12 @@ fn preferences(
 ) -> kanade_lock::Preferences {
     let shape = appearance.shape;
     kanade_lock::Preferences {
+        placement: match config.lock_placement {
+            "left" => kanade_lock::Placement::Left,
+            "right" => kanade_lock::Placement::Right,
+            "center" => kanade_lock::Placement::Center,
+            _ => kanade_lock::Placement::Auto,
+        },
         clock_px: config.lock_clock_size.clamp(64, 112) as u8,
         clock_layout: match config.lock_clock_layout {
             "stacked" => kanade_lock::ClockLayout::Stacked,
@@ -288,6 +297,54 @@ fn lock_weather_only_shows_a_fresh_temperature_for_the_selected_location() {
     assert_eq!(temperature(&config, &weather, 86_500), None);
     config.location = Some(config::Location::new(30.0, 40.0).unwrap());
     assert_eq!(temperature(&config, &weather, 100), None);
+}
+
+#[test]
+fn lock_placement_moves_the_whole_preview_except_the_corner() {
+    let roles = theme::Palette::notebook(Tone::Light).shell();
+    let draw = |placement, width| {
+        let config = config::Config {
+            lock_placement: placement,
+            lock_avatar: true,
+            lock_media: LockMedia::Controls,
+            lock_widgets: "both",
+            lock_backdrop: LockBackdrop::Solid,
+            ..Default::default()
+        };
+        preview(&config, &config.appearance, roles, (width, 800))
+            .unwrap()
+            .rgba
+    };
+    let centered = draw("center", 1280);
+    assert!(draw("auto", 1280) == centered);
+    for (placement, center) in [("left", 320), ("right", 960)] {
+        let frame = draw(placement, 1280);
+        assert!(frame != centered);
+        assert!(frame[..48 * 1280 * 4] == centered[..48 * 1280 * 4]);
+        // Compare extents, since subpixel rasterization can change edge coverage.
+        for rows in [100..260, 345..420, 520..575, 640..700] {
+            let bounds = |pixels: &[u8]| {
+                let mut left = 1280;
+                let mut right = 0;
+                for y in rows.clone() {
+                    let row = &pixels[y * 1280 * 4..(y + 1) * 1280 * 4];
+                    for (x, pixel) in row.chunks_exact(4).enumerate() {
+                        if pixel != &pixels[..4] {
+                            left = left.min(x);
+                            right = right.max(x);
+                        }
+                    }
+                }
+                assert!(left < right);
+                (left, right)
+            };
+            let (left, right) = bounds(&frame);
+            let (a, b) = bounds(&centered);
+            assert!((left + 640).abs_diff(a + center) <= 1);
+            assert!((right + 640).abs_diff(b + center) <= 1);
+        }
+        assert!(draw(placement, 320) == draw("center", 320));
+    }
 }
 
 #[test]

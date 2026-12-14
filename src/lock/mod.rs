@@ -786,6 +786,7 @@ fn heard(news: News) {
         }
     }
     requests.heard(news);
+    scene::transition(news, requests.newest, was);
     let locked = requests.locked;
     say(&requests);
     drop(requests);

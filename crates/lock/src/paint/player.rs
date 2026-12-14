@@ -32,7 +32,7 @@ pub(crate) fn progress(size: (f32, f32), media: &Media) -> Option<Progress> {
         .filter(|p| !p.length.is_zero())
 }
 
-fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
+fn layout((width, height): (f32, f32), media: &Media, placement: Placement) -> Option<Layout<'_>> {
     let mut controls = Vec::with_capacity(3);
     if media.previous {
         controls.push(MediaControl::Previous);
@@ -64,7 +64,7 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
     if w + 16.0 > width || height < 500.0 {
         return None;
     }
-    let x = (width - w) / 2.0;
+    let x = placement.middle(width) - w / 2.0;
     let y = column(height).player - h / 2.0;
     let row = if details.is_some() { ROW } else { h };
     let buttons_left = x + w - span - 12.0;
@@ -101,8 +101,13 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
     })
 }
 
-pub(crate) fn hit(size: (f32, f32), media: &Media, position: (f64, f64)) -> Option<MediaControl> {
-    let layout = layout(size, media)?;
+pub(crate) fn hit(
+    size: (f32, f32),
+    media: &Media,
+    placement: Placement,
+    position: (f64, f64),
+) -> Option<MediaControl> {
+    let layout = layout(size, media, placement)?;
     let (x, y) = (position.0 as f32, position.1 as f32);
     let inside = |r: Rect| x >= r.left() && x < r.right() && y >= r.top() && y < r.bottom();
     if let Some((bar, progress)) = layout.bar
@@ -126,7 +131,7 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
     let Some(media) = &look.scene.media else {
         return;
     };
-    let Some(layout) = layout(look.size, media) else {
+    let Some(layout) = layout(look.size, media, look.scene.preferences.placement) else {
         return;
     };
     let body = layout.body;
@@ -329,15 +334,40 @@ mod tests {
     }
 
     #[test]
+    fn side_placement_moves_buttons_and_seek_targets_together() {
+        let media = player();
+        let size = (1280.0, 800.0);
+        for (placement, x) in [(Placement::Left, 320.0), (Placement::Right, 960.0)] {
+            let shown = layout(size, &media, placement).unwrap();
+            assert_eq!(shown.body.x + shown.body.width / 2.0, x);
+            for (control, rect) in shown.buttons {
+                let point = (f64::from(rect.x() + 22.0), f64::from(rect.y() + 22.0));
+                assert_eq!(hit(size, &media, placement, point), Some(control));
+                assert_eq!(hit(size, &media, Placement::Center, point), None);
+            }
+            let (bar, progress) = shown.bar.unwrap();
+            let point = (f64::from(x), f64::from(bar.y() + 12.0));
+            assert_eq!(
+                hit(size, &media, placement, point),
+                Some(MediaControl::Seek {
+                    at: progress.at,
+                    to: Duration::from_secs(60),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn lock_media_only_targets_drawn_controls_and_seekable_tracks() {
         let mut media = player();
         let size = (1280.0, 720.0);
-        let shown = layout(size, &media).unwrap();
+        let shown = layout(size, &media, Placement::Auto).unwrap();
         for (control, rect) in shown.buttons {
             assert_eq!(
                 hit(
                     size,
                     &media,
+                    Placement::Auto,
                     (f64::from(rect.x() + 22.0), f64::from(rect.y() + 22.0))
                 ),
                 Some(control)
@@ -346,24 +376,48 @@ mod tests {
         let (bar, progress) = shown.bar.unwrap();
         let point = (640.0, f64::from(bar.y() + 12.0));
         assert_eq!(
-            hit(size, &media, point),
+            hit(size, &media, Placement::Auto, point),
             Some(MediaControl::Seek {
                 at: progress.at,
                 to: Duration::from_secs(60)
             })
         );
-        assert_eq!(hit(size, &media, (f64::from(bar.right()), point.1)), None);
-        media.details.as_mut().unwrap().progress = None;
-        assert_eq!(hit(size, &media, point), None);
-        media.details = None;
-        assert_eq!(hit(size, &media, point), None);
         assert_eq!(
-            hit(size, &media, (640.0, f64::from(column(size.1).player))),
+            hit(
+                size,
+                &media,
+                Placement::Auto,
+                (f64::from(bar.right()), point.1)
+            ),
+            None
+        );
+        media.details.as_mut().unwrap().progress = None;
+        assert_eq!(hit(size, &media, Placement::Auto, point), None);
+        media.details = None;
+        assert_eq!(hit(size, &media, Placement::Auto, point), None);
+        assert_eq!(
+            hit(
+                size,
+                &media,
+                Placement::Auto,
+                (640.0, f64::from(column(size.1).player))
+            ),
             Some(MediaControl::PlayPause)
         );
-        assert_eq!(hit(size, &media, (f64::from(bar.left()), point.1)), None);
+        assert_eq!(
+            hit(
+                size,
+                &media,
+                Placement::Auto,
+                (f64::from(bar.left()), point.1)
+            ),
+            None
+        );
         media.previous = false;
-        assert_eq!(layout(size, &media).unwrap().buttons.len(), 2);
+        assert_eq!(
+            layout(size, &media, Placement::Auto).unwrap().buttons.len(),
+            2
+        );
     }
 
     #[test]
@@ -375,7 +429,7 @@ mod tests {
             (260.0, 900.0),
             (640.0, 480.0),
         ] {
-            let bar = layout(size, &media).and_then(|layout| layout.bar);
+            let bar = layout(size, &media, Placement::Auto).and_then(|layout| layout.bar);
             assert_eq!(progress(size, &media), bar.map(|(_, p)| p));
         }
         let size = (1280.0, 720.0);
@@ -402,7 +456,7 @@ mod tests {
             (640.0, 500.0),
             (260.0, 900.0),
         ] {
-            let shown = layout(size, &media).unwrap();
+            let shown = layout(size, &media, Placement::Auto).unwrap();
             let detailed = size.0 >= 320.0 && size.1 >= 560.0;
             assert_eq!(shown.details.is_some(), detailed);
             assert_eq!(shown.bar.is_some(), detailed);
@@ -417,8 +471,8 @@ mod tests {
             }
         }
         for size in [(640.0, 480.0), (128.0, 720.0)] {
-            assert!(layout(size, &media).is_none());
-            assert_eq!(hit(size, &media, (0.0, 0.0)), None);
+            assert!(layout(size, &media, Placement::Auto).is_none());
+            assert_eq!(hit(size, &media, Placement::Auto, (0.0, 0.0)), None);
         }
     }
 }
