@@ -674,13 +674,26 @@ impl IslandService {
         self.presentations.visit()
     }
 
+    pub fn focus_files(&mut self, monitor: &str, visit: u64) {
+        if self.visit() == visit
+            && self.presentation(monitor) == Presentation::Expanded(Surface::Files)
+        {
+            self.island(monitor).files_focus = Some(visit);
+        }
+    }
+
     /*
      * OnDemand focuses only on a press, so it must be on before the press that expands.
      * Exclusive would keep the keyboard from overlays opened later (niri gives it to the first
      * mapped exclusive surface), so only an island opened without a press holds it
      */
     pub fn keyboard(&self, monitor: &str) -> Keyboard {
-        if self.held(monitor) {
+        // Exclusive cancels an incoming GTK drag. During a drag Wayland sends data offers
+        // instead of pointer enters to both the island and its full-output backdrop.
+        let awaiting_pointer = self.presentation(monitor) == Presentation::Expanded(Surface::Files)
+            && !self.inside(monitor)
+            && self.get(monitor).files_focus != Some(self.visit());
+        if self.held(monitor) && !awaiting_pointer {
             Keyboard::Exclusive
         } else if self.expanded(monitor) || self.armed(monitor) {
             Keyboard::OnDemand
