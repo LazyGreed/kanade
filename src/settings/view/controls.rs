@@ -8,7 +8,9 @@ use kanade_runtime::{
 };
 use toml::Value;
 
-use super::previews::{finish_preview, lock_preview, tone_preview};
+use super::previews::{
+    custom_finish, finish_preview, lock_preview, tone_preview, transition_preview,
+};
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
@@ -173,7 +175,12 @@ pub(crate) fn section_view(
     }
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
+    let mut sampled = false;
     for row in rows {
+        if !sampled && custom_finish_row(row) {
+            rows_view.push(custom_finish(&settings.read.appearance));
+            sampled = true;
+        }
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
             continue;
@@ -194,6 +201,18 @@ pub(crate) fn section_view(
     Column::new(items).width(content()).gap(HEADING)
 }
 
+fn custom_finish_row(row: &Line) -> bool {
+    matches!(
+        row,
+        Line::Key(
+            "appearance.radius"
+                | "appearance.opacity"
+                | "appearance.spacing"
+                | "appearance.blur_enabled"
+        )
+    )
+}
+
 pub(crate) fn section_view_matched(
     page: &'static Page,
     title: &'static str,
@@ -207,6 +226,9 @@ pub(crate) fn section_view_matched(
     items.push(found_heading(page, title, first_stop, settings, roles));
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
+    if rows.iter().any(|(row, _)| custom_finish_row(row)) {
+        items.push(custom_finish(&settings.read.appearance));
+    }
     for (row, match_score) in rows {
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
@@ -1059,6 +1081,17 @@ pub(crate) fn control(
                 _ => segmented(id, options, chosen, settings, roles, enabled, choose),
             };
 
+            if key == "wallpaper.transition" {
+                let preview = transition_preview(settings, roles);
+                return (
+                    Box::new(
+                        Column::new(vec![control, preview])
+                            .width(content())
+                            .gap(PREVIEW_GAP),
+                    ),
+                    false,
+                );
+            }
             (control, true)
         }
         Kind::Millis(field) => {
@@ -1071,10 +1104,10 @@ pub(crate) fn control(
             let steps = Steps {
                 least: u64::from(range.least),
                 most: u64::from(range.most),
-                step: if setting.key == "lock.clock_size" {
-                    4
-                } else {
-                    PIXEL_STEP
+                step: match key {
+                    "lock.clock_size" => 4,
+                    "appearance.radius" => 1,
+                    _ => PIXEL_STEP,
                 },
                 unit: "px",
                 expected: "whole pixels",

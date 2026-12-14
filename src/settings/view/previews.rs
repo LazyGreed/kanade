@@ -1,9 +1,11 @@
 //! Miniatures share a coordinate system so only the chosen property changes between options.
 use super::*;
-use crate::config::Config;
+use crate::config::{Appearance, Config, Transition};
+use crate::island::motion::Mode;
 use crate::look::{Corners, Finish, LockBackdrop, LockMedia, Tone};
 use kanade_runtime::{Bitmap, Image};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 
 #[derive(PartialEq)]
 struct LockSample {
@@ -14,6 +16,12 @@ struct LockSample {
     backdrop: LockBackdrop,
     media: LockMedia,
     clock: u32,
+    layout: &'static str,
+    widgets: &'static str,
+    radius: u32,
+    opacity: u32,
+    spacing: u32,
+    blur: bool,
     avatar: bool,
 }
 
@@ -32,6 +40,12 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
         backdrop: config.lock_backdrop,
         media: config.lock_media,
         clock: config.lock_clock_size,
+        layout: config.lock_clock_layout,
+        widgets: config.lock_widgets,
+        radius: a.radius,
+        opacity: a.opacity,
+        spacing: a.spacing,
+        blur: a.blur_enabled,
         avatar: config.lock_avatar,
     };
     LAST.with_borrow_mut(|last| {
@@ -70,6 +84,28 @@ pub(super) fn lock_preview(config: &Config, roles: &Palette) -> Box<dyn Widget> 
 }
 
 #[test]
+fn lock_layout_and_widgets_invalidate_cached_pixels() {
+    let mut cfg = Config {
+        lock_clock_layout: "classic",
+        lock_widgets: "none",
+        ..Default::default()
+    };
+    let mut previous = lock_bitmap(&cfg).unwrap();
+    for (layout, widgets) in [
+        ("stacked", "none"),
+        ("compact", "none"),
+        ("compact", "both"),
+    ] {
+        cfg.lock_clock_layout = layout;
+        cfg.lock_widgets = widgets;
+        let next = lock_bitmap(&cfg).unwrap();
+        assert!(!Arc::ptr_eq(&previous, &next));
+        assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
+        previous = next;
+    }
+}
+
+#[test]
 fn lock_preview_reuses_pixels_until_visible_settings_change() {
     let mut cfg = Config::default();
     let first = lock_bitmap(&cfg).unwrap();
@@ -99,6 +135,179 @@ fn block(x: f32, y: f32, w: f32, h: f32, color: Color) -> Rectangle {
         .height(h)
         .translate(x, y)
         .fill(color)
+}
+
+// Two landscapes with different silhouettes keep a moving edge visible in either tone.
+fn landscape(tone: Tone) -> Arc<Bitmap> {
+    const W: u32 = 480;
+    const H: u32 = 240;
+    let p = Palette::notebook(tone);
+    let mut pixels = Vec::with_capacity((W * H * 4) as usize);
+    for y in 0..H {
+        let y = y as f32 / H as f32;
+        let sky = theme::mix(p.paper, p.cobalt, y * 0.65);
+        for x in 0..W {
+            let x = x as f32 / W as f32;
+            let x = if tone == Tone::Dark { 1.0 - x } else { x };
+            let color = if y > 0.90 - 0.32 * x {
+                p.ink
+            } else if y > 0.42 + (x - 0.32).abs() * 0.72 {
+                p.link
+            } else if (2.0 * (x - 0.72)).powi(2) + (y - 0.32).powi(2) < 0.13_f32.powi(2) {
+                p.warning
+            } else {
+                sky
+            };
+            pixels.extend([color.red(), color.green(), color.blue(), color.alpha()]);
+        }
+    }
+    Arc::new(Bitmap::from_rgba(W, H, pixels))
+}
+
+static LANDSCAPES: LazyLock<[Arc<Bitmap>; 2]> =
+    LazyLock::new(|| [landscape(Tone::Light), landscape(Tone::Dark)]);
+
+#[derive(Default)]
+struct Playback {
+    run: Option<(Transition, Instant, &'static str)>,
+    reverse: bool,
+}
+
+impl Playback {
+    fn replay(&mut self) {
+        self.run = None;
+        self.reverse = !self.reverse;
+        kanade_runtime::request_frame();
+    }
+
+    fn frame(&mut self, choice: Transition, now: Instant, reduced: bool) -> (&'static str, f32) {
+        if self.run.is_some_and(|(last, _, _)| last != choice) {
+            self.run = None;
+        }
+        let (_, start, kind) = *self.run.get_or_insert_with(|| {
+            let kind = if choice.kind == "random" {
+                use std::hash::{BuildHasher, RandomState};
+                let mut choices = Transition::KINDS.iter().copied().filter(|&k| k != "random");
+                let index = RandomState::new().hash_one(now) as usize % choices.clone().count();
+                choices.nth(index).unwrap_or("fade")
+            } else {
+                choice.kind
+            };
+            (choice, now, kind)
+        });
+        let elapsed = now.saturating_duration_since(start);
+        let progress = if reduced || elapsed >= choice.duration {
+            1.0
+        } else {
+            elapsed.as_secs_f32() / choice.duration.as_secs_f32()
+        };
+        (kind, progress)
+    }
+}
+
+pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    thread_local! {
+        static PLAYER: RefCell<Playback> = RefCell::default();
+    }
+    let reduced = crate::config::get().island.motion == Mode::Reduced;
+    let image = PLAYER.with_borrow_mut(|player| {
+        let (kind, progress) = player.frame(
+            settings.read.transition,
+            kanade_runtime::clock::now(),
+            reduced,
+        );
+        if progress < 1.0 {
+            kanade_runtime::request_frame();
+        }
+        let from = usize::from(player.reverse);
+        Image::transition(
+            Arc::clone(&LANDSCAPES[from]),
+            Arc::clone(&LANDSCAPES[1 - from]),
+            kind,
+            progress,
+            (0.5, 0.5),
+        )
+    });
+    let replay = text_button(
+        "replay wallpaper.transition".into(),
+        if reduced {
+            "Swap preview images"
+        } else {
+            "Replay wallpaper transition"
+        },
+        if reduced { "Swap images" } else { "Replay" },
+        settings,
+        roles,
+        || PLAYER.with_borrow_mut(Playback::replay),
+    );
+    let width =
+        (content() - fixed(replay.width()) - 16.0).min(if short_window() { 176.0 } else { 288.0 });
+    let picture = Rectangle::new()
+        .width(width)
+        .height(width * 0.5)
+        .fill(image)
+        .border(1.0, roles.rule);
+    Box::new(
+        Row::new(vec![Box::new(picture), replay])
+            .gap(16.0)
+            .align(Center),
+    )
+}
+
+#[test]
+fn transition_tracks_duration_replay_choice_and_reduced_motion() {
+    use std::time::Duration;
+    let start = Instant::now();
+    let mut player = Playback::default();
+    let mut choice = Transition {
+        kind: "ripple",
+        duration: Duration::from_millis(600),
+    };
+    assert_eq!(player.frame(choice, start, false), ("ripple", 0.0));
+    let half = start + choice.duration / 2;
+    assert_eq!(player.frame(choice, half, false), ("ripple", 0.5));
+    assert_eq!(player.frame(choice, half, true).1, 1.0);
+    assert_eq!(player.frame(choice, start + choice.duration, false).1, 1.0);
+    player.replay();
+    assert!(player.reverse);
+    assert_eq!(player.frame(choice, start, false).1, 0.0);
+    choice.kind = "outline";
+    assert_eq!(player.frame(choice, half, false), ("outline", 0.0));
+    choice.duration = Duration::ZERO;
+    assert_eq!(player.frame(choice, half, false).1, 1.0);
+}
+
+#[test]
+fn chooser_exposes_all_transitions_and_replay() {
+    let setting = crate::config::setting("wallpaper.transition").unwrap();
+    let crate::config::Kind::Choice(options, _) = &setting.kind else {
+        panic!()
+    };
+    assert_eq!(options.names.len(), 9);
+    assert!(LANDSCAPES[0].pixels != LANDSCAPES[1].pixels);
+    let mut settings = Settings::default();
+    let roles = Palette::notebook(Tone::Dark);
+    for &kind in options.names {
+        ring::begin();
+        settings.read.transition.kind = kind;
+        let (widget, beside) = control(&settings, setting, &roles);
+        assert!(!beside);
+        assert_eq!(fixed(widget.width()), content());
+        assert!(ring::has_stop("choice wallpaper.transition"));
+        assert!(ring::has_stop("replay wallpaper.transition"));
+    }
+}
+
+#[test]
+fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
+    let mut a = Config::default().appearance;
+    a.finish = Finish::Paper;
+    a.shape = Corners::Square;
+    assert_eq!(finish_metrics(&a), (0.0, 1.0, 24.0));
+    a.radius = 48;
+    a.opacity = 50;
+    a.spacing = 120;
+    assert_eq!(finish_metrics(&a), (48.0, 0.5, 28.8));
 }
 
 pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
@@ -257,6 +466,74 @@ fn check_lock_sample() {
             assert!(theme::contrast(roles.primary, roles.on_primary) >= 4.5);
         }
     }
+}
+
+fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
+    let radius = if a.radius == 0 {
+        a.shape.radius(a.finish, 48.0)
+    } else {
+        a.radius as f32
+    };
+    let opacity = if a.finish == Finish::Blur && a.blur_enabled {
+        crate::pane::BLUR_FILL
+    } else {
+        1.0
+    };
+    (
+        radius,
+        opacity * a.opacity as f32 / 100.0,
+        24.0 * a.spacing as f32 / 100.0,
+    )
+}
+
+pub(super) fn custom_finish(a: &Appearance) -> Box<dyn Widget> {
+    let (radius, opacity, gap) = finish_metrics(a);
+    let shell = if a.finish == theme::finish() {
+        theme::island()
+    } else {
+        crate::appearance::island_roles(a.finish, a.tone)
+    };
+    let desktop = theme::roles();
+    let mut layers = children![
+        block(0.0, 0.0, 320.0, 116.0, desktop.surface),
+        block(80.0, 0.0, 80.0, 116.0, desktop.primary),
+        block(160.0, 0.0, 80.0, 116.0, desktop.ring()),
+        block(240.0, 0.0, 80.0, 116.0, desktop.edge()),
+        block(
+            10.0,
+            10.0,
+            300.0,
+            96.0,
+            theme::faded(shell.surface, opacity)
+        )
+        .radius(radius)
+        .border(1.0, shell.outline),
+        block(42.0, 40.0, 36.0, 36.0, shell.primary).radius(18.0),
+        block(54.0, 51.0, 4.0, 14.0, shell.on_primary),
+        block(62.0, 51.0, 4.0, 14.0, shell.on_primary),
+        block(78.0 + gap, 54.0 - gap * 0.3, 100.0, 8.0, shell.on_surface),
+        block(
+            78.0 + gap,
+            56.0 + gap * 0.3,
+            68.0,
+            5.0,
+            shell.on_surface_variant
+        ),
+    ];
+    for (i, h) in [12.0, 24.0, 32.0, 16.0, 24.0].into_iter().enumerate() {
+        layers.push(Box::new(block(
+            178.0 + 2.0 * gap + i as f32 * 9.0,
+            58.0 - h / 2.0,
+            5.0,
+            h,
+            shell.on_surface,
+        )));
+    }
+    Box::new(
+        Column::new(children![Stack::new(layers).width(320.0).height(116.0)])
+            .width(content())
+            .align(Center),
+    )
 }
 
 pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
