@@ -8,7 +8,9 @@ use kanade_runtime::{
 };
 use toml::Value;
 
-use super::previews::{finish_preview, lock_preview, tone_preview};
+use super::previews::{
+    custom_finish, finish_preview, lock_preview, tone_preview, transition_preview,
+};
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
@@ -173,7 +175,12 @@ pub(crate) fn section_view(
     }
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
+    let mut sampled = false;
     for row in rows {
+        if !sampled && custom_finish_row(row) {
+            rows_view.push(custom_finish());
+            sampled = true;
+        }
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
             continue;
@@ -194,6 +201,18 @@ pub(crate) fn section_view(
     Column::new(items).width(content()).gap(HEADING)
 }
 
+fn custom_finish_row(row: &Line) -> bool {
+    matches!(
+        row,
+        Line::Key(
+            "appearance.radius"
+                | "appearance.opacity"
+                | "appearance.spacing"
+                | "appearance.blur_enabled"
+        )
+    )
+}
+
 pub(crate) fn section_view_matched(
     page: &'static Page,
     title: &'static str,
@@ -207,6 +226,9 @@ pub(crate) fn section_view_matched(
     items.push(found_heading(page, title, first_stop, settings, roles));
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
+    if rows.iter().any(|(row, _)| custom_finish_row(row)) {
+        items.push(custom_finish());
+    }
     for (row, match_score) in rows {
         if let Line::Key(MODULES) = row {
             items.push(Box::new(modules_view(settings, query, roles)));
@@ -339,6 +361,16 @@ pub(crate) fn flow(items: Vec<Box<dyn Widget>>, width: f32, gap: f32) -> Column 
         lines.push(Box::new(Row::new(row).gap(gap).align(Center)));
     }
     Column::new(lines).gap(6.0)
+}
+
+#[test]
+fn nine_choices_wrap_into_three_rows() {
+    let choices = (0..9)
+        .map(|_| Box::new(Rectangle::new().width(100.0).height(32.0)) as Box<dyn Widget>)
+        .collect();
+    let rows = flow(choices, 304.0, 2.0);
+    assert_eq!(fixed(Widget::width(&rows)), 304.0);
+    assert_eq!(fixed(Widget::height(&rows)), 108.0);
 }
 
 pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
@@ -1038,15 +1070,18 @@ pub(crate) fn control(
                 "appearance.tone" => {
                     cards(id, options, chosen, settings, roles, tone_preview, choose)
                 }
-                "appearance.finish" => cards(
-                    id,
-                    options,
-                    chosen,
-                    settings,
-                    roles,
-                    |option| finish_preview(option, read.appearance.tone),
-                    choose,
-                ),
+                "appearance.finish" => {
+                    let live = config::get();
+                    cards(
+                        id,
+                        options,
+                        chosen,
+                        settings,
+                        roles,
+                        |option| finish_preview(option, &live.appearance),
+                        choose,
+                    )
+                }
                 "appearance.motion" => cards(
                     id,
                     options,
@@ -1059,6 +1094,17 @@ pub(crate) fn control(
                 _ => segmented(id, options, chosen, settings, roles, enabled, choose),
             };
 
+            if key == "wallpaper.transition" {
+                let preview = transition_preview(settings, roles);
+                return (
+                    Box::new(
+                        Column::new(vec![control, preview])
+                            .width(content())
+                            .gap(PREVIEW_GAP),
+                    ),
+                    false,
+                );
+            }
             (control, true)
         }
         Kind::Millis(field) => {
@@ -1071,10 +1117,10 @@ pub(crate) fn control(
             let steps = Steps {
                 least: u64::from(range.least),
                 most: u64::from(range.most),
-                step: if setting.key == "lock.clock_size" {
-                    4
-                } else {
-                    PIXEL_STEP
+                step: match key {
+                    "lock.clock_size" => 4,
+                    "appearance.radius" => 1,
+                    _ => PIXEL_STEP,
                 },
                 unit: "px",
                 expected: "whole pixels",
