@@ -212,6 +212,8 @@ pub fn encode(pins: &[Content]) -> Vec<u8> {
 
 // writes the store, or deletes it when nothing is pinned, so no unpinned entry stays on disk
 pub fn write(path: &Path, pins: &[Content]) -> io::Result<()> {
+    let mut pins = pins.to_vec();
+    exclude(&mut pins, config::get().clipboard_exclude.as_deref());
     if pins.is_empty() {
         return match fs::remove_file(path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -219,7 +221,11 @@ pub fn write(path: &Path, pins: &[Content]) -> io::Result<()> {
         };
     }
 
-    atomic::write(path, &encode(pins), Mode::Private)
+    atomic::write(path, &encode(&pins), Mode::Private)
+}
+
+fn exclude(pins: &mut Vec<Content>, rules: Option<&str>) {
+    pins.retain(|pin| !pin.excluded(rules));
 }
 
 // the file's bytes; none when there is no file, no more than a store can be
@@ -265,7 +271,8 @@ pub fn read(path: &Path) -> (Vec<Content>, Store) {
 
     match frames(&bytes) {
         Ok(mut frames) => {
-            let pins = within_caps(&mut frames);
+            let mut pins = within_caps(&mut frames);
+            exclude(&mut pins, config::get().clipboard_exclude.as_deref());
 
             if frames.damaged() {
                 eprintln!("kanade: the clipboard pins file is damaged, kept as a .bak");
@@ -537,6 +544,42 @@ mod tests {
     use std::process;
 
     use super::*;
+
+    #[test]
+    fn exclusions_apply_to_selections_and_both_sides_of_pin_storage() {
+        // Isolate the process-wide config and clipboard from concurrent tests.
+        const TEST: &str = "sources::clipboard::pins::tests::exclusions_apply_to_selections_and_both_sides_of_pin_storage";
+        const CHILD: &str = "KANADE_TEST_CLIPBOARD_EXCLUDE";
+        if env::var_os(CHILD).is_none() {
+            assert!(
+                process::Command::new(env::current_exe().unwrap())
+                    .args(["--exact", TEST])
+                    .env(CHILD, "1")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            return;
+        }
+        let dir = temporary("exclude");
+        let path = dir.join("pins");
+        let pins = [text("first"), text("private note"), text("last")];
+        fs::write(&path, encode(&pins)).unwrap();
+        let mut settings = config::get().as_ref().clone();
+        settings.clipboard_exclude = Some("other, PRIVATE".into());
+        config::install(settings);
+        super::super::record_selection(None, b"private note".to_vec());
+        assert!(Clipboard::read().entries().is_empty());
+        super::super::record_selection(Some("text/plain".into()), b"first".to_vec());
+        assert_eq!(Clipboard::read().entries().len(), 1);
+        let allowed = vec![text("first"), text("last")];
+        assert_eq!(read(&path), (allowed.clone(), Store::Ready));
+        write(&path, &pins).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), encode(&allowed));
+        write(&path, &pins[1..2]).unwrap();
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     fn temporary(name: &str) -> PathBuf {
         let dir = env::temp_dir().join(format!("kanade-pins-{name}-{}", process::id()));
