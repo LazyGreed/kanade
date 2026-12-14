@@ -50,6 +50,7 @@ pub struct Config {
 
     // `wallpaper.directory`: where the Launcher finds wallpapers, else ~/Pictures/Wallpapers
     pub wallpapers: Option<String>,
+    pub wallpaper_collections: Option<String>,
 
     // `wallpaper.transition` and `wallpaper.transition_duration`: how awww moves to a new wallpaper
     pub transition: Transition,
@@ -126,6 +127,8 @@ pub struct Config {
     pub lock_backdrop: LockBackdrop,
     pub lock_media: LockMedia,
     pub lock_clock_size: u32,
+    pub lock_clock_layout: &'static str,
+    pub lock_widgets: &'static str,
     pub lock_avatar: bool,
 
     // `lock.pam_service`, none being the default service (`lock::PAM`)
@@ -157,6 +160,7 @@ pub struct Config {
 
     // `privacy.indicators`
     pub privacy_indicators: bool,
+    pub clipboard_exclude: Option<String>,
 
     // `island.wheel`
     pub island_wheel: bool,
@@ -263,12 +267,21 @@ pub struct Appearance {
     pub light_at: Option<DayTime>,
     pub dark_at: Option<DayTime>,
     pub profile: Profile,
+    pub profile_mode: ToneMode,
+    pub day_profile: Profile,
+    pub night_profile: Profile,
+    pub opacity: u32,
+    pub spacing: u32,
+    pub radius: u32,
+    pub blur_enabled: bool,
+    pub icon_theme: Option<String>,
+    pub cursor_theme: Option<String>,
     pub shape: Corners,
     pub accent: Accent,
     pub custom_accent: Option<String>,
     pub high_contrast: bool,
-    // Manual choice and material before time and accessibility overrides.
-    pub(super) requested: Option<(Tone, Finish)>,
+    // Choices before automation, presets and higher contrast.
+    pub(super) requested: Option<Requested>,
 
     // what the Island, Dock and Banners are made of
     pub finish: Finish,
@@ -286,6 +299,15 @@ pub struct Appearance {
     pub scale: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Requested {
+    pub tone: Tone,
+    pub profile: Profile,
+    pub finish: Finish,
+    pub shape: Corners,
+    pub accent: Accent,
+}
+
 impl Appearance {
     // the multiplier the runtime scales the whole UI by
     pub fn ui_scale(&self) -> f32 {
@@ -301,6 +323,15 @@ impl Default for Appearance {
             light_at: None,
             dark_at: None,
             profile: Profile::default(),
+            profile_mode: ToneMode::Manual,
+            day_profile: Profile::Notebook,
+            night_profile: Profile::Studio,
+            opacity: 100,
+            spacing: 100,
+            radius: 0,
+            blur_enabled: true,
+            icon_theme: None,
+            cursor_theme: None,
             shape: Corners::default(),
             accent: Accent::default(),
             custom_accent: None,
@@ -486,8 +517,9 @@ impl Config {
         };
 
         let mut config = self.clone();
-        if let Some((_, finish)) = self.appearance.requested {
-            config.appearance.finish = finish;
+        if let Some(requested) = self.appearance.requested {
+            config.appearance.finish = requested.finish;
+            config.appearance.apply_profile();
         }
         for setting in settings().filter(|setting| over.keys.contains(&setting.key)) {
             setting.kind.copy(&over.values, &mut config);
@@ -545,7 +577,7 @@ impl Default for Pomodoro {
 }
 
 /*
- * how awww moves to a new wallpaper: one of its transitions, those a Settings row has room for,
+ * how the shell or awww moves to a new wallpaper,
  * and how long it takes, which awww's own "simple" fade ignores
  */
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -555,12 +587,25 @@ pub struct Transition {
 }
 
 impl Transition {
-    pub const KINDS: &[&str] = &["simple", "fade", "wipe", "grow", "outer", "random"];
+    pub const KINDS: &[&str] = &[
+        "simple",
+        "fade",
+        "wipe",
+        "grow",
+        "outer",
+        "random",
+        "contagion",
+        "outline",
+        "ripple",
+    ];
 
     // those that grow or shrink a circle, from where the wallpaper was chosen; awww's "random" may
     // pick one, and ignores the point when it picks another
     pub fn circle(self) -> bool {
-        matches!(self.kind, "grow" | "outer" | "random")
+        matches!(
+            self.kind,
+            "grow" | "outer" | "random" | "contagion" | "outline" | "ripple"
+        )
     }
 }
 
@@ -594,6 +639,7 @@ impl Default for Config {
             gestures: BTreeMap::new(),
             pinned: Vec::new(),
             wallpapers: None,
+            wallpaper_collections: None,
             transition: Transition::default(),
             wallpaper_per_monitor: true,
             wallpaper_moving: false,
@@ -630,6 +676,8 @@ impl Default for Config {
             lock_backdrop: LockBackdrop::default(),
             lock_media: LockMedia::default(),
             lock_clock_size: u32::from(kanade_lock::Preferences::default().clock_px),
+            lock_clock_layout: "classic",
+            lock_widgets: "none",
             lock_avatar: true,
             lock_pam: None,
             lock_grace: 0,
@@ -641,6 +689,7 @@ impl Default for Config {
             sddm_dim: 33,
             sddm_sync: false,
             privacy_indicators: true,
+            clipboard_exclude: None,
             island_wheel: true,
             device_events: true,
             launcher_actions: true,

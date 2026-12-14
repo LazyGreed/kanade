@@ -857,6 +857,45 @@ pub const ISLAND: &[Setting] = &[
         tail: Tail::DEFAULT,
     },
     Setting {
+        key: "appearance.profile_mode",
+        label: "Automatic profile",
+        help: "Manual uses Profile. Schedule uses Light at and Dark at. Sun follows the weather location and falls back to those times.",
+        kind: Kind::Choice(
+            Choices::named(ToneMode::NAMES),
+            Field {
+                get: |c| c.appearance.profile_mode.name(),
+                set: |c, v| c.appearance.profile_mode = ToneMode::named(v),
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "appearance.day_profile",
+        label: "Day profile",
+        help: "Profile from the light time or sunrise until night",
+        kind: Kind::Choice(
+            Choices::named(Profile::NAMES),
+            Field {
+                get: |c| c.appearance.day_profile.name(),
+                set: |c, v| c.appearance.day_profile = Profile::named(v),
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "appearance.night_profile",
+        label: "Night profile",
+        help: "Profile from the dark time or sunset until day",
+        kind: Kind::Choice(
+            Choices::named(Profile::NAMES),
+            Field {
+                get: |c| c.appearance.night_profile.name(),
+                set: |c, v| c.appearance.night_profile = Profile::named(v),
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
         key: "appearance.shape",
         label: "Corners",
         help: "In Custom, follow the finish or choose rounded, balanced or square corners",
@@ -867,6 +906,73 @@ pub const ISLAND: &[Setting] = &[
                 set: |c, v| c.appearance.shape = Corners::named(v),
             },
         ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.opacity",
+        label: "Opacity",
+        help: "Surface opacity in percent",
+        kind: Kind::Percent(
+            Range {
+                least: 50,
+                most: 100,
+            },
+            Field {
+                get: |c| c.appearance.opacity,
+                set: |c, v| c.appearance.opacity = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.spacing",
+        label: "Spacing",
+        help: "Spacing between items as a percentage of the default",
+        kind: Kind::Percent(
+            Range {
+                least: 80,
+                most: 120,
+            },
+            Field {
+                get: |c| c.appearance.spacing,
+                set: |c, v| c.appearance.spacing = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.radius",
+        label: "Corner radius",
+        help: "Use 0 to follow the corner style or set a radius in pixels",
+        kind: Kind::Pixels(
+            Range { least: 0, most: 48 },
+            Field {
+                get: |c| c.appearance.radius,
+                set: |c, v| c.appearance.radius = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.blur_enabled",
+        label: "Background blur",
+        help: "Allow background blur on supported compositors",
+        kind: Kind::Switch(Field {
+            get: |c| c.appearance.blur_enabled,
+            set: |c, v| c.appearance.blur_enabled = v,
+        }),
         tail: Tail {
             per_output: true,
             ..Tail::DEFAULT
@@ -973,6 +1079,32 @@ pub const ISLAND: &[Setting] = &[
             example: Some("\"Open Sauce One\""),
             // the runtime takes the font as the app starts
             restart: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.icon_theme",
+        label: "Icon theme",
+        help: "Installed icon theme to use when appearance sync is on",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.icon_theme.clone(),
+            set: |c, v| c.appearance.icon_theme = v,
+        }),
+        tail: Tail {
+            example: Some("\"Papirus\""),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.cursor_theme",
+        label: "Cursor theme",
+        help: "Installed cursor theme to use when appearance sync is on",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.cursor_theme.clone(),
+            set: |c, v| c.appearance.cursor_theme = v,
+        }),
+        tail: Tail {
+            example: Some("\"Adwaita\""),
             ..Tail::DEFAULT
         },
     },
@@ -1219,6 +1351,19 @@ pub const ISLAND: &[Setting] = &[
         }),
         tail: Tail {
             hint: Some("Mark a microphone, camera or screen cast in use"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "clipboard.exclude",
+        label: "Exclude from clipboard history",
+        help: "Skip text containing any of these comma-separated phrases, ignoring case",
+        kind: Kind::Text(Field {
+            get: |c| c.clipboard_exclude.clone(),
+            set: |c, v| c.clipboard_exclude = v,
+        }),
+        tail: Tail {
+            example: Some("\"private, confidential\""),
             ..Tail::DEFAULT
         },
     },
@@ -1786,6 +1931,19 @@ pub const WALLPAPER: &[Setting] = &[
         },
     },
     Setting {
+        key: "wallpaper.collections",
+        label: "Wallpaper collections",
+        help: "Local TOML file listing wallpaper collections",
+        kind: Kind::Path(Field {
+            get: |c| c.wallpaper_collections.clone(),
+            set: |c, v| c.wallpaper_collections = v,
+        }),
+        tail: Tail {
+            example: Some("\"~/Pictures/collections.toml\""),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "wallpaper.per_monitor",
         label: "Wallpaper per monitor",
         help: "on, a wallpaper picked in the shell (the Wallpapers Surface, `kanade wallpaper shuffle`) is set on that monitor alone; off, on every monitor. `kanade wallpaper set --output` names one either way",
@@ -1801,7 +1959,7 @@ pub const WALLPAPER: &[Setting] = &[
     Setting {
         key: "wallpaper.transition",
         label: "Transition",
-        help: "how awww moves to a new wallpaper: \"simple\" fades at its own pace, \"fade\" fades, \"wipe\" sweeps across, \"grow\" opens a circle and \"outer\" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and \"random\" lets awww pick one each time",
+        help: "contagion, outline and ripple animate in Kanade. For awww transitions, \"simple\" fades at its own pace, \"fade\" fades, \"wipe\" sweeps across, \"grow\" opens a circle and \"outer\" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and \"random\" lets awww pick one each time",
         kind: Kind::Choice(
             Choices::named(Transition::KINDS),
             Field {
@@ -2268,6 +2426,38 @@ pub const LOCK: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("What shows behind the lock screen clock"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "lock.clock_layout",
+        label: "Clock layout",
+        help: "Arrange the time on the lock screen",
+        kind: Kind::Choice(
+            Choices::named(&["classic", "stacked", "compact"]),
+            Field {
+                get: |c| c.lock_clock_layout,
+                set: |c, v| c.lock_clock_layout = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "lock.widgets",
+        label: "Lock screen widgets",
+        help: "Show battery status, weather or both while locked",
+        kind: Kind::Choice(
+            Choices::named(&["none", "battery", "weather", "both"]),
+            Field {
+                get: |c| c.lock_widgets,
+                set: |c, v| c.lock_widgets = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
             ..Tail::DEFAULT
         },
     },

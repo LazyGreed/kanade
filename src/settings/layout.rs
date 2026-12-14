@@ -229,13 +229,15 @@ pub const PAGES: &[Page] = &[
         icon: Icon::Palette,
         sections: &[
             Section {
-                title: "Tone",
+                title: "Tone and schedule",
                 rows: &[
                     Row::Key("appearance.tone"),
                     Row::Key("appearance.tone_mode"),
                     Row::Key("appearance.light_at"),
                     Row::Key("appearance.dark_at"),
-                    Row::Key("appearance.sync"),
+                    Row::Key("appearance.profile_mode"),
+                    Row::Key("appearance.day_profile"),
+                    Row::Key("appearance.night_profile"),
                 ],
             },
             Section {
@@ -244,17 +246,28 @@ pub const PAGES: &[Page] = &[
                     Row::Key("appearance.profile"),
                     Row::Key("appearance.finish"),
                     Row::Key("appearance.shape"),
+                    Row::Key("appearance.radius"),
+                    Row::Key("appearance.opacity"),
+                    Row::Key("appearance.blur_enabled"),
                     Row::Key("appearance.accent"),
                     Row::Key("appearance.custom_accent"),
                 ],
             },
             Section {
-                title: "Type",
-                rows: &[Row::Key("appearance.font")],
+                title: "Desktop",
+                rows: &[
+                    Row::Key("appearance.sync"),
+                    Row::Key("appearance.icon_theme"),
+                    Row::Key("appearance.cursor_theme"),
+                ],
             },
             Section {
-                title: "Size",
-                rows: &[Row::Key("appearance.scale")],
+                title: "Type and size",
+                rows: &[
+                    Row::Key("appearance.font"),
+                    Row::Key("appearance.scale"),
+                    Row::Key("appearance.spacing"),
+                ],
             },
         ],
     },
@@ -449,7 +462,10 @@ pub const PAGES: &[Page] = &[
             },
             Section {
                 title: "Privacy",
-                rows: &[Row::Key("privacy.indicators")],
+                rows: &[
+                    Row::Key("privacy.indicators"),
+                    Row::Key("clipboard.exclude"),
+                ],
             },
             Section {
                 title: "Dictation",
@@ -525,6 +541,7 @@ pub const PAGES: &[Page] = &[
                 title: "Wallpaper",
                 rows: &[
                     Row::Key("wallpaper.directory"),
+                    Row::Key("wallpaper.collections"),
                     Row::Key("wallpaper.per_monitor"),
                     Row::Key("wallpaper.moving"),
                     Row::Key("wallpaper.transition"),
@@ -605,6 +622,8 @@ pub const PAGES: &[Page] = &[
                 rows: &[
                     Row::Key("lock.backdrop"),
                     Row::Key("lock.clock_size"),
+                    Row::Key("lock.clock_layout"),
+                    Row::Key("lock.widgets"),
                     Row::Key("lock.avatar"),
                     Row::Key("lock.media"),
                 ],
