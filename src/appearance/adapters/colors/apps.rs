@@ -136,8 +136,7 @@ fn foot_included(root: &Path, path: &Path) -> io::Result<bool> {
         };
         let value = value.trim();
         key.trim() == "include"
-            && (value == "colors.ini"
-                || Path::new(value) == path
+            && ((Path::new(value).is_absolute() && Path::new(value) == path)
                 || value.strip_prefix("~/").is_some_and(|relative| {
                     super::super::home_dir().is_some_and(|home| home.join(relative) == path)
                 }))
@@ -145,7 +144,12 @@ fn foot_included(root: &Path, path: &Path) -> io::Result<bool> {
 }
 
 fn foot_colors(scheme: &Scheme, tone: Tone) -> io::Result<String> {
-    Ok(render(FOOT, &terminal_roles(scheme, tone)?)?.replace("=#", "="))
+    let mut text = format!("# {HEADER}\n[main]\ninitial-color-theme={}\n", tone.name());
+    for palette in [Tone::Dark, Tone::Light] {
+        text.push_str(&format!("[colors-{}]\n", palette.name()));
+        text.push_str(&render(FOOT, &terminal_roles(scheme, palette)?)?.replace("=#", "="));
+    }
+    Ok(text)
 }
 
 fn browser(scheme: &Scheme, tone: Tone) -> io::Result<String> {

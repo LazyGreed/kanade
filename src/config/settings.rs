@@ -773,7 +773,7 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.tone",
         label: "Color tone",
-        help: "selects light or dark for Settings and all three finishes. Synced apps follow the global tone",
+        help: "selects light or dark for Settings and all three finishes",
         kind: Kind::Choice(
             Choices::named(Tone::NAMES),
             Field {

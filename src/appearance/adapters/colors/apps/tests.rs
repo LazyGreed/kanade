@@ -22,7 +22,11 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
     let root = env::temp_dir().join(format!("kanade-finish-{}", std::process::id()));
     fs::create_dir_all(root.join("foot")).unwrap();
     fs::create_dir_all(root.join("luciole")).unwrap();
-    fs::write(root.join("foot/foot.ini"), "include=colors.ini\n").unwrap();
+    fs::write(
+        root.join("foot/foot.ini"),
+        format!("include={}\n", root.join("foot/colors.ini").display()),
+    )
+    .unwrap();
     let mut appearance = crate::config::Appearance::default();
     for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
         appearance.finish = finish;
@@ -57,7 +61,13 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
             assert!(kitty.contains(&format!("background {surface}\n")));
             assert!(kitty.contains(&format!("active_tab_background {primary}\n")));
             assert!(kitty.contains(&format!("active_tab_foreground {ink}\n")));
-            assert!(foot.contains(&format!("background={}\n", &surface[1..])));
+            assert!(foot.contains(&format!("[main]\ninitial-color-theme={}\n", tone.name())));
+            assert!(foot.contains(&format!(
+                "[colors-{}]\nforeground={}\nbackground={}\n",
+                tone.name(),
+                &roles["on_surface"][1..],
+                &surface[1..]
+            )));
             assert!(qt.contains(&format!(
                 ", {surface}, {}, {primary}, {ink},",
                 roles["shadow"]
@@ -93,13 +103,14 @@ fn browser_defaults_to_selected_tone_and_scopes_overrides_to_chrome() {
 #[test]
 fn foot_uses_kitty_ansi_without_hex_prefixes() {
     let scheme = scheme();
-    for tone in [Tone::Light, Tone::Dark] {
-        let foot = foot_colors(&scheme, tone).unwrap();
+    let foot = foot_colors(&scheme, Tone::Light).unwrap();
+    assert!(generated(&foot));
+    assert_eq!(foot.matches(HEADER).count(), 1);
+    let (_, palettes) = foot.split_once("[colors-dark]\n").unwrap();
+    let (dark, light) = palettes.split_once("[colors-light]\n").unwrap();
+    for (tone, palette) in [(Tone::Dark, dark), (Tone::Light, light)] {
         let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
-        let colors: BTreeMap<_, _> = foot
-            .split_once("[colors]\n")
-            .unwrap()
-            .1
+        let colors: BTreeMap<_, _> = palette
             .lines()
             .map(|line| line.split_once('=').unwrap())
             .collect();
@@ -131,6 +142,13 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     fs::create_dir(root.join("luciole")).unwrap();
     fs::create_dir(root.join("foot")).unwrap();
     fs::write(root.join("foot/foot.ini"), "include = colors.ini\n").unwrap();
+    apply(Tone::Light).unwrap();
+    assert!(!foot.exists());
+    fs::write(
+        root.join("foot/foot.ini"),
+        format!("include = {}\n", foot.display()),
+    )
+    .unwrap();
     fs::write(&foot, "foreign").unwrap();
     assert!(apply(Tone::Light).is_err());
     assert_eq!(fs::read_to_string(&foot).unwrap(), "foreign");
