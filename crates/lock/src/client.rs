@@ -107,6 +107,16 @@ struct Key {
     scale: f32,
 }
 
+fn prepared_for<'a>(
+    cached: Option<&'a (Key, Pixmap)>,
+    backdrop: &Backdrop,
+    size: (u32, u32),
+    scale: f32,
+) -> Option<&'a Pixmap> {
+    let (key, prepared) = cached?;
+    (key.backdrop == *backdrop && key.size == size && key.scale == scale).then_some(prepared)
+}
+
 // the worker's tasks and what came of them
 enum Job {
     Backdrop { output: String, key: Key },
@@ -859,7 +869,7 @@ impl State {
                     scene,
                     position,
                     faces: self.fonts.as_ref().and_then(|(_, faces)| faces.as_ref()),
-                    prepared: self.prepared.get(&name).map(|(_, prepared)| prepared),
+                    prepared: prepared_for(self.prepared.get(&name), &scene.backdrop, size, scale),
                     face: scene
                         .face
                         .clone()
@@ -1564,6 +1574,39 @@ smithay_client_toolkit::delegate_dispatch2!(State);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_or_failed_tone_change_never_reuses_the_previous_backdrop() {
+        use crate::Color;
+        let wallpaper = |tone| Backdrop::Wallpaper {
+            image: Image {
+                path: PathBuf::new(),
+                modified: None,
+            },
+            blurred: false,
+            shade: Color::rgba(0, 0, 0, 30),
+            scrim: Color::rgba(tone, tone, tone, 160),
+            otherwise: Color::rgba(tone, tone, tone, 255),
+        };
+        let size = (8, 8);
+        let key = Key {
+            backdrop: wallpaper(0),
+            size,
+            scale: 1.0,
+        };
+        let cached = (key, Pixmap::new(8, 8).unwrap());
+        let select =
+            |backdrop: &Backdrop, size, scale| prepared_for(Some(&cached), backdrop, size, scale);
+
+        // Both pending and failed jobs leave the old entry in the cache.
+        assert!(select(&wallpaper(255), size, 1.0).is_none());
+        assert!(select(&wallpaper(0), (4, 4), 1.0).is_none());
+        assert!(select(&wallpaper(0), size, 2.0).is_none());
+        assert!(std::ptr::eq(
+            select(&wallpaper(0), size, 1.0).unwrap(),
+            &cached.1
+        ));
+    }
 
     // the pool rounds a slot up to 64 bytes, so this frame's buffer is 16 bytes longer than it
     #[test]
