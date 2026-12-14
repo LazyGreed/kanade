@@ -16,6 +16,7 @@ use super::focus::{Act, At};
 use super::list::{self, BADGE, GAP, ICON, ICON_GAP, ROW_INSET};
 use crate::icon::Icon;
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
+use crate::surfaces::Outline;
 use crate::surfaces::slider::Slider;
 use crate::theme;
 
@@ -60,14 +61,14 @@ impl Line<'_> {
 }
 
 // the speaker's level and the outputs, while there are any, the same for the microphone, then apps
-fn lines(mixer: &Mixer) -> Vec<Line<'_>> {
+fn lines(mixer: &Mixer, apps_only: bool) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
 
     for (level, devices, direction) in [
         (Line::Speaker, &mixer.outputs, Direction::Output),
         (Line::Microphone, &mixer.inputs, Direction::Input),
     ] {
-        if !devices.is_empty() {
+        if !apps_only && !devices.is_empty() {
             lines.push(level);
             lines.extend(devices.iter().map(|device| Line::Device(device, direction)));
         }
@@ -86,8 +87,8 @@ fn lines(mixer: &Mixer) -> Vec<Line<'_>> {
 }
 
 // its targets, one a row
-pub fn rows(mixer: &Mixer) -> Vec<Vec<(At, f32)>> {
-    lines(mixer)
+pub fn rows(mixer: &Mixer, apps_only: bool) -> Vec<Vec<(At, f32)>> {
+    lines(mixer, apps_only)
         .into_iter()
         .map(|line| vec![(line.at(), 0.5)])
         .collect()
@@ -97,10 +98,22 @@ pub fn rows(mixer: &Mixer) -> Vec<Vec<(At, f32)>> {
  * the header, then the rows scrolled `offset` down. `ring` is what the ring is on, none while it
  * hides
  */
-pub fn sound(mixer: &Mixer, switching: Switching, offset: f32, ring: Option<&At>) -> Column {
-    let lines = lines(mixer);
+pub fn sound(
+    mixer: &Mixer,
+    switching: Switching,
+    apps_only: bool,
+    offset: f32,
+    ring: Option<&At>,
+) -> Column {
+    let lines = lines(mixer, apps_only);
 
-    let list: Box<dyn Widget> = if lines.is_empty() {
+    let list: Box<dyn Widget> = if apps_only && lines.is_empty() {
+        Box::new(list::ROOMY.state(
+            Icon::Speaker(0),
+            "No active apps",
+            "Apps appear when they play or record audio",
+        ))
+    } else if lines.is_empty() {
         Box::new(list::ROOMY.state(
             Icon::Speaker(0),
             "No sound devices",
@@ -125,8 +138,39 @@ pub fn sound(mixer: &Mixer, switching: Switching, offset: f32, ring: Option<&At>
         }))
     };
 
+    let roles = theme::island();
+    let (fill, ink) = if apps_only {
+        (roles.primary, roles.on_primary)
+    } else {
+        (roles.surface_container_high, roles.on_surface)
+    };
+    let mut parts = children![list::label("Apps only").color(ink)];
+    if apps_only {
+        parts.insert(0, Box::new(Icon::Check.on(14.0, ink)));
+    }
+    let filter = Rectangle::new()
+        .width(104.0)
+        .height(list::HEADER)
+        .radius(theme::panel_radius(list::HEADER / 2.0))
+        .fill(fill)
+        .focus_border(ring == Some(&At::AppsOnly), apps_only)
+        .align_child(Center, Center)
+        .child(Row::new(parts).gap(4.0).align(Center))
+        .cursor(Cursor::Pointer)
+        .semantics(|| {
+            Semantics::new(Role::Toggle, "apps-only")
+                .label("Apps only")
+                .checked(apps_only)
+        })
+        .on_click(super::super::on_left(|| {
+            super::click(Act::Press(At::AppsOnly))
+        }));
     Column::new(vec![
-        Box::new(list::header("Sound", None, ring)) as Box<dyn Widget>,
+        Box::new(list::heading(
+            "Audio mixer",
+            ring,
+            Some(Row::new(children![filter])),
+        )) as Box<dyn Widget>,
         list,
     ])
     .width(WIDTH)
@@ -142,13 +186,13 @@ fn route(stream: &Stream, outputs: &[Device], at: At, ring: bool) -> Rectangle {
         .target
         .and_then(|node| outputs.iter().find(|output| output.node == node));
     let (name, status) = match target {
-        Some(output) => (output.name.as_str(), "Moved to"),
+        Some(output) => (output.name.as_str(), "Custom output"),
         None => (
             outputs
                 .iter()
                 .find(|output| output.default)
                 .map_or("Default output", |output| output.name.as_str()),
-            "Plays on the default output",
+            "System default",
         ),
     };
 
@@ -156,7 +200,7 @@ fn route(stream: &Stream, outputs: &[Device], at: At, ring: bool) -> Rectangle {
         Box::new(list::badge(Icon::Speaker(100), stream.target.is_some())),
         name,
         Some((status, false)),
-        Vec::new(),
+        children![list::label("Change output"), Icon::Forward.draw(14.0)],
         ring,
         Some(at),
     )
@@ -278,7 +322,7 @@ fn level(
     let tone = if muted {
         theme::island().on_surface_variant
     } else {
-        theme::island().on_surface
+        theme::island().primary
     };
 
     // as wide as a device's badge, so the names line up
@@ -289,29 +333,30 @@ fn level(
             super::click(Act::Press(at.clone()));
         }));
 
-    // only what it plays elides, so it follows the name
+    let title = match detail.filter(|detail| !detail.is_empty() && *detail != name) {
+        Some(detail) => format!("{name} · {detail}"),
+        None => name.to_owned(),
+    };
     let mut words = children![
-        Text::new(name)
+        Text::new(title)
             .size(theme::text::LABEL)
             .color(theme::island().on_surface)
             .weight(theme::text::SEMIBOLD)
+            .elide()
     ];
-
-    if let Some(detail) = detail {
-        words.push(Box::new(
-            Text::new(detail)
-                .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
-                .weight(theme::text::MEDIUM)
-                .elide(),
-        ));
+    if muted {
+        words.push(Box::new(list::label("Muted")));
     }
 
     let fraction = (f32::from(volume) / 100.0).min(1.0);
 
     let middle = Column::new(children![
         Row::new(words).width(Parent).gap(6.0).align(Center),
-        slider.bar(BAR, fraction, tone),
+        if ring {
+            slider.bar_ringed(BAR, fraction, tone, true)
+        } else {
+            slider.bar(BAR, fraction, tone)
+        },
     ])
     .width(BAR);
 
@@ -325,6 +370,11 @@ fn level(
                 .align(Center),
             ring,
         )
+        .fill(if ring {
+            theme::island().surface_container_high
+        } else {
+            theme::island().surface_container
+        })
         .semantics(|| Semantics::new(Role::Item, "row").content(name))
 }
 
@@ -338,8 +388,10 @@ fn status(
         Some(("Switching\u{2026}", false))
     } else if switching.failed(device.node, direction) {
         Some(("Couldn\u{2019}t switch", true))
+    } else if device.default {
+        Some(("Default", false))
     } else {
-        None
+        Some(("Set as default", false))
     }
 }
 
@@ -373,4 +425,43 @@ fn device(
         ring,
         (!device.default && !switching.busy()).then_some(at),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surfaces::controls::focus::{Focus, Subsurface};
+    use kanade_runtime::Key;
+
+    #[test]
+    fn apps_only_tracks_stream_identity_across_reordering_and_removal() {
+        let stream = |id, plays| Stream {
+            node: Node::of(id),
+            app: "Browser".into(),
+            title: None,
+            plays,
+            level: Level {
+                volume: 55,
+                muted: false,
+            },
+            target: None,
+        };
+        let mut mixer = Mixer {
+            streams: vec![stream(1, true), stream(2, false)],
+            ..Mixer::default()
+        };
+        let focus = Focus::default()
+            .of(1, true)
+            .enter(Subsurface::Audio { apps_only: true });
+        let grid = focus.grid(rows(&mixer, true), false);
+        let (focus, _) = focus.step(Key::Down, &grid).unwrap();
+        mixer.streams.swap(0, 1);
+        let grid = focus.grid(rows(&mixer, true), false);
+        assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(2))));
+        mixer.streams.remove(0);
+        let grid = focus.grid(rows(&mixer, true), false);
+        let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
+        assert_eq!(action, None);
+        assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(1))));
+    }
 }
