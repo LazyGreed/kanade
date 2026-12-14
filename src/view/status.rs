@@ -506,7 +506,12 @@ pub(super) fn level(
         return Some(standing::level(level.icon, level.percent, fraction, tone));
     }
 
-    let bar = bar(width, fraction, tone);
+    let progress_ink = if !level.quiet && matches!(level.accent, LevelAccent::Standard) {
+        theme::paper().map_or(tone, |p| p.cobalt)
+    } else {
+        tone
+    };
+    let bar = bar(width, fraction, progress_ink);
 
     let middle: Box<dyn Widget> = match presentation {
         Presentation::Peek => Box::new(

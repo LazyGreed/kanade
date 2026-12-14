@@ -21,9 +21,16 @@ fn size(monitor: &Monitor) -> (f32, f32) {
     (monitor.width as f32, monitor.height as f32)
 }
 
+// The same radius drives the spring target, clipping and input geometry.
+fn requested() -> Shape {
+    let mut shape = config::get().largest.shape();
+    shape.radius = theme::panel_radius(shape.radius);
+    shape
+}
+
 // the largest body `monitor` holds
 fn largest_on(monitor: &Monitor) -> Shape {
-    geometry::fitted(config::get().largest.shape(), [size(monitor)].into_iter())
+    geometry::fitted(requested(), [size(monitor)].into_iter())
 }
 
 // the output whose Island is drawn (`On`), else where a Surface is open
@@ -55,10 +62,7 @@ pub(crate) fn largest() -> Shape {
 
     match drawn(&monitors) {
         Some(monitor) => largest_on(monitor),
-        None => geometry::fitted(
-            config::get().largest.shape(),
-            monitors.all().iter().map(size),
-        ),
+        None => geometry::fitted(requested(), monitors.all().iter().map(size)),
     }
 }
 
@@ -67,7 +71,7 @@ pub(crate) fn largest() -> Shape {
  * output, and what each connected output holds of them
  */
 pub(crate) fn holds() -> ((Shape, TimePeek), HashMap<String, Holds>) {
-    let wanted = config::get().largest.shape();
+    let wanted = requested();
     let fits: HashMap<String, Shape> = Monitors::read()
         .all()
         .iter()

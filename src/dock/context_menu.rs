@@ -383,15 +383,23 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let panel = Rectangle::new()
         .width(width)
         .height(height)
-        .radius(MENU_RADIUS)
+        .radius(theme::panel_radius(MENU_RADIUS))
         .continuous()
         .fill(crate::pane::body_fill())
-        .border(1.0, theme::faded(roles.outline, 0.72))
-        .shadow(
+        .border(
+            1.0,
+            theme::paper().map_or_else(|| theme::faded(roles.outline, 0.72), |p| p.rule),
+        );
+    let panel = if theme::paper().is_some() {
+        panel
+    } else {
+        panel.shadow(
             Shadow::drop(theme::SHADOW_AMBIENT)
                 .blur(12.0)
                 .offset(0.0, 4.0),
         )
+    };
+    let panel = panel
         .padding(INSET)
         .align_child(Start, Start)
         .semantics(|| Semantics::new(Role::Menu, "menu"))

@@ -295,11 +295,12 @@ mod compositor_tests {
             let roles = Palette::for_tone(tone);
             for page in PAGES {
                 ring::begin();
-                let settings = Settings {
+                let mut settings = Settings {
                     page: page.name,
                     inspect,
                     ..Default::default()
                 };
+                settings.read.appearance.tone = tone;
                 let body = page_body(page, &settings, &roles);
                 let height = fixed(Widget::height(&body));
                 assert!(height.is_finite() && height > 0.0, "{}", page.name);

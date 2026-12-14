@@ -130,14 +130,24 @@ fn store<S: Service + PartialEq>(next: S) {
 const RING: f32 = 2.0;
 
 // the one focus mark every Surface draws, so the keyboard reads the same everywhere
-trait Outline {
-    fn border_if(self, ring: bool) -> Self;
+trait Outline: Sized {
+    fn border_if(self, ring: bool) -> Self {
+        self.focus_border(ring, false)
+    }
+
+    fn focus_border(self, ring: bool, on_primary: bool) -> Self;
 }
 
 impl Outline for Rectangle {
-    fn border_if(self, ring: bool) -> Self {
+    fn focus_border(self, ring: bool, on_primary: bool) -> Self {
         if ring {
-            self.border(RING, theme::island().on_surface)
+            self.border(
+                RING,
+                theme::paper().map_or_else(
+                    || theme::island().on_surface,
+                    |p| if on_primary { p.paper } else { p.cobalt },
+                ),
+            )
         } else {
             self
         }

@@ -47,12 +47,12 @@ choice! {
     // what the Island, Dock and Banners are made of: `appearance.finish`
     Finish {
         // opaque Nothing OS widgets in the wallpaper's neutral shades, following appearance.tone
-        TintedSolid = "tinted-solid",
+        Mono = "mono",
 
-        // opaque and light, tinted toward the wallpaper's hue, with dark ink
+        // opaque notebook paper with fixed ink and cobalt colors in both tones
         Paper = "paper",
 
-        // the dark wallpaper ramp, or paper's while `appearance.tone` is light, translucent over the
+        // the dark or light wallpaper ramp, translucent over the
         // compositor's blur of what lies behind it, the windows too
         Blur = "blur",
     }
@@ -64,7 +64,7 @@ impl Finish {
     pub fn solid(self, tone: Tone) -> Self {
         match (self, tone) {
             (Finish::Blur, Tone::Light) => Finish::Paper,
-            (Finish::Blur, Tone::Dark) => Finish::TintedSolid,
+            (Finish::Blur, Tone::Dark) => Finish::Mono,
             (finish, _) => finish,
         }
     }
@@ -389,9 +389,9 @@ mod tests {
 
     #[test]
     fn finish_solid_maps_blur_to_tone_matched_solid_finish() {
-        assert_eq!(Finish::Blur.solid(Tone::Dark), Finish::TintedSolid);
+        assert_eq!(Finish::Blur.solid(Tone::Dark), Finish::Mono);
         assert_eq!(Finish::Blur.solid(Tone::Light), Finish::Paper);
-        assert_eq!(Finish::TintedSolid.solid(Tone::Light), Finish::TintedSolid);
+        assert_eq!(Finish::Mono.solid(Tone::Light), Finish::Mono);
         assert_eq!(Finish::Paper.solid(Tone::Dark), Finish::Paper);
     }
 

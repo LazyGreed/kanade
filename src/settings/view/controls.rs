@@ -1035,9 +1035,15 @@ pub(crate) fn control(
                 "appearance.tone" => {
                     cards(id, options, chosen, settings, roles, tone_preview, choose)
                 }
-                "appearance.finish" => {
-                    cards(id, options, chosen, settings, roles, finish_preview, choose)
-                }
+                "appearance.finish" => cards(
+                    id,
+                    options,
+                    chosen,
+                    settings,
+                    roles,
+                    |option| finish_preview(option, read.appearance.tone),
+                    choose,
+                ),
                 "appearance.motion" => cards(
                     id,
                     options,

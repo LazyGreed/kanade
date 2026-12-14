@@ -71,6 +71,23 @@ fn an_empty_file_is_the_defaults() {
 }
 
 #[test]
+fn old_finish_spelling_loads_and_writes_as_mono_in_either_layer() {
+    let setting = setting("appearance.finish").unwrap();
+    for version in [
+        String::new(),
+        format!("schema_version = {SCHEMA_VERSION}\n"),
+    ] {
+        let text = format!("{version}[appearance]\nfinish = \"tinted-solid\"");
+        let (config, problems) = layers(&["appearance.finish = 'blur'", &text], MIGRATIONS);
+        assert!(problems.iter().all(Vec::is_empty));
+        assert_eq!(setting.kind.value(&config), Some(Value::from("mono")));
+        let table = settings_table(&text).unwrap();
+        assert_eq!(table["appearance"]["finish"].as_str(), Some("mono"));
+    }
+    assert_eq!(one("appearance.finish = 'tinted'").1.len(), 1);
+}
+
+#[test]
 fn removed_finish_and_refraction_are_migrated() {
     for version in [None, Some(SCHEMA_VERSION - 1)] {
         let version = version.map_or(String::new(), |version| {
@@ -82,7 +99,7 @@ fn removed_finish_and_refraction_are_migrated() {
         let (config, problems) = one(&text);
 
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(config.appearance.finish, Finish::TintedSolid);
+        assert_eq!(config.appearance.finish, Finish::Mono);
         assert_eq!(config.appearance.tone, Tone::Light);
     }
 }

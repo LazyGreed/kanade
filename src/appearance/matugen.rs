@@ -122,8 +122,7 @@ pub fn roles(tone: Tone) -> ThemeRoles {
         })
 }
 
-pub fn island_roles(finish: Finish) -> ThemeRoles {
-    let tone = crate::config::get().appearance.tone;
+pub fn island_roles(finish: Finish, tone: Tone) -> ThemeRoles {
     shell_roles(Generated::read().palettes.as_ref(), finish, tone)
 }
 
@@ -131,7 +130,7 @@ fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> Theme
     static DARK: LazyLock<ThemeRoles> = LazyLock::new(|| tint::roles(tint::NEUTRAL));
     static PAPER: LazyLock<ThemeRoles> = LazyLock::new(|| tint::paper(tint::NEUTRAL));
     match (finish, tone) {
-        (Finish::TintedSolid, _) => palettes.map_or_else(
+        (Finish::Mono, _) => palettes.map_or_else(
             || theme::widget(tone, |_| None),
             |p| match tone {
                 Tone::Dark => p.widget_dark,
@@ -139,9 +138,8 @@ fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> Theme
             },
         ),
         (Finish::Blur, Tone::Dark) => palettes.map_or_else(|| *DARK, |p| p.island),
-        (Finish::Paper, _) | (Finish::Blur, Tone::Light) => {
-            palettes.map_or_else(|| *PAPER, |p| p.paper)
-        }
+        (Finish::Paper, _) => theme::Palette::notebook(tone).shell(),
+        (Finish::Blur, Tone::Light) => palettes.map_or_else(|| *PAPER, |p| p.paper),
     }
 }
 
@@ -968,8 +966,8 @@ input_path = "include"
         }});
         let palettes = parse(&serde_json::to_vec(&json).unwrap()).unwrap();
         let roles = |finish, tone| shell_roles(Some(&palettes), finish, tone);
-        let dark = roles(Finish::TintedSolid, Tone::Dark);
-        let light = roles(Finish::TintedSolid, Tone::Light);
+        let dark = roles(Finish::Mono, Tone::Dark);
+        let light = roles(Finish::Mono, Tone::Light);
         assert_eq!(dark.surface, hex("#1b191d").unwrap());
         assert_eq!(light.surface, hex("#f2eff5").unwrap());
         assert_eq!(dark.on_surface, light.surface);
@@ -978,7 +976,12 @@ input_path = "include"
         assert_eq!(light.track(), hex("#e5e1e7").unwrap());
         assert_eq!(roles(Finish::Blur, Tone::Dark), palettes.island);
         assert_eq!(roles(Finish::Blur, Tone::Light), palettes.paper);
-        assert_eq!(roles(Finish::Paper, Tone::Dark), palettes.paper);
+        for tone in [Tone::Dark, Tone::Light] {
+            let paper = roles(Finish::Paper, tone);
+            assert_eq!(paper, shell_roles(None, Finish::Paper, tone));
+            assert_eq!(paper, theme::Palette::notebook(tone).shell());
+            assert_ne!(paper, palettes.paper);
+        }
         for widget in [dark, light] {
             assert!(theme::contrast(widget.on_surface, widget.track()) >= 7.0);
             assert!(theme::contrast(widget.on_surface_variant, widget.track()) >= 4.5);
@@ -989,11 +992,8 @@ input_path = "include"
     fn widgets_fall_back_to_opaque_gray_without_neutral_shades() {
         let palettes = parse(&palette_json("#112233")).unwrap();
         for tone in [Tone::Light, Tone::Dark] {
-            let roles = shell_roles(None, Finish::TintedSolid, tone);
-            assert_eq!(
-                roles,
-                shell_roles(Some(&palettes), Finish::TintedSolid, tone)
-            );
+            let roles = shell_roles(None, Finish::Mono, tone);
+            assert_eq!(roles, shell_roles(Some(&palettes), Finish::Mono, tone));
             assert_eq!(roles.surface.alpha(), 255);
             assert_eq!(roles.surface.red(), roles.surface.blue());
             assert_eq!(roles.surface.green(), roles.surface.blue());

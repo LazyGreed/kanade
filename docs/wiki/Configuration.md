@@ -17,6 +17,8 @@ kanade status
 
 `get` shows the value and its source. If a change doesn't take effect, check for a [Settings](Settings.md) override. Run `kanade config reset appearance.scale` to remove that override and use the value from your files again.
 
+The default finish is **Mono** (`appearance.finish = "mono"`). Existing files and `kanade config set` still accept `tinted-solid`. Settings and `kanade config get` use `mono`. Paper follows `appearance.tone` and keeps its colors when the wallpaper or track changes.
+
 ## How Kanade reads it
 
 Later layers win. Kanade merges tables by key and replaces lists in full.
@@ -155,10 +157,10 @@ edge = "top"
 align = "center"
 
 [appearance]
-# selects light or dark for Settings, apps and the `tinted-solid` and `blur` finishes. Matugen derives both palettes from the wallpaper awww shows at startup or Kanade sets
+# selects light or dark for Settings, apps and all three finishes. Matugen derives app colors and the Mono and Blur palettes from the wallpaper awww shows at startup or Kanade sets
 tone = "dark"
-# "tinted-solid" gives the Island, Dock and Banners a flat Nothing OS widget finish with wallpaper neutrals or gray and red media controls. "paper" uses light wallpaper-tinted surfaces. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque
-finish = "tinted-solid"
+# "mono" uses wallpaper neutrals or gray with red media controls. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque
+finish = "mono"
 # sets the desktop color preference and paired GTK theme; writes the wallpaper colors for GTK, qt5ct/qt6ct, KDE apps, niri, kitty and Pywalfox. Kvantum gives way to Darkly or Fusion; GTK and Qt apps need restart. Other apps are unchanged
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart

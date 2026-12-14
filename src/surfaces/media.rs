@@ -181,12 +181,12 @@ fn header(
             .elide(),
     ];
 
-    // the synced lyric line below the artist uses the same ink as the timeline
+    // Small accent text uses the stronger cobalt on Paper.
     if let Some((lyric, deck)) = deck.and_then(|deck| Some((deck.lyric.as_deref()?, deck))) {
         lines.push(Box::new(
             Text::new(lyric)
                 .size(theme::text::LABEL_SMALL)
-                .color(deck.accent.at(now))
+                .color(theme::paper().map_or_else(|| deck.accent.at(now), |p| p.link))
                 .weight(theme::text::MEDIUM)
                 .elide(),
         ));
@@ -211,7 +211,7 @@ fn header(
     };
 
     Row::new(children![
-        track.art(ART, radius::ROW),
+        track.art(ART, theme::panel_radius(radius::ROW)),
         Stack::new(children![
             Column::new(lines).width(words - MOVING).gap(3.0),
             moving,
@@ -282,7 +282,10 @@ fn choices(
 
 fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -> Box<dyn Widget> {
     let roles = theme::island();
-    let (fill, ink) = if selected && theme::finish() == crate::look::Finish::TintedSolid {
+    let paper = theme::paper();
+    let (fill, ink) = if let Some(p) = paper {
+        (p.inset, p.link)
+    } else if selected && theme::finish() == crate::look::Finish::Mono {
         theme::WIDGET_ACTION
     } else {
         (roles.surface_container_high, roles.on_surface)
@@ -290,7 +293,7 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
     let chip = Rectangle::new()
         .width(width)
         .height(CHIP)
-        .radius(CHIP / 2.0)
+        .radius(theme::panel_radius(CHIP / 2.0))
         .padding(Padding {
             top: 0.0,
             right: 10.0,
@@ -323,10 +326,15 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
                 .elide(),
         );
 
-    let chip = if selected {
+    let chip = if selected && paper.is_some() {
+        chip.fill(fill).border(1.0, roles.primary)
+    } else if selected {
         chip.fill(fill)
     } else {
-        chip.border(1.0, roles.surface_container_high)
+        chip.border(
+            1.0,
+            paper.map_or(roles.surface_container_high, |p| p.graphite),
+        )
     };
 
     Box::new(chip.border_if(ring))
@@ -403,7 +411,7 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
     });
 
     let time = |text: String| {
-        Text::new(text)
+        theme::metadata(Text::new(text))
             .size(theme::text::LABEL_SMALL)
             .color(theme::island().on_surface_variant)
             .weight(theme::text::MEDIUM)
@@ -445,7 +453,7 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
     let block = Rectangle::new()
         .width(width)
         .height(BLOCK)
-        .radius(8.0)
+        .radius(theme::panel_radius(8.0))
         .padding(Padding {
             top: 2.0,
             right: SIDE,
@@ -616,7 +624,9 @@ fn play_pause(deck: Option<&Deck>) -> (Transport, Option<Control>) {
 }
 
 fn media_action() -> (Color, Color) {
-    if theme::finish() == crate::look::Finish::TintedSolid {
+    if let Some(p) = theme::paper() {
+        (p.ink, p.paper)
+    } else if theme::finish() == crate::look::Finish::Mono {
         theme::WIDGET_ACTION
     } else {
         let roles = theme::island();
@@ -646,7 +656,7 @@ fn button(
     let button = Rectangle::new()
         .width(side)
         .height(side)
-        .radius(side / 2.0)
+        .radius(theme::panel_radius(side / 2.0))
         .align_child(Center, Center)
         .semantics(|| {
             let name = match glyph {

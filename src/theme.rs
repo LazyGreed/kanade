@@ -4,7 +4,7 @@
 //!
 //! App adapters take light or dark roles Matugen derives from the wallpaper awww
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
-//! Dock and Banners use neutral widget shades or wallpaper tints (`tint`).
+//! Dock and Banners use Mono, fixed Paper colors or wallpaper tints (`tint`).
 
 use std::ffi::CString;
 
@@ -57,8 +57,13 @@ const SIGNALS_LIGHT: SemanticColors = SemanticColors {
 
 pub fn signals() -> SemanticColors {
     let config = crate::config::get();
-    if config.appearance.finish == Finish::Paper || config.appearance.tone == Tone::Light {
+    if config.appearance.tone == Tone::Light {
         SIGNALS_LIGHT
+    } else if config.appearance.finish == Finish::Paper {
+        SemanticColors {
+            critical: Palette::notebook(Tone::Dark).critical,
+            ..SEMANTIC
+        }
     } else {
         SEMANTIC
     }
@@ -160,7 +165,21 @@ pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles
 }
 
 pub fn island() -> ThemeRoles {
-    crate::appearance::island_roles(finish())
+    let config = crate::config::get();
+    crate::appearance::island_roles(config.appearance.finish, config.appearance.tone)
+}
+
+pub(crate) fn paper() -> Option<Palette> {
+    let config = crate::config::get();
+    (config.appearance.finish == Finish::Paper).then(|| Palette::notebook(config.appearance.tone))
+}
+
+pub(crate) fn panel_radius(radius: f32) -> f32 {
+    if finish() == Finish::Paper {
+        0.0
+    } else {
+        radius
+    }
 }
 
 // Settings' mark, from top left to bottom right
@@ -205,10 +224,7 @@ pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 74);
 
 const MATTE_EDGE: Color = Color::rgba(0, 0, 0, 0);
 
-// paper's: a white edge catching the light, a faint ink rim, a crisp outer hairline, and ink outline
-const PAPER_EDGE: Color = Color::rgba(255, 255, 255, 235);
-const PAPER_RIM: Color = Color::rgba(30, 30, 50, 22);
-const PAPER_OUTER: Color = Color::rgba(30, 30, 50, 36);
+// Light Blur retains its wallpaper-tinted outline.
 pub const PAPER_OUTLINE: Color = Color::rgba(30, 30, 50, 89);
 
 // frosted glass: macOS-grade inner specular bevel + crisp exterior hairline over blurred backdrops
@@ -222,28 +238,26 @@ const GLASS_DARK_OUTER: Color = Color::rgba(0, 0, 0, 108);
 // the pane's top light edge, inner bevel rim, and outer hairline border in the finish
 pub fn pane_edge() -> Color {
     match finish() {
-        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Mono | Finish::Paper => MATTE_EDGE,
         Finish::Blur if light_tone() => GLASS_LIGHT_EDGE,
         Finish::Blur => GLASS_DARK_EDGE,
-        Finish::Paper => PAPER_EDGE,
     }
 }
 
 pub fn pane_rim() -> Color {
     match finish() {
-        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Mono => MATTE_EDGE,
         Finish::Blur if light_tone() => GLASS_LIGHT_RIM,
         Finish::Blur => GLASS_DARK_RIM,
-        Finish::Paper => PAPER_RIM,
+        Finish::Paper => island().outline,
     }
 }
 
 pub fn pane_outer_border() -> Color {
     match finish() {
-        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Mono | Finish::Paper => MATTE_EDGE,
         Finish::Blur if light_tone() => GLASS_LIGHT_OUTER,
         Finish::Blur => GLASS_DARK_OUTER,
-        Finish::Paper => PAPER_OUTER,
     }
 }
 
@@ -276,6 +290,20 @@ pub fn lock_shade(light: Option<f32>, dimmed: bool) -> Color {
     let needed = 1.0 - 0.4 / light.unwrap_or(0.6).max(0.4);
 
     Color::rgba(0, 0, 0, (least.max(needed) * 255.0).round() as u8)
+}
+
+// Short numeric labels can use the system mono fallback without changing the shell font.
+pub(crate) fn metadata(text: kanade_runtime::Text) -> kanade_runtime::Text {
+    let config = crate::config::get();
+    if config.appearance.finish != Finish::Paper {
+        return text;
+    }
+    let text = text.tabular();
+    if config.appearance.font.is_some() {
+        text
+    } else {
+        text.font("monospace")
+    }
 }
 
 // the family drawn when `appearance.font` is unset: defaults to JetBrainsMono Nerd Font
@@ -803,6 +831,33 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
+    pub(crate) fn notebook(tone: Tone) -> Self {
+        let palette = Self::for_tone(tone);
+        match tone {
+            Tone::Light => palette,
+            Tone::Dark => Self {
+                paper: Color::rgb(28, 27, 25),
+                inset: Color::rgb(40, 39, 36),
+                graphite: Color::rgb(189, 185, 175),
+                rule: Color::rgb(68, 66, 61),
+                ..palette
+            },
+        }
+    }
+
+    pub(crate) fn shell(self) -> ThemeRoles {
+        ThemeRoles {
+            primary: self.cobalt,
+            on_primary: self.paper,
+            surface: self.paper,
+            on_surface: self.ink,
+            on_surface_variant: self.graphite,
+            surface_container: self.inset,
+            surface_container_high: self.inset,
+            outline: self.rule,
+        }
+    }
+
     pub fn for_tone(tone: crate::look::Tone) -> Self {
         match tone {
             crate::look::Tone::Light => Self {
@@ -888,6 +943,26 @@ mod tests {
             for ground in roles.grounds() {
                 assert!(contrast(roles.edge(), ground) >= 3.0, "edge on {ground:?}");
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paper_text_progress_and_focus_contrast_in_both_tones() {
+        for tone in [Tone::Light, Tone::Dark] {
+            let p = Palette::notebook(tone);
+            let roles = p.shell();
+            assert_eq!(roles.ring(), p.cobalt);
+            assert_eq!(roles.track(), p.inset);
+            assert!(contrast(roles.primary, roles.on_primary) >= 4.5);
+            for ground in [roles.surface, roles.track()] {
+                assert_eq!(ground.alpha(), 255);
+                assert!(contrast(roles.on_surface, ground) >= 7.0);
+                for text in [roles.on_surface_variant, p.link, p.critical, p.warning] {
+                    assert!(contrast(text, ground) >= 4.5);
+                }
+                assert!(contrast(p.cobalt, ground) >= 3.0);
+                assert!(contrast(p.rule, ground) < 3.0);
             }
         }
     }

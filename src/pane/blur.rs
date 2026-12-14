@@ -121,7 +121,11 @@ pub(crate) fn island_shadows() -> bool {
 }
 
 fn shadows_with(finish: Finish, compositor: Compositor, rules: impl FnOnce() -> BlurRules) -> bool {
-    finish == Finish::Blur || compositor != Compositor::Umbriel || !rules().blurs_island_shadow
+    match finish {
+        Finish::Paper => false,
+        Finish::Mono => compositor != Compositor::Umbriel || !rules().blurs_island_shadow,
+        Finish::Blur => true,
+    }
 }
 
 /*
@@ -361,12 +365,16 @@ mod tests {
     use crate::look::Finish;
 
     #[test]
-    fn only_solid_islands_under_legacy_umbriel_blur_skip_shadows() {
+    fn paper_never_casts_shadows_and_mono_skips_them_under_legacy_blur() {
         let legacy = || BlurRules {
             active: true,
             blurs_island_shadow: true,
         };
-        for finish in [Finish::TintedSolid, Finish::Paper] {
+        for compositor in [Compositor::Niri, Compositor::Umbriel] {
+            assert!(!shadows_with(Finish::Paper, compositor, || unreachable!()));
+        }
+        {
+            let finish = Finish::Mono;
             assert!(!shadows_with(finish, Compositor::Umbriel, legacy));
             assert!(shadows_with(finish, Compositor::Niri, || unreachable!()));
             assert!(shadows_with(
@@ -426,7 +434,7 @@ mod tests {
         assert!(translucent_with(Finish::Blur, true, true));
 
         // the solid finishes stay opaque whatever the compositor offers
-        assert!(!translucent_with(Finish::TintedSolid, true, true));
+        assert!(!translucent_with(Finish::Mono, true, true));
         assert!(!translucent_with(Finish::Paper, false, true));
     }
 

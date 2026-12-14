@@ -38,10 +38,66 @@ pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
     Box::new(Stack::new(layers).width(116.0).height(54.0))
 }
 
-pub(super) fn finish_preview(option: &str) -> Box<dyn Widget> {
+#[cfg(test)]
+#[test]
+fn finish_picker_and_live_shell_follow_tone() {
+    use crate::config::{self, Kind};
+    // Installing a live config affects every thread, so isolate this test from the suite.
+    const CHILD: &str = "KANADE_TEST_PAPER_TONE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "settings::view::previews::finish_picker_and_live_shell_follow_tone",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let Kind::Choice(options, _) = &config::setting("appearance.finish").unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(humanize(options, options.names[0]), "Mono");
+    let mut cfg = config::Config::default();
+    cfg.appearance.finish = Finish::Paper;
+    for tone in [Tone::Light, Tone::Dark] {
+        let preview = finish_preview("paper", tone);
+        assert_eq!(fixed(preview.width()), 116.0);
+        assert_eq!(fixed(preview.height()), 54.0);
+        let expected = crate::appearance::island_roles(Finish::Paper, tone);
+        assert_eq!(expected, Palette::notebook(tone).shell());
+        cfg.appearance.tone = tone;
+        config::install(cfg.clone());
+        assert_eq!(theme::island(), expected);
+        assert_eq!(theme::pane_rim(), expected.outline);
+        assert_eq!(theme::panel_radius(32.0), 0.0);
+        assert!(theme::contrast(theme::signals().critical, expected.track()) >= 4.5);
+    }
+}
+
+pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
     let finish = Finish::named(option);
-    let shell = crate::appearance::island_roles(finish);
-    let widget = finish == Finish::TintedSolid;
+    let shell = crate::appearance::island_roles(finish, tone);
+    if finish == Finish::Paper {
+        return Box::new(
+            Stack::new(children![
+                block(0.0, 0.0, 116.0, 54.0, shell.surface_container),
+                block(9.0, 9.0, 98.0, 36.0, shell.surface).border(1.0, shell.outline),
+                block(17.0, 17.0, 15.0, 15.0, shell.on_surface),
+                block(22.0, 21.0, 2.0, 7.0, shell.surface),
+                block(26.0, 21.0, 2.0, 7.0, shell.surface),
+                block(38.0, 18.0, 51.0, 4.0, shell.on_surface),
+                block(38.0, 26.0, 32.0, 3.0, shell.on_surface_variant),
+                block(17.0, 36.0, 82.0, 2.0, shell.outline),
+                block(17.0, 36.0, 49.0, 2.0, shell.primary),
+            ])
+            .width(116.0)
+            .height(54.0),
+        );
+    }
+    let widget = finish == Finish::Mono;
     let glass = finish == Finish::Blur;
     let surface = if glass {
         theme::faded(shell.surface, crate::pane::BLUR_FILL)

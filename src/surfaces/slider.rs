@@ -237,7 +237,9 @@ impl Slider {
         let mut layers: Vec<Box<dyn Widget>> = children![track];
 
         if fill_width > 0.0 {
-            let fill_color = if muted {
+            let fill_color = if let Some(p) = theme::paper() {
+                if muted { p.graphite } else { p.cobalt }
+            } else if muted {
                 theme::faded(roles.on_surface_variant, 0.35)
             } else {
                 theme::faded(tone, 0.78)
