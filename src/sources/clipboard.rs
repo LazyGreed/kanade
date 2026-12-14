@@ -20,8 +20,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use kanade_runtime::{MutexExt, service::Service};
+use kanade_runtime::{
+    MutexExt,
+    service::{self, Service},
+};
 
+use crate::config;
 use crate::sources::wake;
 use crate::supervise;
 
@@ -108,6 +112,22 @@ impl Content {
         }
     }
 
+    fn excluded(&self, rules: Option<&str>) -> bool {
+        let (Self::Text(text), Some(rules)) = (self, rules) else {
+            return false;
+        };
+        let mut lower = None;
+        rules
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|term| {
+                lower
+                    .get_or_insert_with(|| text.to_lowercase())
+                    .contains(&term.to_lowercase())
+            })
+    }
+
     fn len(&self) -> usize {
         match self {
             Content::Text(text) => text.len(),
@@ -171,6 +191,7 @@ enum Pinning {
 pub struct Clipboard {
     entries: Vec<Entry>,
     next: u64,
+    applied_exclusions: Option<String>,
 }
 
 impl Service for Clipboard {
@@ -183,6 +204,13 @@ impl Service for Clipboard {
 
 impl Clipboard {
     pub fn entries(&self) -> &[Entry] {
+        // Config becomes visible before the reload watcher prunes history. Withhold
+        // the old rows from both search surfaces until the watcher has caught up.
+        let config = config::get();
+        if config.clipboard_exclude.is_some() && config.clipboard_exclude != self.applied_exclusions
+        {
+            return &[];
+        }
         &self.entries
     }
 
@@ -367,6 +395,11 @@ impl Clipboard {
         }
     }
 
+    fn exclude(&mut self, rules: Option<&str>) {
+        self.entries.retain(|entry| !entry.content.excluded(rules));
+        self.applied_exclusions = rules.map(str::to_owned);
+    }
+
     // forgets the entry `id`, pinned or not, if it is still kept; says whether it was
     fn remove(&mut self, id: u64) -> bool {
         let before = self.entries.len();
@@ -488,6 +521,12 @@ fn held() -> MutexGuard<'static, Option<Child>> {
     HELD.locked()
 }
 
+fn apply_exclusions() {
+    if Clipboard::read().applied_exclusions != config::get().clipboard_exclude {
+        editing(|clipboard| clipboard.exclude(config::get().clipboard_exclude.as_deref()));
+    }
+}
+
 // starts its threads, each for good; restoring entries uses wl-copy
 pub fn follow() {
     let (restores, heard) = mpsc::channel();
@@ -501,6 +540,8 @@ pub fn follow() {
 
     // the stored pins, before the watcher records anything
     pins::load();
+    service::watch::<config::Reloads>(apply_exclusions);
+    apply_exclusions();
 
     // wl-copy dies with the thread that started it, so this one lives as long as Kanade
     supervise::spawn("clipboard-copy", move || copy(&heard));
@@ -665,6 +706,11 @@ fn ended(mut child: Child, deadline: Instant) -> io::Result<ExitStatus> {
 fn copy(heard: &Receiver<Restore>) {
     // never ends: `RESTORES` keeps the sender
     for Restore { content, done } in heard {
+        // A row may have been selected before the exclusions changed.
+        if content.excluded(config::get().clipboard_exclude.as_deref()) {
+            done(false);
+            continue;
+        }
         let restored = restored(&content);
 
         if let Err(error) = &restored {
@@ -816,10 +862,27 @@ pub fn record_selection(mime: Option<String>, bytes: Vec<u8>) {
 // writes only a change, since a write wakes every window; a restore of the newest changes nothing
 // but is announced all the same
 fn record(content: Content) {
+    let config = config::get();
+    if content.excluded(config.clipboard_exclude.as_deref()) {
+        return;
+    }
     announce(&content);
 
     if Clipboard::read().takes(&content) {
-        editing(|clipboard| clipboard.record(content));
+        editing(|clipboard| {
+            // A reload may have pruned history during the initial scan.
+            let current = config::get();
+            if current.clipboard_exclude == config.clipboard_exclude
+                || !content.excluded(current.clipboard_exclude.as_deref())
+            {
+                // Reloads can coalesce. A copy made under temporary rules invalidates
+                // the previous scan even if those rules change back before the watcher runs.
+                if clipboard.applied_exclusions != current.clipboard_exclude {
+                    clipboard.applied_exclusions = None;
+                }
+                clipboard.record(content);
+            }
+        });
 
         // the oldest may have gone past the bounds
         preview::reconcile();
@@ -878,6 +941,30 @@ mod tests {
         assert!(!clipboard.record(text("")));
         assert!(!clipboard.record(image(ENTRY_BYTES + 1, 0)));
         assert!(clipboard.entries.is_empty());
+    }
+
+    #[test]
+    fn exclusions_match_literal_substrings_in_text_only() {
+        let rules = Some(" , Token=, ÜBER.* ,,");
+        assert!(text("line one\nTOKEN=123").excluded(rules));
+        assert!(text("über.*").excluded(rules));
+        assert!(!text("über abc").excluded(rules));
+        assert!(!text("Token=").excluded(None));
+        assert!(!text("Token=").excluded(Some(" , ,")));
+        assert!(!image(3, b'a').excluded(Some("aaa")));
+    }
+
+    #[test]
+    fn exclusions_remove_old_pins_and_unpinned_entries_without_reusing_ids() {
+        let mut clipboard = Clipboard::default();
+        clipboard.adopt(vec![text("private pin"), text("keep")]);
+        clipboard.record(text("PRIVATE copy"));
+        clipboard.exclude(Some("Private"));
+        assert_eq!(clipboard.pin_ids(), [2]);
+        assert_eq!(clipboard.entries.len(), 1);
+        assert_eq!(clipboard.pin(3), Pinning::Unchanged);
+        clipboard.record(text("new"));
+        assert!(clipboard.has(4));
     }
 
     #[test]
