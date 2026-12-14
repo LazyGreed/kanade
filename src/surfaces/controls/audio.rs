@@ -7,7 +7,7 @@
 
 use kanade_runtime::service::Service as _;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Cursor, Parent, Rectangle, Row, Text, Widget, children};
+use kanade_runtime::{Center, Column, Cursor, End, Parent, Rectangle, Row, Text, Widget, children};
 
 use crate::sources::pulse::Audio;
 
@@ -360,7 +360,17 @@ fn level(
     ])
     .width(BAR);
 
-    let number = super::numerals(Some(volume), theme::island().on_surface_variant);
+    let number = Rectangle::new()
+        .width(super::NUMBER)
+        .height(BADGE)
+        .align_child(End, Center)
+        .child(
+            Text::new(format!("{volume}%"))
+                .tabular()
+                .size(theme::text::LABEL_SMALL)
+                .weight(theme::text::SEMIBOLD)
+                .color(theme::island().on_surface_variant),
+        );
 
     list::ROOMY
         .frame(
