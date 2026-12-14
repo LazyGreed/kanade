@@ -15,6 +15,109 @@ fn scheme() -> Scheme {
 }
 
 #[test]
+fn documented_overrides_load_and_select_app_themes() {
+    use crate::config::{Config, apply_table, settings_table};
+
+    let example = include_str!("../../../../../docs/wiki/App-Overrides.md")
+        .split_once("```toml")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let table = settings_table(&format!("[appearance]\n{example}")).unwrap();
+    let mut config = Config::default();
+    let problems = apply_table(&mut config, &table);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(config.appearance.sync);
+
+    let scheme = scheme();
+    for tone in [Tone::Dark, Tone::Light] {
+        let themes = Themes::new(&scheme, tone, &config.appearance.app_overrides);
+        assert_eq!(themes.kitty, Some((&scheme, Tone::Dark)));
+        assert_eq!(themes.foot, Some((&scheme, Tone::Light)));
+        assert!(themes.luciole.is_none());
+        assert_eq!(themes.browser, Some((&scheme, tone)));
+        assert_eq!(themes.niri, themes.browser);
+        assert_eq!(themes.umbriel, themes.browser);
+    }
+}
+
+#[test]
+fn adapter_ignores_malformed_entries_when_called_without_validation() {
+    let scheme = scheme();
+    let themes = Themes::new(
+        &scheme,
+        Tone::Light,
+        "kitty = dark,kitty=invalid,../foot=off,browser=off,foot=dark,foot=inherit,luciole=dark=off,niri,umbriel=off",
+    );
+    assert_eq!(themes.kitty, Some((&scheme, Tone::Dark)));
+    assert_eq!(themes.foot, Some((&scheme, Tone::Light)));
+    assert_eq!(themes.luciole, themes.foot);
+    assert_eq!(themes.niri, themes.foot);
+    assert!(themes.browser.is_none() && themes.umbriel.is_none());
+}
+
+#[test]
+fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
+    let root = env::temp_dir().join(format!("kanade-app-overrides-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for dir in ["kitty", "foot", "luciole", "niri", "umbriel"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let kitty = root.join("kitty/kitty.conf");
+    fs::write(&kitty, KITTY_INCLUDE).unwrap();
+    fs::write(root.join("kitty/kanade.conf"), "user colors").unwrap();
+    let foot = root.join("foot/colors.ini");
+    fs::write(
+        root.join("foot/foot.ini"),
+        format!("include={}\n", foot.display()),
+    )
+    .unwrap();
+    let niri = root.join("niri/config.kdl");
+    fs::write(&niri, "layout {}\n").unwrap();
+    fs::write(root.join("umbriel/config.toml"), "[general]\n").unwrap();
+    let luciole = root.join("luciole/colors.toml");
+    let browser_css = root.join("kanade/browser.css");
+    let mut scheme = scheme();
+    scheme.light.insert("primary".into(), "#abcdef".into());
+    let apply = |overrides| sync(&root, Themes::new(&scheme, Tone::Dark, overrides)).unwrap();
+    apply("kitty=off,foot=light,luciole=off,niri=light,browser=light,umbriel=light");
+    assert_eq!(fs::read_to_string(&kitty).unwrap(), KITTY_INCLUDE);
+    assert_eq!(
+        fs::read_to_string(&foot).unwrap(),
+        foot_colors(&scheme, Tone::Light).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(&browser_css).unwrap(),
+        browser(&scheme, Tone::Light).unwrap()
+    );
+    assert!(!luciole.exists());
+    for file in ["niri/kanade.kdl", "umbriel/kanade.toml"] {
+        assert!(
+            fs::read_to_string(root.join(file))
+                .unwrap()
+                .contains("#abcdef")
+        );
+    }
+    apply("kitty=off,foot=off,luciole=light,niri=off,umbriel=off");
+    assert!(!foot.exists() && !root.join("umbriel/kanade.toml").exists());
+    assert_eq!(fs::read_to_string(niri).unwrap(), "layout {}\n");
+    assert_eq!(
+        fs::read_to_string(&luciole).unwrap(),
+        luciole_colors(&scheme, Tone::Light).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(&browser_css).unwrap(),
+        browser(&scheme, Tone::Dark).unwrap()
+    );
+    sync(&root, Themes::default()).unwrap();
+    assert!(!browser_css.exists() && !luciole.exists());
+    assert_eq!(fs::read_to_string(kitty).unwrap(), KITTY_INCLUDE);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
     use super::super::super::finish;
     use crate::look::Finish;
@@ -32,7 +135,7 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
         appearance.finish = finish;
         let scheme = finish::scheme(&appearance, None, None);
         for tone in [Tone::Dark, Tone::Light] {
-            sync(&root, Some((&scheme, tone))).unwrap();
+            sync(&root, Themes::new(&scheme, tone, "")).unwrap();
             let roles = scheme.roles(tone);
             let gtk = render(GTK, roles).unwrap();
             let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
@@ -132,7 +235,7 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     let root = env::temp_dir().join(format!("kanade-apps-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let scheme = scheme();
-    let apply = |tone| sync(&root, Some((&scheme, tone)));
+    let apply = |tone| sync(&root, Themes::new(&scheme, tone, ""));
     let browser = root.join("kanade/browser.css");
     let colors = root.join("luciole/colors.toml");
     let config = root.join("luciole/config.toml");
@@ -174,11 +277,11 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
         parsed["browser"]["corner_radius_scale"].as_float(),
         Some(0.83)
     );
-    sync(&root, None).unwrap();
+    sync(&root, Themes::default()).unwrap();
     assert!(!config.exists() && !colors.exists() && !browser.exists() && !foot.exists());
     let mut rounded = scheme.clone();
     rounded.dark.insert("kanade_radius".into(), "12px".into());
-    sync(&root, Some((&rounded, Tone::Dark))).unwrap();
+    sync(&root, Themes::new(&rounded, Tone::Dark, "")).unwrap();
     let original = fs::read_to_string(&config).unwrap();
     let edited = original.replace("corner_radius_scale = 1.0", "corner_radius_scale = 0.83");
     assert_ne!(original, edited);
@@ -191,13 +294,13 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
         fs::write(&config, &text).unwrap();
         apply(Tone::Light).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
-        sync(&root, None).unwrap();
+        sync(&root, Themes::default()).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
     }
     fs::write(&browser, "user css").unwrap();
     assert!(apply(Tone::Dark).is_err());
     assert!(foot.exists() && colors.exists());
-    sync(&root, None).unwrap();
+    sync(&root, Themes::default()).unwrap();
     assert_eq!(fs::read_to_string(&browser).unwrap(), "user css");
     fs::remove_dir_all(root).unwrap();
 }

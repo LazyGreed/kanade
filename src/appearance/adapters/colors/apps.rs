@@ -37,37 +37,113 @@ const LUCIOLE: &[&str] = &[
     "on_hover",
 ];
 
-pub(super) fn sync(root: &Path, theme: Option<(&Scheme, Tone)>) -> io::Result<()> {
-    let luciole = root.join("luciole");
-    let export = |path: PathBuf, make: fn(&Scheme, Tone) -> io::Result<String>| {
-        match theme {
-            Some((scheme, tone)) => write_generated(&path, &make(scheme, tone)?),
-            None => remove_generated(&path),
+type Theme<'a> = Option<(&'a Scheme, Tone)>;
+
+#[derive(Default)]
+pub(super) struct Themes<'a> {
+    kitty: Theme<'a>,
+    foot: Theme<'a>,
+    luciole: Theme<'a>,
+    browser: Theme<'a>,
+    niri: Theme<'a>,
+    umbriel: Theme<'a>,
+}
+
+impl<'a> Themes<'a> {
+    pub(super) fn new(scheme: &'a Scheme, tone: Tone, overrides: &str) -> Self {
+        let global = Some((scheme, tone));
+        let mut themes = Self {
+            kitty: global,
+            foot: global,
+            luciole: global,
+            browser: global,
+            niri: global,
+            umbriel: global,
+        };
+        for entry in overrides.split(',') {
+            let Some((name, value)) = entry.split_once('=') else {
+                continue;
+            };
+            let target = match name.trim() {
+                "kitty" => &mut themes.kitty,
+                "foot" => &mut themes.foot,
+                "luciole" => &mut themes.luciole,
+                "browser" => &mut themes.browser,
+                "niri" => &mut themes.niri,
+                "umbriel" => &mut themes.umbriel,
+                _ => continue,
+            };
+            *target = match value.trim() {
+                "inherit" => global,
+                "off" => None,
+                "dark" => Some((scheme, Tone::Dark)),
+                "light" => Some((scheme, Tone::Light)),
+                _ => continue,
+            };
         }
-        .map(drop)
-    };
+        themes
+    }
+}
+
+pub(super) fn sync(root: &Path, themes: Themes<'_>) -> io::Result<()> {
+    let luciole = root.join("luciole");
+    let export =
+        |path: PathBuf, theme: Theme<'_>, make: fn(&Scheme, Tone) -> io::Result<String>| {
+            match theme {
+                Some((scheme, tone)) => write_generated(&path, &make(scheme, tone)?),
+                None => remove_generated(&path),
+            }
+            .map(drop)
+        };
     let mut errors = Vec::new();
     let mut check = |name, result: io::Result<()>| {
         if let Err(error) = result {
             errors.push(format!("{name}: {error}"));
         }
     };
-    check("browser", export(root.join("kanade/browser.css"), browser));
+    let niri = root.join("niri");
+    check(
+        "niri",
+        match themes.niri {
+            Some((scheme, tone)) => apply_niri(&niri, scheme, tone),
+            None => restore_niri(&niri),
+        },
+    );
+    let kitty = root.join("kitty");
+    check(
+        "kitty",
+        match themes.kitty {
+            Some((scheme, tone)) => apply_kitty(&kitty, scheme, tone),
+            None => restore_kitty(&kitty),
+        },
+    );
+    let umbriel = root.join("umbriel");
+    check(
+        "umbriel",
+        match themes.umbriel {
+            Some((scheme, tone)) => apply_umbriel_to(&umbriel, scheme, tone),
+            None => restore_umbriel_from(&umbriel),
+        },
+    );
+    check(
+        "browser",
+        export(root.join("kanade/browser.css"), themes.browser, browser),
+    );
     if luciole.is_dir() {
         check(
             "luciole",
-            export(luciole.join("colors.toml"), luciole_colors),
+            export(luciole.join("colors.toml"), themes.luciole, luciole_colors),
         );
         check(
             "luciole shape",
-            luciole_shape(&luciole.join("config.toml"), theme),
+            luciole_shape(&luciole.join("config.toml"), themes.luciole),
         );
     }
     let foot = root.join("foot/colors.ini");
-    match theme {
+    match themes.foot {
         None => check("foot", remove_generated(&foot).map(drop)),
         Some(_) => match foot_included(root, &foot) {
-            Ok(true) => check("foot", export(foot, foot_colors)),
+            Ok(true) => check("foot", export(foot, themes.foot, foot_colors)),
             Ok(false) => (),
             Err(error) => check("foot", Err(error)),
         },

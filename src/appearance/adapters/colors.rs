@@ -39,12 +39,12 @@ pub(super) const KDE_SCHEME: &str = "Kanade";
 const GTK_DIRS: [&str; 2] = ["gtk-3.0", "gtk-4.0"];
 const GTK_IMPORT: &str = "@import url(\"kanade.css\"); /* Kanade appearance sync */";
 
-pub(super) fn apply_apps(scheme: &Scheme, tone: Tone) -> io::Result<()> {
-    apps::sync(&config_home(), Some((scheme, tone)))
+pub(super) fn apply_apps(scheme: &Scheme, tone: Tone, overrides: &str) -> io::Result<()> {
+    apps::sync(&config_home(), apps::Themes::new(scheme, tone, overrides))
 }
 
 pub(super) fn restore_apps() -> io::Result<()> {
-    apps::sync(&config_home(), None)
+    apps::sync(&config_home(), apps::Themes::default())
 }
 
 // Material colors and optional Kanade finish metadata in both modes.
@@ -193,8 +193,7 @@ fn kde_path() -> PathBuf {
 
 // niri's focus ring, border and tab colors, through a file config.kdl includes; niri reloads both
 // live. No config.kdl means niri runs its defaults, which one with only an include would replace
-pub(super) fn apply_niri(scheme: &Scheme, tone: Tone) -> io::Result<()> {
-    let root = config_home().join("niri");
+fn apply_niri(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let config = root.join("config.kdl");
     let Some(text) = read_regular(&config)? else {
         return Ok(());
@@ -207,8 +206,10 @@ pub(super) fn apply_niri(scheme: &Scheme, tone: Tone) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn restore_niri() -> io::Result<()> {
-    let root = config_home().join("niri");
+fn restore_niri(root: &Path) -> io::Result<()> {
+    if !owns_export(&root.join("kanade.kdl"))? {
+        return Ok(());
+    }
     let config = root.join("config.kdl");
     if let Some(text) = read_regular(&config)? {
         let updated = last_line(&text, NIRI_INCLUDE, false);
@@ -220,11 +221,7 @@ pub(super) fn restore_niri() -> io::Result<()> {
 }
 
 // Umbriel's colors and borders through a file config.toml includes via include.optional
-pub(super) fn apply_umbriel(scheme: &Scheme, tone: Tone) -> io::Result<()> {
-    apply_umbriel_to(&config_home().join("umbriel"), scheme, tone)
-}
-
-pub(super) fn apply_umbriel_to(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
+fn apply_umbriel_to(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let config = root.join("config.toml");
     let Some(text) = read_regular(&config)? else {
         return Ok(());
@@ -240,11 +237,10 @@ pub(super) fn apply_umbriel_to(root: &Path, scheme: &Scheme, tone: Tone) -> io::
     Ok(())
 }
 
-pub(super) fn restore_umbriel() -> io::Result<()> {
-    restore_umbriel_from(&config_home().join("umbriel"))
-}
-
-pub(super) fn restore_umbriel_from(root: &Path) -> io::Result<()> {
+fn restore_umbriel_from(root: &Path) -> io::Result<()> {
+    if !owns_export(&root.join("kanade.toml"))? {
+        return Ok(());
+    }
     let config = root.join("config.toml");
     if let Some(text) = read_regular(&config)? {
         let updated = umbriel_include(&text, false);
@@ -395,8 +391,7 @@ pub(super) fn umbriel_include(text: &str, present: bool) -> String {
 }
 
 // kitty's colors through a file kitty.conf includes, then each running kitty told to reload
-pub(super) fn apply_kitty(scheme: &Scheme, tone: Tone) -> io::Result<()> {
-    let root = config_home().join("kitty");
+fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let config = root.join("kitty.conf");
     let Some(text) = read_regular(&config)? else {
         return Ok(());
@@ -414,8 +409,10 @@ pub(super) fn apply_kitty(scheme: &Scheme, tone: Tone) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn restore_kitty() -> io::Result<()> {
-    let root = config_home().join("kitty");
+fn restore_kitty(root: &Path) -> io::Result<()> {
+    if !owns_export(&root.join("kanade.conf"))? {
+        return Ok(());
+    }
     let config = root.join("kitty.conf");
     let mut changed = false;
     if let Some(text) = read_regular(&config)? {
@@ -702,6 +699,11 @@ fn write_generated(path: &Path, text: &str) -> io::Result<bool> {
         )),
         _ => atomic_write(path, text.as_bytes()).map(|()| true),
     }
+}
+
+// A matching include can belong to the user, even when sync has never run.
+fn owns_export(path: &Path) -> io::Result<bool> {
+    Ok(read_regular(path)?.is_some_and(|text| generated(&text)))
 }
 
 // whether it removed
