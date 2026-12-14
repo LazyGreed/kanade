@@ -28,7 +28,9 @@ use crate::niri_config::{Op, OutputId, Value};
 use crate::sources::json::Json;
 use crate::sources::niri as ipc;
 
-pub use canvas::{BoundingBox, CanvasFit, Rect, SNAP_THRESHOLD, snap};
+pub const PAGE: &str = "displays";
+
+pub use canvas::{BoundingBox, CanvasFit, Rect, SNAP_THRESHOLD};
 #[cfg(test)]
 pub use work::Trial;
 pub use work::{
