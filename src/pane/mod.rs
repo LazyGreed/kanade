@@ -6,8 +6,8 @@ mod body;
 mod shader;
 
 pub use self::blob::{Dot, blob};
-pub(crate) use self::blur::island_shadows;
 pub use self::blur::{FILL as BLUR_FILL, behind as blurred, blurs};
+pub(crate) use self::blur::{banner_shadows, island_shadows};
 pub use self::body::{Body, Join};
 pub use self::shader::{shader, shadow_shader};
 

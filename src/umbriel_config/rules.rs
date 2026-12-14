@@ -93,6 +93,7 @@ pub fn matches_preset(table: &Table, id: &str) -> bool {
 pub(crate) struct BlurRules {
     pub active: bool,
     pub blurs_island_shadow: bool,
+    pub blurs_banner_shadow: bool,
 }
 
 pub(crate) fn blur_rules(text: &str) -> BlurRules {
@@ -110,9 +111,13 @@ pub(crate) fn blur_rules(text: &str) -> BlurRules {
                 .as_float()
                 .or_else(|| value.as_integer().map(|n| n as f64))
         });
-        rules.blurs_island_shadow |= threshold.is_some_and(|alpha| alpha < 0.5)
-            && namespace(table)
-                .is_some_and(|ns| crate::sources::binds::covers(ns, "kanade") == Some(true));
+        if threshold.is_some_and(|alpha| alpha < 0.5)
+            && let Some(ns) = namespace(table)
+        {
+            rules.blurs_island_shadow |= crate::sources::binds::covers(ns, "kanade") == Some(true);
+            rules.blurs_banner_shadow |=
+                crate::sources::binds::covers(ns, "kanade-banners") == Some(true);
+        }
     };
     match doc.get("layer_rule") {
         Some(Item::ArrayOfTables(tables)) => tables.iter().for_each(inspect),
@@ -332,6 +337,7 @@ blur_popups = true
             let rules = blur_rules(text);
             assert!(rules.active);
             assert!(!rules.blurs_island_shadow);
+            assert!(!rules.blurs_banner_shadow);
             assert!(text.contains("blur_ignore_alpha = 0.5"));
         }
     }
@@ -348,6 +354,21 @@ blur_popups = true
             !blur_rules(&legacy.replace("^kanade(-dock|-banners)?$", "^kanade-dock$"))
                 .blurs_island_shadow
         );
+    }
+
+    #[test]
+    fn legacy_blur_only_affects_matching_shadows() {
+        for (pattern, island, banner) in [
+            ("^kanade(-dock|-banners)?$", true, true),
+            ("^kanade-banners$", false, true),
+            ("^kanade$", true, false),
+        ] {
+            let text = SAMPLE.replace("^kanade(-dock|-banners)?$", pattern);
+            let legacy = blur_rules(&text.replace("0.5", "0.08"));
+            assert_eq!(legacy.blurs_island_shadow, island, "{pattern}");
+            assert_eq!(legacy.blurs_banner_shadow, banner, "{pattern}");
+            assert!(!blur_rules(&text).blurs_banner_shadow, "{pattern}");
+        }
     }
 
     #[test]
