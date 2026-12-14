@@ -20,13 +20,14 @@ use toml::Value as Toml;
 
 use super::adapters::Scheme;
 use super::child::{self, Interrupt, Ran};
+use crate::config::Appearance;
 use crate::look::{Finish, Tone};
 use crate::theme::{self, ThemeRoles, tint};
 
 const HELPER_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Palettes {
+pub(super) struct Palettes {
     dark: ThemeRoles,
     light: ThemeRoles,
 
@@ -126,6 +127,18 @@ pub fn island_roles(finish: Finish, tone: Tone) -> ThemeRoles {
     shell_roles(Generated::read().palettes.as_ref(), finish, tone)
 }
 
+pub(crate) fn active_roles(a: &Appearance, tone: Tone) -> ThemeRoles {
+    effective_roles(Generated::read().palettes.as_ref(), a, tone)
+}
+
+pub(super) fn effective_roles(
+    palettes: Option<&Palettes>,
+    a: &Appearance,
+    tone: Tone,
+) -> ThemeRoles {
+    shell_roles(palettes, a.finish, tone).accented(a, palettes.map(|p| p.for_tone(tone).primary))
+}
+
 fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> ThemeRoles {
     static DARK: LazyLock<ThemeRoles> = LazyLock::new(|| tint::roles(tint::NEUTRAL));
     static PAPER: LazyLock<ThemeRoles> = LazyLock::new(|| tint::paper(tint::NEUTRAL));
@@ -196,8 +209,8 @@ fn submit(job: Job) {
 fn follow(receiver: Receiver<Job>) {
     follow_with(receiver, generate, |serial, result| match result {
         Ok(generation) => {
-            if install(serial, Some(generation.palettes)) {
-                super::adapters::colors(generation.scheme);
+            if install(serial, generation.palettes).is_some() {
+                super::adapters::colors(generation);
             }
         }
         Err(error) => failed(serial, error),
@@ -235,31 +248,44 @@ fn newest(mut job: Job, receiver: &Receiver<Job>) -> Job {
 }
 
 fn failed(serial: u64, error: String) {
-    let current = REQUESTS.locked().serial;
-    if current == serial {
+    if let Some(path) = install(serial, None) {
         eprintln!("kanade: could not derive the wallpaper palette with Matugen: {error}");
-        install(serial, None);
+        super::adapters::colors(Generation::fallback(path));
     }
 }
 
 // whether `serial` is still the latest request, its palettes then the shell's
-fn install(serial: u64, palettes: Option<Palettes>) -> bool {
+fn install(serial: u64, palettes: Option<Palettes>) -> Option<PathBuf> {
     let requests = REQUESTS.locked();
     if requests.serial != serial {
-        return false;
+        return None;
     }
 
     if Generated::read().palettes != palettes {
         Generated::write().palettes = palettes;
     }
 
-    true
+    requests.current.clone()
 }
 
-// the shell's palettes and every role Matugen gave, for Kanade's own application targets
-struct Generation {
-    palettes: Palettes,
-    scheme: Scheme,
+// Couple both ramps to the raw scheme from the same wallpaper across queued reloads.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Generation {
+    pub(super) palettes: Option<Palettes>,
+    pub(super) scheme: Scheme,
+}
+
+impl Generation {
+    pub(super) fn fallback(wallpaper: PathBuf) -> Self {
+        Self {
+            palettes: None,
+            scheme: Scheme {
+                wallpaper,
+                dark: BTreeMap::new(),
+                light: BTreeMap::new(),
+            },
+        }
+    }
 }
 
 fn generate(job: &Job, receiver: &Receiver<Job>) -> Run<Generation> {
@@ -298,7 +324,7 @@ fn generate(job: &Job, receiver: &Receiver<Job>) -> Run<Generation> {
     match run(command, HELPER_TIMEOUT, job.serial, receiver) {
         Run::Done(Ok(output)) => Run::Done(parse(&output).and_then(|palettes| {
             Ok(Generation {
-                palettes,
+                palettes: Some(palettes),
                 scheme: parse_scheme(&output, path)?,
             })
         })),
@@ -670,10 +696,6 @@ fn parse_roles(json: &Json, tone: Tone) -> Result<ThemeRoles, String> {
     })
 }
 
-pub(crate) fn wallpaper_accent(tone: Tone) -> Option<Color> {
-    Generated::read().palettes.map(|p| p.for_tone(tone).primary)
-}
-
 pub(crate) fn hex(text: &str) -> Option<Color> {
     let digits = text.strip_prefix('#')?;
     if digits.len() != 6 || !digits.is_ascii() {
@@ -723,6 +745,21 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn wallpaper_accents_use_each_tones_primary_from_the_same_generation() {
+        let palettes = parse(&palette_json("#99ccff")).unwrap();
+        let mut a = Appearance::default();
+        a.accent = crate::look::Accent::Wallpaper;
+        for tone in [Tone::Light, Tone::Dark] {
+            let roles = effective_roles(Some(&palettes), &a, tone);
+            assert_eq!(roles.primary, palettes.for_tone(tone).primary);
+            assert_eq!(
+                roles.surface,
+                shell_roles(Some(&palettes), a.finish, tone).surface
+            );
+        }
     }
 
     #[test]

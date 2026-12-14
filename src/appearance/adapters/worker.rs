@@ -1,14 +1,18 @@
 use super::*;
 
 pub fn sync(config: &Config) {
-    request(if config.appearance.sync {
-        Request::Set(config.appearance.tone)
-    } else {
-        Request::Disable
-    });
+    request(snapshot(&config.appearance));
 }
 
-pub fn colors(scheme: Scheme) {
+fn snapshot(a: &Appearance) -> Request {
+    if a.sync {
+        Request::Set(Box::new(a.clone()))
+    } else {
+        Request::Disable
+    }
+}
+
+pub(in crate::appearance) fn colors(scheme: Generation) {
     request(Request::Colors(Box::new(scheme)));
 }
 
@@ -101,7 +105,7 @@ pub(super) fn follow(receiver: Receiver<Request>) {
         }
         let before = look.take().unwrap_or_else(portal::look);
         let result = match wanted {
-            Some(Request::Set(tone)) => apply(tone, scheme.as_deref(), &receiver),
+            Some(Request::Set(ref a)) => apply(a, scheme.as_deref(), &receiver),
             _ => disable(&receiver),
         };
 
@@ -143,11 +147,74 @@ pub(super) fn follow(receiver: Receiver<Request>) {
     }
 }
 
+#[test]
+fn interruption_preserves_disable_and_latest_snapshot_across_color_updates() {
+    let (sender, receiver) = mpsc::channel();
+    let mut a = Appearance::default();
+    a.sync = true;
+    let mut wanted = Some(snapshot(&a));
+    let mut latest = None;
+    let colors = |path: &str| Request::Colors(Box::new(Generation::fallback(path.into())));
+
+    sender.send(Request::Disable).unwrap();
+    sender.send(colors("fallback")).unwrap();
+    let first = take_pending(&receiver).unwrap();
+    assert_eq!(first, Request::Disable);
+    assert!(fold(first, &mut wanted, &mut latest));
+    assert!(!fold(
+        receiver.try_recv().unwrap(),
+        &mut wanted,
+        &mut latest
+    ));
+    assert_eq!(wanted, Some(Request::Disable));
+    assert_eq!(
+        latest.as_ref().unwrap().scheme.wallpaper,
+        Path::new("fallback")
+    );
+
+    sender.send(snapshot(&a)).unwrap();
+    sender.send(colors("old")).unwrap();
+    a.finish = crate::look::Finish::Paper;
+    sender.send(snapshot(&a)).unwrap();
+    sender.send(colors("new")).unwrap();
+    let first = take_pending(&receiver).unwrap();
+    for request in std::iter::once(first).chain(receiver.try_iter()) {
+        fold(request, &mut wanted, &mut latest);
+    }
+    assert_eq!(wanted, Some(snapshot(&a)));
+    assert_eq!(latest.unwrap().scheme.wallpaper, Path::new("new"));
+}
+
+#[test]
+fn appearance_snapshot_coalesces_independently_of_wallpaper_and_disable() {
+    use crate::look::{Corners, Finish, Profile};
+    let mut a = Appearance::default();
+    let (mut wanted, mut latest) = (None, None);
+    let colors = |path: &str| Request::Colors(Box::new(Generation::fallback(path.into())));
+    assert!(!fold(colors("old"), &mut wanted, &mut latest));
+    assert!(fold(snapshot(&a), &mut wanted, &mut latest));
+    assert_eq!(wanted, Some(Request::Disable));
+    assert!(!fold(colors("new"), &mut wanted, &mut latest));
+    a.sync = true;
+    assert!(fold(snapshot(&a), &mut wanted, &mut latest));
+    a.profile = Profile::Notebook;
+    a.finish = Finish::Paper;
+    a.shape = Corners::Square;
+    assert!(fold(snapshot(&a), &mut wanted, &mut latest));
+    let copied = a.clone();
+    a.finish = Finish::Mono;
+    assert_eq!(latest.unwrap().scheme.wallpaper, PathBuf::from("new"));
+    let mut latest = None;
+    assert!(fold(colors("last"), &mut wanted, &mut latest));
+    assert_eq!(wanted, Some(snapshot(&copied)));
+    assert_ne!(wanted, Some(snapshot(&a)));
+}
+
 // keeps the latest sync request and scheme; whether the targets need applying again
 pub(super) fn fold(
     request: Request,
     wanted: &mut Option<Request>,
-    scheme: &mut Option<Box<Scheme>>,
+    scheme: &mut Option<Box<Generation>>,
 ) -> bool {
     match request {
         Request::Colors(colors) => {
