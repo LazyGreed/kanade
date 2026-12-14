@@ -298,7 +298,8 @@ fn showing(name: &str) -> Option<Showing> {
  * hidden while no shot is set there, so the wallpaper is awww's alone again
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
-    if let Some(image) = super::wallpaper::transition::frame(&monitor.name, None) {
+    use super::wallpaper::transition::{self, View};
+    if let Some(image) = transition::frame(&monitor.name, View::Background) {
         return shell().visible(true).child(
             Rectangle::new()
                 .width(Size::Parent)
