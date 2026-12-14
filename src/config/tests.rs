@@ -68,6 +68,18 @@ fn profiles_can_switch_without_changing_tone_or_losing_custom_values() {
 }
 
 #[test]
+fn invalid_clipboard_exclusion_list_at_startup_applies_no_phrases() {
+    let (cfg, problems) = one(r#"
+        clipboard.exclude = "private, ,secret"
+        appearance.opacity = 75
+    "#);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].0, 2);
+    assert_eq!(cfg.clipboard_exclude, None);
+    assert_eq!(cfg.appearance.opacity, 75);
+}
+
+#[test]
 fn custom_finish_lock_and_data_settings_validate_before_replacing_a_layer() {
     let (cfg, problems) = layers(
         &[

@@ -32,6 +32,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 | Check your day | `calendar`, `weather`, `timer`, `screen-time` (off by default) |
 
 - `launcher open` and a toggle that opens the Launcher wait for keyboard focus before returning success. You can then type immediately. An unconfirmed opening times out after five seconds.
+- In the [Launcher](Launcher.md), type `files:` for recent files or `clip:invoice` to search clipboard history. Enter restores a clipboard match. Paste it in the destination app.
 - When you open an HTTP or HTTPS link, the Launcher calls `xdg-open` and tries to bring the default browser window forward. If Kanade cannot identify the browser or tell which window received the link, it leaves focus to the desktop.
 - Pair `peek down` with `peek up` on key press and release. This leaves an open Surface alone.
 - `settings open [<page>]` opens [Settings](Settings.md). Omit the page to return to the last one. Use `settings close` to close it.
@@ -39,7 +40,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 
 ### Switch windows by workspace
 
-On niri, run `kanade strip open` or `kanade minimap open`. The focused monitor comes first. Tiles use compositor metadata, app icons and window titles. Kanade takes no screenshots for this view. The frame marks the visible area and off-screen columns dim. Click a tile or use the arrows and Enter to focus a window. Escape closes the view.
+Run `kanade strip open` or `kanade minimap open` on niri or Umbriel. Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. On Umbriel, only the focused window can move. See [Workspace overview](Overview.md).
 
 ### Choose a line from stdin
 
@@ -61,7 +62,7 @@ kanade notifications dnd off
 
 `on` accepts up to 24 hours. `on until 17:30` uses the next occurrence of 17:30, which might be tomorrow. Use `toggle` to switch states. Changing the setting or restarting Kanade clears the deadline. Critical notifications and [rules](Configuration.md#notification-rules) can still show banners. All notification sounds stay muted.
 
-`kanade clipboard clear` clears unpinned history and leaves the current clipboard alone. **Pins survive clearing and restarts.** Kanade saves them unencrypted in `$XDG_STATE_HOME/kanade/clipboard-pins`. Unpin or remove sensitive entries. A damaged file can leave a plaintext `clipboard-pins.bak` behind. Only copies marked sensitive by the sender bypass history.
+`kanade clipboard clear` clears unpinned history and leaves the current clipboard alone. **Pins survive clearing and restarts.** Kanade saves them unencrypted in `$XDG_STATE_HOME/kanade/clipboard-pins`. Unpin or remove sensitive entries. A damaged file can leave a plaintext `clipboard-pins.bak` behind. Kanade skips copies marked sensitive by the sender and text matching [clipboard exclusions](Clipboard.md#exclude-sensitive-text).
 
 ## Capture
 
@@ -151,6 +152,8 @@ The child still runs if the shell is absent or the `live` Module is off. `run` e
 
 For progress and buttons, see [Live Activities](Live-Activities.md). Use `activity start`, `progress`, `detail` and `touch` to update a job. `activity list` shows live IDs. `activity actions` sets buttons, `pressed` reads a queued press and `wait` waits for one. Finish with `activity end` or `activity fail`.
 
+Use `kanade activity plugin v1 widget` for temporary Desk widgets or `kanade activity plugin v1 island` for Live Activities. See [Plugins](Plugins.md) for a working countdown.
+
 ## Configuration
 
 ```sh
@@ -160,6 +163,8 @@ kanade config reset timings.hover
 ```
 
 `get` reports the effective value and source. `set` writes an override to `settings.toml`. Pass text directly and other values as TOML. `reset` removes the override. These commands, `config defaults`, `config schema` and `config validate <file>` work offline. A running shell handles `config validate` for all layers and `config reload` to apply them. See [Configuration](Configuration.md).
+
+Export global [appearance presets](Presets.md) with `kanade preset export "My desktop" desktop.toml`. Check a file with `kanade preset inspect desktop.toml` before applying it with `kanade preset import desktop.toml`. Store presets outside the config directory.
 
 `module list` shows dependencies and pending changes. `module enable <name>` and `module disable <name>` take effect after restart.
 

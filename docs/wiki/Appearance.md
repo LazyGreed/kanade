@@ -10,20 +10,27 @@ In [Settings](Settings.md), search for **Profile**. Switch back to **Custom** to
 
 Blur needs niri’s background effect protocol or [Umbriel layer rules](Umbriel.md#blur-behind-kanade). Without blur support the tint stays opaque. [High contrast](Accessibility.md#reduce-motion-and-increase-contrast) takes precedence.
 
+Under **Shell**, set `opacity` to 50–100% and `radius` to 1–48 pixels, or use 0 to follow the corner style. Turn off `blur_enabled` to keep the Blur finish without background blur. Under **Type and size**, `spacing` adjusts gaps from 80% to 120% without resizing text. All four keys support per-monitor overrides.
+
+To save or share these choices, see [Presets](Presets.md).
+
 ## Automatic tone
 
-Use `manual` to keep the configured `tone`. For local switch times choose `schedule`. This example uses the default times.
+**Tone and schedule** controls tone and profile independently. This example switches to light Notebook at 07:00 and dark Studio at 19:00 local time.
 
 ```toml
 [appearance]
-profile = "notebook"
-tone = "dark"
+profile_mode = "schedule"
+day_profile = "notebook"
+night_profile = "studio"
 tone_mode = "schedule"
 light_at = "07:00"
 dark_at = "19:00"
 ```
 
-For sunrise and sunset, change `tone_mode` to `"sun"` and set `weather.location` to your latitude and longitude. Kanade falls back to the schedule if the location is missing or the day lacks a sunrise or sunset. Equal switch times or unavailable local time leave the manual tone in effect.
+Set `tone_mode = "manual"` to keep your chosen `tone` while profiles switch. Set `profile_mode = "manual"` to keep your chosen `profile` while tones switch.
+
+For sunrise and sunset, set either mode or both to `"sun"` and set `weather.location` to your latitude and longitude. Kanade falls back to the schedule if the location is missing or the day lacks a sunrise or sunset. Equal switch times or unavailable local time make the schedule use the manual choices.
 
 ## Override one monitor
 
@@ -41,11 +48,13 @@ accent = "custom"
 custom_accent = "#3264B2"
 ```
 
-Overrides take priority over the global profile and automatic tone. Omit a key to follow the global choice. Keep `profile`, `tone_mode` and the switch times under `[appearance]`.
+Overrides take priority over the global profile and automatic tone. Omit a key to follow the global choice. Keep profile choices, both modes and the switch times under `[appearance]`.
 
 ## App sync
 
 Enable `appearance.sync` to share the global finish, tone, accent and supported corner shapes after profile, schedule and contrast settings take effect. Monitor overrides only affect Kanade on that output. Blur exports opaque colors and never forces blur across apps.
+
+Under **Desktop**, choose installed [icon and cursor themes](Icons.md) or leave both names empty to follow the global tone.
 
 Paths below are relative to `$XDG_CONFIG_HOME` (normally `~/.config`).
 
