@@ -199,9 +199,19 @@ fn transition_fragment(corner: Corner) -> @location(0) vec4f {
         let pan = vec2f(0.026, -0.009) + (origin - 0.5) * 0.028;
         offset = pan * (0.25 + subject) * travel * (4.0 * uv * (1.0 - uv)) / aspect;
         blend.x = smoothstep(0.0, 1.0, t + (subject - 0.5) * 0.42 * travel);
+    } else if effect == 9u {
+        blend.x = smoothstep(-0.02, 0.02, t * 1.04 - 0.02 - uv.x);
+    } else if effect == 10u || effect == 11u {
+        let radius = length(point) / reach;
+        let arrival = select(radius, 1.0 - radius, effect == 11u);
+        blend.x = smoothstep(-0.01, 0.01, t * 1.02 - 0.01 - arrival);
     }
     let a = textureSampleGrad(picture, picture_sampler, 0.5 + (uv - 0.5 + offset) * first, dx * first, dy * first);
     let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (uv - 0.5 - offset) * last, dx * last, dy * last);
+    if effect == 12u {
+        // Simple moves each channel toward its target at a constant rate.
+        return clamp(b, a - t, a + t) * mask;
+    }
     if effect == 2u {
         let step_uv = vec2f(length(vec2f(dx.x, dy.x)), length(vec2f(dx.y, dy.y))) * last;
         let footprint = step_uv * vec2f(textureDimensions(incoming));

@@ -40,6 +40,10 @@ pub(crate) enum Effect {
     Pixelate = 6,
     Burn = 7,
     Depth = 8,
+    Wipe = 9,
+    Grow = 10,
+    Outer = 11,
+    Simple = 12,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +123,10 @@ impl Image {
             "pixelate" => Effect::Pixelate,
             "burn" => Effect::Burn,
             "depth" => Effect::Depth,
+            "wipe" => Effect::Wipe,
+            "grow" => Effect::Grow,
+            "outer" => Effect::Outer,
+            "simple" => Effect::Simple,
             _ => Effect::Fade,
         };
         let unit = |v: f32| if v.is_nan() { 0.5 } else { v.clamp(0.0, 1.0) };
@@ -214,6 +222,11 @@ mod tests {
         ("pixelate", 6),
         ("burn", 7),
         ("depth", 8),
+        ("wipe", 9),
+        ("grow", 10),
+        ("outer", 11),
+        ("simple", 12),
+        ("fade", 0),
         ("unknown", 0),
     ];
 
