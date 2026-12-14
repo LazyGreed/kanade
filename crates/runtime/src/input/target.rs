@@ -33,6 +33,7 @@ pub struct Handlers {
     pub drag_end: Option<DragEndHandler>,
     pub motion: Option<PointHandler>,
     pub drop: Option<DropHandler>,
+    pub drag_file: Option<Rc<PathBuf>>,
     pub hold: Option<HoldHandler>,
 
     // not a handler, but it belongs to the same spot the pointer is over

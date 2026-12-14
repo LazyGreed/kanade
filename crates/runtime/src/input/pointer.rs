@@ -13,6 +13,13 @@ use super::target::{DragEndHandler, HoldHandler, HoverHandler};
 type Id = (u64, u32);
 type Dragged = (Id, Option<DragEndHandler>);
 
+struct FilePress {
+    serial: u32,
+    x: f32,
+    y: f32,
+    path: std::rc::Rc<PathBuf>,
+}
+
 #[derive(Default)]
 pub struct Pointer {
     // the hit areas of the last drawn frame, and the id of each
@@ -29,6 +36,7 @@ pub struct Pointer {
     // went away still hears the pointer leave
     hovered: Vec<(Id, HoverHandler)>,
     pressed: Option<Id>,
+    file_press: Option<FilePress>,
     dragged: Option<Dragged>,
 
     // the target a press is held on, with the handler it was told by, which a redraw may not have
@@ -59,6 +67,16 @@ impl Pointer {
                 target.inert || target.handlers.click.is_none()
             })
         }) {
+            self.pressed = None;
+        }
+
+        if let Some(press) = &self.file_press
+            && self
+                .pressed_index()
+                .and_then(|i| self.targets[i].handlers.drag_file.as_ref())
+                != Some(&press.path)
+        {
+            self.file_press = None;
             self.pressed = None;
         }
 
@@ -183,6 +201,7 @@ impl Pointer {
         // a button let go outside the window is not a click
         self.pressed = None;
         self.inside = false;
+        self.file_press = None;
 
         // the release will not reach this window, so the drag and the hold end here, unreleased
         self.stop_drag(false);
@@ -252,6 +271,7 @@ impl Pointer {
     // click
 
     pub fn press(&mut self) {
+        self.file_press = None;
         self.pressed = self
             .find_topmost(|target| target.inert || target.handlers.click.is_some())
             .filter(|&index| !self.targets[index].inert)
@@ -260,6 +280,7 @@ impl Pointer {
 
     // a click only counts when the button is let go over the widget it was pressed on
     pub fn release(&mut self, button: Button) -> bool {
+        self.file_press = None;
         let Some(pressed) = self.pressed.take() else {
             return false;
         };
@@ -282,6 +303,34 @@ impl Pointer {
         click(button);
 
         true
+    }
+
+    // Native transfers use the serial of the button grab, never a keyboard or enter serial.
+    pub(crate) fn arm_file(&mut self, serial: u32) -> bool {
+        let Some(path) = self
+            .pressed_index()
+            .and_then(|i| self.targets[i].handlers.drag_file.clone())
+        else {
+            return false;
+        };
+        self.file_press = Some(FilePress {
+            serial,
+            x: self.x,
+            y: self.y,
+            path,
+        });
+        true
+    }
+
+    pub(crate) fn take_file_drag(&mut self) -> Option<(u32, std::rc::Rc<PathBuf>)> {
+        let press = self.file_press.as_ref()?;
+        if (self.x - press.x).hypot(self.y - press.y) < 6.0 {
+            return None;
+        }
+        let press = self.file_press.take()?;
+        self.pressed = None;
+        self.stop_hold();
+        Some((press.serial, press.path))
     }
 
     // drag
@@ -391,8 +440,12 @@ impl Pointer {
 
     // whether files let go at this spot would be taken; the offer's position is in window space
     pub fn accepts_drop(&self, x: f32, y: f32) -> bool {
+        self.drop_target(x, y).is_some()
+    }
+
+    pub(crate) fn drop_target(&self, x: f32, y: f32) -> Option<Id> {
         self.find_topmost_at(x, y, |target| target.handlers.drop.is_some())
-            .is_some()
+            .map(|index| self.ids[index])
     }
 
     // returns whether a handler ran
@@ -419,6 +472,68 @@ mod tests {
     use super::*;
     use crate::graphics::Area;
     use crate::input::target::Handlers;
+
+    #[test]
+    fn a_delayed_drop_cannot_switch_targets() {
+        let target = |key| {
+            let mut target = Target::new(
+                Area::new(0., 0., 50., 50.),
+                Handlers {
+                    drop: Some(Rc::new(|_| {})),
+                    ..Handlers::default()
+                },
+            );
+            target.key = key;
+            target
+        };
+        let mut p = Pointer::default();
+        p.set_targets(vec![target(1)]);
+        let original = p.drop_target(10., 10.).unwrap();
+        p.set_targets(vec![target(1)]);
+        assert_eq!(p.drop_target(10., 10.), Some(original));
+        p.set_targets(vec![target(2)]);
+        assert_ne!(p.drop_target(10., 10.), Some(original));
+    }
+
+    #[test]
+    fn file_motion_consumes_only_the_original_press_once() {
+        let area = Area::new(0.0, 0.0, 100.0, 100.0);
+        let row = |path: &str| {
+            Target::new(
+                area,
+                Handlers {
+                    click: Some(Rc::new(|_| {})),
+                    drag_file: Some(Rc::new(PathBuf::from(path))),
+                    ..Handlers::default()
+                },
+            )
+        };
+        let mut p = Pointer::default();
+        p.set_targets(vec![row("/a")]);
+        p.move_to(2., 2.);
+        p.press();
+        assert!(p.arm_file(5));
+        p.move_to(4., 4.);
+        assert!(p.take_file_drag().is_none());
+        assert!(p.release(Button::Left));
+        p.press();
+        assert!(p.arm_file(7));
+        p.set_targets(vec![row("/a")]);
+        p.move_to(20., 20.);
+        assert_eq!(p.take_file_drag(), Some((7, Rc::new(PathBuf::from("/a")))));
+        assert!(p.take_file_drag().is_none());
+        assert!(!p.release(Button::Left));
+        p.press();
+        assert!(p.arm_file(8));
+        p.set_targets(vec![row("/b")]);
+        p.move_to(40., 40.);
+        assert!(p.take_file_drag().is_none());
+        p.press();
+        assert!(p.arm_file(9));
+        p.leave();
+        p.move_to(10., 10.);
+        assert!(p.take_file_drag().is_none());
+    }
 
     // a bar that takes only a drag, in a parent that takes a click: `kanade ui press` reaches the
     // bar, since a real press drags it, and not what lies over it
