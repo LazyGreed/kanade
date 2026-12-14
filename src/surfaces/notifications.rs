@@ -10,14 +10,14 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::sources::notifications::{Notification, Notifications, Urgency};
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Key, MutexExt, Padding, Rectangle, Row, Scroll, Size, SpaceBetween,
-    Stack, Start, Text, TextInput, Widget, children,
+    Center, Column, Cursor, Key, MutexExt, Padding, Point, Rectangle, Row, Scroll, Size,
+    SpaceBetween, Stack, Start, Text, TextInput, Widget, children,
 };
 
 use crate::icon::Icon;
@@ -75,6 +75,7 @@ const TILE_GAP: f32 = 10.0;
 
 // Silence / Unsilence, beside the dismiss
 const QUIET: f32 = 78.0;
+const SNOOZE_MINUTES: u64 = 10;
 
 // pixels per wheel line
 const WHEEL: f32 = 40.0;
@@ -203,6 +204,7 @@ enum Part {
 
     // no Banner and no sound for this app, history kept
     Silence,
+    Snooze,
     Dismiss,
 }
 
@@ -233,8 +235,7 @@ enum Look {
     Live,
 }
 
-// the parts of each row the ring moves over, newest first; a stack and its head have the body
-// and the dismiss only
+// Stacks and their headings share body, silence and dismiss. Snooze belongs to one card.
 #[derive(Debug, Clone, PartialEq)]
 struct Shape {
     item: Item,
@@ -246,12 +247,13 @@ struct Shape {
 }
 
 impl Shape {
-    // the body, every action shown, the reply field, silence, then the dismiss; a live Activity
+    // the body, every action shown, the reply field, silence, snooze on single cards, then dismiss; a live Activity
     // has its body and its pills, the keyboard reaching each
     fn columns(&self) -> usize {
         match self.look {
             Look::Live => 1 + self.actions,
-            _ => self.actions + 3 + usize::from(self.reply),
+            Look::Card => self.actions + 4 + usize::from(self.reply),
+            Look::Head | Look::Stack => 3,
         }
     }
 
@@ -310,7 +312,9 @@ impl At {
                     }
                     (Some(_), _) if cards[row].look == Look::Live => 0,
                     (_, Part::Body) => 0,
-                    (Some(card), Part::Reply) if card.reply => last.saturating_sub(2),
+                    (Some(card), Part::Reply) if card.reply => last - 3,
+                    (Some(card), Part::Silence) if card.look == Look::Card => last - 2,
+                    (Some(card), Part::Snooze) if card.look == Look::Card => last - 1,
                     (_, Part::Silence) => last.saturating_sub(1),
                     (_, Part::Dismiss) => last,
                     (Some(card), Part::Action(index))
@@ -354,8 +358,11 @@ impl At {
                     part: match place.column {
                         0 => Part::Body,
                         column if column + 1 == columns => Part::Dismiss,
-                        column if column + 2 == columns => Part::Silence,
-                        column if card.reply && column + 3 == columns => Part::Reply,
+                        column if card.look == Look::Card && column + 2 == columns => Part::Snooze,
+                        column if column + 2 + usize::from(card.look == Look::Card) == columns => {
+                            Part::Silence
+                        }
+                        column if card.reply && column + 4 == columns => Part::Reply,
                         column => Part::Action(column.saturating_sub(1)),
                     },
                 }
@@ -530,6 +537,10 @@ enum Press {
         key: String,
     },
     Dismiss(u32),
+    Snooze {
+        id: u32,
+        version: u64,
+    },
 
     // the reply field of the notification, given the keyboard
     Reply(u32),
@@ -566,6 +577,7 @@ enum Press {
 #[derive(Clone)]
 struct Card {
     id: u32,
+    version: u64,
 
     // groups the notifications into stacks, as the sender named itself
     app: String,
@@ -587,6 +599,7 @@ impl Card {
     fn of(notification: &Notification) -> Card {
         Card {
             id: notification.id(),
+            version: notification.version(),
             app: notification.app_name().to_owned(),
             toast: notifications::toast(notification),
             critical: notification.urgency() == Urgency::Critical,
@@ -628,6 +641,10 @@ impl Card {
                 desktop: self.desktop.clone(),
             },
             Part::Dismiss => Press::Dismiss(self.id),
+            Part::Snooze => Press::Snooze {
+                id: self.id,
+                version: self.version,
+            },
         }
     }
 }
@@ -679,6 +696,7 @@ impl Entry {
             Entry::Card(card) => card.press(part),
             Entry::Stack(group) | Entry::Head(group) => match part {
                 Part::Dismiss => Press::DismissAll(group.ids.clone()),
+                Part::Snooze => Press::None,
                 Part::Silence => Press::Silence {
                     app: group.front.toast.app.clone(),
                     desktop: group.front.desktop.clone(),
@@ -777,8 +795,7 @@ fn cards() -> Vec<Card> {
     let notifications = Notifications::read();
 
     let mut cards: Vec<Card> = notifications
-        .list()
-        .iter()
+        .active()
         .filter(|notification| notification.effects().history)
         .map(Card::of)
         .collect();
@@ -1202,6 +1219,109 @@ fn badge(count: usize) -> Rectangle {
         )
 }
 
+// A drag survives redraws but belongs to only one visit and one version of a card.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Source {
+    visit: u64,
+    id: u32,
+    version: u64,
+}
+
+#[derive(Default)]
+struct Swipe {
+    source: Option<Source>,
+    origin: Point,
+    dx: f32,
+    dy: f32,
+    moved: bool,
+    suppress: Option<Source>,
+}
+
+impl Service for Swipe {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Swipe {
+    fn motion(&mut self, source: Source, point: Point) {
+        if self.source != Some(source) {
+            *self = Self {
+                source: Some(source),
+                origin: point,
+                ..Self::default()
+            };
+        }
+        self.dx = point.x - self.origin.x;
+        self.dy = point.y - self.origin.y;
+        self.moved |= self.dx.hypot(self.dy) >= 6.0;
+    }
+
+    fn finish(&mut self, source: Source, released: bool) -> bool {
+        if self.source != Some(source) {
+            return false;
+        }
+        self.source = None;
+        // The runtime dispatches a same-target click immediately after drag end.
+        self.suppress = self.moved.then_some(source);
+        released && self.dx.abs() >= 64.0 && self.dx.abs() >= self.dy.abs() * 2.0
+    }
+}
+
+fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
+    let source = Source {
+        visit,
+        id: card.id,
+        version: card.version,
+    };
+    let shift = {
+        let swipe = Swipe::read();
+        if swipe.source == Some(source) && swipe.moved {
+            swipe.dx.clamp(-80.0, 80.0)
+        } else {
+            0.0
+        }
+    };
+    let monitor = monitor.to_owned();
+    let press = card.press(Part::Body);
+    let width = TILE + TILE_GAP + words;
+    let height = CARD - 2.0 * CARD_INSET;
+    let body = Row::new(children![
+        view::toast_tile(&card.toast, TILE, radius::TILE, &theme::island()),
+        Column::new(lines(card, card.critical, None, words))
+            .width(words)
+            .gap(1.0),
+    ])
+    .gap(TILE_GAP)
+    .align(Start);
+
+    // Keep the hit area stationary and separate from the reply, actions and controls.
+    Rectangle::new()
+        .width(width)
+        .height(height)
+        .clip()
+        .identity(source)
+        .on_drag(move |point| Swipe::write().motion(source, point))
+        .on_drag_end(move |released| {
+            if Swipe::write().finish(source, released) {
+                Notifications::dismiss_version(source.id, source.version);
+            }
+        })
+        .on_click(super::on_left(move || {
+            if Swipe::read().suppress != Some(source) {
+                click(&monitor, press.clone());
+            }
+        }))
+        .child(
+            Rectangle::new()
+                .width(width)
+                .height(height)
+                .align_child(Start, Start)
+                .translate(shift, 0.0)
+                .child(body),
+        )
+}
+
 /*
  * the sender's picture, who sent it, the summary and the body, a dismiss in the corner, and the
  * actions under the text. Pressing it opens it. `ring` is the column the ring is on
@@ -1214,23 +1334,31 @@ fn card(
     field: Option<Field>,
 ) -> Rectangle {
     let roles = theme::island();
-    let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
+    let words = width() - 2.0 * CARD_INSET - TILE - 3.0 * TILE_GAP - TARGET - QUIET;
 
-    // the ring column after the actions: the reply field when there is one, then silence, dismiss
+    // After the actions and optional reply come silence, snooze and dismiss.
     let tail = card.actions.len() + 1 + usize::from(card.reply.is_some());
 
+    let snooze = format!("Snooze {SNOOZE_MINUTES}m");
     let top = Row::new(children![
-        view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
-        Column::new(lines(card, card.critical, None, words))
-            .width(words)
-            .gap(1.0),
-        quiet(
-            monitor,
-            card.press(Part::Silence),
-            notifications::silence::covers(&card.toast.app, &card.desktop),
-            ring == Some(tail),
-        ),
-        dismiss(monitor, Press::Dismiss(card.id), ring == Some(tail + 1)),
+        swipable(monitor, visit, card, words),
+        Column::new(children![
+            quiet(
+                monitor,
+                card.press(Part::Silence),
+                notifications::silence::covers(&card.toast.app, &card.desktop),
+                ring == Some(tail),
+            ),
+            card_button(
+                monitor,
+                card.press(Part::Snooze),
+                "snooze",
+                &snooze,
+                ring == Some(tail + 1)
+            ),
+        ])
+        .gap(2.0),
+        dismiss(monitor, Press::Dismiss(card.id), ring == Some(tail + 2)),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -1557,8 +1685,18 @@ fn label_in(label: &str, width: f32) -> Text {
 
 // Silence or Unsilence for this app: no Banner and no sound, history kept
 fn quiet(monitor: &str, press: Press, silenced: bool, ring: bool) -> Rectangle {
-    let monitor = monitor.to_owned();
     let label = if silenced { "Unsilence" } else { "Silence" };
+    card_button(monitor, press, "silence", label, ring)
+}
+
+fn card_button(
+    monitor: &str,
+    press: Press,
+    name: &'static str,
+    label: &str,
+    ring: bool,
+) -> Rectangle {
+    let monitor = monitor.to_owned();
 
     Rectangle::new()
         .width(QUIET)
@@ -1566,7 +1704,7 @@ fn quiet(monitor: &str, press: Press, silenced: bool, ring: bool) -> Rectangle {
         .radius(theme::panel_radius(TARGET / 2.0))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
-        .semantics(|| Semantics::new(Role::Button, "silence").label(label))
+        .semantics(|| Semantics::new(Role::Button, name).label(label))
         .on_click(super::on_left(move || {
             click(&monitor, press.clone());
         }))
@@ -1917,6 +2055,11 @@ fn run(monitor: &str, press: Press) {
         Press::Live { id, serial, key } => live::act(&key, &format!("{id}#{serial}")),
         Press::None => {}
         Press::Dismiss(id) => Notifications::dismiss(id),
+        Press::Snooze { id, version } => Notifications::snooze(
+            id,
+            version,
+            Instant::now() + Duration::from_secs(SNOOZE_MINUTES * 60),
+        ),
         Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
         Press::Reply(id) => {
             if let Some(field) = reply_field(monitor, id) {
@@ -2242,6 +2385,7 @@ mod tests {
     fn message(id: u32, critical: bool) -> super::Card {
         super::Card {
             id,
+            version: 1,
             app: "Mail".into(),
             critical,
             default: false,
@@ -2256,6 +2400,75 @@ mod tests {
             reply: None,
             received: SystemTime::UNIX_EPOCH,
         }
+    }
+
+    #[test]
+    fn swipe_dismisses_only_on_horizontal_release_and_never_opens_after_a_drag() {
+        use super::{Point, Source, Swipe};
+        let source = Source {
+            visit: 2,
+            id: 3,
+            version: 4,
+        };
+        let mut swipe = Swipe::default();
+        for (x, y, released, dismiss, suppress) in [
+            (70.0, 4.0, true, true, true),
+            (-64.0, 0.0, true, true, true),
+            (90.0, 0.0, false, false, true),
+            (90.0, 80.0, true, false, true),
+            (40.0, 0.0, true, false, true),
+            (2.0, 1.0, true, false, false),
+        ] {
+            swipe.motion(source, Point::default());
+            swipe.motion(source, Point { x, y });
+            assert_eq!(swipe.finish(source, released), dismiss);
+            assert_eq!(swipe.suppress == Some(source), suppress);
+        }
+        swipe.motion(source, Point::default());
+        swipe.motion(source, Point { x: 100.0, y: 0.0 });
+        assert!(!swipe.finish(
+            Source {
+                version: 5,
+                ..source
+            },
+            true
+        ));
+        swipe.motion(source, Point::default());
+        assert!(!swipe.finish(source, true));
+        assert!(swipe.suppress.is_some());
+    }
+
+    #[test]
+    fn snooze_is_reachable_between_silence_and_dismiss_without_displacing_reply() {
+        let mut card = message(7, false);
+        card.reply = Some("Reply".into());
+        let shapes = [card.shape()];
+        let parts = [
+            Part::Body,
+            Part::Action(0),
+            Part::Reply,
+            Part::Silence,
+            Part::Snooze,
+            Part::Dismiss,
+        ];
+        assert_eq!(shapes[0].columns(), parts.len());
+        for (column, part) in parts.into_iter().enumerate() {
+            let place = Place { row: 0, column };
+            let at = At::on(place, &shapes);
+            assert_eq!(
+                at,
+                At::Card {
+                    item: Item::Card(7),
+                    row: 0,
+                    part
+                }
+            );
+            assert_eq!(At::place(Some(at), &shapes, false), place);
+        }
+        assert_eq!(
+            card.press(Part::Snooze),
+            super::Press::Snooze { id: 7, version: 1 }
+        );
     }
 
     #[test]

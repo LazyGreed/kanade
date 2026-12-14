@@ -392,14 +392,14 @@ fn apply(dnd: bool, now: Instant) {
  * ones that arrived or were replaced are the candidates, and every notification in the list when DND
  * changed, as that alone moves a progress that did not
  */
-fn steps(
-    list: &[Notification],
+fn steps<'a>(
+    list: impl IntoIterator<Item = &'a Notification>,
     posted: &[Version],
     dnd_changed: bool,
     dnd: bool,
     tracked: &HashMap<u32, String>,
 ) -> Vec<(u32, Step)> {
-    list.iter()
+    list.into_iter()
         .filter(|notification| {
             dnd_changed || posted.contains(&(notification.id(), notification.version()))
         })
@@ -453,10 +453,18 @@ pub fn follow() {
             // the first read starts the daemon
             let notifications = Notifications::read();
             let running = notifications.running();
+            let deadline = notifications.next_return();
+            let at = Instant::now();
+            if deadline.is_some_and(|due| due <= at) {
+                drop(notifications);
+                let rules = config::get().notification_rules.clone();
+                Notifications::write()
+                    .resume_due(at, |note| silence::silenced_without_rule(note, &rules));
+                continue;
+            }
 
             let now: Vec<Version> = notifications
-                .list()
-                .iter()
+                .active()
                 .map(|notification| (notification.id(), notification.version()))
                 .collect();
 
@@ -464,8 +472,7 @@ pub fn follow() {
 
             // read here, so they are of the same list
             let arrived: Vec<&Notification> = notifications
-                .list()
-                .iter()
+                .active()
                 .filter(|notification| {
                     posted.contains(&(notification.id(), notification.version()))
                 })
@@ -513,7 +520,7 @@ pub fn follow() {
 
             let steps: Vec<(u32, Step)> = if shows_progress {
                 steps(
-                    notifications.list(),
+                    notifications.active(),
                     &posted,
                     dnd != seen_dnd,
                     dnd,
@@ -656,10 +663,14 @@ pub fn follow() {
 
             let generation = WAKE.generation.locked();
             if *generation == seen {
+                let mut wait = deadline.map(|due| due.saturating_duration_since(Instant::now()));
                 if daemon == Daemon::Starting {
+                    wait = Some(wait.map_or(STARTING_POLL, |delay| delay.min(STARTING_POLL)));
+                }
+                if let Some(delay) = wait {
                     drop(
                         WAKE.ready
-                            .wait_timeout_while(generation, STARTING_POLL, |g| *g == seen),
+                            .wait_timeout_while(generation, delay, |g| *g == seen),
                     );
                 } else {
                     drop(WAKE.ready.wait_while(generation, |g| *g == seen));

@@ -21,6 +21,35 @@ The dismiss button or Backspace on a stack or group heading dismisses the whole 
 
 Filtering hides Live Activities and replaces **Clear all** with **Reset filters**. Resetting keeps your history. `kanade notifications clear` dismisses all notifications even when a filter is active.
 
+## Snooze or swipe a card
+
+Expand a stack first. Choose **Snooze 10m** to hide one card and its banner for ten minutes. You can also reach Snooze with Tab and press Enter. The latest update from the same app returns with its actions and original timestamp. Banner and sound settings still apply.
+
+Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Snooze timers live in memory and end when Kanade exits.
+
+To dismiss one card, drag its picture or text left or right at least 64 logical pixels and release inside the window. Drag back before releasing to cancel. A swipe never dismisses a whole stack.
+
+## Filter by app
+
+Choose **Silence** on a card or stack to keep that app’s notifications in history without banners or sound. **Unsilence** restores alerts for future notifications. To find an app in history, type its name in search.
+
+For finer control, put rules in `~/.config/kanade/config.toml` or `$XDG_CONFIG_HOME/kanade/config.toml`. This example keeps Chat quiet and drops Build Monitor notifications entirely.
+
+```toml
+[[notifications.rules]]
+app = "Chat"
+banner = false
+sound = "off"
+
+[[notifications.rules]]
+app = "Build Monitor"
+banner = false
+sound = "off"
+history = false
+```
+
+Use the app name shown on the card. Matching ignores case. The first matching [rule](Configuration.md#notification-rules) wins over Silence. Save the file and run `kanade config validate`. Changes apply to new notifications and replacements.
+
 ## Actions and replies
 
 Expand a stack to see each card's controls. A card shows up to three action buttons supplied by the app. Activating the card body runs its default action or dismisses the card if there is no default.

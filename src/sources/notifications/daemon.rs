@@ -7,10 +7,16 @@ mod server;
 
 pub use notification::{Action, Notification, Urgency};
 
+use std::collections::HashMap;
+use std::time::Instant;
+
 use kanade_runtime::service::Service;
 
 pub struct Notifications {
     list: Vec<Notification>,
+
+    // Keep the original bus identity, actions and image under the same history bounds.
+    snoozed: HashMap<u32, Instant>,
 
     // the spec keeps 0 for "no notification", so ids start at 1
     next_id: u32,
@@ -72,6 +78,7 @@ impl Service for Notifications {
     fn new() -> Self {
         Self {
             list: Vec::new(),
+            snoozed: HashMap::new(),
             next_id: 1,
             next_version: 1,
             running: false,
@@ -91,6 +98,44 @@ impl Notifications {
         &self.list
     }
 
+    pub(crate) fn active(&self) -> impl Iterator<Item = &Notification> {
+        self.list
+            .iter()
+            .filter(|n| !self.snoozed.contains_key(&n.id))
+    }
+
+    pub fn snooze(id: u32, version: u64, until: Instant) {
+        if Self::write().defer(id, version, until) {
+            super::wake();
+        }
+    }
+
+    fn defer(&mut self, id: u32, version: u64, until: Instant) -> bool {
+        if !self
+            .active()
+            .any(|n| n.id == id && n.version == version && n.effects.history)
+        {
+            return false;
+        }
+        self.snoozed.insert(id, until);
+        true
+    }
+
+    pub(super) fn next_return(&self) -> Option<Instant> {
+        self.snoozed.values().copied().min()
+    }
+
+    pub(super) fn resume_due(&mut self, now: Instant, quiet: impl Fn(&Notification) -> bool) {
+        for note in &mut self.list {
+            if self.snoozed.get(&note.id).is_some_and(|due| *due <= now) {
+                self.snoozed.remove(&note.id);
+                if quiet(note) {
+                    note.effects = super::policy::quiet_app(note.effects.clone(), false, true);
+                }
+            }
+        }
+    }
+
     // false when another daemon like mako or dunst already owns the name
     pub fn running(&self) -> bool {
         self.running
@@ -99,6 +144,20 @@ impl Notifications {
     pub fn dismiss(id: u32) {
         {
             Self::write().close(id, Reason::Dismissed);
+        }
+        super::wake();
+    }
+
+    pub(crate) fn dismiss_version(id: u32, version: u64) {
+        {
+            let mut notifications = Self::write();
+            if !notifications
+                .active()
+                .any(|n| n.id == id && n.version == version)
+            {
+                return;
+            }
+            notifications.close(id, Reason::Dismissed);
         }
         super::wake();
     }
@@ -261,6 +320,15 @@ impl Notifications {
         if let Some(old) = self.list.iter_mut().find(|old| old.id == replaces_id) {
             notification.id = replaces_id;
 
+            // Progress updates from the same sender wait with the card. A replacement
+            // excluded from history must follow the normal banner expiry path immediately.
+            if !notification.effects.history
+                || notification.sender != old.sender
+                || notification.app_name != old.app_name
+            {
+                self.snoozed.remove(&replaces_id);
+            }
+
             if notification.sender != old.sender {
                 notification.sender = old.sender.clone();
                 notification.reply = None;
@@ -309,6 +377,7 @@ impl Notifications {
             return;
         };
 
+        self.snoozed.remove(&id);
         let closed = self.list.remove(index);
 
         image_hint::remove(&closed.image);
@@ -360,6 +429,67 @@ mod tests {
             .find(|notification| notification.id == id)
             .unwrap()
             .version
+    }
+
+    #[test]
+    fn snooze_returns_the_latest_version_once_and_preserves_the_reply_target() {
+        let mut notes = Notifications::new();
+        let now = Instant::now();
+        let due = now + Duration::from_secs(60);
+        let message = |body: &str| Notification {
+            body: body.into(),
+            sender: ":1.5".into(),
+            reply: Some("Reply".into()),
+            has_default: true,
+            ..notification(true)
+        };
+        let id = notes.add(message("first"), 0);
+        let original = version(&notes, id);
+        assert!(notes.defer(id, original, due));
+        notes.add(message("update"), id);
+        assert_eq!(notes.next_return(), Some(due));
+        notes.resume_due(now, |_| panic!("early return"));
+        assert_eq!(notes.active().count(), 0);
+        assert_eq!(notes.list().len(), 1);
+        notes.resume_due(due, |_| false);
+        assert_eq!(notes.next_return(), None);
+        notes.resume_due(due, |_| panic!("duplicate return"));
+        assert!(!notes.defer(id, original, due));
+        let returned = notes.active().next().unwrap();
+        assert_eq!(returned.id(), id);
+        assert_eq!(returned.body(), "update");
+        assert!(returned.has_default_action());
+        assert_eq!(returned.sender, ":1.5");
+        assert!(notes.send_reply(id, "hi"));
+    }
+
+    #[test]
+    fn snooze_respects_closure_silence_and_history_rules() {
+        let mut notes = Notifications::new();
+        let due = Instant::now();
+        let later = due + Duration::from_secs(60);
+        let first = notes.add(notification(true), 0);
+        let second = notes.add(notification(true), 0);
+        let third = notes.add(notification(true), 0);
+        for (id, deadline) in [(first, later), (second, due), (third, later)] {
+            assert!(notes.defer(id, version(&notes, id), deadline));
+        }
+        assert_eq!(notes.next_return(), Some(due));
+        notes.close(first, Reason::Closed);
+        notes.resume_due(due, |_| true);
+        assert_eq!(notes.next_return(), Some(later));
+        let quiet = notes.active().next().unwrap();
+        assert_eq!(quiet.id(), second);
+        assert!(!quiet.effects().banner);
+        assert_eq!(quiet.effects().sound, crate::sources::sound::Choice::Off);
+        notes.add(notification(false), third);
+        assert_eq!(notes.next_return(), None);
+        assert!(!notes.defer(third, version(&notes, third), later));
+        notes.resume_due(later, |_| panic!("stale deadline"));
+        assert_eq!(
+            notes.active().map(Notification::id).collect::<Vec<_>>(),
+            [second, third]
+        );
     }
 
     // the history is bounded, so a burst from one app or many never grows it without end
