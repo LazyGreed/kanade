@@ -1,9 +1,7 @@
-//! A lock screen drawn, as macOS's: the date over a large time near the top; who is signed in, a
-//! field to type the password in and what became of the last one near the bottom.
+//! The clock, playback controls and sign-in field share a centered column.
 
 pub(crate) mod player;
 
-use std::borrow::Cow;
 use std::f32::consts::TAU;
 
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
@@ -15,22 +13,32 @@ use crate::{Backdrop, Battery, Color, Finish, MediaControl, Palette, Scene};
 #[cfg(test)]
 mod tests;
 
-// the field, and the status under it, in logical pixels
-const WIDTH: f32 = 240.0;
-const HEIGHT: f32 = 36.0;
+const WIDTH: f32 = 288.0;
+const HEIGHT: f32 = 46.0;
 const STATUS: f32 = 20.0;
-const AVATAR: f32 = 72.0;
-const GAP: f32 = 20.0;
-
-// the date and the time under it, as large as macOS's
-const DATE: f32 = 24.0;
+const AVATAR: f32 = 76.0;
+const DATE: f32 = 20.0;
 const TIME: f32 = 112.0;
-const NAME: f32 = 15.0;
-const BODY: f32 = 14.0;
+const NAME: f32 = 18.0;
+const BODY: f32 = 15.0;
 
-// how far down the output the date starts, and up from its foot the status ends
-const ABOVE: f32 = 0.09;
-const BELOW: f32 = 0.08;
+// Keep the three groups together on tall outputs. Pointer input only knows the
+// output size, so the player's center stays fixed even when the avatar is off.
+struct Column {
+    date_top: f32,
+    player: f32,
+    field_top: f32,
+}
+
+fn column(height: f32) -> Column {
+    let middle = height * 0.5;
+    let reach = (height * 0.34).min(308.0);
+    Column {
+        date_top: (middle - reach - 16.0).max(48.0),
+        player: middle - 20.0,
+        field_top: (middle + reach - 24.0).min(height - HEIGHT - 46.0),
+    }
+}
 
 // the layout label's size, and the room it takes at the field's end (three capitals and a gap)
 const LAYOUT: f32 = 12.0;
@@ -43,7 +51,7 @@ const PITCH: f32 = 11.0;
 // the soft shadow under the pill, as the shell's panes cast, in logical pixels, and how dark
 const SHADOW_BLUR: f32 = 12.0;
 const SHADOW_DROP: f32 = 4.0;
-const SHADOW: u8 = 56;
+const SHADOW: u8 = 36;
 
 // the corner's margin, the battery's size and the small text beside it
 const CORNER: f32 = 24.0;
@@ -54,7 +62,7 @@ const BELL: f32 = 12.0;
 // a media control's glyph box, the square a press may land in, and the space between two
 const GLYPH: f32 = 20.0;
 const BUTTON: f32 = 44.0;
-const MEDIA_GAP: f32 = 12.0;
+const MEDIA_GAP: f32 = 2.0;
 
 // how far the field shakes either way at first
 pub(crate) const SHAKE: f32 = 12.0;
@@ -65,19 +73,7 @@ pub(crate) struct Faces {
     pub medium: Font,
     pub semibold: Font,
     pub display: Font,
-    pub fallback: Option<Font>,
-}
-
-impl Faces {
-    // `font`, else the fallback at its weight where only that has every character of `text`
-    fn covering<'a>(&'a self, font: &'a Font, text: &str) -> Cow<'a, Font> {
-        match &self.fallback {
-            Some(fallback) if !font.covers(text) && fallback.covers(text) => {
-                Cow::Owned(fallback.weighted(font.weight()))
-            }
-            _ => Cow::Borrowed(font),
-        }
-    }
+    pub fallbacks: Vec<Font>,
 }
 
 // the field as typed
@@ -123,9 +119,10 @@ pub(crate) struct Look<'a> {
 pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32) {
     use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
     let height = pixmap.height() as f32;
-    let top = ABOVE + (DATE * 1.5 + GAP + TIME) * scale / height;
-    let bottom = 1.0 - BELOW - (STATUS + HEIGHT + GAP * 2.0 + NAME * 2.0) * scale / height;
-    let fade = (0.12_f32).min((bottom - top) / 2.0);
+    let column = column(height / scale);
+    let top = (column.date_top + 136.0) * scale / height;
+    let bottom = (column.field_top - 88.0) * scale / height;
+    let fade = (bottom - top) * 0.45;
     if fade <= 0.0 {
         picture::fill(pixmap, color);
         return;
@@ -191,75 +188,83 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     let palette = look.scene.palette;
     let middle = logical_width / 2.0;
 
-    // `text` in `font` of `faces` at `size`, centered on `middle`, its baseline where `baseline`
-    // says from the line set; nothing without fonts
+    let available = (logical_width - 32.0).max(1.0) * scale;
     let text = |pixmap: &mut Pixmap,
                 font: fn(&Faces) -> &Font,
                 text: &str,
                 size: f32,
-                tabular: bool,
-                baseline: &dyn Fn(&Line) -> f32,
-                color: Color| {
-        let Some(faces) = look.faces else {
-            return;
-        };
-        let font = faces.covering(font(faces), text);
-        let line = font.shape(text, size * scale, tabular);
-        let x = middle - line.width / scale / 2.0;
+                baseline: &dyn Fn(&Line) -> f32| {
+        let Some(faces) = look.faces else { return };
+        let font = font(faces).family(&faces.fallbacks, text);
+        let mut line = font.shape(text, size * scale, false);
+        if line.width > available {
+            line = font.shape(text, size * scale * available / line.width, false);
+        }
+        let x = middle * scale - line.width / 2.0;
         font.draw(
             pixmap,
             &line,
-            (x * scale, baseline(&line) * scale),
-            color,
+            (x, baseline(&line) * scale),
+            palette.text,
             1.0,
         );
     };
 
-    // the date and the time, from `ABOVE` down
-    let top = logical_height * ABOVE;
-    let date = look
-        .faces
-        .map(|faces| faces.semibold.shape(&look.scene.date, DATE * scale, false));
-    let (ascender, descender) = date.as_ref().map_or((DATE, DATE * 0.25), |date| {
-        (date.ascender / scale, date.descender / scale)
-    });
-    let date_baseline = top + ascender;
-    text(
-        &mut pixmap,
-        |faces| &faces.semibold,
-        &look.scene.date,
-        DATE,
-        false,
-        &|_| date_baseline,
-        palette.text,
-    );
-
-    // the time's capitals start one `GAP` under the date's descenders, air to match the column below
-    text(
-        &mut pixmap,
-        |faces| &faces.display,
-        &look.scene.time,
-        f32::from(look.scene.preferences.clock_px).clamp(64.0, TIME),
-        true,
-        &|time| date_baseline + descender + GAP + time.cap / scale,
-        palette.text,
-    );
+    let column = column(logical_height);
+    let field = field(look);
+    let status_top = field.y + HEIGHT + 14.0;
+    let name_middle = field.y - 26.0;
+    let avatar_top = field.y - 48.0 - AVATAR;
+    let clock_bottom = if look.scene.preferences.avatar {
+        avatar_top
+    } else {
+        name_middle - 14.0
+    };
+    let time_top = column.date_top + 34.0;
+    if clock_bottom > time_top + 40.0
+        && let Some(faces) = look.faces
+    {
+        text(
+            &mut pixmap,
+            |faces| &faces.medium,
+            &look.scene.date,
+            DATE,
+            &|line| column.date_top + line.cap / scale,
+        );
+        let size = f32::from(look.scene.preferences.clock_px)
+            .clamp(64.0, TIME)
+            .min(clock_bottom - time_top - 10.0);
+        let font = faces.display.family(&faces.fallbacks, &look.scene.time);
+        let (digits, suffix) = match look.scene.time.rsplit_once(' ') {
+            Some((digits, half @ ("AM" | "PM"))) => (digits, Some(half)),
+            _ => (look.scene.time.as_str(), None),
+        };
+        // Fit both runs together so the smaller meridiem stays on the same baseline.
+        let shape = |size: f32| {
+            let line = font.shape(digits, size, true);
+            let half = suffix.map(|half| font.shape(half, size * 0.28, false));
+            let width = line.width + half.as_ref().map_or(0.0, |half| half.width + size * 0.1);
+            (line, half, width)
+        };
+        let (mut line, mut half, mut width) = shape(size * scale);
+        if width > available {
+            (line, half, width) = shape(size * scale * available / width);
+        }
+        let x = middle * scale - width / 2.0;
+        let baseline = time_top * scale + line.cap;
+        font.draw(&mut pixmap, &line, (x, baseline), palette.text, 1.0);
+        if let Some(half) = half {
+            font.draw(
+                &mut pixmap,
+                &half,
+                (x + width - half.width, baseline),
+                palette.text,
+                1.0,
+            );
+        }
+    }
 
     player::draw(&mut pixmap, look);
-
-    // the column at the bottom, from the status up
-    let status_top = logical_height * (1.0 - BELOW) - STATUS;
-    let field_top = field_top(look);
-    let name_height = look.faces.map_or(NAME * 1.25, |faces| {
-        let name = faces.covering(&faces.semibold, &look.scene.name).shape(
-            &look.scene.name,
-            NAME * scale,
-            false,
-        );
-        (name.ascender + name.descender) / scale
-    });
-    let name_top = field_top - GAP - name_height;
-    let avatar_top = name_top - GAP - AVATAR;
 
     // their picture in a circle, else their initial
     let avatar = Body {
@@ -269,7 +274,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         height: AVATAR,
         radius: AVATAR / 2.0,
     };
-    if look.scene.preferences.avatar {
+    if look.scene.preferences.avatar && avatar_top >= 44.0 {
         match look.face {
             Some(face) => {
                 pixmap.draw_pixmap(
@@ -299,9 +304,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
                     |faces| &faces.semibold,
                     &initial,
                     AVATAR * 0.42,
-                    false,
                     &|line| avatar_top + AVATAR / 2.0 + line.cap / scale / 2.0,
-                    palette.text,
                 );
             }
         }
@@ -312,13 +315,10 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         |faces| &faces.semibold,
         &look.scene.name,
         NAME,
-        false,
-        &|name| name_top + name.ascender / scale,
-        palette.text,
+        &|name| name_middle + (name.ascender - name.descender) / scale / 2.0,
     );
 
     // the field, shaken aside after a password is refused
-    let field = field(look);
     plate(&mut pixmap, look, field);
     typed(&mut pixmap, look, field);
 
@@ -327,7 +327,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         && !look.scene.status.is_empty()
     {
         let message = &look.scene.status;
-        let font = faces.covering(&faces.medium, message);
+        let font = faces.medium.family(&faces.fallbacks, message);
         let line = font.shape(message, BODY * scale, false);
         if matches!(look.scene.backdrop, Backdrop::Wallpaper { .. }) {
             let width = line.width / scale + 24.0;
@@ -366,17 +366,19 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
 
 // the field, shaken aside after a password is refused
 fn field(look: &Look) -> Body {
+    let width = WIDTH.min((look.size.0 - 32.0).max(1.0));
+    let top = column(look.size.1).field_top;
     Body {
-        x: look.size.0 / 2.0 - WIDTH / 2.0 + look.shaken,
-        y: field_top(look),
-        width: WIDTH,
+        x: (look.size.0 - width) / 2.0 + look.shaken,
+        y: if look.scene.preferences.avatar {
+            top
+        } else {
+            top - AVATAR / 2.0
+        },
+        width,
         height: HEIGHT,
         radius: HEIGHT / 2.0,
     }
-}
-
-fn field_top(look: &Look) -> f32 {
-    look.size.1 * (1.0 - BELOW) - STATUS - GAP - HEIGHT
 }
 
 // how many dots the field shows: a character each, as many as fit, the newest kept as it scrolls
@@ -395,7 +397,7 @@ fn dots(look: &Look, field: Body) -> usize {
         } else {
             LAYOUT_ROOM
         };
-    let fit = ((room - DOT * 2.0) / PITCH).floor().max(0.0) as usize + 1;
+    let fit = ((room - DOT * 2.0 - 5.0) / PITCH).floor().max(0.0) as usize + 1;
 
     look.field.typed.min(fit)
 }
@@ -457,22 +459,6 @@ fn typed(pixmap: &mut Pixmap, look: &Look, field: Body) {
         fill(pixmap, &path, palette.text);
     }
 
-    if look.field.typed == 0
-        && let Some(faces) = look.faces
-    {
-        let line = faces.regular.shape("Enter password", BODY * scale, false);
-        faces.regular.draw(
-            pixmap,
-            &line,
-            (
-                (field.x + inset + 4.0) * scale,
-                (middle + line.cap / scale / 2.0) * scale,
-            ),
-            palette.muted,
-            1.0,
-        );
-    }
-
     // caps lock on, as macOS's arrow at the field's end
     let mut right = field.x + field.width - inset;
     if look.field.caps_lock {
@@ -486,9 +472,14 @@ fn typed(pixmap: &mut Pixmap, look: &Look, field: Body) {
     if !look.scene.layout.is_empty()
         && let Some(faces) = look.faces
     {
-        let font = faces.covering(&faces.semibold, &look.scene.layout);
-        let line = font.shape(&look.scene.layout, LAYOUT * scale, false);
+        let font = faces.semibold.family(&faces.fallbacks, &look.scene.layout);
+        let line = font.fitted(
+            &look.scene.layout,
+            LAYOUT * scale,
+            (LAYOUT_ROOM - 4.0) * scale,
+        );
         let x = right - line.width / scale;
+        right = x - 4.0;
         font.draw(
             pixmap,
             &line,
@@ -496,6 +487,23 @@ fn typed(pixmap: &mut Pixmap, look: &Look, field: Body) {
             palette.muted,
             1.0,
         );
+    }
+
+    if look.field.typed == 0
+        && let Some(faces) = look.faces
+    {
+        let font = faces.regular.family(&[], "Enter password");
+        let line = font.shape("Enter password", BODY * scale, false);
+        let left = field.x + inset + 4.0;
+        if line.width <= (right - left) * scale {
+            font.draw(
+                pixmap,
+                &line,
+                (left * scale, middle * scale + line.cap / 2.0),
+                palette.muted,
+                1.0,
+            );
+        }
     }
 }
 
@@ -614,7 +622,7 @@ fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32,
             return;
         };
 
-        let font = faces.covering(&faces.medium, text);
+        let font = faces.medium.family(&faces.fallbacks, text);
         let line = font.shape(text, SMALL * scale, true);
         let x = *right - line.width / scale;
         font.draw(
@@ -831,36 +839,38 @@ fn draw_plate(pixmap: &mut Pixmap, look: &Look, body: Body) {
     let Some(shape) = rounded(body, scale) else {
         return;
     };
-    if palette.finish == Finish::Blur {
+    if palette.finish != Finish::Mono && body.height >= HEIGHT {
         shadow(pixmap, body, scale);
-        if matches!(
+    }
+    if palette.finish == Finish::Blur
+        && matches!(
             look.scene.backdrop,
             Backdrop::Wallpaper { blurred: false, .. }
-        ) && let Some(backdrop) = look.prepared
-            && backdrop.width() == pixmap.width()
-            && backdrop.height() == pixmap.height()
-            && let Some(rect) = shape.bounds().round_out()
-            && let Some(mut frost) = backdrop.clone_rect(rect)
-        {
-            picture::blur(&mut frost, (scale * 6.0).round() as u32);
-            let paint = Paint {
-                shader: tiny_skia::Pattern::new(
-                    frost.as_ref(),
-                    tiny_skia::SpreadMode::Pad,
-                    tiny_skia::FilterQuality::Nearest,
-                    1.0,
-                    Transform::from_translate(rect.x().max(0) as f32, rect.y().max(0) as f32),
-                ),
-                ..Paint::default()
-            };
-            pixmap.fill_path(
-                &shape,
-                &paint,
-                FillRule::Winding,
-                Transform::identity(),
-                None,
-            );
-        }
+        )
+        && let Some(backdrop) = look.prepared
+        && backdrop.width() == pixmap.width()
+        && backdrop.height() == pixmap.height()
+        && let Some(rect) = shape.bounds().round_out()
+        && let Some(mut frost) = backdrop.clone_rect(rect)
+    {
+        picture::blur(&mut frost, (scale * 6.0).round() as u32);
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                frost.as_ref(),
+                tiny_skia::SpreadMode::Pad,
+                tiny_skia::FilterQuality::Nearest,
+                1.0,
+                Transform::from_translate(rect.x().max(0) as f32, rect.y().max(0) as f32),
+            ),
+            ..Paint::default()
+        };
+        pixmap.fill_path(
+            &shape,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
     fill(pixmap, &shape, palette.plate);
     rim(pixmap, &shape, palette.rim, scale);

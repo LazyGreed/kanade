@@ -100,9 +100,8 @@ pub struct Fonts {
     pub semibold: FontFile,
     pub display: FontFile,
 
-    // a face with the characters the others lack, as a name in another script, set to the weight
-    // of each it stands in for; none needed
-    pub fallback: Option<FontFile>,
+    // Faces for characters missing from the selected family, in preference order.
+    pub fallbacks: Vec<FontFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

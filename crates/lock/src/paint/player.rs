@@ -6,7 +6,10 @@ use super::*;
 use crate::{Details, Media, Progress};
 
 const INSET: f32 = 16.0;
-const ART: f32 = 48.0;
+const ART: f32 = 44.0;
+const ROW: f32 = 68.0;
+const SEEK: f32 = 24.0;
+const STAMP: f32 = 52.0;
 
 struct Layout<'a> {
     body: Body,
@@ -15,18 +18,11 @@ struct Layout<'a> {
     buttons: Vec<(MediaControl, Rect)>,
 }
 
-// Reserve the clock column and avatar through status, including room for font metrics.
-fn bounds(height: f32) -> (f32, f32) {
-    let top = height * ABOVE + DATE * 1.5 + GAP + TIME;
-    let bottom = height * (1.0 - BELOW) - STATUS - HEIGHT - GAP * 3.0 - AVATAR - NAME * 1.6;
-    (top, bottom - top)
-}
-
 fn visible_details((width, height): (f32, f32), media: &Media) -> Option<&Details> {
     media
         .details
         .as_ref()
-        .filter(|_| width >= 312.0 && bounds(height).1 >= 144.0)
+        .filter(|_| width >= 320.0 && height >= 560.0)
 }
 
 // A blink checks the timestamp without building the buttons or their hit rectangles.
@@ -48,7 +44,6 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
         controls.push(MediaControl::Next);
     }
 
-    let (top, room) = bounds(height);
     let details = visible_details((width, height), media);
     if controls.is_empty() && details.is_none() {
         return None;
@@ -57,21 +52,22 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
     let span = (controls.len() as f32 * pitch - MEDIA_GAP).max(0.0);
     let progress = progress((width, height), media);
     let w = if details.is_some() {
-        (width - 32.0).min(352.0)
+        (width - 32.0).min(246.0 + span)
     } else {
         span + 24.0
     };
     let h = if details.is_none() {
         56.0
     } else {
-        80.0 + if progress.is_some() { 20.0 } else { 0.0 }
-            + if controls.is_empty() { 0.0 } else { BUTTON }
+        ROW + if progress.is_some() { SEEK - 8.0 } else { 0.0 }
     };
-    if w + 16.0 > width || h > room {
+    if w + 16.0 > width || height < 500.0 {
         return None;
     }
     let x = (width - w) / 2.0;
-    let y = top + (room - h) * 0.56;
+    let y = column(height).player - h / 2.0;
+    let row = if details.is_some() { ROW } else { h };
+    let buttons_left = x + w - span - 12.0;
     let body = Body {
         x,
         y,
@@ -83,16 +79,17 @@ fn layout((width, height): (f32, f32), media: &Media) -> Option<Layout<'_>> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, control)| {
-            let left = (width - span) / 2.0 + i as f32 * pitch;
+            let left = buttons_left + i as f32 * pitch;
             Some((
                 control,
-                Rect::from_xywh(left, y + h - BUTTON - 6.0, BUTTON, BUTTON)?,
+                Rect::from_xywh(left, y + (row - BUTTON) / 2.0, BUTTON, BUTTON)?,
             ))
         })
         .collect();
     let bar = progress.and_then(|p| {
+        let inset = INSET + STAMP;
         Some((
-            Rect::from_xywh(x + INSET, y + 66.0, w - 2.0 * INSET, 24.0)?,
+            Rect::from_xywh(x + inset, y + h - SEEK, w - 2.0 * inset, SEEK)?,
             p,
         ))
     });
@@ -152,7 +149,10 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             fill(pixmap, &path, color);
         }
     };
-    let buttons = !layout.buttons.is_empty();
+    let right = layout
+        .buttons
+        .first()
+        .map_or(body.x + body.width - INSET, |(_, rect)| rect.x() - 8.0);
     for (control, button) in layout.buttons {
         let primary = control == MediaControl::PlayPause;
         if primary {
@@ -182,9 +182,9 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
         return;
     };
     let mut left = body.x + INSET;
-    let right = body.x + body.width - INSET;
     let side = (ART * scale).round() as u32;
-    if let Some(cover) = details.cover.as_ref().and_then(|cover| cover.pixmap())
+    if right - left >= ART + 96.0
+        && let Some(cover) = details.cover.as_ref().and_then(|cover| cover.pixmap())
         && let Some(mut image) = picture::cover(&cover, side, side)
         && let Some(mut mask) = tiny_skia::Mask::new(side, side)
         && let Some(shape) = rounded(
@@ -202,7 +202,7 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
         image.apply_mask(&mask);
         pixmap.draw_pixmap(
             (left * scale).round() as i32,
-            ((body.y + 14.0) * scale).round() as i32,
+            ((body.y + (ROW - ART) / 2.0) * scale).round() as i32,
             image.as_ref(),
             &PixmapPaint::default(),
             Transform::identity(),
@@ -212,8 +212,8 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
     }
     if let Some(faces) = look.faces {
         let mut label = |font: &Font, text: &str, size: f32, baseline: f32, color: Color| {
-            let font = faces.covering(font, text);
-            let line = fitted(&font, text, size * scale, (right - left) * scale);
+            let font = font.family(&faces.fallbacks, text);
+            let line = font.fitted(text, size * scale, (right - left) * scale);
             font.draw(
                 pixmap,
                 &line,
@@ -227,50 +227,53 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             &details.title,
             16.0,
             if details.artist.is_empty() {
-                43.0
+                40.0
             } else {
-                33.0
+                30.0
             },
             palette.text,
         );
-        label(&faces.regular, &details.artist, 13.0, 53.0, palette.muted);
+        label(&faces.regular, &details.artist, 13.0, 49.0, palette.muted);
     }
-    if let Some((bar, progress)) = layout.bar
-        && let Some(position) = look.position
-    {
-        if buttons && let Some(faces) = look.faces {
+    if let Some((bar, progress)) = layout.bar {
+        let position = look
+            .position
+            .unwrap_or(progress.position)
+            .min(progress.length);
+        let fraction = (position.as_secs_f64() / progress.length.as_secs_f64()) as f32;
+        let y = bar.y() + bar.height() / 2.0;
+        if let Some(faces) = look.faces {
+            let font = faces.medium.family(&[], "");
             for (time, end) in [(position, false), (progress.length, true)] {
                 let seconds = time.as_secs();
                 let text = format!("{}:{:02}", seconds / 60, seconds % 60);
-                let line = faces.medium.shape(&text, 12.0 * scale, true);
-                if line.width <= 44.0 * scale {
+                let line = font.shape(&text, 12.0 * scale, true);
+                if line.width <= (STAMP - 8.0) * scale {
                     let x = if end {
-                        right * scale - line.width
+                        (body.x + body.width - INSET) * scale - line.width
                     } else {
                         (body.x + INSET) * scale
                     };
-                    faces.medium.draw(
+                    font.draw(
                         pixmap,
                         &line,
-                        (x, (body.y + body.height - 28.0) * scale + line.cap / 2.0),
+                        (x, y * scale + line.cap / 2.0),
                         palette.muted,
                         1.0,
                     );
                 }
             }
         }
-        let fraction = (position.as_secs_f64() / progress.length.as_secs_f64()) as f32;
-        let y = bar.y() + bar.height() / 2.0;
         let filled = bar.width() * fraction;
         block(
             pixmap,
             bar.x(),
-            y - 2.0,
+            y - 1.5,
             bar.width(),
-            4.0,
-            palette.text.faded(0.28),
+            3.0,
+            palette.text.faded(0.18),
         );
-        block(pixmap, bar.x(), y - 2.0, filled, 4.0, palette.action);
+        block(pixmap, bar.x(), y - 1.5, filled, 3.0, palette.action);
         block(
             pixmap,
             bar.x() + filled - 4.0,
@@ -280,21 +283,6 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             palette.action,
         );
     }
-}
-
-fn fitted(font: &Font, text: &str, size: f32, width: f32) -> Line {
-    let line = font.shape(text, size, false);
-    if line.width <= width {
-        return line;
-    }
-    let starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
-    let end = starts
-        .partition_point(|&i| font.shape(&format!("{}…", &text[..i]), size, false).width <= width);
-    font.shape(
-        &format!("{}…", &text[..starts[end.saturating_sub(1)]]),
-        size,
-        false,
-    )
 }
 
 #[cfg(test)]
@@ -368,8 +356,11 @@ mod tests {
         media.details.as_mut().unwrap().progress = None;
         assert_eq!(hit(size, &media, point), None);
         media.details = None;
-        // The compact play button now occupies the old midpoint, with no bar on either side.
-        assert_eq!(hit(size, &media, point), Some(MediaControl::PlayPause));
+        assert_eq!(hit(size, &media, point), None);
+        assert_eq!(
+            hit(size, &media, (640.0, f64::from(column(size.1).player))),
+            Some(MediaControl::PlayPause)
+        );
         assert_eq!(hit(size, &media, (f64::from(bar.left()), point.1)), None);
         media.previous = false;
         assert_eq!(layout(size, &media).unwrap().buttons.len(), 2);
@@ -405,14 +396,25 @@ mod tests {
     #[test]
     fn lock_media_collapses_then_yields_to_clock_and_password() {
         let media = player();
-        for size in [(800.0, 600.0), (260.0, 900.0)] {
+        for size in [
+            (800.0, 600.0),
+            (320.0, 560.0),
+            (640.0, 500.0),
+            (260.0, 900.0),
+        ] {
             let shown = layout(size, &media).unwrap();
-            assert!(shown.details.is_none() && shown.bar.is_none());
-            assert!(shown.body.y > size.1 * ABOVE + DATE + GAP + TIME);
-            assert!(
-                shown.body.y + shown.body.height
-                    < size.1 * (1.0 - BELOW) - STATUS - GAP * 3.0 - HEIGHT - NAME - AVATAR
-            );
+            let detailed = size.0 >= 320.0 && size.1 >= 560.0;
+            assert_eq!(shown.details.is_some(), detailed);
+            assert_eq!(shown.bar.is_some(), detailed);
+            let column = column(size.1);
+            assert!(shown.body.y > column.date_top + 130.0);
+            assert!(shown.body.y + shown.body.height < column.field_top - 48.0 - AVATAR);
+            for (_, button) in shown.buttons {
+                assert_eq!((button.width(), button.height()), (44.0, 44.0));
+                if let Some((bar, _)) = shown.bar {
+                    assert!(button.bottom() <= bar.top());
+                }
+            }
         }
         for size in [(640.0, 480.0), (128.0, 720.0)] {
             assert!(layout(size, &media).is_none());

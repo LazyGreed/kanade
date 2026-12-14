@@ -663,7 +663,7 @@ impl State {
                 medium: read(&fonts.medium)?,
                 semibold: read(&fonts.semibold)?,
                 display: read(&fonts.display)?,
-                fallback: fonts.fallback.as_ref().and_then(&mut read),
+                fallbacks: fonts.fallbacks.iter().filter_map(&mut read).collect(),
             })
         })();
 
@@ -680,7 +680,7 @@ impl State {
             &fonts.display,
         ]
         .into_iter()
-        .chain(&fonts.fallback)
+        .chain(&fonts.fallbacks)
         .map(|file| file.path.as_path())
         .collect();
         self.font_files

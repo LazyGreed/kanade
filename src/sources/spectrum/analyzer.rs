@@ -16,12 +16,12 @@ const N: usize = 2048;
 // the band edges in Hz, low to high: bass, low mids, mids, treble. Log-spaced, as hearing is
 const EDGES: [f32; BARS + 1] = [20.0, 250.0, 1000.0, 4000.0, 16000.0];
 
-// a sine of this amplitude reads 0 dB; below the floor a band is silent
+// Keep the absolute level for sustained notes. A 6 dB accent above a band's recent
+// level adds half a bar, even when the whole mix is quiet.
 const FLOOR: f32 = 60.0;
-
-// how much of the way to a new height one frame moves, rising faster than falling
-const ATTACK: f32 = 0.6;
-const RELEASE: f32 = 0.15;
+const ACCENT_DB: f32 = 12.0;
+const ATTACK: f32 = 0.95;
+const RELEASE: f32 = 0.55;
 
 /*
  * Turns interleaved samples of any rate and channel count into the latest four bar heights. Every
@@ -45,6 +45,9 @@ pub struct Analyzer {
     real: Vec<f32>,
     imag: Vec<f32>,
 
+    // each band's recent dB above the noise floor
+    average: [f32; BARS],
+
     // each band's smoothed height, 0 to 1
     levels: [f32; BARS],
 }
@@ -62,6 +65,7 @@ impl Analyzer {
             in_frame: 0,
             real: vec![0.0; N],
             imag: vec![0.0; N],
+            average: [0.0; BARS],
             levels: [0.0; BARS],
         }
     }
@@ -117,8 +121,15 @@ impl Analyzer {
             self.peaks()
         };
 
-        for (level, peak) in self.levels.iter_mut().zip(peaks) {
-            let target = level_of(peak);
+        for ((level, average), peak) in self.levels.iter_mut().zip(&mut self.average).zip(peaks) {
+            let db = (FLOOR + 20.0 * peak.max(1e-6).log10()).clamp(0.0, FLOOR);
+            // Bound the accent after silence so the first note doesn't pin the bar.
+            // At 48 kHz the reference follows the music over about half a second.
+            let accent = (db - *average).clamp(-6.0, 6.0);
+            *average = db - accent * 0.92;
+            // Fade the boost near the noise floor to avoid magnifying leakage.
+            let boost = (accent / ACCENT_DB) * (db / ACCENT_DB).min(1.0);
+            let target = (0.7 * db / FLOOR + boost).clamp(0.0, 1.0);
             let step = if target > *level { ATTACK } else { RELEASE };
 
             *level += (target - *level) * step;
@@ -155,13 +166,6 @@ fn band_of(frequency: f32) -> Option<usize> {
     EDGES
         .windows(2)
         .position(|edge| frequency >= edge[0] && frequency < edge[1])
-}
-
-// an amplitude as 0 to 1 over the audible range, 0 dB at the top
-fn level_of(amplitude: f32) -> f32 {
-    let db = 20.0 * amplitude.max(1e-6).log10();
-
-    ((db + FLOOR) / FLOOR).clamp(0.0, 1.0)
 }
 
 fn quantize(level: f32) -> u8 {
@@ -295,6 +299,57 @@ mod tests {
         let loud = settled(&mut Analyzer::new(RATE, 1), &sine(500.0, 0.5, N * 4), 4);
 
         assert!(loud[1] > quiet[1], "{loud:?} vs {quiet:?}");
+    }
+
+    #[test]
+    fn staggered_beats_move_each_bar_even_at_low_volume() {
+        // One band doubles (+6 dB) every three frames over a continuous four-tone bed.
+        // The former 60 dB meter with sqrt rendering rose 0.31 px and 0.61 px respectively.
+        let tones = [4, 22, 85, 341].map(|bin| sine(bin as f32 * RATE as f32 / N as f32, 1.0, N));
+        for gain in [0.1, 0.005] {
+            let mut analyzer = Analyzer::new(RATE, 1);
+            let mut previous = [0.0; BARS];
+            let mut rise = [0.0; BARS];
+            for frame in 0..48 {
+                let beat = frame / 3 % BARS;
+                let samples: Vec<_> = (0..N)
+                    .map(|i| {
+                        let bed: f32 = tones.iter().map(|tone| tone[i]).sum();
+                        gain * if frame % 3 == 0 {
+                            bed + tones[beat][i]
+                        } else {
+                            bed
+                        }
+                    })
+                    .collect();
+                let heights = analyzer
+                    .push(&samples)
+                    .unwrap()
+                    .map(|bar| 3.5 + 10.5 * bar as f32 / PEAK as f32);
+                if frame >= 36 && frame % 3 == 0 {
+                    rise[beat] = heights[beat] - previous[beat];
+                    for other in 0..BARS {
+                        if other != beat {
+                            assert!((heights[other] - previous[other]).abs() < 1.0);
+                        }
+                    }
+                }
+                previous = heights;
+            }
+            eprintln!("gain {gain}, beat rise (px) {rise:?}");
+            assert!(rise.iter().all(|&pixels| pixels >= 4.0));
+        }
+    }
+
+    #[test]
+    fn a_sustained_note_settles_below_peak_and_releases_quickly() {
+        let mut analyzer = Analyzer::new(RATE, 1);
+        let tone = sine(500.0, 0.5, N);
+        let onset = analyzer.push(&tone).unwrap()[1];
+        let held = settled(&mut analyzer, &tone, 60)[1];
+        assert!(onset > held + 20 && held >= 50);
+        assert!(analyzer.push(&[0.0; N]).unwrap()[1] < held / 2);
+        assert_eq!(settled(&mut analyzer, &[0.0; N], 6), [0; BARS]);
     }
 
     #[test]

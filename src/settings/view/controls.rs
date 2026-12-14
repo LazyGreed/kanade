@@ -1999,6 +1999,7 @@ pub(crate) fn stepper(
         }
     };
     let id = input(setting);
+    crate::settings::sync_stepper(id, value);
 
     let unit = Text::new(unit)
         .size(theme::text::LABEL)

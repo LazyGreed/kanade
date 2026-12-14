@@ -315,6 +315,28 @@ mod compositor_tests {
     }
 
     #[test]
+    fn clock_stepper_follows_reloads_without_replacing_a_draft() {
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        let clock = setting("lock.clock_size").unwrap();
+        let id = crate::settings::input(clock);
+        let mut settings = Settings::default();
+        let draw = |settings: &Settings| {
+            ring::begin();
+            let _ = control(settings, clock, &roles);
+            TextInput::text(id)
+        };
+
+        assert_eq!(draw(&settings), "112");
+        settings.read.lock_clock_size = 72;
+        assert_eq!(draw(&settings), "72");
+
+        TextInput::set_text(id, "8");
+        assert_eq!(draw(&settings), "8");
+        settings.read.lock_clock_size = 96;
+        assert_eq!(draw(&settings), "8");
+    }
+
+    #[test]
     fn options_wrap_between_controls_and_keep_their_measured_height() {
         let options = || {
             children![
