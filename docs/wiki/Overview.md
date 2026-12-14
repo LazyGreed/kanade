@@ -18,4 +18,4 @@ Kanade sends the window ID and workspace ID to Niri. It discards a drop if the s
 
 Only the focused window can be dragged. Click a different window to focus it first, then reopen the overview if it closed. Kanade never changes focus to complete a drag.
 
-On release, Kanade asks Umbriel to confirm both workspaces and the active window. If it cannot confirm them, it cancels the move. Umbriel’s move command acts on whichever window has focus when the command runs. If focus changes after the last check, Umbriel can move the newly focused window.
+While the overview has keyboard focus, Umbriel still marks one window as focused on the source workspace. On release, Kanade asks Umbriel to confirm both workspaces and the focused window. If it cannot confirm them, it cancels the move. Umbriel’s move command acts on whichever window has focus when the command runs. If focus changes after the last check, Umbriel can move the newly focused window.
