@@ -253,6 +253,9 @@ impl Pointer {
     }
 
     pub(super) fn grow(&self, mode: Mode, now: Instant) -> f32 {
+        if mode == Mode::Reduced {
+            return 0.0;
+        }
         (self.grow.at_in(mode, now)[0] / 100.0).clamp(0.0, 1.0)
     }
 
@@ -470,7 +473,8 @@ pub(super) static POINTED: LazyLock<Mutex<HashMap<String, SmoothedPointer>>> =
  */
 pub(super) fn pointed(monitor: &str, x: f32) {
     // without magnification nothing follows the pointer along the Dock
-    if config::get().magnify == Magnify::Off {
+    let config = config::get();
+    if config.magnify == Magnify::Off || config.island.motion == Mode::Reduced {
         return;
     }
 
@@ -484,7 +488,6 @@ pub(super) fn pointed(monitor: &str, x: f32) {
     };
 
     let now = Instant::now();
-    let config = config::get();
     let animation_speed = config.animation_speed;
     let motion = config.island.motion;
 
@@ -550,12 +553,12 @@ pub(super) fn pointed(monitor: &str, x: f32) {
         .to([100.0], config::scale_animation(GROW, animation_speed), now);
 }
 
-// smoothed pointer position along this output's Dock at `now`
-pub(super) fn pointer_at(monitor: &str, mode: Mode, now: Instant) -> Option<f32> {
+// The spring shapes the wave. Only the actual cursor anchors the hit targets.
+pub(super) fn pointer_at(monitor: &str, mode: Mode, now: Instant) -> Option<(f32, f32)> {
     POINTED
         .locked()
         .get(monitor)
-        .map(|entry| entry.spring.at_in(mode, now)[0])
+        .map(|entry| (entry.target, entry.spring.at_in(mode, now)[0]))
 }
 
 pub(super) fn pointer_moving(monitor: &str, mode: Mode, now: Instant) -> bool {

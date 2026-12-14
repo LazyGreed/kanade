@@ -763,19 +763,18 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let extra = grow * (most - 1.0);
 
     // where along the row at rest the pointer is, so the icon that grows most is the one under it
-    let at = pointer
-        .zip(pointer_at(&monitor.name, config.island.motion, now))
-        .map(|(_, x)| {
-            under(
-                &pieces,
-                size,
-                canvas,
-                along,
-                x - rest_left,
-                rest_left,
-                extra,
-            )
-        });
+    let cursor = pointer.and_then(|_| pointer_at(&monitor.name, config.island.motion, now));
+    let at = cursor.map(|(_, x)| {
+        under(
+            &pieces,
+            size,
+            canvas,
+            along,
+            x - rest_left,
+            rest_left,
+            extra,
+        )
+    });
 
     let scales = at.map_or_else(
         || vec![1.0; pieces.len()],
@@ -784,7 +783,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let row = spans(&pieces, size, &scales);
 
     // the point under the pointer stays under it as the row grows around it
-    let held = at.map(|at| (rest_left + at, follow(&rest, &row, at)));
+    let held = cursor.map(|(target, _)| hold_cursor(&rest, &row, rest_left, target));
     let left = canvas.left(along, row.width, held);
 
     let strip_y = strip_y(far, size, canvas.height, shown);
@@ -861,13 +860,13 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                     }
                 });
                 let side = size.icon * scale;
-                let item_lift = icon_lift(*scale, most) + active_bounce(item, now, &config);
+                let item_lift = icon_lift(*scale, most);
 
                 let at = axes.rect(Rect {
                     x,
-                    y: slot_y(far, size, strip_y + lift, side),
+                    y: slot_y(far, size, strip_y + lift, side + item_lift),
                     width: side,
-                    height: side + DOT_ROOM,
+                    height: side + DOT_ROOM + item_lift,
                 });
 
                 layers.push(Box::new(
@@ -880,6 +879,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                             roles: &roles,
                             live: true,
                             lift: item_lift,
+                            bounce: active_bounce(item, now, &config),
                         },
                         ContextTarget::at(&monitor.name, context_origin, place.anchor.edge, at),
                         pins,
@@ -916,7 +916,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
             size,
             canvas.height,
             strip_y + lift,
-            size.icon * tallest,
+            size.icon * tallest + icon_lift(tallest, most),
         );
 
         Some(axes.rect(Rect {
@@ -1004,7 +1004,7 @@ pub(crate) fn between(
         .zip(pointer_at(&monitor.name, config.island.motion, now))
         .map_or_else(
             || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
-            |(_, x)| {
+            |(_, (_, x))| {
                 (
                     swell(&pieces[..wings.cut], size, body.x - x, extra, true),
                     swell(&pieces[wings.cut..], size, x - body.right(), extra, false),
@@ -1186,13 +1186,12 @@ pub(crate) fn between(
                 } else {
                     grown
                 };
-                let item_lift =
-                    icon_lift(scale, config.magnify.most()) + active_bounce(item, now, &config);
+                let item_lift = icon_lift(scale, config.magnify.most());
                 let at = Rect {
                     x: x + (grown - side) / 2.0,
-                    y: slot_y(far, size, shell.strip + lift, side),
+                    y: slot_y(far, size, shell.strip + lift, side + item_lift),
                     width: side,
-                    height: side + DOT_ROOM,
+                    height: side + DOT_ROOM + item_lift,
                 };
 
                 layers.push(Box::new(
@@ -1205,6 +1204,7 @@ pub(crate) fn between(
                             roles: &roles,
                             live: alpha >= 0.5,
                             lift: item_lift,
+                            bounce: active_bounce(item, now, &config),
                         },
                         ContextTarget::at(&monitor.name, context_origin, place.anchor.edge, at),
                         pins,
@@ -1227,16 +1227,14 @@ pub(crate) fn between(
         } else {
             1.0
         };
-        let top = slot_y(far, size, shell.strip + lift, size.icon * tallest);
+        let reach_side = size.icon * tallest + icon_lift(tallest, config.magnify.most());
+        let top = slot_y(far, size, shell.strip + lift, reach_side);
         let (y, height) = if far {
             let y = plate.rect.y.min(top).floor().max(0.0);
 
             (y, shell.size.1 - y)
         } else {
-            let bottom = plate
-                .rect
-                .bottom()
-                .max(top + DOT_ROOM + size.icon * tallest);
+            let bottom = plate.rect.bottom().max(top + DOT_ROOM + reach_side);
 
             (0.0, bottom.ceil().min(shell.size.1))
         };
@@ -2347,6 +2345,16 @@ mod tests {
         assert_eq!(focused.0, FOCUSED_DOT);
         assert_eq!(quiet.1, DOT);
         assert_eq!(focused.1, DOT);
+        let mut group = running(false, false);
+        group.windows.push(Window {
+            id: WindowId(2),
+            ..group.windows[0].clone()
+        });
+        let vertical = dot(&group, Axes { sideways: true }, &roles).unwrap();
+        assert_eq!(vertical.0, DOT);
+        assert!(quiet.0 < vertical.1 && vertical.1 < focused.0);
+        group.windows[1].focused = true;
+        assert!(dot(&group, axes, &roles).unwrap().0 > focused.0);
         assert_eq!(quiet.2, roles.on_surface_variant);
         assert_eq!(focused.2, roles.on_surface);
         assert_eq!(urgent.2, theme::signals().warning);
@@ -2400,6 +2408,32 @@ mod tests {
             let _output = theme::Output::for_test(config);
             assert_eq!(tray_radius(size), expected);
         }
+    }
+
+    #[test]
+    fn centered_icon_keeps_the_cursor_while_the_wave_catches_up() {
+        let pieces = [Piece::Icon; 7];
+        let size = Size::of(DockSize::Medium);
+        let canvas = Canvas::of(&pieces, size, Magnify::Large.most());
+        let rest = spans(&pieces, size, &[1.0; 7]);
+        let origin = canvas.left(Along::Center, rest.width, None);
+        let target = origin + rest.spans[4].x + 2.0;
+        for wave in [rest.spans[1].x, rest.spans[3].x, target - origin] {
+            let row = spans(&pieces, size, &scales(&pieces, size, wave, 1.0));
+            let held = hold_cursor(&rest, &row, origin, target);
+            let left = canvas.left(Along::Center, row.width, Some(held));
+            let slot = row.spans[4];
+            assert!((left + slot.x..left + slot.x + slot.width).contains(&target));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_suppresses_growth_even_after_a_reload() {
+        let mut pointer = Pointer::new();
+        pointer.grow = Spring::new([100.0], Mode::Spring);
+        let now = Instant::now();
+        assert_eq!(pointer.grow(Mode::Spring, now), 1.0);
+        assert_eq!(pointer.grow(Mode::Reduced, now), 0.0);
     }
 
     #[test]
