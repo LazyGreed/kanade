@@ -81,7 +81,7 @@ pub enum Urgency {
 }
 
 impl Notification {
-    // pass this to Notifications::dismiss
+    // Pair the id with version() for actions on history cards.
     pub fn id(&self) -> u32 {
         self.id
     }
