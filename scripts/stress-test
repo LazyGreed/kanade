@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""Check stress measurements and failure paths without a compositor."""
+
+from io import StringIO
+from pathlib import Path
+import runpy
+import subprocess as sp
+import unittest
+
+
+SCRIPT = Path(__file__).resolve().with_name('stress')
+stress = runpy.run_path(str(SCRIPT))
+
+
+class StressTest(unittest.TestCase):
+    def test_recovery_is_a_failure(self):
+        status = ['kanade 0.1.5, protocol 5, pid 32', 'recovery: Umbriel parent pid 31']
+        self.assertEqual(stress['renderer'](status), 32)
+        with self.assertRaisesRegex(RuntimeError, 'restarted'):
+            stress['renderer'](status, 30)
+        with self.assertRaises(ValueError):
+            stress['renderer']([])
+
+    def test_layer_lifetime(self):
+        primary = 'top\tkanade\tHEADLESS-1\tyes\ntop\tkanade-dock\tHEADLESS-1\tyes\n'
+        second = primary.replace('HEADLESS-1', 'STRESS')
+        ready = stress['layers_ready']
+        self.assertTrue(ready(primary, False))
+        self.assertTrue(ready(primary + second, True))
+        self.assertFalse(ready(primary + second, False))
+        self.assertFalse(ready(primary + second + second, True))
+        self.assertFalse(ready(primary + second.replace('yes', 'no'), True))
+
+    def test_frame_accounting(self):
+        frames = stress['frames']
+        log = StringIO('change everything\nframe dock submitted true work_ns 800\n'
+                       'frame dock submitted false work_ns 500\nframe island submitted true work_ns 400\n')
+        self.assertEqual(frames(log), (3, [400, 800]))
+        self.assertEqual(frames(log), (0, []))
+        with self.assertRaises(ValueError):
+            frames(StringIO('frame missing timings\n'))
+        with self.assertRaises(RuntimeError):
+            frames(StringIO("thread 'main' panicked at src/main.rs\n"))
+
+    def test_invalid_budgets(self):
+        for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--max-growth', 'nan')]:
+            result = sp.run([SCRIPT, option, value], capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 2, result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
