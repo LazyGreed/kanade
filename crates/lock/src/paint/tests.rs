@@ -47,6 +47,10 @@ fn scene(palette: Palette, otherwise: Color, scrim: Color) -> Scene {
 }
 
 fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
+    render_frame(scene, wallpaper, Frame::default())
+}
+
+fn render_frame(scene: &Scene, wallpaper: Option<&Pixmap>, effects: Frame) -> Pixmap {
     let size = (640, 800);
     let prepared = picture::prepare(&scene.backdrop, wallpaper, size, 1.0).unwrap();
     let bytes = include_bytes!("../../../../assets/fonts/OpenSauceOne-Regular.ttf");
@@ -60,6 +64,7 @@ fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
     };
     let look = Look {
         scene,
+        effects,
         position: None,
         faces: Some(&faces),
         prepared: Some(&prepared),
@@ -103,6 +108,7 @@ fn lock_preview_matches_the_prepared_lock_frame() {
             let prepared = picture::prepare(&sample.backdrop, None, size, 0.5).unwrap();
             let look = Look {
                 scene: &sample,
+                effects: Frame::default(),
                 position: None,
                 faces: Some(&faces),
                 prepared: Some(&prepared),
@@ -138,6 +144,83 @@ fn paper() -> (Palette, Color) {
 }
 
 #[test]
+fn clock_depth_and_backdrop_motion_keep_the_sign_in_area_opaque_and_still() {
+    let (palette, surface) = paper();
+    let mut sample = scene(palette, surface, surface);
+    let field = 640 * 620 * 4;
+    let player = 640 * 320 * 4;
+    for layout in [
+        ClockLayout::Classic,
+        ClockLayout::Compact,
+        ClockLayout::Stacked,
+    ] {
+        sample.preferences.clock_layout = layout;
+        let plain = render(&sample, None);
+        let raised = render_frame(
+            &sample,
+            None,
+            Frame {
+                depth: true,
+                ..Frame::default()
+            },
+        );
+        assert!(plain.data()[..player] != raised.data()[..player]);
+        assert!(plain.data()[player..] == raised.data()[player..]);
+    }
+    for wallpaper in [None, Pixmap::new(1, 1)] {
+        let draw = |phase| {
+            render_frame(
+                &sample,
+                wallpaper.as_ref(),
+                Frame {
+                    phase: Some(phase),
+                    ..Frame::default()
+                },
+            )
+        };
+        let start = draw(0.0);
+        let later = draw(TAU / 4.0);
+        assert!(start.data() != later.data());
+        assert!(start.data()[field..] == later.data()[field..]);
+        assert!(later.pixels().iter().all(|p| p.alpha() == 255));
+    }
+}
+
+#[test]
+fn live_bands_leave_controls_unchanged_and_vanish_on_pause() {
+    let (palette, surface) = paper();
+    let mut sample = scene(palette, surface, surface);
+    let size = (640.0, 800.0);
+    let draw = |s: &Scene, bars| {
+        render_frame(
+            s,
+            None,
+            Frame {
+                bars,
+                ..Frame::default()
+            },
+        )
+    };
+    assert!(player::spectrum_visible(size, &sample));
+    assert!(!player::spectrum_visible((640.0, 400.0), &sample));
+    let quiet = draw(&sample, None);
+    let bass = draw(&sample, Some([100, 0, 0, 0]));
+    let high = draw(&sample, Some([0, 0, 0, 100]));
+    assert!(quiet.data() != bass.data());
+    assert!(bass.data() != high.data());
+    for y in 352..408 {
+        for x in 240..400 {
+            assert_eq!(quiet.pixel(x, y), bass.pixel(x, y));
+        }
+    }
+    sample.media.as_mut().unwrap().playing = false;
+    assert!(!player::spectrum_visible(size, &sample));
+    assert!(draw(&sample, None).data() == draw(&sample, Some([80; 4])).data());
+    sample.media = None;
+    assert!(!player::spectrum_visible(size, &sample));
+}
+
+#[test]
 fn narrow_corner_omits_widgets_that_would_clip() {
     let (palette, surface) = paper();
     let (_, faces) = crate::preview::embedded_faces().unwrap();
@@ -160,6 +243,7 @@ fn compact_password_hint_leaves_the_layout_and_caps_lock_clear() {
     for width in [200, 640] {
         let look = Look {
             scene: &sample,
+            effects: Frame::default(),
             position: None,
             faces: Some(&faces),
             prepared: None,

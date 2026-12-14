@@ -15,10 +15,12 @@ use kanade_runtime::{Color, LayerWindow, Monitor, Monitors};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
+use crate::island::motion::Mode;
 use crate::look::{Corners, Finish, LockBackdrop, LockMedia, Tone};
 use crate::sources::battery::BatteryLevel;
 use crate::sources::notifications::Notifications;
 use crate::sources::playback::{Keys, NowPlaying, Remote};
+use crate::sources::spectrum;
 use crate::sources::wallpaper;
 use crate::sources::weather::Weather;
 use crate::{clock, config, theme};
@@ -37,7 +39,7 @@ pub fn scene(monitor: &Monitor) -> LayerWindow {
     if opacity == 0.0
         && let Ok(locker) = locker()
     {
-        locker.scene(&monitor.name, scened(monitor));
+        send(locker, monitor);
     }
 
     reveal::window(monitor, opacity)
@@ -47,11 +49,20 @@ pub fn scene(monitor: &Monitor) -> LayerWindow {
 pub(super) fn hand(locker: &Locker) {
     reveal::cancel();
     for monitor in Monitors::read().all() {
-        locker.scene(&monitor.name, scened(monitor));
+        send(locker, monitor);
     }
 }
 
-fn scened(monitor: &Monitor) -> Scene {
+fn effects(config: &config::Config) -> kanade_lock::Effects {
+    let motion = config.island.motion != Mode::Reduced;
+    kanade_lock::Effects {
+        depth: config.lock_depth,
+        animated: motion && config.lock_animated,
+        spectrum: motion && config.lock_spectrum && config.lock_media != LockMedia::Off,
+    }
+}
+
+fn send(locker: &Locker, monitor: &Monitor) {
     let _scope = theme::Output::enter(&monitor.name);
     let config = config::on(&monitor.name);
     let backdrop = config.lock_backdrop;
@@ -137,7 +148,7 @@ fn scened(monitor: &Monitor) -> Scene {
         media.as_ref(),
     );
 
-    Scene {
+    let scene = Scene {
         preferences,
         backdrop,
         date,
@@ -154,7 +165,8 @@ fn scened(monitor: &Monitor) -> Scene {
         media,
         palette: palette(appearance.finish, appearance.tone, roles),
         fonts,
-    }
+    };
+    locker.scene_with_effects(&monitor.name, scene, effects(&config), spectrum::sample);
 }
 
 fn temperature(config: &config::Config, weather: &Weather, now: i64) -> Option<String> {
@@ -237,7 +249,13 @@ pub(crate) fn preview(
             progress: None,
         }),
     });
-    palette(a.finish, a.tone, roles).preview(backdrop, preferences(config, a), media, size)
+    palette(a.finish, a.tone, roles).preview_with_effects(
+        backdrop,
+        preferences(config, a),
+        media,
+        size,
+        effects(config),
+    )
 }
 
 fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
@@ -264,6 +282,30 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
         action: color(roles.primary),
         on_action: color(roles.on_primary),
     }
+}
+
+#[test]
+fn reduced_motion_keeps_depth_without_requesting_live_effects() {
+    let mut config = config::Config {
+        lock_depth: true,
+        lock_animated: true,
+        lock_spectrum: true,
+        lock_media: LockMedia::Controls,
+        ..Default::default()
+    };
+    config.island.motion = Mode::Spring;
+    assert!(effects(&config).animated && effects(&config).spectrum);
+    config.lock_media = LockMedia::Off;
+    assert!(!effects(&config).spectrum);
+    config.lock_media = LockMedia::Details;
+    config.island.motion = Mode::Reduced;
+    assert_eq!(
+        effects(&config),
+        kanade_lock::Effects {
+            depth: true,
+            ..Default::default()
+        }
+    );
 }
 
 #[test]

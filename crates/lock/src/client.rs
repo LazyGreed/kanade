@@ -83,6 +83,7 @@ struct Screen {
     // a frame was committed that niri has not shown yet, and another is wanted after it
     shown: bool,
     owed: bool,
+    moving: bool,
 
     // the last frame without its caret, which a blink draws again with the caret toggled
     base: Option<Base>,
@@ -91,6 +92,7 @@ struct Screen {
 struct Base {
     pixmap: Pixmap,
     second: Option<u64>,
+    effects: paint::Frame,
 
     // nothing but the caret changed since it was painted
     fresh: bool,
@@ -140,6 +142,40 @@ enum Order {
     Bgra,
 }
 
+struct Presentation {
+    scene: Scene,
+    effects: crate::Effects,
+    sample: crate::Sample,
+}
+
+impl Presentation {
+    fn frame(
+        &self,
+        size: (f32, f32),
+        now: Instant,
+        elapsed: Duration,
+        dark: bool,
+    ) -> (paint::Frame, bool) {
+        let spectrum =
+            !dark && self.effects.spectrum && paint::player::spectrum_visible(size, &self.scene);
+        let animated = !dark && self.effects.animated;
+        let frame = paint::Frame {
+            depth: self.effects.depth,
+            phase: animated.then(|| {
+                const PERIOD_MS: u128 = 18_000;
+                (elapsed.as_millis() % PERIOD_MS) as f32 * std::f32::consts::TAU / PERIOD_MS as f32
+            }),
+            bars: if spectrum {
+                guarded(|| (self.sample)(now))
+            } else {
+                None
+            },
+        };
+        // Blinks renew demand while the sink starts or is unavailable.
+        (frame, animated || frame.bars.is_some())
+    }
+}
+
 struct State {
     connection: Connection,
     queue: QueueHandle<State>,
@@ -177,7 +213,10 @@ struct State {
     refused: Option<u64>,
     shake: Option<Instant>,
 
-    scenes: HashMap<String, Scene>,
+    scenes: HashMap<String, Presentation>,
+    animation: Option<RegistrationToken>,
+    start: Instant,
+    dark: bool,
     // the fonts of the last scene, and their faces unless they did not read
     fonts: Option<(Fonts, Option<Faces>)>,
     font_files: HashMap<PathBuf, Arc<[u8]>>,
@@ -320,6 +359,9 @@ fn connect(
         refused: None,
         shake: None,
         scenes: HashMap::new(),
+        animation: None,
+        start: Instant::now(),
+        dark: false,
         fonts: None,
         font_files: HashMap::new(),
         prepared: HashMap::new(),
@@ -474,14 +516,22 @@ impl State {
                 let step = self.stage.unlock();
                 self.step(step);
             }
-            Ask::Scene(output, scene) => self.scene(output, *scene),
+            Ask::Scene(output, scene, effects, sample) => {
+                self.scene(output, *scene, effects, sample)
+            }
             Ask::Dark(true) => {
                 // with no lock there is no field to type in, and no key here to wake them by
                 if self.lock.is_some() {
+                    self.dark = true;
                     self.wake.dark();
                 }
             }
-            Ask::Dark(false) => self.wake.lit(Instant::now()),
+            Ask::Dark(false) => {
+                self.wake.lit(Instant::now());
+                if std::mem::take(&mut self.dark) {
+                    self.repaint();
+                }
+            }
         }
     }
 
@@ -560,6 +610,7 @@ impl State {
             size: None,
             shown: false,
             owed: false,
+            moving: false,
             base: None,
         });
     }
@@ -578,6 +629,10 @@ impl State {
         self.clear();
         self.wake.reset();
         self.hand.left();
+        self.dark = false;
+        if let Some(timer) = self.animation.take() {
+            self.events.remove(timer);
+        }
         if let Some(blink) = self.blink.take() {
             self.events.remove(blink);
         }
@@ -598,8 +653,47 @@ impl State {
         self.blink = blinking.ok();
     }
 
-    fn scene(&mut self, output: String, scene: Scene) {
-        if self.scenes.get(&output) == Some(&scene) {
+    fn animate(&mut self) {
+        if self.animation.is_some() {
+            return;
+        }
+        // CPU surfaces share a bounded timer. A pending compositor callback applies backpressure.
+        const FRAME: Duration = Duration::from_millis(80);
+        self.animation = self
+            .events
+            .insert_source(Timer::from_duration(FRAME), |_, _, state: &mut State| {
+                if state.dark
+                    || !state
+                        .screens
+                        .iter()
+                        .any(|screen| screen.moving && !screen.shown)
+                {
+                    state.animation = None;
+                    return TimeoutAction::Drop;
+                }
+                for index in 0..state.screens.len() {
+                    let screen = &state.screens[index];
+                    if screen.moving && !screen.shown {
+                        state.draw_frame(index, true);
+                    }
+                }
+                TimeoutAction::ToDuration(FRAME)
+            })
+            .ok();
+    }
+
+    fn scene(
+        &mut self,
+        output: String,
+        scene: Scene,
+        effects: crate::Effects,
+        sample: crate::Sample,
+    ) {
+        if let Some(old) = self.scenes.get_mut(&output)
+            && old.scene == scene
+            && old.effects == effects
+        {
+            old.sample = sample;
             return;
         }
 
@@ -625,13 +719,20 @@ impl State {
             let _ = self.work.send(Job::Face(face.clone()));
         }
 
-        self.scenes.insert(output.clone(), scene);
+        self.scenes.insert(
+            output.clone(),
+            Presentation {
+                scene,
+                effects,
+                sample,
+            },
+        );
 
         // only the faces a scene shows stay decoded
         let shown: Vec<&Image> = self
             .scenes
             .values()
-            .filter_map(|scene| scene.face.as_ref())
+            .filter_map(|p| p.scene.face.as_ref())
             .collect();
         self.faces.retain(|image, _| shown.contains(&image));
         self.rounds.retain(|(image, _), _| shown.contains(&image));
@@ -731,12 +832,12 @@ impl State {
     }
 
     fn ensure(&mut self, output: &str, size: (u32, u32), scale: f32) {
-        let Some(scene) = self.scenes.get(output) else {
+        let Some(presentation) = self.scenes.get(output) else {
             return;
         };
 
         let key = Key {
-            backdrop: scene.backdrop.clone(),
+            backdrop: presentation.scene.backdrop.clone(),
             size,
             scale,
         };
@@ -819,6 +920,10 @@ impl State {
     }
 
     fn draw(&mut self, index: usize) {
+        self.draw_frame(index, false);
+    }
+
+    fn draw_frame(&mut self, index: usize, animation_only: bool) {
         let screen = &self.screens[index];
         let Some((width, height)) = screen.size else {
             return;
@@ -841,7 +946,7 @@ impl State {
         }
 
         // the face cut round once for this size
-        let face = self.scenes.get(&name).and_then(|scene| scene.face.clone());
+        let face = self.scenes.get(&name).and_then(|p| p.scene.face.clone());
         let side = paint::avatar(scale);
         if let Some(face) = face.filter(|face| !self.rounds.contains_key(&(face.clone(), side)))
             && let Some(decoded) = self.faces.get(&face)
@@ -855,18 +960,35 @@ impl State {
         let mut prev_caret = None;
         let mut is_kept = false;
         let mut second = None;
+        let logical = (width as f32, height as f32);
+        let (effects, moving) = self
+            .scenes
+            .get(&name)
+            .map(|p| p.frame(logical, now, now.duration_since(self.start), self.dark))
+            .unwrap_or_default();
+        self.screens[index].moving = moving;
+        if moving {
+            self.animate();
+        }
         let pixmap = match self.scenes.get(&name) {
-            Some(scene) => {
+            Some(Presentation { scene, .. }) => {
                 // Blinks already wake this surface. Keep the frame until the displayed second changes.
-                let logical = (width as f32, height as f32);
                 let position = scene
                     .media
                     .as_ref()
                     .and_then(|media| paint::player::progress(logical, media))
                     .map(|progress| progress.position(now));
                 second = position.map(|p| p.as_secs());
+                if animation_only
+                    && self.screens[index].base.as_ref().is_some_and(|base| {
+                        base.fresh && base.effects == effects && base.second == second
+                    })
+                {
+                    return;
+                }
                 let look = Look {
                     scene,
+                    effects,
                     position,
                     faces: self.fonts.as_ref().and_then(|(_, faces)| faces.as_ref()),
                     prepared: prepared_for(self.prepared.get(&name), &scene.backdrop, size, scale),
@@ -887,6 +1009,7 @@ impl State {
                 // a blink keeps the last frame, which a shake or a change since has outdated
                 let previous = self.screens[index].base.take().filter(|base| {
                     base.fresh
+                        && base.effects == effects
                         && base.second == second
                         && shaken.is_none()
                         && (base.pixmap.width(), base.pixmap.height()) == size
@@ -946,6 +1069,7 @@ impl State {
             self.screens[index].base = Some(Base {
                 pixmap,
                 second,
+                effects,
                 fresh: true,
                 caret: next_caret,
             });
@@ -1090,7 +1214,7 @@ impl State {
         let (width, height) = screen.size?;
         let info = self.outputs.info(&screen.output)?;
         let name = info.name.clone().unwrap_or_default();
-        let scene = self.scenes.get(&name)?;
+        let scene = &self.scenes.get(&name)?.scene;
 
         paint::player::hit(
             (width as f32, height as f32),
@@ -1258,6 +1382,8 @@ impl CompositorHandler for State {
 
         if screen.owed || self.shake.is_some() {
             self.draw(index);
+        } else if screen.moving && !self.dark {
+            self.animate();
         }
     }
 
