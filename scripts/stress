@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""Stress Kanade under headless Umbriel with dbus-daemon and Pillow.
+
+scripts/stress [target/debug/kanade] --rounds 20 --seconds 5
+Install dbus-python and PyGObject for simulated logind sleep/wake.
+Budgets are optional. CPU is percent of one core, RSS is in MiB and
+redraws include attempts that did not submit a frame.
+"""
+
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess as sp
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+
+
+smoke = runpy.run_path(str(Path(__file__).with_name('smoke')))
+perf = runpy.run_path(str(Path(__file__).with_name('perf')))
+wait_for = smoke['wait_for']
+service = smoke['service']
+SURFACES = ('controls', 'timer', 'notifications', 'calendar', 'settings')
+
+
+@contextmanager
+def logind(home, env):
+    try:
+        import dbus.service
+        from dbus.mainloop.glib import DBusGMainLoop
+        from gi.repository import GLib
+    except ImportError as error:
+        print(f'SKIP simulated sleep/wake ({error})')
+        yield None
+        return
+
+    manager = 'org.freedesktop.login1.Manager'
+
+    class Login(dbus.service.Object):
+        sleeping = False
+
+        @dbus.service.method('org.freedesktop.DBus.Properties', in_signature='ss', out_signature='v')
+        def Get(self, interface, name):
+            if name == 'PreparingForSleep':
+                return dbus.Boolean(self.sleeping)
+            if name == 'InhibitDelayMaxUSec':
+                return dbus.UInt64(5_000_000)
+            raise dbus.DBusException('Unknown property')
+
+        @dbus.service.method(manager, in_signature='ssss', out_signature='h')
+        def Inhibit(self, what, who, why, mode):
+            with open(os.devnull, 'rb') as handle:
+                return dbus.types.UnixFd(handle.fileno())
+
+        @dbus.service.signal(manager, signature='b')
+        def PrepareForSleep(self, sleeping):
+            self.sleeping = sleeping
+
+    # Both addresses point at smoke's private daemon with no activation services.
+    address = f'unix:path={home}/bus'
+    env['DBUS_SYSTEM_BUS_ADDRESS'] = address
+    bus = dbus.bus.BusConnection(address, mainloop=DBusGMainLoop())
+    owner = dbus.service.BusName('org.freedesktop.login1', bus, do_not_queue=True)
+    login = Login(owner, '/org/freedesktop/login1')
+    config = home / 'config/kanade/config.toml'
+    config.write_text(config.read_text().replace('lock = false', 'lock = true'))
+    loop = GLib.MainLoop()
+    thread = Thread(target=loop.run, daemon=True)
+    thread.start()
+    try:
+        yield login
+    finally:
+        loop.quit()
+        thread.join(timeout=3)
+        bus.close()
+
+
+def layers_ready(layers, extra):
+    outputs = ['HEADLESS-1', 'STRESS'] if extra else ['HEADLESS-1']
+    rows = [line.split('\t') for line in layers.splitlines()]
+    return all(sorted(row[2] for row in rows if len(row) == 4 and row[1] == name
+                      and row[3] == 'yes') == outputs for name in ('kanade', 'kanade-dock'))
+
+
+def frames(log):
+    redraws = 0
+    work = []
+    for line in log:
+        if 'panicked at' in line:
+            raise RuntimeError(line.strip())
+        if not line.startswith('frame '):
+            continue
+        fields = line.split()
+        if fields[-4:-1] not in (['submitted', 'true', 'work_ns'], ['submitted', 'false', 'work_ns']):
+            raise ValueError(f'invalid KANADE_FRAMES record {line.strip()}')
+        redraws += 1
+        ns = int(fields[-1])
+        if ns < 0:
+            raise ValueError('negative frame duration')
+        if fields[-3] == 'true':
+            work.append(ns)
+    return redraws, sorted(work)
+
+
+def idle(label, pid, log, seconds):
+    time.sleep(1)
+    frames(log)
+    start, identity, ticks, _ = perf['sample'](pid)
+    time.sleep(seconds)
+    end, current, total, pages = perf['sample'](pid)
+    if identity != current or total < ticks:
+        raise RuntimeError('renderer PID changed')
+    redraws, work = frames(log)
+    cpu = 100 * (total - ticks) / os.sysconf('SC_CLK_TCK') / (end - start)
+    rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
+    rate = redraws / (end - start)
+    print(f'{label} idle_s={end-start:.3f} cpu_pct={cpu:.3f} rss_mib={rss:.3f} '
+          f'redraws_s={rate:.3f} submitted={len(work)}', flush=True)
+    return cpu, rss, rate
+
+
+def renderer(status, expected=None):
+    # Under Umbriel the launched PID supervises a replaceable renderer child.
+    if not status or ', pid ' not in status[0]:
+        raise ValueError('missing renderer PID in kanade status')
+    pid = int(status[0].rsplit(', pid ', 1)[1])
+    if expected is not None and expected != pid:
+        raise RuntimeError(f'renderer restarted ({expected} -> {pid})')
+    return pid
+
+
+def exercise(args, env, shell, log, login):
+    def run(*command):
+        return sp.run(command, env=env, timeout=10, text=True, stdout=sp.PIPE, check=True)
+
+    def status():
+        result = sp.run([args.binary, 'status'], env=env, timeout=10, text=True, capture_output=True)
+        return result.stdout.splitlines() if result.returncode == 0 else []
+
+    def layers(extra):
+        wait_for(f'Kanade layers with STRESS={extra}', lambda: layers_ready(
+            run('umbriel', 'layers').stdout, extra), shell)
+
+    def cycle():
+        run('umbriel', 'output-create', 'STRESS', '1024x768@60')
+        layers(True)
+        for surface in SURFACES:
+            run(args.binary, surface, 'open')
+            if surface == 'controls':
+                run('umbriel', 'output-destroy', 'STRESS')
+                layers(False)
+            run(args.binary, surface, 'close')
+        renderer(status(), pid)
+
+    pid = renderer(wait_for('Kanade status', status, shell))
+    print(f'renderer_pid={pid}', flush=True)
+    layers(False)
+    cycle()  # Warm renderer caches before measuring growth.
+    baseline = idle('baseline', pid, log, args.seconds)
+    for _ in range(args.rounds):
+        cycle()
+    time.sleep(1)
+    redraws, work = frames(log)
+    if not work:
+        raise RuntimeError('no submitted frames during stress')
+    p95 = work[(95 * len(work) - 1) // 100] / 1e6
+    print(f'rounds={args.rounds} open_close_pairs={len(SURFACES)*args.rounds} '
+          f'redraws={redraws} submitted={len(work)} p95_work_ms={p95:.3f}')
+    cpu, rss, rate = idle('final', pid, log, args.seconds)
+    growth = rss - baseline[1]
+    print(f'growth cpu_points={cpu-baseline[0]:+.3f} rss_mib={growth:+.3f} '
+          f'redraws_s={rate-baseline[2]:+.3f}')
+    if login is not None:
+        held = 'sleep: delay inhibitor held'
+        wait_for(held, lambda: held in status(), shell)
+        for sleeping, line in ((True, 'sleep: delay inhibitor let go of, for sleep'), (False, held)):
+            login.PrepareForSleep(sleeping)
+            wait_for(line, lambda: line in status(), shell)
+        print('PASS simulated sleep/wake and inhibitor reacquisition')
+    renderer(status(), pid)
+    frames(log)
+    for name, value in [('cpu', cpu), ('rss', rss), ('growth', growth),
+                        ('redraws', rate), ('p95', p95)]:
+        limit = getattr(args, 'max_' + name)
+        if limit is not None and value > limit:
+            raise RuntimeError(f'{name} {value:.6f} exceeds {limit}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('binary', nargs='?', type=Path, default=Path('target/debug/kanade'))
+    parser.add_argument('--rounds', type=int, default=20)
+    parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
+    for name, unit in [('cpu', 'PERCENT'), ('rss', 'MIB'), ('growth', 'MIB'),
+                       ('redraws', 'PER_SECOND'), ('p95', 'MS')]:
+        parser.add_argument('--max-' + name, type=perf['limit'], metavar=unit)
+    args = parser.parse_args()
+    if min(args.rounds, args.seconds) < 1:
+        parser.error('rounds and seconds must be positive')
+    args.binary = args.binary.resolve(strict=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    with TemporaryDirectory(prefix='kanade-stress-') as directory:
+        home = Path(directory).resolve()
+        env = smoke['setup'](home, 'umbriel')
+        env['KANADE_FRAMES'] = '1'
+        with service(['dbus-daemon', '--nofork', f'--config-file={home}/bus.conf'], env) as bus:
+            wait_for('private bus', (home / 'bus').is_socket, bus)
+            with service(['umbriel', '-c', home / 'compositor.conf'], env) as wm, logind(home, env) as login:
+                env['WAYLAND_DISPLAY'] = wait_for('Wayland socket', lambda: next(
+                    (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
+                path = home / 'renderer.log'
+                with path.open('w') as output, path.open(errors='replace') as log, sp.Popen(
+                        [args.binary], env=env, stdout=output, stderr=output, start_new_session=True) as shell:
+                    try:
+                        exercise(args, env, shell, log, login)
+                    finally:
+                        try:
+                            os.killpg(shell.pid, signal.SIGTERM)
+                            shell.wait(timeout=4)
+                        except sp.TimeoutExpired:
+                            os.killpg(shell.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+    print('PASS headless stress')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, sp.SubprocessError) as error:
+        sys.exit(f'FAIL {error}')
