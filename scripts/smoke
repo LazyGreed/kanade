@@ -152,6 +152,38 @@ def compare(frame, finish, tone, surface):
     return crop
 
 
+def check_wayland(binary, env):
+    # The isolated session lacks system services, so doctor can exit 1 even on a healthy display.
+    result = sp.run([binary, 'doctor'], env=env, capture_output=True, text=True, timeout=30)
+    lines = [' '.join(line.split()) for line in result.stdout.splitlines() if 'wayland:' in line]
+    required = [line for line in lines if line.startswith('ok wayland: required ')]
+    if (result.returncode not in (0, 1) or len(required) != 1
+            or 'zwlr_layer_shell_v1' not in required[0]
+            or any(line.startswith('fail ') for line in lines)):
+        raise RuntimeError(f'Wayland diagnostics failed ({result.returncode}): {lines} {result.stderr}')
+    print(*lines, sep='\n', flush=True)
+
+
+def check_sway_capture(binary, env):
+    command = [binary, 'capture', 'screenshot']
+    refused = sp.run([*command, 'window'], env=env, capture_output=True, text=True, timeout=10)
+    if refused.returncode != 1 or 'window screenshots require Umbriel or niri' not in refused.stderr:
+        raise RuntimeError(f'expected unsupported window capture, got {refused}')
+    folder = Path(env['HOME']) / 'Pictures/Screenshots'
+    if any(folder.glob('*.png')):
+        raise RuntimeError('refused window capture produced a screenshot')
+    output = sp.check_output([*command, 'output'], env=env, text=True, timeout=10)
+    path = Path(output.strip()).resolve(strict=True)
+    if path.parent != folder:
+        raise RuntimeError(f'unexpected screenshot path {path}')
+    with Image.open(path, formats=['PNG']) as image:
+        image.load()
+        if image.size != (1280, 720):
+            raise RuntimeError(f'unexpected screenshot size {image.size}')
+    sp.run([binary, 'status'], env=env, check=True, stdout=sp.DEVNULL, timeout=10)
+    print('PASS sway refused window capture and saved output PNG', flush=True)
+
+
 def exercise(binary, env, shell, finish, tone):
     def cli(*args, check=True):
         return sp.run([binary, *args], env=env, timeout=10, check=check, stdout=sp.PIPE)
@@ -203,12 +235,15 @@ def main():
                     (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
                 env['WAYLAND_DISPLAY'] = display
                 config = home / 'config/kanade/config.toml'
+                check_wayland(binary, env)
                 defaults = config.read_text()
                 for finish in PALETTE:
                     for tone in ('dark', 'light'):
                         config.write_text(defaults + f'[appearance]\nfinish = "{finish}"\ntone = "{tone}"\n')
                         with service([binary], env) as shell:
                             exercise(binary, env, shell, finish, tone)
+                            if args.compositor == 'sway' and (finish, tone) == ('mono', 'dark'):
+                                check_sway_capture(binary, env)
 
 
 if __name__ == '__main__':
