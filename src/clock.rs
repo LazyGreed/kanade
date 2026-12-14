@@ -425,7 +425,7 @@ fn follow(timer: &mut File) {
 
 // Keep the minute timer armed even when no visible window shows a clock.
 pub(crate) fn arm_appearance() -> bool {
-    let automatic = crate::config::get().appearance.tone_mode != crate::look::ToneMode::Manual;
+    let automatic = crate::config::get().appearance.automatic();
     if automatic {
         minute();
     }

@@ -122,6 +122,41 @@ impl Scope<'_> {
     }
 }
 
+fn validate_text(key: &str, value: &Value) -> Result<(), String> {
+    let Some(raw) = value.as_str() else {
+        return Ok(());
+    };
+    let text = raw.trim();
+    match key {
+        "appearance.icon_theme" | "appearance.cursor_theme"
+            if raw.len() > 128
+                || matches!(text, "" | "." | "..")
+                || !raw
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ._+-".contains(c)) =>
+        {
+            Err("expected an installed theme name of up to 128 bytes".into())
+        }
+        "wallpaper.collections"
+            if raw.len() > 4096
+                || text.is_empty()
+                || raw.contains("://")
+                || raw.contains(char::is_control) =>
+        {
+            Err("expected a local path to a TOML file".into())
+        }
+        "clipboard.exclude"
+            if raw.len() > 4096
+                || raw.contains(char::is_control)
+                || text.split(',').count() > 64
+                || text.split(',').any(|s| s.trim().is_empty()) =>
+        {
+            Err("expected up to 64 comma-separated phrases in 4096 bytes".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 // sets each key of a table at `prefix` that a Module owns, and names every other
 pub(super) fn apply(
     config: &mut Config,
@@ -182,16 +217,18 @@ pub(super) fn apply(
             {
                 problems.push((entry.line, format!("{shown}: expected a color as #RRGGBB")));
             }
-            Some(setting) => match setting.kind.set(config, &entry.node.value(), home) {
-                Ok(()) => {
-                    if let Scope::Output { keys, .. } = scope
-                        && !keys.contains(&setting.key)
-                    {
-                        keys.push(setting.key);
-                    }
+            Some(setting) => {
+                let value = entry.node.value();
+                if let Err(what) = validate_text(setting.key, &value)
+                    .and_then(|()| setting.kind.set(config, &value, home))
+                {
+                    problems.push((entry.line, format!("{shown}: {what}")));
+                } else if let Scope::Output { keys, .. } = scope
+                    && !keys.contains(&setting.key)
+                {
+                    keys.push(setting.key);
                 }
-                Err(what) => problems.push((entry.line, format!("{shown}: {what}"))),
-            },
+            }
             None if settings().any(inside) => match &entry.node {
                 Node::Table(table) => apply(config, table, &path, home, scope, problems),
                 Node::Value(_) => {

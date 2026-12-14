@@ -28,6 +28,102 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn profiles_can_switch_without_changing_tone_or_losing_custom_values() {
+    let (mut cfg, problems) = one(r#"
+        weather.location = [0, 0]
+        [appearance]
+        profile_mode = "sun"
+        day_profile = "glass"
+        night_profile = "custom"
+        shape = "square"
+        finish = "paper"
+        accent = "custom"
+        opacity = 76
+        [output.external.appearance]
+        tone = "light"
+        finish = "mono"
+        opacity = 91
+    "#);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(cfg.appearance.automatic());
+    assert!(cfg.refresh_tone(43_200));
+    assert_eq!(cfg.appearance.tone, Tone::Dark);
+    assert_eq!(cfg.appearance.finish, Finish::Blur);
+    assert!(!cfg.refresh_tone(43_260));
+    assert!(cfg.refresh_tone(86_400));
+    assert_eq!(cfg.appearance.tone, Tone::Dark);
+    assert_eq!(cfg.appearance.finish, Finish::Paper);
+    assert_eq!(cfg.appearance.shape, Corners::Square);
+    assert_eq!(cfg.appearance.accent, Accent::Custom);
+    assert_eq!(cfg.appearance.opacity, 76);
+    assert!(cfg.refresh_tone(129_600));
+    let external = cfg.on("external");
+    assert_eq!(external.appearance.tone, Tone::Light);
+    assert_eq!(external.appearance.finish, Finish::Mono);
+    assert_eq!(external.appearance.opacity, 91);
+    cfg.appearance.profile_mode = ToneMode::Manual;
+    assert!(cfg.refresh_tone(129_600));
+    assert_eq!(cfg.appearance.profile, Profile::Custom);
+    assert_eq!(cfg.appearance.finish, Finish::Paper);
+}
+
+#[test]
+fn custom_finish_lock_and_data_settings_validate_before_replacing_a_layer() {
+    let (cfg, problems) = layers(
+        &[
+            r#"
+        appearance.opacity = 50
+        appearance.spacing = 120
+        appearance.radius = 48
+        appearance.blur_enabled = false
+        appearance.icon_theme = "Papirus-Dark"
+        appearance.cursor_theme = "Adwaita"
+        clipboard.exclude = "Secret, .env"
+        wallpaper.collections = "~/collections.toml"
+        output.external.lock.clock_layout = "stacked"
+        output.external.lock.widgets = "both"
+    "#,
+            r#"
+        appearance.opacity = 49
+        appearance.spacing = 121
+        appearance.radius = 49
+        appearance.blur_enabled = 0
+        appearance.icon_theme = "../icons"
+        appearance.cursor_theme = "bad/name"
+        clipboard.exclude = "Secret,,token"
+        wallpaper.collections = "https://example.org/file.toml"
+        output.external.lock.clock_layout = "large"
+        output.external.lock.widgets = "all"
+    "#,
+        ],
+        MIGRATIONS,
+    );
+    assert!(problems[0].is_empty(), "{problems:?}");
+    assert_eq!(problems[1].len(), 10, "{problems:?}");
+    assert_eq!(cfg.appearance.opacity, 50);
+    assert_eq!(cfg.appearance.spacing, 120);
+    assert_eq!(cfg.appearance.radius, 48);
+    assert!(!cfg.appearance.blur_enabled);
+    assert_eq!(cfg.appearance.icon_theme.as_deref(), Some("Papirus-Dark"));
+    assert_eq!(cfg.appearance.cursor_theme.as_deref(), Some("Adwaita"));
+    assert_eq!(cfg.clipboard_exclude.as_deref(), Some("Secret, .env"));
+    assert_eq!(
+        cfg.wallpaper_collections.as_deref(),
+        Some("/home/you/collections.toml")
+    );
+    assert_eq!(cfg.lock_clock_layout, "classic");
+    assert_eq!(cfg.lock_widgets, "none");
+    assert_eq!(cfg.on("external").lock_clock_layout, "stacked");
+    assert_eq!(cfg.on("external").lock_widgets, "both");
+    for kind in ["contagion", "outline", "ripple"] {
+        let (cfg, problems) = one(&format!("wallpaper.transition = '{kind}'"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(cfg.transition.kind, kind);
+        assert!(cfg.transition.circle());
+    }
+}
+
+#[test]
 fn appearance_overrides_and_custom_colors_round_trip() {
     let (mut cfg, problems) = one(
         "[appearance]\nprofile='glass'\ntone_mode='sun'\nlight_at='07:15'\ndark_at='18:25'\n[output.DP-1.appearance]\nshape='square'\ntone='light'\naccent='custom'\ncustom_accent='#aAbBcC'\nfinish='paper'",
@@ -269,7 +365,14 @@ fn every_key_is_in_the_registry() {
             "appearance.light_at",
             "appearance.dark_at",
             "appearance.profile",
+            "appearance.profile_mode",
+            "appearance.day_profile",
+            "appearance.night_profile",
             "appearance.shape",
+            "appearance.opacity",
+            "appearance.spacing",
+            "appearance.radius",
+            "appearance.blur_enabled",
             "appearance.accent",
             "appearance.custom_accent",
             "appearance.sync",
@@ -277,6 +380,8 @@ fn every_key_is_in_the_registry() {
             "animation.speed",
             "appearance.motion",
             "appearance.font",
+            "appearance.icon_theme",
+            "appearance.cursor_theme",
             "appearance.scale",
             "island.edge",
             "island.align",
@@ -294,6 +399,7 @@ fn every_key_is_in_the_registry() {
             "rest.peek.weather",
             "rest.peek.agenda",
             "privacy.indicators",
+            "clipboard.exclude",
             "banners.entrance",
             "modules",
             "windows.apps",
@@ -336,6 +442,7 @@ fn every_key_is_in_the_registry() {
             "desk.place",
             "controls.tiles",
             "wallpaper.directory",
+            "wallpaper.collections",
             "wallpaper.per_monitor",
             "wallpaper.transition",
             "wallpaper.moving",
@@ -369,6 +476,8 @@ fn every_key_is_in_the_registry() {
             "focus.night_light",
             "focus.auto",
             "lock.backdrop",
+            "lock.clock_layout",
+            "lock.widgets",
             "lock.clock_size",
             "lock.avatar",
             "lock.media",
@@ -420,6 +529,10 @@ fn every_key_is_in_the_registry() {
             "appearance.tone",
             "appearance.finish",
             "appearance.shape",
+            "appearance.opacity",
+            "appearance.spacing",
+            "appearance.radius",
+            "appearance.blur_enabled",
             "appearance.accent",
             "appearance.custom_accent",
             "appearance.scale",
@@ -438,6 +551,8 @@ fn every_key_is_in_the_registry() {
             "desk.media_titles",
             "desk.notes",
             "desk.place",
+            "lock.clock_layout",
+            "lock.widgets",
             "lock.clock_size",
             "lock.avatar"
         ]

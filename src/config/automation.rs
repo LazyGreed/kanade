@@ -18,25 +18,27 @@ impl Appearance {
         }
     }
 
-    fn tone_at(&self, seconds: i64, location: Option<Location>) -> Tone {
-        if self.tone_mode == ToneMode::Manual {
-            return self.tone;
+    pub(crate) fn automatic(&self) -> bool {
+        self.tone_mode != ToneMode::Manual || self.profile_mode != ToneMode::Manual
+    }
+
+    fn phase_at(&self, mode: ToneMode, seconds: i64, location: Option<Location>) -> Option<Tone> {
+        if mode == ToneMode::Manual {
+            return None;
         }
-        if self.tone_mode == ToneMode::Sun
+        if mode == ToneMode::Sun
             && let Some(day) = location.and_then(|at| daylight(seconds, at))
         {
-            return if day { Tone::Light } else { Tone::Dark };
+            return Some(if day { Tone::Light } else { Tone::Dark });
         }
-        let Some(local) = crate::clock::local_time(seconds) else {
-            return self.tone;
-        };
+        let local = crate::clock::local_time(seconds)?;
         self.scheduled(DayTime {
             hour: local.hour() as u8,
             minute: local.minute() as u8,
         })
     }
 
-    fn scheduled(&self, now: DayTime) -> Tone {
+    fn scheduled(&self, now: DayTime) -> Option<Tone> {
         let light = self.light_at.unwrap_or(DayTime { hour: 7, minute: 0 });
         let dark = self.dark_at.unwrap_or(DayTime {
             hour: 19,
@@ -45,23 +47,39 @@ impl Appearance {
         let day = match light.cmp(&dark) {
             std::cmp::Ordering::Less => light <= now && now < dark,
             std::cmp::Ordering::Greater => light <= now || now < dark,
-            std::cmp::Ordering::Equal => return self.tone,
+            std::cmp::Ordering::Equal => return None,
         };
-        if day { Tone::Light } else { Tone::Dark }
+        Some(if day { Tone::Light } else { Tone::Dark })
     }
 }
 
 impl Config {
     pub(crate) fn refresh_tone(&mut self, seconds: i64) -> bool {
-        let old = self.appearance.tone;
-        let Some((manual, finish)) = self.appearance.requested else {
-            return false;
+        let a = &mut self.appearance;
+        let old = (a.tone, a.profile);
+        let manual = *a.requested.get_or_insert(Requested {
+            tone: a.tone,
+            profile: a.profile,
+            finish: a.finish,
+            shape: a.shape,
+            accent: a.accent,
+        });
+        let phase = a.phase_at(a.tone_mode, seconds, self.location);
+        let profile_phase = if a.profile_mode == a.tone_mode {
+            phase
+        } else {
+            a.phase_at(a.profile_mode, seconds, self.location)
         };
-        self.appearance.tone = manual;
-        self.appearance.tone = self.appearance.tone_at(seconds, self.location);
-        self.appearance.finish = finish;
-        self.appearance.apply_contrast();
-        old != self.appearance.tone
+        a.profile = match profile_phase {
+            Some(Tone::Light) => a.day_profile,
+            Some(Tone::Dark) => a.night_profile,
+            None => manual.profile,
+        };
+        a.tone = phase.unwrap_or(manual.tone);
+        (a.finish, a.shape, a.accent) = (manual.finish, manual.shape, manual.accent);
+        a.apply_profile();
+        a.apply_contrast();
+        old != (a.tone, a.profile)
     }
 }
 
@@ -103,14 +121,14 @@ mod tests {
     fn inclusive_start_exclusive_end_and_midnight() {
         let mut a = Appearance::default();
         let time = |hour| DayTime { hour, minute: 0 };
-        assert_eq!(a.scheduled(time(7)), Tone::Light);
-        assert_eq!(a.scheduled(time(19)), Tone::Dark);
+        assert_eq!(a.scheduled(time(7)), Some(Tone::Light));
+        assert_eq!(a.scheduled(time(19)), Some(Tone::Dark));
         a.light_at = Some(time(20));
         a.dark_at = Some(time(5));
-        assert_eq!(a.scheduled(time(0)), Tone::Light);
-        assert_eq!(a.scheduled(time(12)), Tone::Dark);
+        assert_eq!(a.scheduled(time(0)), Some(Tone::Light));
+        assert_eq!(a.scheduled(time(12)), Some(Tone::Dark));
         a.dark_at = a.light_at;
-        assert_eq!(a.scheduled(time(0)), a.tone);
+        assert_eq!(a.scheduled(time(0)), None);
     }
 
     #[test]
@@ -120,7 +138,7 @@ mod tests {
             ..Config::default()
         };
         cfg.appearance.tone_mode = ToneMode::Sun;
-        cfg.appearance.requested = Some((Tone::Dark, Finish::Blur));
+        cfg.appearance.finish = Finish::Blur;
         cfg.appearance.high_contrast = true;
         assert!(cfg.refresh_tone(43_200));
         assert_eq!(cfg.appearance.tone, Tone::Light);
@@ -142,9 +160,9 @@ mod tests {
             tone_mode: ToneMode::Schedule,
             ..Appearance::default()
         };
-        let fixed = a.tone_at(noon, None);
+        let fixed = a.phase_at(a.tone_mode, noon, None);
         a.tone_mode = ToneMode::Sun;
-        assert_eq!(a.tone_at(noon, None), fixed);
-        assert_eq!(a.tone_at(noon, Some(at(90., 0.))), fixed);
+        assert_eq!(a.phase_at(a.tone_mode, noon, None), fixed);
+        assert_eq!(a.phase_at(a.tone_mode, noon, Some(at(90., 0.))), fixed);
     }
 }
