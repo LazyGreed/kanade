@@ -20,6 +20,7 @@ pub(crate) mod outputs;
 pub(crate) mod place;
 pub(crate) mod ring;
 pub(crate) mod rules;
+pub(crate) mod theme_pack;
 pub(crate) mod umbriel;
 mod view;
 
@@ -57,6 +58,9 @@ pub struct Settings {
 
     // each change written since the window opened, which Undo writes back if the file still holds it
     history: Vec<Vec<file::Replaced>>,
+
+    theme_pack: Option<theme_pack::Draft>,
+    theme_error: Option<String>,
 
     // installed font families, listed off the draw thread
     fonts: Vec<String>,
@@ -444,6 +448,9 @@ pub(crate) fn release_closed() {
     settings.quiet();
     settings.query = String::new();
     settings.history = Vec::new();
+    settings.theme_pack = None;
+    settings.theme_error = None;
+    TextInput::set_text(theme_pack::PATH, "");
     settings.fonts = Vec::new();
     settings.fonts_loaded = false;
     settings.fonts_loading = false;

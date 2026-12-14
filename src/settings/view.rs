@@ -105,6 +105,8 @@ pub fn window() -> Window {
 fn key(key: Key) {
     if key == Key::Escape && Settings::read().outputs.trial.is_some() {
         outputs::revert();
+    } else if key == Key::Escape && Settings::read().previewing_theme() {
+        return super::theme_pack::cancel();
     }
 
     ring::key(key);
@@ -234,6 +236,14 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Colum
         items.extend(umbriel_page::notices(settings, roles));
     } else {
         items.extend(notices(settings, roles));
+    }
+
+    if page.name == "appearance" {
+        items.extend(palette::studio(settings, roles));
+        if settings.theme_pack.is_some() {
+            items.push(Box::new(space(theme::space::scaled(PAD))));
+            return body_column(items);
+        }
     }
 
     for (index, section) in page.sections.iter().enumerate() {
