@@ -227,6 +227,17 @@ impl Default for Preferences {
     }
 }
 
+/// Optional decoration. Motion preferences are resolved by the shell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub depth: bool,
+    pub animated: bool,
+    pub spectrum: bool,
+}
+
+/// Nonblocking sink levels in percent, from bass to treble.
+pub type Sample = fn(Instant) -> Option<[u8; 4]>;
+
 // what one output's lock screen shows
 #[derive(Debug, Clone, PartialEq)]
 pub struct Scene {
@@ -304,7 +315,7 @@ pub type Touch = Box<dyn FnMut(Input) + Send>;
 enum Ask {
     Lock(u64),
     Unlock,
-    Scene(String, Box<Scene>),
+    Scene(String, Box<Scene>, Effects, Sample),
 
     // the monitors went off (true), or input lit them (false)
     Dark(bool),
@@ -386,8 +397,16 @@ impl Locker {
      * backdrop is worked out before a lock asks for it
      */
     pub fn scene(&self, output: &str, scene: Scene) {
-        let _ = self
-            .asks
-            .send(Ask::Scene(output.to_owned(), Box::new(scene)));
+        self.scene_with_effects(output, scene, Effects::default(), |_| None);
+    }
+
+    /// The sampler runs on the lock thread only for a visible, playing media panel.
+    pub fn scene_with_effects(&self, output: &str, scene: Scene, effects: Effects, sample: Sample) {
+        let _ = self.asks.send(Ask::Scene(
+            output.to_owned(),
+            Box::new(scene),
+            effects,
+            sample,
+        ));
     }
 }
