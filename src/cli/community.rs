@@ -69,6 +69,23 @@ fn arguments(document: &Table) -> Result<Vec<String>, String> {
     Ok(args)
 }
 
+impl crate::settings::theme_pack::Draft {
+    pub(crate) fn load(path: &str) -> Result<Self, String> {
+        Self::from_theme(&preset::load(path)?)
+    }
+
+    fn from_theme(document: &Table) -> Result<Self, String> {
+        let appearance = preset::checked(document)?;
+        if appearance.contains_key("app_overrides") {
+            return Err("Remove appearance.app_overrides before importing a theme.".into());
+        }
+        Ok(Self {
+            name: document["name"].as_str().unwrap().to_owned(),
+            appearance: appearance.clone(),
+        })
+    }
+}
+
 fn checked_text(document: &Table) -> Result<String, String> {
     if document.contains_key("widget") {
         arguments(document)?;
@@ -173,6 +190,24 @@ pub(super) fn download(url: &str, path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_refuses_non_theme_and_invalid_preferences() {
+        use crate::settings::theme_pack::Draft;
+        for extra in [
+            "sync=true",
+            "app_overrides='foot=off'",
+            "surface='blue'",
+            "noise=101",
+            "[widget]\nid='test'",
+        ] {
+            let source = format!("version=1\nname='Test'\n[appearance]\ntone='dark'\n{extra}");
+            assert!(
+                Draft::from_theme(&preset::read(source.as_bytes()).unwrap()).is_err(),
+                "{extra}"
+            );
+        }
+    }
 
     #[test]
     fn examples_validate_and_dispatch_only_a_passive_widget() {

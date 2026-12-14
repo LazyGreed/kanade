@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::Setting;
-use crate::settings::{file::Entry, input, path};
+use crate::settings::{file::Entry, input, path, theme_pack};
 use crate::theme::SWATCHES;
 use toml::Value;
 
@@ -87,17 +87,150 @@ pub(super) fn sample() -> Box<dyn Widget> {
     )
 }
 
+pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
+    let mut items = children![section_heading("Theme Studio", roles)];
+    let Some(draft) = &settings.theme_pack else {
+        items.push(readonly(
+            "Enter a local theme file path to preview its colors before saving.".into(),
+            roles,
+        ));
+        let field = text_field(
+            theme_pack::PATH,
+            (content() - 160.0).max(180.0),
+            "/path/to/theme.toml",
+            roles,
+            |_| theme_pack::import(),
+        );
+        let import = pill(
+            "Import theme",
+            "Import theme",
+            false,
+            true,
+            settings,
+            roles,
+            theme_pack::import,
+        );
+        items.push(Box::new(flow(vec![field, import], content(), 8.0)));
+        if let Some(error) = &settings.theme_error {
+            items.push(Box::new(notice(error, roles.warning)));
+        }
+        return items;
+    };
+
+    let (preview, errors) = draft.preview(&settings.read);
+    let a = &preview.appearance;
+    let shell = crate::appearance::active_roles(a, a.tone);
+    items.push(Box::new(
+        Rectangle::new()
+            .width(content())
+            .height(72.0)
+            .radius(theme::corner(a, a.finish, 36.0).min(36.0))
+            .fill(shell.surface)
+            .border(1.0, shell.outline)
+            .align_child(Center, Center)
+            .child(
+                Row::new(children![
+                    Rectangle::new()
+                        .width(18.0)
+                        .height(18.0)
+                        .radius(9.0)
+                        .fill(shell.primary),
+                    Rectangle::new()
+                        .width(content() - 116.0)
+                        .height(48.0)
+                        .align_child(Start, Center)
+                        .child(
+                            Text::new(&draft.name)
+                                .size(theme::text::TITLE)
+                                .weight(theme::text::SEMIBOLD)
+                                .color(shell.on_surface)
+                                .elide()
+                        ),
+                ])
+                .gap(theme::space::scaled_for(12.0, a))
+                .align(Center),
+            ),
+    ));
+    items.push(readonly(
+        "Preview only. Apply saves these settings together.".into(),
+        roles,
+    ));
+    let cancel = pill(
+        "Cancel theme",
+        "Cancel",
+        false,
+        true,
+        settings,
+        roles,
+        theme_pack::cancel,
+    );
+    let apply = pill(
+        "Apply theme",
+        "Apply",
+        true,
+        errors.is_empty(),
+        settings,
+        roles,
+        theme_pack::apply,
+    );
+    items.push(Box::new(flow(vec![cancel, apply], content(), 8.0)));
+    for error in errors {
+        items.push(Box::new(notice(&error, roles.warning)));
+    }
+    let summary = draft
+        .appearance
+        .iter()
+        .map(|(key, value)| {
+            let label = setting(&format!("appearance.{key}")).map_or(key.as_str(), |s| s.label);
+            format!("{label} {}", value_text(value))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    items.push(readonly(summary, roles));
+    for &(key, id) in theme_pack::FIELDS {
+        let setting = setting(key).unwrap();
+        let value = setting.kind.value(&preview);
+        items.push(Box::new(section_heading(setting.label, roles)));
+        items.push(color_editor(
+            setting,
+            value.as_ref().and_then(Value::as_str),
+            settings,
+            roles,
+            Some(id),
+        ));
+    }
+    items
+}
+
 pub(super) fn editor(
     setting: &'static Setting,
     current: Option<&str>,
     settings: &Settings,
     roles: &Palette,
 ) -> Box<dyn Widget> {
+    color_editor(setting, current, settings, roles, None)
+}
+
+fn color_editor(
+    setting: &'static Setting,
+    current: Option<&str>,
+    settings: &Settings,
+    roles: &Palette,
+    draft: Option<&'static str>,
+) -> Box<dyn Widget> {
     let key = setting.key;
     let selected = SWATCHES
         .iter()
         .position(|(_, hex)| current.is_some_and(|s| s.eq_ignore_ascii_case(hex)));
-    let pick = move |index: usize| change_all(edits(key, SWATCHES[index].1));
+    let pick = move |index: usize| {
+        let hex = SWATCHES[index].1;
+        if let Some(id) = draft {
+            TextInput::set_text(id, hex);
+            theme_pack::edit(edits(key, hex));
+        } else {
+            change_all(edits(key, hex));
+        }
+    };
     let tiles = SWATCHES
         .iter()
         .enumerate()
@@ -145,10 +278,24 @@ pub(super) fn editor(
         pick(index);
     }));
     let strip = halo(option_group(tiles, roles), token, 0.0, roles);
-    let field = text_field(input(setting), 132.0, "#RRGGBB", roles, move |text| {
-        change_all(edits(key, &text))
-    });
-    let mut details = vec![sample()];
+    let field = if let Some(id) = draft {
+        input_field(
+            TextInput::new(id).on_change(move |text| theme_pack::edit(edits(key, &text))),
+            id,
+            132.0,
+            "#RRGGBB",
+            roles,
+        )
+    } else {
+        text_field(input(setting), 132.0, "#RRGGBB", roles, move |text| {
+            change_all(edits(key, &text))
+        })
+    };
+    let mut details = if draft.is_some() {
+        Vec::new()
+    } else {
+        vec![sample()]
+    };
     if let Some(color) = current.and_then(crate::appearance::hex) {
         details.push(Box::new(
             Rectangle::new()
@@ -160,7 +307,7 @@ pub(super) fn editor(
     }
     details.push(field);
     let mut items = vec![strip, Box::new(Row::new(details).gap(8.0).align(Center))];
-    if key == ACCENT {
+    if draft.is_none() && key == ACCENT {
         let reset = palette_reset(settings);
         if !reset.is_empty() {
             items.push(text_button(
@@ -223,6 +370,45 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn preview_replaces_auto_saving_controls_and_blocks_invalid_colors() {
+        let mut settings = Settings {
+            page: "appearance",
+            ..Default::default()
+        };
+        let page = PAGES
+            .iter()
+            .find(|page| page.name == settings.page)
+            .unwrap();
+        let roles = Palette::notebook(crate::look::Tone::Dark);
+        settings.theme_pack = Some(
+            theme_pack::Draft::load(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/examples/community/dusk.toml"
+            ))
+            .unwrap(),
+        );
+        ring::begin();
+        let _ = page_body(page, &settings, &roles);
+        assert!(ring::has_stop("pill Apply theme"));
+        assert!(ring::has_stop("pill Cancel theme"));
+        assert!(!ring::has_stop("choice appearance.tone"));
+        for &(key, id) in theme_pack::FIELDS {
+            assert!(ring::has_stop(&format!("field {id}")));
+            assert!(ring::has_stop(&format!("swatches {key}")));
+        }
+        settings
+            .theme_pack
+            .as_mut()
+            .unwrap()
+            .appearance
+            .insert("surface".into(), Value::String("#12".into()));
+        ring::begin();
+        let _ = page_body(page, &settings, &roles);
+        assert!(!ring::has_stop("pill Apply theme"));
+        assert!(ring::has_stop("pill Cancel theme"));
     }
 
     #[test]
