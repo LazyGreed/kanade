@@ -100,8 +100,9 @@ fn main() -> ExitCode {
     if let Err(why) = clock::on_terminate(terminate) {
         eprintln!("kanade: SIGTERM will not put outputs back: {why}");
     }
-    modules::start(theme::font(App::new()))
-        .on_key_release(surfaces::confirm::release)
+    let app = modules::start(theme::font(App::new()));
+    sources::collections::start();
+    app.on_key_release(surfaces::confirm::release)
         .on_release(surfaces::release_visit)
         .run();
 
