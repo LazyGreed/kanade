@@ -35,6 +35,7 @@ use crate::island::service::IslandService;
 use crate::later::Later;
 use crate::sources::calendar;
 use crate::sources::compositor;
+use crate::sources::live;
 use crate::sources::media::{self, Transport};
 use crate::sources::playback::{Caption, Keys, Remote};
 use crate::sources::reminders;
@@ -109,8 +110,12 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let config = config::on(&monitor.name);
     let corner = config.desk_clock_corner;
     let output = (monitor.width.max(1) as f32, monitor.height.max(1) as f32);
-    // every face off, it reads no Service: no clock, so no frame each minute
-    if !faces_on(&config) {
+    let widgets = if modules::on("live") {
+        live::desk_widgets()
+    } else {
+        Vec::new()
+    };
+    if widgets.is_empty() && !faces_on(&config) {
         return hidden(corner, &monitor.name);
     }
 
@@ -160,7 +165,8 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         Vec::new()
     };
 
-    let drawn = config.desk_clock
+    let drawn = !widgets.is_empty()
+        || config.desk_clock
         || weather.is_some()
         || agenda.is_some()
         || titles.is_some()
@@ -239,6 +245,14 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     };
     let mut areas: Vec<InputArea> = Vec::new();
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
+
+    // Passive plugin faces take no input and never move a built-in face.
+    for (widget, rect) in widgets
+        .into_iter()
+        .zip(widget_slots(corner, output, &rects))
+    {
+        layers.push(Box::new(widget_face(widget, rect)));
+    }
 
     for ((name, _, face), rect) in faces.into_iter().zip(rects) {
         let handle = place::handle(rect, corner);
@@ -577,6 +591,78 @@ fn backing(rect: Rect) -> Box<dyn Widget> {
             .radius(BACKING_RADIUS)
             .fill(theme::DESK_BACKING),
     )
+}
+
+fn widget_slots(
+    corner: Corner,
+    output: (f32, f32),
+    occupied: &[Rect],
+) -> impl Iterator<Item = Rect> + '_ {
+    const HEIGHT: f32 = 84.0;
+    let width = WIDTH.min(output.0 - 2.0 * place::MARGIN);
+    let count = ((output.1 - 2.0 * place::MARGIN) / HEIGHT) as usize;
+    (0..count).filter_map(move |index| {
+        let offset = place::MARGIN + index as f32 * HEIGHT;
+        let rect = Rect {
+            x: if corner.left() {
+                place::MARGIN
+            } else {
+                output.0 - place::MARGIN - width
+            },
+            y: if corner.top() {
+                offset
+            } else {
+                output.1 - offset - HEIGHT
+            },
+            width,
+            height: HEIGHT,
+        };
+        (width >= 120.0 && !occupied.iter().any(|other| place::over(rect, *other))).then_some(rect)
+    })
+}
+
+fn widget_face(widget: live::DeskWidget, rect: Rect) -> Rectangle {
+    let width = rect.width - 36.0;
+    let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(
+        Text::new(widget.text)
+            .size(theme::text::LABEL)
+            .color(theme::ON_SCENE)
+            .elide(),
+    )];
+    if !widget.value.is_empty() {
+        rows.push(Box::new(
+            Text::new(widget.value)
+                .size(DATE)
+                .weight(theme::text::SEMIBOLD)
+                .color(theme::ON_SCENE)
+                .elide(),
+        ));
+    }
+    if let Some(amount) = widget.progress {
+        let track = Rectangle::new()
+            .width(width)
+            .height(4.0)
+            .radius(2.0)
+            .fill(theme::faded(theme::ON_SCENE, 0.25));
+        rows.push(Box::new(
+            track.align_child(Start, Center).child(
+                Rectangle::new()
+                    .width(width * f32::from(amount) / 1000.0)
+                    .height(4.0)
+                    .radius(2.0)
+                    .fill(theme::ON_SCENE),
+            ),
+        ));
+    }
+    Rectangle::new()
+        .width(rect.width - 2.0 * BACKING_INSET)
+        .height(rect.height - 2.0 * BACKING_INSET)
+        .translate(rect.x + BACKING_INSET, rect.y + BACKING_INSET)
+        .radius(BACKING_RADIUS)
+        .fill(theme::DESK_BACKING)
+        .clip()
+        .align_child(Center, Center)
+        .child(Column::new(rows).width(width).gap(3.0))
 }
 
 fn plain(line: String, corner: Corner) -> impl Widget + use<> {
@@ -993,6 +1079,19 @@ fn glyph(letter: char) -> Option<([u8; 7], usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_faces_fit_the_output_and_skip_occupied_space() {
+        for corner in [Corner::TopLeft, Corner::BottomRight] {
+            let output = (640.0, 300.0);
+            let first = widget_slots(corner, output, &[]).next().unwrap();
+            let slots: Vec<_> = widget_slots(corner, output, &[first]).collect();
+            assert_eq!(slots.len(), 1);
+            assert!(!place::over(slots[0], first));
+            assert!(slots[0].y >= place::MARGIN && slots[0].bottom() <= output.1 - place::MARGIN);
+            assert!(widget_slots(corner, (160.0, 300.0), &[]).next().is_none());
+        }
+    }
 
     // every glyph the clock's two formats can draw is in the matrix; one it has not got keeps the
     // text, so the time format is never silently cut
