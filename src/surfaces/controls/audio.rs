@@ -1,7 +1,7 @@
 //! The Controls Surface's Audio sub-surface: the default speaker's level, then the outputs to play
 //! on; the default microphone's level, then the inputs to record from; then each app's level, those
-//! playing first, each with a row under it, while there are two outputs, saying where it plays and
-//! moving it to the next output when pressed. A device pressed becomes the default of its list, and
+//! playing first. Apps can cycle through outputs or microphones and return to the system default.
+//! A device pressed becomes the default of its list, and
 //! says so while it switches or once it failed to. A level's icon, or Enter on it, mutes it; Left and Right move it, as a
 //! press or drag along its bar does. The wheel scrolls the rows, so it moves no level here.
 
@@ -31,8 +31,8 @@ enum Line<'a> {
     Device(&'a Device, Direction),
     Stream(&'a Stream),
 
-    // where a playing app plays: the default output or the one it was moved to
-    Route(&'a Stream),
+    // the app's output or microphone
+    Route(&'a Stream, &'a [Device]),
 }
 
 impl Line<'_> {
@@ -44,7 +44,7 @@ impl Line<'_> {
             Line::Device(device, Direction::Output) => (2, Some(device.node)),
             Line::Device(device, Direction::Input) => (3, Some(device.node)),
             Line::Stream(stream) => (4, Some(stream.node)),
-            Line::Route(stream) => (5, Some(stream.node)),
+            Line::Route(stream, _) => (5, Some(stream.node)),
         }
     }
 
@@ -55,7 +55,7 @@ impl Line<'_> {
             Line::Device(device, Direction::Output) => At::Output(device.node),
             Line::Device(device, Direction::Input) => At::Input(device.node),
             Line::Stream(stream) => At::Stream(stream.node),
-            Line::Route(stream) => At::Route(stream.node),
+            Line::Route(stream, _) => At::Route(stream.node),
         }
     }
 }
@@ -74,12 +74,11 @@ fn lines(mixer: &Mixer, apps_only: bool) -> Vec<Line<'_>> {
         }
     }
 
-    // an app that plays can be moved with a second output to move it to
     for stream in &mixer.streams {
         lines.push(Line::Stream(stream));
 
-        if stream.plays && mixer.outputs.len() > 1 {
-            lines.push(Line::Route(stream));
+        if let Some(devices) = mixer.routes(stream) {
+            lines.push(Line::Route(stream, devices));
         }
     }
 
@@ -126,14 +125,7 @@ pub fn sound(
             let line = lines[index];
 
             Box::new(
-                row(
-                    line,
-                    &mixer.outputs,
-                    &defaults,
-                    switching,
-                    ring == Some(&line.at()),
-                )
-                .identity(line.identity()),
+                row(line, &defaults, switching, ring == Some(&line.at())).identity(line.identity()),
             )
         }))
     };
@@ -177,48 +169,48 @@ pub fn sound(
     .gap(GAP)
 }
 
-/*
- * the output an app plays on, under its level: where it was moved to, else the default output.
- * Pressing moves it to the next, the default after the last
- */
-fn route(stream: &Stream, outputs: &[Device], at: At, ring: bool) -> Rectangle {
+fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
+    let (icon, action, custom, fallback) = if stream.plays {
+        (
+            Icon::Speaker(100),
+            "Change output",
+            "Custom output",
+            "Default output",
+        )
+    } else {
+        (
+            Icon::Microphone,
+            "Change mic",
+            "Custom microphone",
+            "Default microphone",
+        )
+    };
     let target = stream
         .target
-        .and_then(|node| outputs.iter().find(|output| output.node == node));
+        .and_then(|node| devices.iter().find(|device| device.node == node));
     let (name, status) = match target {
-        Some(output) => (output.name.as_str(), "Custom output"),
+        Some(device) => (device.name.as_str(), custom),
         None => (
-            outputs
+            devices
                 .iter()
-                .find(|output| output.default)
-                .map_or("Default output", |output| output.name.as_str()),
+                .find(|device| device.default)
+                .map_or(fallback, |device| device.name.as_str()),
             "System default",
         ),
     };
-
     list::row(
-        Box::new(list::badge(Icon::Speaker(100), stream.target.is_some())),
+        Box::new(list::badge(icon, target.is_some())),
         name,
         Some((status, false)),
-        children![list::label("Change output"), Icon::Forward.draw(14.0)],
+        children![list::label(action), Icon::Forward.draw(14.0)],
         ring,
         Some(at),
     )
-    .semantics(|| Semantics::new(Role::Button, "route").content(name))
-}
-
-// the output after the one `stream` was moved to, none (the default) after the last, so repeated
-// presses visit every output once
-pub fn next_route(stream: &Stream, outputs: &[Device]) -> Option<Node> {
-    let at = stream
-        .target
-        .and_then(|node| outputs.iter().position(|output| output.node == node));
-
-    match at {
-        None => outputs.first(),
-        Some(at) => outputs.get(at + 1),
-    }
-    .map(|output| output.node)
+    .semantics(|| {
+        Semantics::new(Role::Button, "route")
+            .label(action)
+            .content(name)
+    })
 }
 
 // the default speaker's and microphone's levels, read once for every row
@@ -244,13 +236,7 @@ impl Defaults {
     }
 }
 
-fn row(
-    line: Line,
-    outputs: &[Device],
-    defaults: &Defaults,
-    switching: Switching,
-    ring: bool,
-) -> Rectangle {
+fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rectangle {
     let at = line.at();
 
     match line {
@@ -271,7 +257,7 @@ fn row(
             ring,
         ),
         Line::Device(device, direction) => self::device(device, direction, switching, at, ring),
-        Line::Route(stream) => route(stream, outputs, at, ring),
+        Line::Route(stream, devices) => route(stream, devices, at, ring),
         Line::Stream(stream) => {
             let icon = if stream.plays {
                 speaker(stream.level)

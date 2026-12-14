@@ -1,5 +1,5 @@
 //! Arranging the Controls tiles: the pencil in the header opens a draft of
-//! `controls.tiles`. Choose a tile, move it earlier or later, give it another size, hide it, or bring
+//! `controls.tiles`. Choose a tile, move or swap it, give it another size, hide it, or bring
 //! a hidden one back; Done saves the draft, and Escape or the back chevron drops it. The draft lives
 //! in the Surface's focus, so leaving the Surface drops it too. An edit that would not fit the
 //! Surface's rows is not offered.
@@ -49,6 +49,10 @@ fn toolbar(draft: &[Placed], chosen: usize) -> Vec<(At, f32, bool)> {
         bar.push((At::Later, BUTTON, false));
     }
 
+    if (0..draft.len()).any(|to| tiles::swapped(draft, chosen, to).is_some()) {
+        bar.push((At::Swap, 56.0, false));
+    }
+
     for &size in placed.tile.sizes() {
         if size == placed.size || tiles::resized(draft, chosen, size).is_some() {
             bar.push((At::Resize(size), SIZE, size == placed.size));
@@ -71,8 +75,9 @@ fn tray(draft: &[Placed]) -> Vec<(Tile, bool)> {
 }
 
 // the targets under the header: the tiles, the toolbar, and the tiles that can come back
-pub fn rows(draft: &[Placed], chosen: usize) -> Vec<Vec<(At, f32)>> {
+pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32)>> {
     let mut rows = Vec::new();
+    let mut index = 0;
 
     for row in tiles::pack(draft) {
         let widths = tiles::widths(&row, WIDTH, SWITCH_GAP, SWITCH);
@@ -80,11 +85,20 @@ pub fn rows(draft: &[Placed], chosen: usize) -> Vec<Vec<(At, f32)>> {
         let mut targets = Vec::new();
 
         for (placed, width) in row.iter().zip(widths) {
-            targets.push((At::Pick(placed.tile), (left + width / 2.0) / WIDTH));
+            if !swapping || index == chosen || tiles::swapped(draft, chosen, index).is_some() {
+                targets.push((At::Pick(placed.tile), (left + width / 2.0) / WIDTH));
+            }
+            index += 1;
             left += width + SWITCH_GAP;
         }
 
-        rows.push(targets);
+        if !targets.is_empty() {
+            rows.push(targets);
+        }
+    }
+
+    if swapping {
+        return rows;
     }
 
     let mut left = 0.0;
@@ -117,20 +131,28 @@ pub fn rows(draft: &[Placed], chosen: usize) -> Vec<Vec<(At, f32)>> {
     rows
 }
 
-pub fn view(draft: &[Placed], chosen: usize, ring: Option<&At>) -> Column {
+pub fn view(draft: &[Placed], chosen: usize, swapping: bool, ring: Option<&At>) -> Column {
     let on = |at: At| ring == Some(&at);
 
     let header = Row::new(children![
         Row::new(children![
             list::back(on(At::Back)),
-            Text::new("Edit Controls")
-                .size(theme::text::TITLE)
-                .color(theme::island().on_surface)
-                .weight(theme::text::SEMIBOLD),
+            Text::new(if swapping {
+                "Swap with another tile"
+            } else {
+                "Edit Controls"
+            })
+            .size(theme::text::TITLE)
+            .color(theme::island().on_surface)
+            .weight(theme::text::SEMIBOLD),
         ])
         .gap(8.0)
         .align(Center),
-        pill("Done", DONE, true, on(At::Done), Some(At::Done)),
+        if swapping {
+            pill("Cancel", HIDE, false, on(At::Swap), Some(At::Swap))
+        } else {
+            pill("Done", DONE, true, on(At::Done), Some(At::Done))
+        },
     ])
     .width(WIDTH)
     .height(list::HEADER)
@@ -149,6 +171,7 @@ pub fn view(draft: &[Placed], chosen: usize, ring: Option<&At>) -> Column {
                 placed,
                 width,
                 index == chosen,
+                swapping && index != chosen && tiles::swapped(draft, chosen, index).is_none(),
                 on(At::Pick(placed.tile)),
             )));
             index += 1;
@@ -157,12 +180,19 @@ pub fn view(draft: &[Placed], chosen: usize, ring: Option<&At>) -> Column {
         grid.push(Box::new(Row::new(faces).gap(SWITCH_GAP)));
     }
 
+    if swapping {
+        return Column::new(children![header, Column::new(grid).gap(SWITCH_GAP)])
+            .width(WIDTH)
+            .gap(SWITCH_GAP);
+    }
+
     let bar: Vec<Box<dyn Widget>> = toolbar(draft, chosen)
         .into_iter()
         .map(|(at, width, current)| {
             let ring = on(at.clone());
 
             Box::new(match at {
+                At::Swap => pill("Swap", width, false, ring, Some(at)),
                 At::Earlier => round(Icon::Back, ring, at),
                 At::Later => round(Icon::Forward, ring, at),
                 At::Resize(size) => pill(label(size), width, current, ring, Some(at)),
@@ -205,6 +235,7 @@ pub fn view(draft: &[Placed], chosen: usize, ring: Option<&At>) -> Column {
 // what `kanade ui` names a button of the arrangement
 fn node(at: &At) -> &'static str {
     match at {
+        At::Swap => "swap",
         At::Earlier => "earlier",
         At::Later => "later",
         At::Resize(Size::Half) => "half",
@@ -226,7 +257,7 @@ fn label(size: Size) -> &'static str {
 }
 
 // a tile as it is: the chosen one filled, the rest as a switch off
-fn face(placed: &Placed, width: f32, chosen: bool, ring: bool) -> Rectangle {
+fn face(placed: &Placed, width: f32, chosen: bool, disabled: bool, ring: bool) -> Rectangle {
     let (fill, ink) = if chosen {
         (theme::island().primary, theme::island().on_primary)
     } else {
@@ -243,13 +274,18 @@ fn face(placed: &Placed, width: f32, chosen: bool, ring: bool) -> Rectangle {
         .radius(theme::panel_radius(SWITCH / 2.0))
         .fill(fill)
         .focus_border(ring, chosen)
-        .cursor(Cursor::Pointer)
         .semantics(|| {
             Semantics::new(Role::Button, "tile")
                 .label(tile.label())
                 .selected(chosen)
-        })
-        .on_click(on_left(move || click(Act::Press(At::Pick(tile)))));
+                .disabled(disabled)
+        });
+    let face = if disabled {
+        face.opacity(DISABLED)
+    } else {
+        face.cursor(Cursor::Pointer)
+            .on_click(on_left(move || click(Act::Press(At::Pick(tile)))))
+    };
 
     if placed.size == Size::Icon {
         return face
@@ -338,9 +374,29 @@ fn pill(text: &'static str, width: f32, current: bool, ring: bool, at: Option<At
 
 // the draft after `at` was pressed, an edit that does not apply leaving it as it is
 pub fn press(focus: Focus, at: At) -> Focus {
-    let Some(Subsurface::Arrange { draft, chosen }) = focus.sub.clone() else {
+    let Some(Subsurface::Arrange {
+        draft,
+        chosen,
+        swapping,
+    }) = focus.sub.clone()
+    else {
         return focus;
     };
+
+    if swapping {
+        return match at {
+            At::Swap => focus.swap_mode(false),
+            At::Pick(tile) => match draft.iter().position(|placed| placed.tile == tile) {
+                Some(to) if to == chosen => focus.swap_mode(false),
+                Some(to) => match tiles::swapped(&draft, chosen, to) {
+                    Some(next) => focus.arranged(next, to).swap_mode(false),
+                    None => focus,
+                },
+                None => focus,
+            },
+            _ => focus,
+        };
+    }
 
     let last = |list: &[Placed]| list.len().saturating_sub(1);
 
@@ -349,6 +405,9 @@ pub fn press(focus: Focus, at: At) -> Focus {
             Some(at) => focus.arranged(draft, at),
             None => focus,
         },
+        At::Swap if (0..draft.len()).any(|to| tiles::swapped(&draft, chosen, to).is_some()) => {
+            focus.swap_mode(true)
+        }
         At::Earlier => match tiles::moved(&draft, chosen, -1) {
             Some(draft) => focus.arranged(draft, chosen - 1),
             None => focus,
@@ -415,5 +474,37 @@ fn save(draft: &[Placed]) -> Result<(), String> {
         reload::Outcome::Invalid(_) => Err(String::from(
             "saved, but the config did not reload, see `kanade status`",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kanade_runtime::Key;
+
+    #[test]
+    fn swap_keeps_selection_and_escape_cancels_before_leaving_the_editor() {
+        let focus = Focus::default()
+            .of(1, true)
+            .arrange(tiles::DEFAULT.to_vec());
+        let swapping = press(focus.clone(), At::Swap);
+        let grid = swapping.grid(rows(&tiles::DEFAULT, 0, true), false);
+        let (cancelled, _) = swapping.clone().step(Key::Escape, &grid).unwrap();
+        assert_eq!(cancelled.sub, focus.sub);
+        assert!(cancelled.out().sub.is_none());
+        let (next, _) = swapping.step(Key::End, &grid).unwrap();
+        let (next, action) = next.step(Key::Enter, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::Pick(Tile::Focus))));
+        let next = press(next, At::Pick(Tile::Focus));
+        let mut expected = tiles::DEFAULT.to_vec();
+        expected.swap(0, 5);
+        assert_eq!(
+            next.sub,
+            Some(Subsurface::Arrange {
+                draft: expected,
+                chosen: 5,
+                swapping: false
+            })
+        );
     }
 }
