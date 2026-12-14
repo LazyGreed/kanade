@@ -193,11 +193,7 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
                 y: 0.0,
                 width: ART,
                 height: ART,
-                radius: if palette.finish == Finish::Paper {
-                    0.0
-                } else {
-                    10.0
-                },
+                radius: 10.0,
             },
             scale,
         )

@@ -90,17 +90,46 @@ fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() 
     };
     let scene = scene(palette, surface, Color::rgba(255, 255, 255, 160));
     let frame = render(&scene, None);
-    let pixel = |x, y| {
-        let p = frame.pixel(x, y).unwrap();
-        Color::rgba(p.red(), p.green(), p.blue(), p.alpha())
+    let pixels = |frame: Pixmap| {
+        move |x, y| {
+            let p = frame.pixel(x, y).unwrap();
+            Color::rgba(p.red(), p.green(), p.blue(), p.alpha())
+        }
     };
+    let pixel = pixels(frame);
     assert_eq!(pixel(0, 0), surface);
-    // Square field corner, first password dot, caret and pause button.
-    assert_eq!(pixel(202, 662), palette.plate);
+    assert_eq!(pixel(232, 370), surface);
+    assert_eq!(pixel(235, 395), palette.plate);
+    // First password dot, caret and pause button.
     assert_eq!(pixel(221, 678), palette.text);
     assert_eq!(pixel(261, 678), palette.action);
     assert_eq!(pixel(320, 395), palette.action);
     assert!((712..740).any(|y| (240..400).any(|x| pixel(x, y) == palette.critical)));
+
+    for (background, plate) in [
+        (surface, palette.plate),
+        (Color::rgba(23, 25, 27, 255), Color::rgba(40, 42, 44, 255)),
+    ] {
+        let mut detailed = scene.clone();
+        detailed.palette.plate = plate;
+        detailed.backdrop = Backdrop::Solid(background);
+        detailed.media.as_mut().unwrap().details = Some(crate::Details {
+            title: String::new(),
+            artist: String::new(),
+            cover: Some(std::sync::Arc::new(picture::Picture {
+                width: 1,
+                height: 1,
+                rgba: vec![255, 0, 0, 255],
+            })),
+            progress: None,
+        });
+        let pixel = pixels(render(&detailed, None));
+        assert_eq!(pixel(202, 662), background);
+        assert_eq!(pixel(205, 678), plate);
+        assert_eq!(pixel(146, 332), background);
+        assert_eq!(pixel(161, 345), plate);
+        assert_eq!(pixel(184, 368), Color::rgba(255, 0, 0, 255));
+    }
 
     let mut black = Pixmap::new(1, 1).unwrap();
     black.fill(tiny_skia::Color::BLACK);
