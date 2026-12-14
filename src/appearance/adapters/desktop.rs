@@ -77,14 +77,13 @@ pub(super) fn apply(
         }
     }
 
+    let icons = IconThemes::resolve(appearance);
     for (key, target) in [
-        ("icon-theme", icon_theme_for_tone(tone, &icon_theme_names())),
-        (
-            "cursor-theme",
-            cursor_theme_for_tone(tone, &cursor_theme_names()),
-        ),
-        ("font-name", FONT_NAME.to_owned()),
+        ("icon-theme", icons.icon.as_deref()),
+        ("cursor-theme", icons.cursor.as_deref()),
+        ("font-name", Some(FONT_NAME)),
     ] {
+        let Some(target) = target else { continue };
         let current = match read_setting(key, requests) {
             Helper::Done(Ok(value)) => value,
             Helper::Done(Err(error)) => {
@@ -94,7 +93,7 @@ pub(super) fn apply(
             Helper::Superseded(newer) => return Helper::Superseded(newer),
         };
         if let Some(current) = current {
-            match set_desktop(key, &target, Some(current), &mut state, requests) {
+            match set_desktop(key, target, Some(current), &mut state, requests) {
                 Helper::Done(Ok(())) => {}
                 Helper::Done(Err(error)) => {
                     eprintln!("kanade: could not apply desktop {key}: {error}")
@@ -104,8 +103,16 @@ pub(super) fn apply(
         }
     }
 
+    let gtk = GtkSettings {
+        tone,
+        desktop_theme: gtk_theme.as_deref(),
+        themes: &themes,
+        icons: &icons,
+    };
     for which in GtkConfig::ALL {
-        if let Err(error) = apply_gtk_config(which, tone, gtk_theme.as_deref(), &mut state) {
+        if let Err(error) =
+            apply_gtk_config_with_save(which, &which.path(), &gtk, &mut state, save_state)
+        {
             eprintln!(
                 "kanade: could not update the {} settings: {error}",
                 which.dir()
@@ -131,7 +138,9 @@ pub(super) fn apply(
         let style = generated.is_some().then(|| colors::palette_style(major));
         match generated.or_else(|| qt_palette(major, tone)) {
             Some(palette) => {
-                if let Err(error) = apply_qt_config(major, tone, &palette, style, &mut state) {
+                if let Err(error) =
+                    apply_qt_config(major, tone, &palette, style, &icons, &mut state)
+                {
                     eprintln!("kanade: could not update qt{major}ct: {error}");
                 }
             }
@@ -450,72 +459,6 @@ pub(super) fn qt_style_for_tone(current: &str, tone: Tone, palette_style: Option
     }
 }
 
-pub(super) fn installed_themes(kind: &str, marker: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for root in data_dirs()
-        .into_iter()
-        .map(|path| path.join(kind))
-        .chain(home_dir().map(|home| home.join(".icons")))
-    {
-        let Ok(entries) = fs::read_dir(root) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            if entry.file_type().is_ok_and(|file_type| file_type.is_dir())
-                && entry.path().join(marker).exists()
-                && let Some(name) = entry.file_name().to_str()
-            {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names.sort();
-    names.dedup();
-    names
-}
-
-pub(super) fn cursor_theme_names() -> Vec<String> {
-    installed_themes("icons", "cursors")
-}
-
-pub(super) fn icon_theme_names() -> Vec<String> {
-    installed_themes("icons", "index.theme")
-}
-
-pub(super) fn cursor_theme_for_tone(tone: Tone, installed: &[String]) -> String {
-    let preferred = match tone {
-        Tone::Dark => CURSOR_DARK,
-        Tone::Light => CURSOR_LIGHT,
-    };
-    if installed.is_empty() || installed.iter().any(|name| name == preferred) {
-        return preferred.to_owned();
-    }
-    if tone == Tone::Light && installed.iter().any(|name| name == CURSOR_DARK) {
-        return CURSOR_DARK.to_owned();
-    }
-    installed
-        .first()
-        .cloned()
-        .unwrap_or_else(|| preferred.to_owned())
-}
-
-pub(super) fn icon_theme_for_tone(tone: Tone, installed: &[String]) -> String {
-    let preferred = match tone {
-        Tone::Dark => ICON_DARK,
-        Tone::Light => ICON_LIGHT,
-    };
-    if installed.is_empty() || installed.iter().any(|name| name == preferred) {
-        return preferred.to_owned();
-    }
-    if tone == Tone::Dark && installed.iter().any(|name| name == ICON_LIGHT) {
-        return ICON_LIGHT.to_owned();
-    }
-    installed
-        .first()
-        .cloned()
-        .unwrap_or_else(|| preferred.to_owned())
-}
-
 pub(super) fn gtk_theme_for_tone(tone: Tone, installed: &[String]) -> Option<String> {
     let preferred = match tone {
         Tone::Dark => GTK_THEME_DARK,
@@ -593,33 +536,26 @@ impl GtkConfig {
     }
 }
 
-pub(super) fn apply_gtk_config(
-    which: GtkConfig,
-    tone: Tone,
-    desktop_theme: Option<&str>,
-    state: &mut SyncState,
-) -> io::Result<()> {
-    let themes = gtk_theme_names();
-    apply_gtk_config_with_save(
-        which,
-        &which.path(),
-        tone,
-        desktop_theme,
-        &themes,
-        state,
-        save_state,
-    )
+pub(super) struct GtkSettings<'a> {
+    pub(super) tone: Tone,
+    pub(super) desktop_theme: Option<&'a str>,
+    pub(super) themes: &'a [String],
+    pub(super) icons: &'a IconThemes,
 }
 
 pub(super) fn apply_gtk_config_with_save(
     which: GtkConfig,
     path: &Path,
-    tone: Tone,
-    desktop_theme: Option<&str>,
-    themes: &[String],
+    settings: &GtkSettings<'_>,
     state: &mut SyncState,
     save: impl Fn(&SyncState) -> Result<(), String>,
 ) -> io::Result<()> {
+    let GtkSettings {
+        tone,
+        desktop_theme,
+        themes,
+        icons,
+    } = *settings;
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -684,17 +620,20 @@ pub(super) fn apply_gtk_config_with_save(
         "gtk-application-prefer-dark-theme",
         dark,
     );
-    let cursor = cursor_theme_for_tone(tone, &cursor_theme_names());
-    let icon = icon_theme_for_tone(tone, &icon_theme_names());
     for (key, target, slot) in [
-        ("gtk-font-name", FONT_NAME, &mut saved.font_name),
+        ("gtk-font-name", Some(FONT_NAME), &mut saved.font_name),
         (
             "gtk-cursor-theme-name",
-            cursor.as_str(),
+            icons.cursor.as_deref(),
             &mut saved.cursor_theme,
         ),
-        ("gtk-icon-theme-name", icon.as_str(), &mut saved.icon_theme),
+        (
+            "gtk-icon-theme-name",
+            icons.icon.as_deref(),
+            &mut saved.icon_theme,
+        ),
     ] {
+        let Some(target) = target else { continue };
         let current = gtk_ini_value(&original, "Settings", key);
         let value = slot.get_or_insert_with(|| SavedValue {
             before: current.clone(),
@@ -719,14 +658,7 @@ pub(super) fn apply_gtk_config_with_save(
         saved.font_name.as_mut().expect("GTK font was saved"),
         FONT_NAME,
     );
-    commit_saved_update(
-        saved.cursor_theme.as_mut().expect("GTK cursor was saved"),
-        &cursor_theme_for_tone(tone, &cursor_theme_names()),
-    );
-    commit_saved_update(
-        saved.icon_theme.as_mut().expect("GTK icon theme was saved"),
-        &icon_theme_for_tone(tone, &icon_theme_names()),
-    );
+    icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
     save(state).map_err(io::Error::other)
 }
 

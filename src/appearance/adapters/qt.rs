@@ -17,6 +17,7 @@ pub(super) fn apply_qt_config(
     tone: Tone,
     palette: &Path,
     palette_style: Option<&str>,
+    icons: &IconThemes,
     state: &mut SyncState,
 ) -> io::Result<()> {
     let path = config_home().join(format!("qt{major}ct/qt{major}ct.conf"));
@@ -55,26 +56,25 @@ pub(super) fn apply_qt_config(
     });
     begin_saved_update(&mut saved.scheme, scheme, &scheme_path);
     begin_saved_update(&mut saved.custom_palette, custom, "true");
-    let icon_target = icon_theme_for_tone(tone, &icon_theme_names());
-    let cursor_target = cursor_theme_for_tone(tone, &cursor_theme_names());
     let font_target = "\"JetBrainsMono Nerd Font,11,-1,5,50,0,0,0,0,0\"";
     for (key, current, target, slot, section) in [
         (
             "icon_theme",
             icon_theme,
-            icon_target.as_str(),
+            icons.icon.as_deref(),
             &mut saved.icon_theme,
             "Appearance",
         ),
         (
             "cursor_theme",
-            cursor_theme.clone(),
-            cursor_target.as_str(),
+            cursor_theme,
+            icons.cursor.as_deref(),
             &mut saved.cursor_theme,
             "Appearance",
         ),
-        ("font", font, font_target, &mut saved.font, "General"),
+        ("font", font, Some(font_target), &mut saved.font, "General"),
     ] {
+        let Some(target) = target else { continue };
         let value = slot.get_or_insert_with(|| SavedValue {
             before: current.clone(),
             applied: current.clone().unwrap_or_else(|| target.to_owned()),
@@ -118,14 +118,7 @@ pub(super) fn apply_qt_config(
     {
         commit_saved_update(style, &target);
     }
-    commit_saved_update(
-        saved.icon_theme.as_mut().expect("Qt icon was saved"),
-        &icon_target,
-    );
-    commit_saved_update(
-        saved.cursor_theme.as_mut().expect("Qt cursor was saved"),
-        &cursor_target,
-    );
+    icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
     commit_saved_update(saved.font.as_mut().expect("Qt font was saved"), font_target);
     save_state(state).map_err(io::Error::other)
 }
@@ -225,9 +218,6 @@ pub(super) fn restore_qt_config(major: u8, state: &mut SyncState) -> io::Result<
     }
     if let Some(font) = &saved.font {
         restore_ini_value(&mut updated, "Fonts", "general", font);
-    }
-    if let Some(cursor) = &saved.cursor_theme {
-        restore_ini_value(&mut updated, "Appearance", "cursor", cursor);
     }
     if updated != original {
         atomic_write(&path, updated.as_bytes())?;
