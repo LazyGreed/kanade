@@ -65,6 +65,83 @@ fn outline(uv: vec2f, span: vec2f, texel: vec2f, lod: f32, color: vec4f, t: f32)
     return vec2f(max(trace, fill), trace * (1.0 - fill));
 }
 
+fn flow_noise(p: vec2f) -> vec2f {
+    let i = floor(p);
+    let f = fract(p);
+    let w = f * f * (3.0 - 2.0 * f);
+    let a = mix(cell_seed(i).xy, cell_seed(i + vec2f(1.0, 0.0)).xy, w.x);
+    let b = mix(cell_seed(i + vec2f(0.0, 1.0)).xy, cell_seed(i + 1.0).xy, w.x);
+    return mix(a, b, w.y) - 0.5;
+}
+
+// Keep the diffusion field fixed so reversing time retraces the same capillaries.
+fn ink(point: vec2f, reach: f32, t: f32) -> f32 {
+    let warp = flow_noise(point * 4.0 + 7.3);
+    let p = point + 0.12 * warp;
+    let veins = flow_noise(p * 11.0 + 2.7);
+    let fibers = flow_noise(p * 39.0 + veins * 1.8);
+    let branch = 1.0 - smoothstep(0.0, 0.095, abs(veins.x + 0.24 * fibers.x));
+    let spread = 0.24 * warp.y + 0.13 * veins.y + 0.045 * fibers.y + 0.09 * branch;
+    let radius = length(point) / reach;
+    let phase = t * 1.29 - 0.035 - radius + spread * smoothstep(0.0, 0.34, radius);
+    return smoothstep(-0.032, 0.032, phase);
+}
+
+// Blend adjacent powers of two on a fixed grid. A continuously resizing grid
+// would move every tile boundary as the image breaks up and reforms.
+fn pixelate(uv: vec2f, size: vec2f, first: vec2f, last: vec2f, dx: vec2f, dy: vec2f, t: f32) -> vec4f {
+    let levels = clamp(round(log2(min(size.x, size.y) / 32.0)), 1.0, 6.0);
+    let level = levels * smoothstep(0.0, 0.38, min(t, 1.0 - t));
+    let side = exp2(floor(level));
+    let cell = floor(uv * size / side);
+    let small = select((cell + 0.5) * side / size, uv, side == 1.0);
+    let large = (floor(cell * 0.5) + 0.5) * (2.0 * side) / size;
+    let step_mix = smoothstep(0.0, 1.0, fract(level));
+    if t < 0.38 {
+        let a = textureSampleGrad(picture, picture_sampler, 0.5 + (small - 0.5) * first, dx * first, dy * first);
+        let b = textureSampleGrad(picture, picture_sampler, 0.5 + (large - 0.5) * first, dx * first, dy * first);
+        return mix(a, b, step_mix);
+    }
+    if t > 0.62 {
+        let a = textureSampleGrad(incoming, incoming_sampler, 0.5 + (small - 0.5) * last, dx * last, dy * last);
+        let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (large - 0.5) * last, dx * last, dy * last);
+        return mix(a, b, step_mix);
+    }
+    let delay = 0.38 + 0.16 * cell_seed(cell + 1.0).z;
+    let a = textureSampleGrad(picture, picture_sampler, 0.5 + (small - 0.5) * first, dx * first, dy * first);
+    let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (small - 0.5) * last, dx * last, dy * last);
+    return mix(a, b, smoothstep(delay, delay + 0.08, t));
+}
+
+// Estimate local contrast on a coarse lattice, then interpolate the weights.
+// Per-pixel edge weights would tear fine details under sideways motion.
+fn contrast(center: vec4f, right: vec4f, below: vec4f) -> f32 {
+    let x = right - center;
+    let y = below - center;
+    return smoothstep(0.06, 0.6, sqrt(dot(x, x) + dot(y, y)));
+}
+
+fn saliency(uv: vec2f, aspect: vec2f, span: vec2f) -> f32 {
+    let grid = aspect * 18.0;
+    let step_uv = span / grid;
+    let at = ((floor(uv * grid) - 0.25) / grid - 0.5) * span + 0.5;
+    let lod = log2(max(1.0, step_uv.x * f32(textureDimensions(incoming).x) * 0.5));
+    let f = fract(uv * grid);
+    let w = f * f * (3.0 - 2.0 * f);
+    let x = vec2f(step_uv.x, 0.0);
+    let y = vec2f(0.0, step_uv.y);
+    let right = detail(at + x, lod);
+    let below = detail(at + y, lod);
+    let diagonal = detail(at + step_uv, lod);
+    let a = contrast(detail(at, lod), right, below);
+    let b = contrast(right, detail(at + 2.0 * x, lod), diagonal);
+    let c = contrast(below, diagonal, detail(at + 2.0 * y, lod));
+    let d = contrast(diagonal, detail(at + step_uv + x, lod), detail(at + step_uv + y, lod));
+    let edge = mix(mix(a, b, w.x), mix(c, d, w.x), w.y);
+    let central = 1.0 - smoothstep(0.08, 0.57, length(uv - 0.5));
+    return 0.6 * central + 0.4 * edge;
+}
+
 @fragment
 fn transition_fragment(corner: Corner) -> @location(0) vec4f {
     let q = quads[corner.index];
@@ -80,6 +157,12 @@ fn transition_fragment(corner: Corner) -> @location(0) vec4f {
     let dy = dpdy(uv);
     let first = cover(size, textureDimensions(picture));
     let last = cover(size, textureDimensions(incoming));
+    let flags = u32(q.shape.y);
+    let d = rounded_rectangle(uv * size, vec4f(0.0, 0.0, size), q.radius, (flags & 1u) != 0u);
+    let mask = coverage(d / max(fwidth(d), 0.0001)) * clip_coverage(corner.point, q, flags);
+    if effect == 6u {
+        return pixelate(uv, size, first, last, dx, dy, t) * mask;
+    }
     var offset = vec2f(0.0);
     var blend = vec2f(t, 0.0);
     if effect == 1u {
@@ -90,18 +173,56 @@ fn transition_fragment(corner: Corner) -> @location(0) vec4f {
         let wave = sin(62.0 * wake) * exp(-5.0 * abs(wake)) * smoothstep(-0.10, 0.02, wake);
         offset = point / max(distance, 0.001) * (0.028 * wave * (1.0 - t)) / aspect;
         blend.x = smoothstep(-0.10, 0.10, wake + wave * 0.035);
+    } else if effect == 4u {
+        let drift = point * vec2f(4.0, 2.4) - vec2f(0.0, t * 1.7);
+        let current = flow_noise(drift + 4.7);
+        let eddy = flow_noise(drift * 2.3 + current * 1.4);
+        let flow = current + eddy * 0.38;
+        let phase = t * 1.52 - 0.26 - uv.y + 0.24 * flow.y;
+        let pull = (1.0 - smoothstep(0.0, 0.32, abs(phase))) * smoothstep(0.0, 0.16, min(t, 1.0 - t));
+        let margin = smoothstep(vec2f(0.0), vec2f(0.15), min(uv, 1.0 - uv) * aspect);
+        offset = vec2f(flow.x * 0.072, -0.07 + flow.y * 0.055) * pull * margin / aspect;
+        blend.x = smoothstep(-0.085, 0.085, phase);
+    } else if effect == 5u {
+        blend.x = ink(point, reach, t);
+    } else if effect == 7u {
+        let grain = flow_noise(point * 6.0 + 3.4);
+        let ash = flow_noise(point * 28.0 + grain);
+        let fleck = cell_seed(floor(point * 290.0)).x;
+        let fray = 0.16 * grain.x + 0.065 * ash.y + 0.014 * (fleck - 0.5);
+        let phase = t * 1.32 - 0.16 - length(point) / reach + fray;
+        blend.x = smoothstep(-0.004, 0.004, phase);
+        blend.y = 1.0 - smoothstep(0.0, 0.027, abs(phase + 0.006));
+    } else if effect == 8u {
+        let subject = saliency(uv, aspect, last);
+        let travel = 4.0 * t * (1.0 - t);
+        let pan = vec2f(0.026, -0.009) + (origin - 0.5) * 0.028;
+        offset = pan * (0.25 + subject) * travel * (4.0 * uv * (1.0 - uv)) / aspect;
+        blend.x = smoothstep(0.0, 1.0, t + (subject - 0.5) * 0.42 * travel);
+    } else if effect == 9u {
+        blend.x = smoothstep(-0.02, 0.02, t * 1.04 - 0.02 - uv.x);
+    } else if effect == 10u || effect == 11u {
+        let radius = length(point) / reach;
+        let arrival = select(radius, 1.0 - radius, effect == 11u);
+        blend.x = smoothstep(-0.01, 0.01, t * 1.02 - 0.01 - arrival);
     }
     let a = textureSampleGrad(picture, picture_sampler, 0.5 + (uv - 0.5 + offset) * first, dx * first, dy * first);
     let b = textureSampleGrad(incoming, incoming_sampler, 0.5 + (uv - 0.5 - offset) * last, dx * last, dy * last);
+    if effect == 12u {
+        // Simple moves each channel toward its target at a constant rate.
+        return clamp(b, a - t, a + t) * mask;
+    }
     if effect == 2u {
         let step_uv = vec2f(length(vec2f(dx.x, dy.x)), length(vec2f(dx.y, dy.y))) * last;
         let footprint = step_uv * vec2f(textureDimensions(incoming));
         blend = outline(uv, last, step_uv * 1.35, log2(max(1.0, max(footprint.x, footprint.y))), b, t);
     }
     let color = mix(a, b, blend.x);
-    let lit = mix(color.rgb, vec3f(color.a), 0.82 * blend.y);
-    let flags = u32(q.shape.y);
-    let d = rounded_rectangle(uv * size, vec4f(0.0, 0.0, size), q.radius, (flags & 1u) != 0u);
-    let mask = coverage(d / max(fwidth(d), 0.0001)) * clip_coverage(corner.point, q, flags);
+    var lit = mix(color.rgb, vec3f(color.a), 0.82 * blend.y);
+    if effect == 7u {
+        let ember = mix(vec3f(0.13, 0.025, 0.01), vec3f(1.0, 0.26, 0.025), smoothstep(0.3, 0.8, blend.y));
+        let hot = mix(ember, vec3f(1.0, 0.88, 0.49), smoothstep(0.86, 1.0, blend.y));
+        lit = mix(color.rgb, hot * color.a, smoothstep(0.0, 0.52, blend.y));
+    }
     return vec4f(lit, color.a) * mask;
 }
