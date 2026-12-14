@@ -58,6 +58,7 @@ const CORE_WIDTH: f32 = 4.0;
 pub enum Request {
     // open the overlay to draw, or close it when it is open
     Draw,
+    Trigger(String),
     Record(String),
     Forget(String),
     List,
@@ -67,6 +68,7 @@ impl Request {
     pub fn parse(arguments: &[&str]) -> Option<Request> {
         match arguments {
             [] => Some(Request::Draw),
+            ["trigger", name] if valid_name(name) => Some(Request::Trigger((*name).to_owned())),
             ["record", name] if valid_name(name) => Some(Request::Record((*name).to_owned())),
             ["forget", name] if valid_name(name) => Some(Request::Forget((*name).to_owned())),
             ["list"] => Some(Request::List),
@@ -198,6 +200,16 @@ fn answer(reply: &Reply) {
 }
 
 pub fn spawn() {
+    kanade_runtime::on_pointer_gesture(|name| {
+        if config::get().gestures.contains_key(name)
+            && let Err(why) = trigger(name)
+            && !lock::holds()
+            && !drawing()
+        {
+            live::gesture(name, &why);
+        }
+    });
+
     // a lock closes the overlay, whatever it was doing
     service::watch::<lock::Said>(on_lock);
 }
@@ -208,7 +220,7 @@ fn on_lock() {
     }
 }
 
-// `kanade gesture [list|forget <name>]`, answered at once
+// All requests except recording answer at once.
 pub fn run(request: Request) -> Reply {
     match request {
         Request::Draw => {
@@ -222,6 +234,10 @@ pub fn run(request: Request) -> Reply {
                 Err(why) => Reply::Refused(why),
             }
         }
+        Request::Trigger(name) => match trigger(&name) {
+            Ok(()) => Reply::Done(String::new()),
+            Err(why) => Reply::Refused(why),
+        },
         Request::Forget(name) => match store::load() {
             Ok(mut recorded) => {
                 if !recorded.forget(&name) {
@@ -561,15 +577,18 @@ fn recorded(name: &str, strokes: Vec<Vec<Point>>) {
     });
 }
 
-// the verb a gesture is mapped to, as it is now in the config
-fn action(name: &str) -> Result<Vec<String>, String> {
-    let verb = config::get()
-        .gestures
-        .get(name)
-        .cloned()
-        .ok_or_else(|| String::from("no action in the config"))?;
+fn trigger(name: &str) -> Result<(), String> {
+    if drawing() {
+        return Err(String::from("a gesture is being drawn"));
+    }
+    dispatch(name)
+}
 
-    check(&verb)
+fn action(verb: Option<&str>, locked: bool) -> Result<Vec<String>, String> {
+    if locked {
+        return Err(String::from("the session is locked"));
+    }
+    check(verb.ok_or("no action in the config")?)
 }
 
 fn act(verdict: Verdict) {
@@ -579,15 +598,16 @@ fn act(verdict: Verdict) {
         Verdict::Match(name) => name,
     };
 
-    let words = match action(&name) {
-        Ok(words) => words,
-        Err(why) => return live::gesture(&name, &why),
-    };
-
-    // a lock that came while the stroke was drawn is not walked around
-    if lock::holds() {
-        return;
+    if let Err(why) = dispatch(&name)
+        && !lock::holds()
+    {
+        live::gesture(&name, &why);
     }
+}
+
+fn dispatch(name: &str) -> Result<(), String> {
+    let config = config::get();
+    let words = action(config.gestures.get(name).map(String::as_str), lock::holds())?;
 
     /*
      * through the shell's own socket, the same path as the CLI: the verb is parsed and
@@ -596,7 +616,7 @@ fn act(verdict: Verdict) {
     let spawned = thread::Builder::new()
         .name(String::from("gesture-verb"))
         .spawn({
-            let name = name.clone();
+            let name = name.to_owned();
 
             move || match cli::call(&words) {
                 Ok(Reply::Done(_)) => {}
@@ -606,9 +626,7 @@ fn act(verdict: Verdict) {
             }
         });
 
-    if let Err(error) = spawned {
-        eprintln!("gesture: {error}");
-    }
+    spawned.map(|_| ()).map_err(|error| error.to_string())
 }
 
 /*
@@ -751,7 +769,26 @@ fn scene(stroke: &[Point], level: f32, reduced: bool, hint: Option<String>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{Request, action, check};
+
+    #[test]
+    fn trigger_requires_one_valid_name_and_an_unlocked_mapping() {
+        assert_eq!(
+            Request::parse(&["trigger", "swipe-left"]),
+            Some(Request::Trigger("swipe-left".into()))
+        );
+        assert_eq!(Request::parse(&["trigger"]), None);
+        assert_eq!(Request::parse(&["trigger", "bad name"]), None);
+        assert_eq!(Request::parse(&["trigger", "one", "two"]), None);
+        assert_eq!(Request::parse(&[]), Some(Request::Draw));
+        assert_eq!(
+            action(Some("island collapse"), false).unwrap(),
+            ["island", "collapse"]
+        );
+        assert!(action(None, false).is_err());
+        assert!(action(Some("island collapse"), true).is_err());
+        assert!(action(Some("gesture trigger swipe-left"), false).is_err());
+    }
 
     // the verbs a gesture may run are named, so none that types, runs a program, waits or ends
     // the session gets through, nor one the CLI gains later
