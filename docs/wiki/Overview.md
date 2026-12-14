@@ -12,7 +12,7 @@ Click a window to focus it, or use the arrow keys and press Enter. The first key
 
 Choose **Up** or **Down** in a workspace header to move it one position on its monitor. You can also move the keyboard ring to a header control with the arrow keys and press Enter. The overview stays open and follows the compositor’s order.
 
-Niri can move any workspace by ID. Umbriel offers these controls only for the focused workspace. Kanade rechecks focus and the adjacent workspace before sending the action. If focus changes between that check and the action, Umbriel can move the newly focused workspace.
+Niri can move any workspace by ID. Umbriel offers these controls only for the focused workspace. **Down** disappears when the next workspace is the automatic empty one at the end of the monitor’s list. You can still drag a window there or focus that empty workspace and move it **Up**. Kanade rechecks focus and the adjacent workspace before sending the action. If focus changes between that check and the action, Umbriel can move the newly focused workspace.
 
 ## Move a window
 
