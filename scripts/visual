@@ -91,7 +91,10 @@ def moving(samples):
     return False
 
 
-def check_picker(home, env, shell, cli, binary, output):
+PICKER_SECONDS = 2
+
+
+def check_picker(home, env, shell, cli, output):
     target = home / 'Pictures/Wallpapers/target.png'
     source = home / 'source.png'
     # The picker always selects the only file in its directory. Set a different
@@ -104,23 +107,31 @@ def check_picker(home, env, shell, cli, binary, output):
         return difference(Image.new('RGB', image.size, color), image, 10)[1] < 0.05
 
     wait_for('initial wallpaper', lambda: visible('orange'), shell)
-    cli('wallpaper', 'set', source)
-    wait_for('source wallpaper', lambda: visible('navy'), shell)
-    cli('wallpaper', 'open')
-    wait_for('picker preview', lambda: visible('orange'), shell)
-    samples = []
-    with service([binary, 'wallpaper', 'set', target], env) as setter:
-        deadline = time.monotonic() + 3
+    picture = 'wallpapers/pictures/picture'
+    for case, command in [('preview', ('wallpaper', 'set', target)),
+                          ('press', ('ui', 'press', picture))]:
+        cli('wallpaper', 'set', source)
+        # A local crop can be navy before the previous effect finishes. A second
+        # set during that interval reverses it instead of starting a new effect.
+        time.sleep(PICKER_SECONDS)
+        wait_for('source wallpaper', lambda: visible('navy'), shell)
+        cli('wallpaper', 'open')
+        cli('ui', 'wait', picture)
+        wait_for('picker preview', lambda: visible('orange'), shell)
+        cli(*command)
+        samples = []
+        deadline = time.monotonic() + PICKER_SECONDS + 1
         while time.monotonic() < deadline:
             samples.append(preview())
             time.sleep(0.05)
-        if setter.wait(timeout=10):
-            raise RuntimeError(f'{binary} wallpaper set failed')
-    if not moving(samples) or not visible('orange'):
-        for index, sample in enumerate(samples):
-            sample.save(output / f'picker-{index:03}.png')
-        raise RuntimeError(f'picker transition static or incomplete, see {output}/picker-*.png')
-    print('PASS wallpaper picker motion')
+        if not moving(samples) or not visible('orange'):
+            for index, sample in enumerate(samples):
+                sample.save(output / f'picker-{case}-{index:03}.png')
+            raise RuntimeError(f'picker {case} static or incomplete, see {output}/picker-{case}-*.png')
+        if case == 'preview':
+            cli('ui', 'wait', picture)
+            cli('wallpaper', 'close')
+        print(f'PASS wallpaper picker {case} motion ({len(samples)} samples)')
 
 
 def capture(args):
@@ -165,10 +176,16 @@ def capture(args):
                     Image.new('RGB', (1280, 720), 'orange').save(folder / 'target.png')
                     Image.new('RGB', (1280, 720), 'navy').save(home / 'source.png')
                     config.write_text(defaults.replace('wallpaper = false', 'wallpaper = true') +
-                                      '[wallpaper]\ntransition = "outline"\ntransition_duration = 2000\n')
-                    with service([binary], env) as shell:
-                        ready(shell)
-                        check_picker(home, env, shell, cli, binary, args.output)
+                                      '[wallpaper]\ntransition = "random"\n'
+                                      f'transition_duration = {PICKER_SECONDS * 1000}\n')
+                    # Sway stacks later background surfaces above earlier ones. Keep
+                    # awww's backing image below Kanade's transition layer.
+                    with service(['awww-daemon'], env) as daemon:
+                        wait_for('awww output', lambda: sp.run(
+                            ['awww', 'query'], env=env, capture_output=True, timeout=5).stdout, daemon)
+                        with service([binary], env) as shell:
+                            ready(shell)
+                            check_picker(home, env, shell, cli, args.output)
     return 0
 
 

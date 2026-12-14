@@ -17,6 +17,8 @@ Inspect the named PNGs side by side. White pixels in `diff-*.png` mark changes a
 
 ## Wallpaper picker motion
 
-Add `--picker` to the candidate capture to run an extra check with `awww`, `awww-daemon` and `setpriv` installed. It enables motion, opens the picker over a navy wallpaper and sets the orange preview through the CLI while the grid stays open. During the two-second outline transition, the check requires four distinct frames outside the grid and a return to orange. A static preview or abrupt cut fails and leaves `picker-*.png` samples in the capture directory. This checks visible movement, not frame pacing.
+Add `--picker` to the candidate capture with `awww`, `awww-daemon` and `setpriv` installed. The check starts a private `awww-daemon` before Kanade so Sway stacks Kanade's transition above the backing image.
+
+With motion enabled and the transition set to `random`, the check waits for a navy wallpaper to settle and opens the orange preview. It runs twice, first with `wallpaper set` while the grid stays open, then with `ui press` on the picture. Each two-second transition must show at least four distinct frames outside the grid and finish orange. A static preview or abrupt cut fails and leaves `picker-preview-*.png` or `picker-press-*.png` samples. The check measures visible movement, not frame pacing.
 
 Run `scripts/visual-test` for the comparison and motion tests with Python and Pillow alone.
