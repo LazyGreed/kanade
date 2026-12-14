@@ -84,6 +84,7 @@ pub enum Backdrop {
         image: Image,
         blurred: bool,
         shade: Color,
+        scrim: Color,
         otherwise: Color,
     },
     Solid(Color),
@@ -102,18 +103,24 @@ pub struct Fonts {
     pub fallback: Option<FontFile>,
 }
 
-// what the text and the pill are drawn in
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    Mono,
+    Paper,
+    Blur,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
+    pub finish: Finish,
     pub text: Color,
     pub muted: Color,
     pub critical: Color,
 
-    // the pill the password is typed in, and the avatar when there is no picture
-    pub pill: Color,
-
-    // its hairline edge, so it shows on a backdrop as dark as it is
+    pub plate: Color,
     pub rim: Color,
+    pub action: Color,
+    pub on_action: Color,
 }
 
 // the machine's battery, as the lock screen shows it: the percent, and whether the charger is in
@@ -184,7 +191,7 @@ pub struct Scene {
     pub date: String,
     pub time: String,
 
-    // who is signed in, and their picture, else their initial on the pill
+    // who is signed in, and their picture, else their initial on the plate
     pub name: String,
     pub face: Option<Image>,
 

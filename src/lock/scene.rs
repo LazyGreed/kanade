@@ -11,7 +11,7 @@ use kanade_runtime::{Color, LayerWindow, Monitor, Monitors, Rectangle};
 use kanade_runtime::{MutexExt, service::Service};
 
 use crate::clock::Note;
-use crate::look::{LockBackdrop, LockMedia};
+use crate::look::{Finish, LockBackdrop, LockMedia, Tone};
 use crate::sources::battery::BatteryLevel;
 use crate::sources::notifications::Notifications;
 use crate::sources::playback::{Keys, NowPlaying, Remote};
@@ -54,11 +54,8 @@ fn scened(monitor: &Monitor) -> Scene {
         .then(|| wallpaper::Shown::read().on(&monitor.name).cloned())
         .flatten();
 
-    // light text over a wallpaper, as macOS's; the island's own over a solid color
-    let roles = match &wallpaper {
-        Some(_) => theme::ISLAND_DARK,
-        None => theme::island(),
-    };
+    let roles = theme::island();
+    let appearance = &config::get().appearance;
 
     let backdrop = match wallpaper {
         Some(wallpaper) => Backdrop::Wallpaper {
@@ -68,6 +65,7 @@ fn scened(monitor: &Monitor) -> Scene {
                 wallpaper.light,
                 backdrop == LockBackdrop::Dimmed,
             )),
+            scrim: color(theme::lock_scrim(appearance.tone)),
             otherwise: color(roles.surface),
         },
         None => Backdrop::Solid(color(roles.surface)),
@@ -138,14 +136,92 @@ fn scened(monitor: &Monitor) -> Scene {
         battery,
         waiting,
         media,
-        palette: Palette {
-            text: color(roles.on_surface),
-            muted: color(roles.on_surface_variant),
-            critical: color(theme::SEMANTIC.critical),
-            pill: color(theme::SEMANTIC.island_surface),
-            rim: color(theme::ISLAND_DARK.outline),
-        },
+        palette: palette(appearance.finish, appearance.tone, roles),
         fonts,
+    }
+}
+
+fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
+    use kanade_lock::Finish as Material;
+    let (finish, action, on_action) = match finish {
+        Finish::Mono => (
+            Material::Mono,
+            theme::WIDGET_ACTION.0,
+            theme::WIDGET_ACTION.1,
+        ),
+        Finish::Paper => (Material::Paper, roles.primary, roles.on_primary),
+        Finish::Blur => (Material::Blur, roles.primary, roles.on_primary),
+    };
+    let mut critical = theme::Palette::notebook(tone).critical;
+    let mut plate = color(roles.surface_container);
+    if finish == Material::Blur {
+        plate.alpha = 196;
+        // Keep errors readable on translucent plates over the opposite wallpaper extreme.
+        critical = theme::mix(critical, roles.on_surface, 0.24);
+    }
+    Palette {
+        finish,
+        text: color(roles.on_surface),
+        muted: color(roles.on_surface_variant),
+        critical: color(critical),
+        plate,
+        rim: color(roles.outline),
+        action: color(action),
+        on_action: color(on_action),
+    }
+}
+
+#[test]
+fn lock_colors_cover_both_wallpaper_extremes_and_the_solid_fallback() {
+    use theme::{contrast, over, tint};
+    let rgb = |c: kanade_lock::Color| Color::rgba(c.red, c.green, c.blue, c.alpha);
+    for tone in [Tone::Light, Tone::Dark] {
+        let notebook = theme::Palette::notebook(tone);
+        let tinted = match tone {
+            Tone::Light => tint::paper(tint::NEUTRAL),
+            Tone::Dark => tint::roles(tint::NEUTRAL),
+        };
+        for (finish, roles) in [
+            (Finish::Mono, theme::widget(tone, |_| None)),
+            (Finish::Paper, notebook.shell()),
+            (Finish::Blur, tinted),
+        ] {
+            let p = palette(finish, tone, roles);
+            assert_eq!(p.text, color(roles.on_surface));
+            assert_eq!(p.muted, color(roles.on_surface_variant));
+            if finish == Finish::Paper {
+                assert_eq!(p.plate, color(notebook.inset));
+                assert_eq!(p.critical, color(notebook.critical));
+            }
+            assert_eq!(p.rim, color(roles.outline));
+            assert_eq!(
+                p.action,
+                color(if finish == Finish::Mono {
+                    theme::WIDGET_ACTION.0
+                } else {
+                    roles.primary
+                })
+            );
+            assert_eq!(p.plate.alpha < 255, finish == Finish::Blur);
+            assert!(contrast(rgb(p.action), rgb(p.on_action)) >= 4.5);
+            for background in [Color::BLACK, Color::WHITE, roles.surface] {
+                let labels = over(theme::lock_scrim(tone), background);
+                assert!(contrast(rgb(p.text), labels) >= 4.5);
+                assert!(contrast(rgb(p.text), roles.surface) >= 4.5);
+                let plate = over(rgb(p.plate), background);
+                for ink in [p.text, p.muted] {
+                    assert!(
+                        contrast(rgb(ink), plate) >= 4.5,
+                        "{finish:?} {tone:?} {ink:?} {plate:?}"
+                    );
+                }
+                assert!(
+                    contrast(rgb(p.critical), over(rgb(p.plate), labels)) >= 4.5,
+                    "{finish:?} {tone:?}"
+                );
+                assert!(contrast(rgb(p.critical), roles.surface) >= 4.5);
+            }
+        }
     }
 }
 

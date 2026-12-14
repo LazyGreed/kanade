@@ -1,5 +1,5 @@
 //! A lock screen drawn, as macOS's: the date over a large time near the top; who is signed in, a
-//! black pill to type the password in and what became of the last one near the bottom.
+//! field to type the password in and what became of the last one near the bottom.
 
 pub(crate) mod player;
 
@@ -10,7 +10,10 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, S
 
 use crate::picture;
 use crate::text::{Font, Line};
-use crate::{Backdrop, Battery, Color, MediaControl, Palette, Scene};
+use crate::{Backdrop, Battery, Color, Finish, MediaControl, Palette, Scene};
+
+#[cfg(test)]
+mod tests;
 
 // the field, and the status under it, in logical pixels
 const WIDTH: f32 = 240.0;
@@ -116,6 +119,44 @@ pub(crate) struct Look<'a> {
     pub scale: f32,
 }
 
+// Limit the overlay to the clock, corner and identity regions. Prepare it once per backdrop.
+pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
+    let height = pixmap.height() as f32;
+    let top = ABOVE + (DATE * 1.5 + GAP + TIME) * scale / height;
+    let bottom = 1.0 - BELOW - (STATUS + HEIGHT + GAP * 2.0 + NAME * 2.0) * scale / height;
+    let fade = (0.12_f32).min((bottom - top) / 2.0);
+    if fade <= 0.0 {
+        picture::fill(pixmap, color);
+        return;
+    }
+    let clear = color.faded(0.0).skia();
+    let Some(shader) = LinearGradient::new(
+        Point::from_xy(0.0, 0.0),
+        Point::from_xy(0.0, height),
+        vec![
+            GradientStop::new(top, color.skia()),
+            GradientStop::new(top + fade, clear),
+            GradientStop::new(bottom - fade, clear),
+            GradientStop::new(bottom, color.skia()),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    let paint = Paint {
+        shader,
+        ..Paint::default()
+    };
+    pixmap.fill_rect(
+        Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, height).unwrap(),
+        &paint,
+        Transform::identity(),
+        None,
+    );
+}
+
 // how many physical pixels across the face is drawn at `scale`
 pub(crate) fn avatar(scale: f32) -> u32 {
     (AVATAR * scale).round() as u32
@@ -144,11 +185,6 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         }
     };
     let mut pixmap = backdrop.clone();
-    let pill = Pill {
-        fill: look.scene.palette.pill,
-        rim: look.scene.palette.rim,
-        scale: look.scale,
-    };
 
     let scale = look.scale;
     let (logical_width, logical_height) = look.size;
@@ -225,7 +261,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     let name_top = field_top - GAP - name_height;
     let avatar_top = name_top - GAP - AVATAR;
 
-    // their picture in a circle, else their initial on the pill
+    // their picture in a circle, else their initial
     let avatar = Body {
         x: middle - AVATAR / 2.0,
         y: avatar_top,
@@ -234,16 +270,21 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         radius: AVATAR / 2.0,
     };
     match look.face {
-        Some(face) => pixmap.draw_pixmap(
-            (avatar.x * scale).round() as i32,
-            (avatar.y * scale).round() as i32,
-            face.as_ref(),
-            &PixmapPaint::default(),
-            Transform::identity(),
-            None,
-        ),
+        Some(face) => {
+            pixmap.draw_pixmap(
+                (avatar.x * scale).round() as i32,
+                (avatar.y * scale).round() as i32,
+                face.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+            if let Some(shape) = rounded(avatar, scale) {
+                rim(&mut pixmap, &shape, palette.rim, scale);
+            }
+        }
         None => {
-            pill.draw(&mut pixmap, avatar);
+            plate(&mut pixmap, look, avatar);
 
             let initial: String = look
                 .scene
@@ -276,24 +317,42 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
 
     // the field, shaken aside after a password is refused
     let field = field(look);
-    pill.draw(&mut pixmap, field);
+    plate(&mut pixmap, look, field);
     typed(&mut pixmap, look, field);
 
     // what became of the last password
-    if !look.scene.status.is_empty() {
+    if let Some(faces) = look.faces
+        && !look.scene.status.is_empty()
+    {
+        let message = &look.scene.status;
+        let font = faces.covering(&faces.medium, message);
+        let line = font.shape(message, BODY * scale, false);
+        if matches!(look.scene.backdrop, Backdrop::Wallpaper { .. }) {
+            let width = line.width / scale + 24.0;
+            plate(
+                &mut pixmap,
+                look,
+                Body {
+                    x: middle - width / 2.0,
+                    y: status_top - 4.0,
+                    width,
+                    height: STATUS + 8.0,
+                    radius: 14.0,
+                },
+            );
+        }
         let color = if look.scene.critical {
             palette.critical
         } else {
             palette.muted
         };
-        text(
+        let baseline = (status_top + STATUS / 2.0) * scale + line.cap / 2.0;
+        font.draw(
             &mut pixmap,
-            |faces| &faces.medium,
-            &look.scene.status,
-            BODY,
-            false,
-            &|line| status_top + STATUS / 2.0 + line.cap / scale / 2.0,
+            &line,
+            (middle * scale - line.width / 2.0, baseline),
             color,
+            1.0,
         );
     }
 
@@ -364,7 +423,15 @@ pub(crate) fn caret(look: &Look) -> Option<Rect> {
 
 pub(crate) fn draw_caret(pixmap: &mut Pixmap, look: &Look, rect: Rect) {
     let mut paint = Paint::default();
-    paint.set_color(look.scene.palette.text.skia());
+    let palette = look.scene.palette;
+    paint.set_color(
+        if palette.finish == Finish::Mono {
+            palette.text
+        } else {
+            palette.action
+        }
+        .skia(),
+    );
     paint.anti_alias = true;
     pixmap.fill_rect(rect, &paint, Transform::identity(), None);
 }
@@ -552,7 +619,7 @@ fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32,
             pixmap,
             &line,
             (x * scale, (middle + line.cap / scale / 2.0) * scale),
-            palette.muted,
+            palette.text,
             1.0,
         );
         *right = x - 5.0;
@@ -581,7 +648,7 @@ fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32,
         label(pixmap, &mut right, &count);
 
         if let Some(path) = bell(right - BELL, middle - BELL / 2.0, BELL, scale) {
-            fill(pixmap, &path, palette.muted);
+            fill(pixmap, &path, palette.text);
         }
     }
 }
@@ -604,7 +671,7 @@ fn battery_glyph(
     };
     if let Some(shape) = rounded(outline, scale) {
         let mut paint = Paint::default();
-        paint.set_color(palette.muted.skia());
+        paint.set_color(palette.text.skia());
         paint.anti_alias = true;
         pixmap.stroke_path(
             &shape,
@@ -629,11 +696,11 @@ fn battery_glyph(
         radius: 1.0,
     };
     if let Some(shape) = rounded(charge, scale) {
-        fill(pixmap, &shape, palette.muted);
+        fill(pixmap, &shape, palette.text);
     }
 
     let mut paint = Paint::default();
-    paint.set_color(palette.muted.skia());
+    paint.set_color(palette.text.skia());
     if let Some(nub) = Rect::from_xywh(
         (x + BATTERY.0) * scale,
         (y + BATTERY.1 * 0.28) * scale,
@@ -662,7 +729,7 @@ fn battery_glyph(
         path.close();
 
         if let Some(path) = path.finish() {
-            fill(pixmap, &path, palette.text);
+            fill(pixmap, &path, palette.plate);
         }
     }
 }
@@ -749,31 +816,58 @@ pub(crate) fn shaken(since: f32) -> Option<f32> {
     })
 }
 
-// a pill of the shell's black, with the soft shadow its panes cast
-struct Pill {
-    fill: Color,
-    rim: Color,
-    scale: f32,
+fn plate(pixmap: &mut Pixmap, look: &Look, mut body: Body) {
+    let palette = look.scene.palette;
+    let scale = look.scale;
+    if palette.finish == Finish::Paper && body.width != body.height {
+        body.radius = 0.0;
+    }
+    let Some(shape) = rounded(body, scale) else {
+        return;
+    };
+    if palette.finish == Finish::Blur {
+        shadow(pixmap, body, scale);
+        if matches!(
+            look.scene.backdrop,
+            Backdrop::Wallpaper { blurred: false, .. }
+        ) && let Some(backdrop) = look.prepared
+            && backdrop.width() == pixmap.width()
+            && backdrop.height() == pixmap.height()
+            && let Some(rect) = shape.bounds().round_out()
+            && let Some(mut frost) = backdrop.clone_rect(rect)
+        {
+            picture::blur(&mut frost, (scale * 6.0).round() as u32);
+            let paint = Paint {
+                shader: tiny_skia::Pattern::new(
+                    frost.as_ref(),
+                    tiny_skia::SpreadMode::Pad,
+                    tiny_skia::FilterQuality::Nearest,
+                    1.0,
+                    Transform::from_translate(rect.x().max(0) as f32, rect.y().max(0) as f32),
+                ),
+                ..Paint::default()
+            };
+            pixmap.fill_path(
+                &shape,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
+        }
+    }
+    fill(pixmap, &shape, palette.plate);
+    rim(pixmap, &shape, palette.rim, scale);
 }
 
-impl Pill {
-    fn draw(&self, pixmap: &mut Pixmap, body: Body) {
-        let Some(shape) = rounded(body, self.scale) else {
-            return;
-        };
-
-        shadow(pixmap, body, self.scale);
-        fill(pixmap, &shape, self.fill);
-
-        let mut paint = Paint::default();
-        paint.set_color(self.rim.skia());
-        paint.anti_alias = true;
-        let stroke = Stroke {
-            width: self.scale,
-            ..Stroke::default()
-        };
-        pixmap.stroke_path(&shape, &paint, &stroke, Transform::identity(), None);
-    }
+fn rim(pixmap: &mut Pixmap, shape: &Path, color: Color, scale: f32) {
+    let mut paint = Paint::default();
+    paint.set_color(color.skia());
+    let stroke = Stroke {
+        width: scale,
+        ..Stroke::default()
+    };
+    pixmap.stroke_path(shape, &paint, &stroke, Transform::identity(), None);
 }
 
 // a body's rounded outline, in physical pixels

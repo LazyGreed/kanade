@@ -68,6 +68,7 @@ pub(crate) fn prepare(
             Backdrop::Wallpaper {
                 blurred,
                 shade,
+                scrim,
                 otherwise,
                 ..
             },
@@ -76,6 +77,7 @@ pub(crate) fn prepare(
             let by = blurred.then(|| (BLURRED_BY * scale).round().max(1.0) as u32);
 
             compose(&mut shown, wallpaper, by, *shade, *otherwise)?;
+            crate::paint::scrim(&mut shown, *scrim, scale);
         }
         (Backdrop::Wallpaper { otherwise, .. }, None) | (Backdrop::Solid(otherwise), _) => {
             fill(&mut shown, *otherwise);
@@ -193,7 +195,7 @@ fn stretch(pixmap: &Pixmap, onto: &mut Pixmap) {
     );
 }
 
-fn fill(pixmap: &mut Pixmap, color: Color) {
+pub(crate) fn fill(pixmap: &mut Pixmap, color: Color) {
     let Some(rect) = Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, pixmap.height() as f32)
     else {
         return;
@@ -369,6 +371,7 @@ mod tests {
                 },
                 blurred,
                 shade: Color::rgba(0, 0, 0, 31),
+                scrim: Color::rgba(0, 0, 0, 160),
                 otherwise: Color::rgba(40, 40, 40, 255),
             };
 
