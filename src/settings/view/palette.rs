@@ -1,6 +1,7 @@
 use super::*;
 use crate::config::Setting;
 use crate::settings::{file::Entry, input, path};
+use crate::theme::SWATCHES;
 use toml::Value;
 
 const ACCENT: &str = "appearance.custom_accent";
@@ -9,21 +10,6 @@ pub(super) const COLORS: &[&str] = &[
     "appearance.surface",
     "appearance.foreground",
     "appearance.gradient_end",
-];
-
-const SWATCHES: &[(&str, &str)] = &[
-    ("Ink", "#171921"),
-    ("Slate", "#39465A"),
-    ("Mist", "#CCD6E4"),
-    ("Paper", "#FAF6ED"),
-    ("Amber", "#ECA743"),
-    ("Coral", "#DF625B"),
-    ("Rose", "#C95385"),
-    ("Iris", "#8865D4"),
-    ("Cobalt", "#485BFF"),
-    ("Sky", "#64BCF1"),
-    ("Jade", "#279983"),
-    ("Mint", "#99E4C3"),
 ];
 
 // Pick the source and its color together so Undo restores both.
@@ -225,6 +211,18 @@ mod tests {
                 (path("appearance.gradient_angle", None), None),
             ]
         );
+    }
+
+    #[test]
+    fn swatches_match_the_exact_color_input_preview() {
+        assert!(!SWATCHES.is_empty());
+        for &(name, hex) in SWATCHES {
+            assert_eq!(
+                crate::appearance::hex(hex),
+                Some(Color::from(hex)),
+                "{name}"
+            );
+        }
     }
 
     #[test]
