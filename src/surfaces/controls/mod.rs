@@ -80,7 +80,12 @@ const KNOB_INSET: f32 = (SWITCH - KNOB) / 2.0;
 
 const ICON_GAP: f32 = 10.0;
 const VALUE_GAP: f32 = 6.0;
-const LEVEL_GAP: f32 = 8.0;
+
+// Three section gaps and one between the sliders share the fixed panel height.
+fn vertical_spacing() -> (f32, f32) {
+    let gap = theme::space::scaled(GAP);
+    (gap, INSET - 2.0 * (gap - GAP))
+}
 
 // compact room for "100", the dot matrix's readout
 const DOT_PITCH: f32 = 2.5;
@@ -105,15 +110,20 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
     let focus = settled(focus, &grid);
     let ring = open.then(|| focus.ring(&grid)).flatten();
 
+    let (gap, inset) = if focus.sub.is_none() {
+        vertical_spacing()
+    } else {
+        (GAP, INSET)
+    };
     let content = match &focus.sub {
         None => Column::new(children![
             rise(0, header(ring.as_ref())),
             rise(1, switches(dnd, ring.as_ref())),
-            rise(2, levels(ring.as_ref())),
+            rise(2, levels(ring.as_ref(), gap)),
             rise(3, profiles(ring.as_ref()))
         ])
         .width(WIDTH)
-        .gap(GAP),
+        .gap(gap),
         Some(Subsurface::Wifi) => wifi::networks(
             Connectivity::read().wifi,
             &Networks::read(),
@@ -151,7 +161,12 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
     Rectangle::new()
         .width(shape.width)
         .height(shape.height)
-        .padding(INSET)
+        .padding(Padding {
+            top: inset,
+            right: INSET,
+            bottom: inset,
+            left: INSET,
+        })
         .align_child(Start, Start)
         .child(content)
 }
@@ -927,7 +942,7 @@ fn run(press: Press) {
  * the speaker, its icon pressed to mute and its chevron to open the Audio sub-surface, then the
  * screen; with `audio` or `brightness` off its Service is never read, and its row is faded and empty
  */
-fn levels(ring: Option<&At>) -> Column {
+fn levels(ring: Option<&At>, gap: f32) -> Column {
     let speaker = modules::on("audio").then(|| {
         let audio = Audio::read();
 
@@ -1008,7 +1023,7 @@ fn levels(ring: Option<&At>) -> Column {
         None,
     );
 
-    Column::new(children![volume, brightness]).gap(LEVEL_GAP)
+    Column::new(children![volume, brightness]).gap(gap)
 }
 
 // opens the Audio sub-surface, faded and not pressable while `audio` is off
@@ -1795,6 +1810,18 @@ pub fn follow() {
 mod tests {
     use super::*;
     use crate::island::presentation::Input;
+
+    #[test]
+    fn vertical_spacing_preserves_room_for_targets() {
+        for (spacing, expected) in [(80, 6.4), (100, 8.0), (120, 9.6)] {
+            let mut config = config::Config::default();
+            config.appearance.spacing = spacing;
+            let _output = theme::Output::for_test(config);
+            let (gap, inset) = vertical_spacing();
+            assert_eq!(gap, expected);
+            assert!((2.0 * inset + 4.0 * gap - (2.0 * INSET + 4.0 * GAP)).abs() < 0.001);
+        }
+    }
 
     #[test]
     fn level_widths_align_volume_and_span_brightness_to_right_edge() {
