@@ -1,0 +1,14 @@
+version = 1
+name = "Dusk"
+
+[appearance]
+profile = "custom"
+tone = "dark"
+accent = "custom"
+custom_accent = "#E0A678"
+surface = "#222333"
+foreground = "#FFF1DD"
+gradient_end = "#422E42"
+gradient_angle = 135
+noise = 4
+ambient = 12
