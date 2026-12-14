@@ -1,0 +1,22 @@
+# Visual regression tests
+
+Compare a known-good Kanade binary with a candidate on the same machine. Keep fonts, renderer, compositor and scale fixed. Capture needs Python 3.10+, Pillow, Sway, swaybg, grim and dbus-daemon. Run as a regular user from the repository root.
+
+```sh
+run=$(mktemp -d)
+scripts/visual capture "$run/base" --binary /path/to/known-good/kanade
+scripts/visual capture "$run/current" --binary target/debug/kanade
+scripts/visual compare "$run/base" "$run/current" --diffs "$run/diffs"
+```
+
+Each capture creates a new directory. It uses the private bus, temporary home and 1280×720 headless Sway session from `scripts/smoke`. It checks geometry and colors before saving settled crops of the island, dock, controls, timer, notifications and settings for each finish in both tones. A surface that fails to settle leaves a full `*.failed.png` screenshot. Stop on capture failure.
+
+`compare` checks all 36 crops. Missing images, size changes and excessive pixel changes return a nonzero exit code. A pixel counts when any RGB channel changes by more than `--tolerance` (default 8). A crop fails when the changed fraction exceeds `--max-changed` (default 0.01). This allows small changes such as clock digits. For an exact comparison set both options to zero.
+
+Inspect the named PNGs side by side. White pixels in `diff-*.png` mark changes above tolerance. Use a fresh diff directory each time. Keep reviewed baselines as external artifacts and replace them only after inspecting intended changes.
+
+## Wallpaper picker motion
+
+Add `--picker` to the candidate capture to run an extra check with `awww`, `awww-daemon` and `setpriv` installed. It enables motion, opens the picker over a navy wallpaper and sets the orange preview through the CLI while the grid stays open. During the two-second outline transition, the check requires four distinct frames outside the grid and a return to orange. A static preview or abrupt cut fails and leaves `picker-*.png` samples in the capture directory. This checks visible movement, not frame pacing.
+
+Run `scripts/visual-test` for the comparison and motion tests with Python and Pillow alone.
