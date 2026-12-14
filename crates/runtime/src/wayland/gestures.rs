@@ -31,11 +31,45 @@ pub(super) struct Gestures {
     device: Option<ZwpPointerGestureSwipeV1>,
     swipe: Option<(WlSurface, Swipe)>,
     buttons: u32,
-    edge: Option<&'static str>,
-    timer: Option<RegistrationToken>,
+    fired_edge: Option<&'static str>,
+    timer: Option<(&'static str, RegistrationToken)>,
 }
 
 impl Gestures {
+    fn dwell_target(
+        &mut self,
+        kind: &PointerEventKind,
+        next: Option<&'static str>,
+    ) -> Option<&'static str> {
+        match kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => {
+                self.buttons = 0;
+                self.swipe = None;
+                self.fired_edge = None;
+                if matches!(kind, PointerEventKind::Leave { .. }) {
+                    return None;
+                }
+            }
+            PointerEventKind::Motion { .. } => {
+                if next == self.fired_edge {
+                    return None;
+                }
+                self.fired_edge = None;
+            }
+            PointerEventKind::Press { .. } => {
+                self.buttons += 1;
+                self.swipe = None;
+                return None;
+            }
+            PointerEventKind::Release { .. } => {
+                self.buttons = self.buttons.saturating_sub(1);
+                return None;
+            }
+            PointerEventKind::Axis { .. } => return None,
+        }
+        next.filter(|_| self.buttons == 0 && self.swipe.is_none())
+    }
+
     pub(super) fn bind(globals: &GlobalList, qh: &QueueHandle<WaylandState>) -> Self {
         let mut gestures = Self::default();
         if HANDLER.get().is_some() {
@@ -99,7 +133,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for WaylandState {
             Event::Begin {
                 surface, fingers, ..
             } => {
-                state.cancel_edge();
+                state.cancel_dwell_timer();
                 state.gestures.swipe = (fingers == 3
                     && state.gestures.buttons == 0
                     && state.window(&surface).is_some())
@@ -142,7 +176,8 @@ fn edge((x, y): (f64, f64), width: u32, height: u32) -> Option<&'static str> {
 
 impl WaylandState {
     pub(super) fn drop_gestures(&mut self) {
-        self.cancel_edge();
+        self.cancel_dwell_timer();
+        self.gestures.fired_edge = None;
         self.gestures.buttons = 0;
         self.gestures.swipe = None;
         if let Some(device) = self.gestures.device.take() {
@@ -150,61 +185,46 @@ impl WaylandState {
         }
     }
 
-    fn cancel_edge(&mut self) {
-        self.gestures.edge = None;
-        if let Some(timer) = self.gestures.timer.take() {
+    fn cancel_dwell_timer(&mut self) {
+        if let Some((_, timer)) = self.gestures.timer.take() {
             self.loop_handle.remove(timer);
         }
     }
 
     pub(super) fn track_gestures(&mut self, event: &PointerEvent) {
         let Some(handler) = HANDLER.get() else { return };
-        match &event.kind {
-            PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => {
-                self.gestures.buttons = 0;
-                self.gestures.swipe = None;
-            }
-            PointerEventKind::Press { .. } => {
-                self.gestures.buttons += 1;
-                self.gestures.swipe = None;
-            }
-            PointerEventKind::Release { .. } => {
-                self.gestures.buttons = self.gestures.buttons.saturating_sub(1);
-            }
-            PointerEventKind::Motion { .. }
-                if self.gestures.buttons == 0 && self.gestures.swipe.is_none() =>
-            {
-                let next = self
-                    .window(&event.surface)
-                    .and_then(|window| edge(event.position, window.width, window.height));
-                if next == self.gestures.edge {
-                    return;
-                }
-                self.cancel_edge();
-                let Some(name) = next else { return };
-                self.gestures.edge = Some(name);
-                let surface = event.surface.clone();
-                let position = event.position;
-                let dwell = Timer::from_duration(Duration::from_millis(500));
-                self.gestures.timer = self
-                    .loop_handle
-                    .insert_source(dwell, move |_, _, state| {
-                        // Keep the edge latched until the pointer moves away.
-                        state.gestures.timer = None;
-                        if let Some(window) = state.window(&surface)
-                            && window.pointer.position().2
-                            && edge(position, window.width, window.height) == Some(name)
-                        {
-                            handler(name);
-                        }
-                        TimeoutAction::Drop
-                    })
-                    .ok();
-                return;
-            }
-            _ => {}
+        let next = match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => self
+                .window(&event.surface)
+                .and_then(|window| edge(event.position, window.width, window.height)),
+            _ => None,
+        };
+        let target = self.gestures.dwell_target(&event.kind, next);
+        if !matches!(event.kind, PointerEventKind::Enter { .. })
+            && self.gestures.timer.as_ref().map(|(name, _)| *name) == target
+        {
+            return;
         }
-        self.cancel_edge();
+        self.cancel_dwell_timer();
+        let Some(name) = target else { return };
+        let surface = event.surface.clone();
+        let position = event.position;
+        let dwell = Timer::from_duration(Duration::from_millis(500));
+        self.gestures.timer = self
+            .loop_handle
+            .insert_source(dwell, move |_, _, state| {
+                state.gestures.timer = None;
+                if let Some(window) = state.window(&surface)
+                    && window.pointer.position().2
+                    && edge(position, window.width, window.height) == Some(name)
+                {
+                    state.gestures.fired_edge = Some(name);
+                    handler(name);
+                }
+                TimeoutAction::Drop
+            })
+            .ok()
+            .map(|timer| (name, timer));
     }
 }
 
@@ -225,6 +245,42 @@ mod tests {
             assert_eq!(Swipe { x, y }.finish(false), expected);
             assert_eq!(Swipe { x, y }.finish(true), None);
         }
+    }
+
+    #[test]
+    fn direct_entry_arms_dwell_and_input_preserves_a_fired_edge() {
+        use PointerEventKind::*;
+        let mut gestures = Gestures::default();
+        let left = edge((0., 20.), 100, 40);
+        let motion = Motion { time: 1 };
+        assert_eq!(
+            gestures.dwell_target(&Enter { serial: 1 }, left),
+            Some("edge-left")
+        );
+        gestures.fired_edge = left;
+        for event in [
+            Press {
+                time: 2,
+                button: 1,
+                serial: 2,
+            },
+            Release {
+                time: 3,
+                button: 1,
+                serial: 3,
+            },
+            Axis {
+                time: 4,
+                horizontal: Default::default(),
+                vertical: Default::default(),
+                source: None,
+            },
+        ] {
+            assert_eq!(gestures.dwell_target(&event, None), None);
+            assert_eq!(gestures.dwell_target(&motion, left), None);
+        }
+        assert_eq!(gestures.dwell_target(&motion, None), None);
+        assert_eq!(gestures.dwell_target(&motion, left), left);
     }
 
     #[test]
