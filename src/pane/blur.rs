@@ -37,20 +37,21 @@ fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool 
 /*
  * whether panes are translucent now: the finish is Blur and the compositor will show its blur
  * behind them, through `ext-background-effect` or, under Umbriel, its own layer rule. Without one
- * the tint stays opaque to avoid showing sharp windows behind the pane
+ * the tint stays opaque by default. A custom opacity can still reveal sharp windows.
  */
 pub fn translucent() -> bool {
-    translucent_with(
-        theme::finish(),
-        kanade_runtime::blur_available(),
-        compositor::active() == Compositor::Umbriel && umbriel_rule().current_surface_enabled(),
-    )
+    theme::blur_enabled()
+        && translucent_with(
+            theme::finish(),
+            kanade_runtime::blur_available(),
+            compositor::active() == Compositor::Umbriel && umbriel_rule().current_surface_enabled(),
+        )
 }
 
 // whether the runtime may ask the protocol to blur behind the rects this module cuts; Umbriel has
 // no such request, only its compositor's rule, so a finish there never sends one
 fn behind_available() -> bool {
-    theme::finish() == Finish::Blur && kanade_runtime::blur_available()
+    theme::blur_enabled() && theme::finish() == Finish::Blur && kanade_runtime::blur_available()
 }
 
 // how long a read of Umbriel's config stands before its metadata is asked again; an edit shows

@@ -48,7 +48,7 @@ const OUTER_SEPARATION_SCALE: f32 = 0.15;
  * content over it keep their place mid-press or mid-drag
  */
 pub fn layer(pane: Pane) -> Rectangle {
-    let values = shader_values_for(
+    let mut values = shader_values_for(
         &pane,
         theme::island(),
         blur::translucent(),
@@ -56,6 +56,7 @@ pub fn layer(pane: Pane) -> Rectangle {
         theme::pane_rim(),
         theme::pane_outer_border(),
     );
+    values[FILL_ROW][3] *= theme::pane_opacity();
 
     Rectangle::new()
         .width(pane.width)
@@ -100,7 +101,7 @@ fn shader_values_for(
         ];
     }
 
-    // Only compositor-backed Blur uses a translucent fill.
+    // The finish sets the base alpha before the user's opacity multiplier.
     let mut fill = rgba(surface);
 
     if translucent {
@@ -136,11 +137,8 @@ fn shader_values_for(
 pub fn body_fill() -> Color {
     let surface = theme::island().surface;
 
-    if blur::translucent() {
-        theme::faded(surface, blur::FILL)
-    } else {
-        surface
-    }
+    let base = if blur::translucent() { blur::FILL } else { 1.0 };
+    theme::faded(surface, base * theme::pane_opacity())
 }
 
 fn rgba(color: Color) -> [f32; 4] {
