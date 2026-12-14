@@ -21,7 +21,7 @@ The default finish is **Mono** (`appearance.finish = "mono"`). Existing files an
 
 The lock screen uses the same finish and color tone for its clock, password field, status and media controls. `lock.backdrop` independently selects what appears behind them. Blur frosts the controls locally, so a sharp wallpaper stays sharp outside the controls. If the wallpaper cannot load, the current finish supplies the solid background.
 
-Settings → Lock screen previews changes with a sample account, wallpaper and player. Set `lock.clock_size` from 64 to 112 logical pixels and `lock.avatar = false` to hide the picture or initial. The account name stays visible. Both keys accept per-output overrides.
+Settings → [Lock screen](Lock.md) previews changes with a sample account, wallpaper and player. Set `lock.clock_size` from 64 to 112 logical pixels and `lock.avatar = false` to hide the picture or initial. The account name stays visible. Both keys accept per-output overrides.
 
 ## How Kanade reads it
 
@@ -88,6 +88,8 @@ Screen time records app IDs by default. Enable `screen-time.titles` only if you 
 
 ## Appearance and layout
 
+See [Appearance](Appearance.md) for day and night profiles, opacity, spacing, corner radius and blur. Use [Presets](Presets.md) to share global preferences.
+
 - `shell.mode = "combined"` joins the Island and Dock at `shell.edge` and `shell.align`. Switching back to `separate` restores their independent positions. `bar.on` changes how the Island looks in its small forms.
 - Set `dock.pinned` to an ordered list of desktop file IDs. Drag pinned icons to reorder them. For an unmatched app, check `kanade status` and map its window app ID to the desktop file ID under `[windows.apps]`.
 - Arrange `controls.tiles` with the pencil in Controls. The layout must fit three rows. Wi-Fi and Bluetooth need at least half a row each. See [Desk](Desk.md) for desktop widgets and notes.
@@ -104,6 +106,8 @@ Sync uses the global profile’s finish, accent and corner shape with the curren
 See [App sync](Appearance.md#app-sync) for GTK and Qt requirements, terminal and browser setup, and how to undo changes.
 
 ## Data and privacy
+
+- `clipboard.exclude` skips text containing any comma-separated phrase, ignoring case. An empty item invalidates the whole list. See [Clipboard](Clipboard.md#exclude-sensitive-text) for the effect on saved pins.
 
 - `calendar.paths` reads local `.ics` files and directories recursively. You can edit only events you create in Kanade, stored in `$XDG_DATA_HOME/kanade/events`. `calendar.reminder` adds a fallback for timed events. Zero leaves the event's own alarms active.
 - `calendar.subscriptions` accepts up to 16 public HTTPS feeds. Kanade treats `webcal://` as HTTPS and rejects redirects to HTTP. It keeps the last good copy on failure. Keep config files private if URLs contain tokens. Settings shows the full addresses. `kanade calendar-subscriptions status` identifies feeds by position. For account sync, see [Google Calendar](Google-Calendar.md).
@@ -172,8 +176,22 @@ tone_mode = "manual"
 # dark_at = "19:00"
 # Studio uses balanced Mono, Notebook uses square Paper and Glass uses rounded Blur with wallpaper accents. Custom restores your finish, shape and accent.
 profile = "custom"
+# Manual uses Profile. Schedule uses Light at and Dark at. Sun follows the weather location and falls back to those times.
+profile_mode = "manual"
+# Profile from the light time or sunrise until night
+day_profile = "notebook"
+# Profile from the dark time or sunset until day
+night_profile = "studio"
 # In Custom, follow the finish or choose rounded, balanced or square corners, per output
 shape = "finish"
+# Surface opacity in percent, % 50-100, per output
+opacity = 100
+# Spacing between items as a percentage of the default, % 80-120, per output
+spacing = 100
+# Use 0 to follow the corner style or set a radius in pixels, px 0-48, per output
+radius = 0
+# Allow background blur on supported compositors, per output
+blur_enabled = true
 # In Custom, use the finish, wallpaper or a custom color adjusted for contrast, per output
 accent = "finish"
 # Enter #RRGGBB for the Custom accent. Leave empty to use the finish, per output
@@ -186,6 +204,10 @@ accessibility = true
 motion = "bouncy"
 # installed family for shell labels; unset uses Open Sauce One. A family without a static SemiBold face renders regular weights, takes a restart
 # font = "Open Sauce One"
+# Installed icon theme to use when appearance sync is on
+# icon_theme = "Papirus"
+# Installed cursor theme to use when appearance sync is on
+# cursor_theme = "Adwaita"
 # the size of everything Kanade draws, on top of each output's own scale: 100% is unchanged, 125% a quarter larger. Windows already open keep their size; the lock screen is not scaled, % 80-200, per output
 scale = 100
 
@@ -234,6 +256,10 @@ agenda = true
 [privacy]
 # dots at the Island's trailing end while a microphone, camera or screen cast is in use, and the apps named in Controls, with whether a cast captures a window or a screen; not shown over a fullscreen window
 indicators = true
+
+[clipboard]
+# Skip text containing any of these comma-separated phrases, ignoring case
+# exclude = "private, confidential"
 
 [banners]
 # how a Banner comes in: "morph" out from under the Island, "drop" from the edge, or "fade"
@@ -350,9 +376,11 @@ tiles = ["wifi", "bluetooth", "caffeine", "dnd", "night-light", "focus"]
 [wallpaper]
 # the images the Wallpapers Surface shows, else ~/Pictures/Wallpapers; an empty folder is filled once from the Favorites list at https://github.com/ItsTerm1n4l/Wallpapers
 # directory = "~/Pictures/Wallpapers"
+# Local TOML file listing wallpaper collections
+# collections = "~/Pictures/collections.toml"
 # on, a wallpaper picked in the shell (the Wallpapers Surface, `kanade wallpaper shuffle`) is set on that monitor alone; off, on every monitor. `kanade wallpaper set --output` names one either way
 per_monitor = true
-# how awww moves to a new wallpaper: "simple" fades at its own pace, "fade" fades, "wipe" sweeps across, "grow" opens a circle and "outer" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and "random" lets awww pick one each time
+# contagion, outline and ripple animate in Kanade. For awww transitions, "simple" fades at its own pace, "fade" fades, "wipe" sweeps across, "grow" opens a circle and "outer" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and "random" lets awww pick one each time
 transition = "simple"
 # on, a moving image or video picked as the wallpaper is drawn by Kanade, at the speed it was made at, and pauses while the session is locked, the compositor's overview is open or a fullscreen or maximized window covers its monitor; off, awww shows such a file as its first picture
 moving = false
@@ -439,6 +467,10 @@ night_light = false
 [lock]
 # what the lock screen shows behind the clock: the wallpaper awww shows on that output "blurred", sharp as "wallpaper", "dimmed", or "solid"; solid also stands in for a wallpaper that is not png, jpeg, webp, gif or svg
 backdrop = "blurred"
+# Arrange the time on the lock screen, per output
+clock_layout = "classic"
+# Show battery status, weather or both while locked, per output
+widgets = "none"
 # size of the time on the lock screen in logical pixels, px 64-112, per output
 clock_size = 112
 # show the account picture or initial above the lock screen password field, per output
@@ -520,6 +552,10 @@ timeout = 10
 # appearance.tone = "dark"
 # appearance.finish = "mono"
 # appearance.shape = "finish"
+# appearance.opacity = 100
+# appearance.spacing = 100
+# appearance.radius = 0
+# appearance.blur_enabled = true
 # appearance.accent = "finish"
 # appearance.scale = 100
 # bar.width = 100
@@ -536,6 +572,8 @@ timeout = 10
 # desk.agenda_titles = false
 # desk.media_titles = false
 # desk.notes = false
+# lock.clock_layout = "classic"
+# lock.widgets = "none"
 # lock.clock_size = 112
 # lock.avatar = true
 ```
