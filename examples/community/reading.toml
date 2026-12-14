@@ -1,0 +1,8 @@
+version = 1
+
+[widget]
+id = "org.example.reading"
+seconds = 900
+text = "Reading"
+value = "Chapter 3 of 5"
+percent = 60

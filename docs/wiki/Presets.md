@@ -30,6 +30,8 @@ radius = 16
 blur_enabled = true
 ```
 
-Version 1 accepts only the preferences above plus `font`, `icon_theme` and `cursor_theme`. Use installed names with letters, digits, spaces or `._+-()`. Kanade downloads nothing. Unset optional preferences are omitted on export. Import leaves omitted keys, per-output overrides, accessibility preferences and automatic tone schedules alone. Those local choices can affect the result.
+Version 1 also accepts `font`, `icon_theme` and `cursor_theme`. Use installed names with letters, digits, spaces or `._+-()`. For custom colors use `surface`, `foreground` and `gradient_end` as `#RRGGBB`. Set `gradient_angle` to 0–359 degrees and `noise` and `ambient` to 0–100. `app_overrides` takes a comma-separated string such as `"kitty=dark,foot=light"`. Review application names before sharing. Import replaces the whole list when present.
+
+The `preset` commands work offline. See [Community](Community.md) to download a shared preset or publish a Desk widget. Unset optional preferences are omitted on export. Import leaves omitted keys, per-output overrides, accessibility preferences and automatic tone schedules alone. Those local choices can affect the result.
 
 Use a name of 1–80 characters on one line and a local UTF-8 TOML file up to 16 KiB. `inspect` checks it without writing. An unknown key, unsupported version or invalid value rejects the whole preset. Import writes all changes together to the Settings file. The running shell watches that file and reloads it. Restart Kanade for font changes and reopen existing windows for scale changes.

@@ -8,7 +8,7 @@ use toml::{Table, Value};
 use crate::config::{self, Config};
 use crate::settings::file::{self, Entry};
 
-const LIMIT: usize = 16 * 1024;
+pub(super) const LIMIT: usize = 16 * 1024;
 const KEYS: &[&str] = &[
     "profile",
     "tone",
@@ -16,6 +16,13 @@ const KEYS: &[&str] = &[
     "shape",
     "accent",
     "custom_accent",
+    "surface",
+    "foreground",
+    "gradient_end",
+    "gradient_angle",
+    "noise",
+    "ambient",
+    "app_overrides",
     "font",
     "scale",
     "opacity",
@@ -26,7 +33,7 @@ const KEYS: &[&str] = &[
     "cursor_theme",
 ];
 
-fn checked(document: &Table) -> Result<&Table, String> {
+pub(super) fn checked(document: &Table) -> Result<&Table, String> {
     if document.get("version").and_then(Value::as_integer) != Some(1) {
         return Err("expected preset version 1".into());
     }
@@ -50,9 +57,10 @@ fn checked(document: &Table) -> Result<&Table, String> {
             return Err(format!("appearance.{key:?} is not a preset preference"));
         }
         if let Some(text) = value.as_str() {
-            if text.len() > 256 || text.chars().any(char::is_control) {
+            let limit = if key == "app_overrides" { LIMIT } else { 256 };
+            if text.len() > limit || text.chars().any(char::is_control) {
                 return Err(format!(
-                    "appearance.{key}: expected one line up to 256 bytes"
+                    "appearance.{key}: expected one line up to {limit} bytes"
                 ));
             }
             if matches!(key.as_str(), "font" | "icon_theme" | "cursor_theme")
@@ -91,32 +99,44 @@ fn snapshot(name: &str, config: &Config) -> Result<String, String> {
         ("appearance".to_owned(), Value::Table(appearance)),
     ]);
     checked(&document)?;
-    toml::to_string(&document).map_err(|error| error.to_string())
+    let text = toml::to_string(&document).map_err(|error| error.to_string())?;
+    check_size(&text)?;
+    Ok(text)
 }
 
 pub(super) fn export(name: &str, path: Option<&str>) -> Result<String, String> {
     let text = snapshot(name, &config::layers(true).0)?;
     let Some(path) = path else { return Ok(text) };
-    File::create_new(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|error| format!("{path}: {error}"))?;
+    save(path, &text)?;
     Ok(format!("Exported {name} to {path}\n"))
 }
 
-fn read(input: impl Read) -> Result<Table, String> {
+fn check_size(text: &str) -> Result<(), String> {
+    if text.len() > LIMIT {
+        return Err("community file exceeds 16 KiB".into());
+    }
+    Ok(())
+}
+
+pub(super) fn save(path: &str, text: &str) -> Result<(), String> {
+    check_size(text)?;
+    File::create_new(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|error| format!("{path}: {error}"))
+}
+
+pub(super) fn read(input: impl Read) -> Result<Table, String> {
     let mut text = String::new();
     input
         .take(LIMIT as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|error| error.to_string())?;
-    if text.len() > LIMIT {
-        return Err("preset exceeds 16 KiB".into());
-    }
+    check_size(&text)?;
     text.parse::<Table>()
-        .map_err(|error| format!("invalid preset TOML: {}", error.message()))
+        .map_err(|error| format!("invalid TOML: {}", error.message()))
 }
 
-fn load(path: &str) -> Result<Table, String> {
+pub(super) fn load(path: &str) -> Result<Table, String> {
     if !std::path::Path::new(path).is_file() {
         return Err(format!("{path}: expected a local file"));
     }
@@ -142,8 +162,11 @@ fn edits(document: &Table) -> Result<Vec<Entry>, String> {
 }
 
 pub(super) fn import(path: &str) -> Result<String, String> {
-    let document = load(path)?;
-    let changes = file::set_all(edits(&document)?, &[]).map_err(|refusal| refusal.why)?;
+    apply(&load(path)?)
+}
+
+pub(super) fn apply(document: &Table) -> Result<String, String> {
+    let changes = file::set_all(edits(document)?, &[]).map_err(|refusal| refusal.why)?;
     let restart = changes
         .iter()
         .any(|change| change.was != change.now && change.path[1] == "font");
@@ -164,6 +187,13 @@ mod tests {
         let mut config = Config::default();
         config.appearance.font = Some("Open Sauce One".into());
         config.appearance.opacity = 75;
+        config.appearance.surface = Some("#123456".into());
+        config.appearance.foreground = Some("#abcdef".into());
+        config.appearance.gradient_end = Some("#333333".into());
+        config.appearance.gradient_angle = 359;
+        config.appearance.noise = 100;
+        config.appearance.ambient = 37;
+        config.appearance.app_overrides = "kitty=dark,foot=light".into();
         config.appearance.icon_theme = Some("Papirus-Dark".into());
         config.clipboard_exclude = Some("secret".into());
         let text = snapshot("Morning", &config).unwrap();
@@ -173,8 +203,36 @@ mod tests {
         assert_eq!(appearance["font"].as_str(), Some("Open Sauce One"));
         assert_eq!(appearance["icon_theme"].as_str(), Some("Papirus-Dark"));
         assert_eq!(appearance["opacity"].as_integer(), Some(75));
+        assert_eq!(appearance["surface"].as_str(), Some("#123456"));
+        assert_eq!(appearance["foreground"].as_str(), Some("#abcdef"));
+        assert_eq!(appearance["gradient_end"].as_str(), Some("#333333"));
+        assert_eq!(appearance["gradient_angle"].as_integer(), Some(359));
+        assert_eq!(appearance["noise"].as_integer(), Some(100));
+        assert_eq!(appearance["ambient"].as_integer(), Some(37));
+        assert_eq!(
+            appearance["app_overrides"].as_str(),
+            Some("kitty=dark,foot=light")
+        );
         assert!(!appearance.contains_key("sync"));
         assert_eq!(edits(&document).unwrap().len(), appearance.len());
+    }
+
+    #[test]
+    fn padded_app_overrides_round_trip_up_to_the_document_limit() {
+        let mut config = Config::default();
+        config.appearance.app_overrides = "kitty=dark".into();
+        let padding = LIMIT - snapshot("Padded", &config).unwrap().len();
+        config.appearance.app_overrides = format!("kitty={}dark", " ".repeat(padding));
+        let text = snapshot("Padded", &config).unwrap();
+        assert_eq!(text.len(), LIMIT);
+        let document = read(text.as_bytes()).unwrap();
+        assert_eq!(
+            checked(&document).unwrap()["app_overrides"].as_str(),
+            Some(config.appearance.app_overrides.as_str())
+        );
+
+        config.appearance.app_overrides.insert("kitty=".len(), ' ');
+        assert!(snapshot("Padded", &config).is_err());
     }
 
     #[test]
@@ -200,6 +258,13 @@ mod tests {
             "appearance.custom_accent='red'",
             "appearance.font='../local'",
             "appearance.cursor_theme='a;b'",
+            "appearance.surface='red'",
+            "appearance.foreground='#abc'",
+            "appearance.gradient_end='#12345g'",
+            "appearance.gradient_angle=360",
+            "appearance.noise=101",
+            "appearance.ambient=-1",
+            "appearance.app_overrides='kitty=invalid'",
             "appearance.sync=true",
             "clipboard.exclude='secret'",
             "hooks.command=['sh']",
