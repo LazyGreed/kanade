@@ -298,7 +298,14 @@ pub fn cycled(text: &str) -> Option<String> {
 
 // the tile at `at` swapped with its neighbor, `by` places away
 pub fn moved(list: &[Placed], at: usize, by: isize) -> Option<Vec<Placed>> {
-    let to = at.checked_add_signed(by).filter(|&to| to < list.len())?;
+    swapped(list, at, at.checked_add_signed(by)?)
+}
+
+pub fn swapped(list: &[Placed], at: usize, to: usize) -> Option<Vec<Placed>> {
+    if at == to || at >= list.len() || to >= list.len() {
+        return None;
+    }
+
     let mut list = list.to_vec();
 
     list.swap(at, to);
@@ -441,6 +448,18 @@ mod tests {
         let widths = widths(&row, 400.0, 8.0, 48.0);
 
         assert_eq!(widths.iter().sum::<f32>() + 16.0, 400.0);
+    }
+
+    #[test]
+    fn swap_preserves_sizes_and_rejects_a_fourth_row() {
+        let draft = parse(&list(&["wifi", "bluetooth", "dnd:full", "focus:full"])).unwrap();
+        assert!(swapped(&draft, 0, 3).is_none());
+        assert!(swapped(&draft, 0, 0).is_none());
+        assert!(swapped(&draft, draft.len(), 1).is_none());
+        let swapped = swapped(&draft, 0, 2).unwrap();
+        assert_eq!(swapped, [draft[2], draft[1], draft[0], draft[3]]);
+        let saved: Vec<_> = swapped.iter().map(Placed::to_string).collect();
+        assert_eq!(parse(&saved).unwrap(), swapped);
     }
 
     #[test]

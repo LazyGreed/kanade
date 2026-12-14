@@ -161,7 +161,11 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
             ring.as_ref(),
         ),
         Some(Subsurface::Focus) => focus_drawer(dnd, focus.offset, ring.as_ref()),
-        Some(Subsurface::Arrange { draft, chosen }) => arrange::view(draft, *chosen, ring.as_ref()),
+        Some(Subsurface::Arrange {
+            draft,
+            chosen,
+            swapping,
+        }) => arrange::view(draft, *chosen, *swapping, ring.as_ref()),
     };
 
     Rectangle::new()
@@ -233,7 +237,7 @@ fn tile_rows() -> Vec<Vec<(At, f32)>> {
 
                 match placed.tile {
                     Tile::Focus if placed.size == Size::Icon => {
-                        targets.push((At::FocusSwitch, at(width / 2.0)))
+                        targets.push((At::Focus, at(width / 2.0)))
                     }
                     Tile::Wifi | Tile::Bluetooth | Tile::Focus => {
                         let (knob, tile) = match placed.tile {
@@ -292,7 +296,11 @@ fn rows(sub: Option<&Subsurface>) -> Vec<Vec<(At, f32)>> {
         Some(Subsurface::Bluetooth) => bluetooth::rows(&Adapter::read(), &Prompt::read()),
         Some(Subsurface::Audio { apps_only }) => audio::rows(&mixer(), *apps_only),
         Some(Subsurface::Focus) => focus_rows(),
-        Some(Subsurface::Arrange { draft, chosen }) => arrange::rows(draft, *chosen),
+        Some(Subsurface::Arrange {
+            draft,
+            chosen,
+            swapping,
+        }) => arrange::rows(draft, *chosen, *swapping),
         _ => Vec::new(),
     }
 }
@@ -499,7 +507,7 @@ fn tile(
     let ring = on(target(placed.tile));
 
     Some(if placed.size == Size::Icon {
-        Box::new(round(item, ring || knob))
+        Box::new(round(item, ring, opens))
     } else {
         Box::new(switch(item, width, knob, ring, opens))
     })
@@ -689,7 +697,7 @@ fn focus() -> Switch {
 }
 
 // a switch as a round button, filled while on, faded and not pressable while unavailable
-fn round(item: Switch, ring: bool) -> Rectangle {
+fn round(item: Switch, ring: bool, opens: Option<At>) -> Rectangle {
     let roles = theme::island();
     let (fill, ink) = if item.on {
         (roles.primary, roles.on_primary)
@@ -703,10 +711,23 @@ fn round(item: Switch, ring: bool) -> Rectangle {
         .radius(SWITCH / 2.0)
         .fill(fill)
         .align_child(Center, Center)
-        .focus_border(ring, item.on)
-        .child(item.icon.on(18.0, ink));
+        .focus_border(ring, item.on);
 
-    let round = round.semantics(|| {
+    if let Some(at) = opens {
+        return round
+            .child(
+                Row::new(children![
+                    item.icon.on(18.0, ink),
+                    Icon::Forward.on(12.0, ink)
+                ])
+                .align(Center),
+            )
+            .semantics(|| toggle(Role::Button, item.name, &item.status, item.on, false))
+            .cursor(Cursor::Pointer)
+            .on_click(super::on_left(move || click(Act::Press(at.clone()))));
+    }
+
+    let round = round.child(item.icon.on(18.0, ink)).semantics(|| {
         toggle(
             Role::Toggle,
             item.name,
@@ -860,6 +881,16 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
     let on = item.on;
     let press = item.press;
 
+    // The full height beside the divider toggles, including the space around the knob.
+    let knob = if opens.is_some() {
+        Rectangle::new()
+            .width(KNOB_INSET + KNOB)
+            .height(SWITCH)
+            .align_child(End, Center)
+            .child(knob)
+    } else {
+        knob
+    };
     let knob = match (&press, &opens) {
         (Some(press), Some(_)) => {
             let press = press.clone();
@@ -907,7 +938,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             top: 0.0,
             right,
             bottom: 0.0,
-            left: KNOB_INSET,
+            left: if opens.is_some() { 0.0 } else { KNOB_INSET },
         })
         .align_child(Start, Center)
         .border_if(ring)
@@ -1629,6 +1660,7 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::FocusNightLight => night_light().press,
         At::Edit => return focus.arrange(config::get().tiles.clone()),
         At::Pick(_)
+        | At::Swap
         | At::Earlier
         | At::Later
         | At::Resize(_)
@@ -1699,8 +1731,10 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::Route(node) => {
             let mixer = mixer();
 
-            if let Some(stream) = mixer.streams.iter().find(|stream| stream.node == node) {
-                sound::ask_route(node, audio::next_route(stream, &mixer.outputs));
+            if let Some(stream) = mixer.streams.iter().find(|stream| stream.node == node)
+                && let Some(devices) = mixer.routes(stream)
+            {
+                sound::ask_route(node, stream.next_route(devices));
             }
 
             None
