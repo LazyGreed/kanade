@@ -43,7 +43,15 @@ struct Corner {
 @vertex
 fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> Corner {
     let quad = quads[index];
+    let corner = quad_corner(vertex);
 
+    // a shape's soft edge reaches half a pixel past it, letters and images fill theirs exactly
+    let grow = select(0.0, 1.0, quad.shape.w == 0.0);
+    let point = quad.rect.xy - grow + corner * (quad.rect.zw + grow * 2.0);
+    return project(point, mix(quad.source.xy, quad.source.zw, corner), index);
+}
+
+fn quad_corner(vertex: u32) -> vec2<f32> {
     var corners = array<vec2<f32>, 6>(
         vec2<f32>(0.0, 0.0),
         vec2<f32>(1.0, 0.0),
@@ -53,24 +61,17 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u3
         vec2<f32>(1.0, 1.0),
     );
 
-    let corner = corners[vertex];
+    return corners[vertex];
+}
 
-    // a shape's soft edge reaches half a pixel past it, letters and images fill theirs exactly
-    var grow = 1.0;
-
-    if quad.shape.w != 0.0 {
-        grow = 0.0;
-    }
-
-    let point = quad.rect.xy - grow + corner * (quad.rect.zw + grow * 2.0);
-
+fn project(point: vec2<f32>, uv: vec2<f32>, index: u32) -> Corner {
     let size = canvas.xy;
 
     var out: Corner;
 
     out.position = vec4<f32>(point.x / size.x * 2.0 - 1.0, 1.0 - point.y / size.y * 2.0, 0.0, 1.0);
     out.point = point;
-    out.source = mix(quad.source.xy, quad.source.zw, corner);
+    out.source = uv;
     out.index = index;
 
     return out;
@@ -104,6 +105,17 @@ fn coverage(distance: f32) -> f32 {
     return clamp(0.5 - distance, 0.0, 1.0);
 }
 
+fn clip_coverage(point: vec2<f32>, quad: Quad, flags: u32) -> f32 {
+    var clip = 1.0;
+    if (flags & 8u) != 0u {
+        clip = coverage(rounded_rectangle(point, quad.clip, quad.clip_radius, (flags & 2u) != 0u));
+    }
+    if (flags & 16u) != 0u {
+        clip *= coverage(rounded_rectangle(point, quad.inner_clip, quad.inner_radius, (flags & 4u) != 0u));
+    }
+    return clip;
+}
+
 @fragment
 fn fragment(corner: Corner) -> @location(0) vec4<f32> {
     let quad = quads[corner.index];
@@ -113,13 +125,7 @@ fn fragment(corner: Corner) -> @location(0) vec4<f32> {
     let dy = dpdy(corner.source);
 
     let flags = u32(quad.shape.y);
-    var clip = 1.0;
-    if (flags & 8u) != 0u {
-        clip = coverage(rounded_rectangle(corner.point, quad.clip, quad.clip_radius, (flags & 2u) != 0u));
-    }
-    if (flags & 16u) != 0u {
-        clip *= coverage(rounded_rectangle(corner.point, quad.inner_clip, quad.inner_radius, (flags & 4u) != 0u));
-    }
+    let clip = clip_coverage(corner.point, quad, flags);
 
     // images hold premultiplied colors already, the color's alpha fades them
     if quad.shape.w == 2.0 {

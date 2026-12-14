@@ -18,6 +18,7 @@ use super::Quads;
 // stateless quad pipeline objects shared by every window on the device
 pub struct QuadsShared {
     pub pipeline: RenderPipeline,
+    pub transition_pipeline: RenderPipeline,
     pub inputs: BindGroupLayout,
     pub picture_inputs: BindGroupLayout,
     pub sampler: Sampler,
@@ -47,7 +48,8 @@ impl QuadsShared {
             source: ShaderSource::Wgsl(
                 concat!(
                     include_str!("../../continuous.wgsl"),
-                    include_str!("../quads.wgsl")
+                    include_str!("../quads.wgsl"),
+                    include_str!("../transition.wgsl")
                 )
                 .into(),
             ),
@@ -60,27 +62,41 @@ impl QuadsShared {
             write_mask: ColorWrites::ALL,
         };
 
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: None,
-            layout: Some(&layout),
-            vertex: VertexState {
-                module: &module,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(FragmentState {
-                module: &module,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(target)],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let make_pipeline = |layout: &vello::wgpu::PipelineLayout, vertex, fragment| {
+            device.create_render_pipeline(&RenderPipelineDescriptor {
+                label: None,
+                layout: Some(layout),
+                vertex: VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target.clone())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let pipeline = make_pipeline(&layout, "vertex", "fragment");
+        let transition_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+            label: Some("image transition"),
+            bind_group_layouts: &[Some(&inputs), Some(&picture_inputs), Some(&picture_inputs)],
+            immediate_size: 0,
         });
+        let transition_pipeline = make_pipeline(
+            &transition_layout,
+            "transition_vertex",
+            "transition_fragment",
+        );
 
         // smooth between pixels and between the prepared sizes
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -99,6 +115,7 @@ impl QuadsShared {
 
         Self {
             pipeline,
+            transition_pipeline,
             inputs,
             picture_inputs,
             sampler,
@@ -111,6 +128,7 @@ impl Quads {
     pub fn new(device: &Device, shared: &QuadsShared) -> Self {
         Self {
             pipeline: shared.pipeline.clone(),
+            transition_pipeline: shared.transition_pipeline.clone(),
             inputs: shared.inputs.clone(),
             picture_inputs: shared.picture_inputs.clone(),
             sampler: shared.sampler.clone(),
