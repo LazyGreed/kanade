@@ -58,6 +58,7 @@ class VisualTest(unittest.TestCase):
         moving = visual['moving']
         self.assertFalse(moving([frames[0]] * 8))
         self.assertFalse(moving(frames[:2] * 5))
+        self.assertFalse(moving(frames[:3] * 5))
         self.assertTrue(moving(frames))
 
 
