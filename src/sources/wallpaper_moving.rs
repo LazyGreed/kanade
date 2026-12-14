@@ -48,6 +48,7 @@ use super::{compositor, fullscreen, niri, umbriel};
 use crate::island::motion::Mode;
 use crate::lock;
 
+pub(crate) mod effects;
 mod poster;
 
 // the most a moving wallpaper's file may be
@@ -299,17 +300,16 @@ fn showing(name: &str) -> Option<Showing> {
  */
 pub fn window(monitor: &Monitor) -> LayerWindow {
     use super::wallpaper::transition::{self, View};
+    let effects = effects::Effects::active(monitor);
     if let Some(image) = transition::frame(&monitor.name, View::Background) {
-        return shell().visible(true).child(
-            Rectangle::new()
-                .width(Size::Parent)
-                .height(Size::Parent)
-                .fill(image),
-        );
+        return shell().visible(true).child(effects.render(monitor, image));
     }
     let part = Moving::read_part(&monitor.name).part(&monitor.name);
 
     let Some(part) = part else {
+        if let Some(image) = effects.still(&monitor.name) {
+            return shell().visible(true).child(effects.render(monitor, image));
+        }
         // Sway stacks peers in creation order. Park only the transparent 1x1 surface on
         // Bottom so showing it enters Background after awww, even when we launched it.
         return shell()

@@ -16,7 +16,7 @@ use std::time::Instant;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Cursor, End, Image, ImageState, Key, Keyboard, Layer, LayerWindow, Monitor, Parent,
-    Rectangle, Row, Scroll, Size, Stack, Start, Text, Widget, WindowSize, Zone, children,
+    Rectangle, Row, Scroll, Stack, Start, Text, Widget, WindowSize, Zone, children,
 };
 use kanade_runtime::{
     Column, MutexExt,
@@ -30,6 +30,7 @@ use crate::lock;
 use crate::sources::wallpaper::transition::{self, View};
 use crate::sources::wallpaper::{self, From, Output, Unset};
 use crate::sources::wallpaper_moving;
+use crate::sources::wallpaper_moving::effects::{self, Effects};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, radius};
 use crate::view;
@@ -576,10 +577,21 @@ fn sync_preview() {
         }
     }
 
+    if next.is_empty() {
+        let island = IslandService::read();
+        let hovered = monitors
+            .iter()
+            .find(|m| island.inside(&m.name) && Effects::configured(&m.name).interactive());
+        effects::point(hovered.and_then(|m| {
+            let (x, y) = view::on_screen(&m.name, (0.0, 0.0))?;
+            Some((m.name.clone(), (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))))
+        }));
+    }
     let mut preview = Preview::write();
     if preview.by == next {
         preview.quiet();
     } else {
+        transition::cancel_preview();
         preview.by = next;
     }
 }
@@ -596,6 +608,8 @@ pub fn start() {
 }
 
 pub fn reload() {
+    transition::cancel_preview();
+    effects::point(None);
     sync_preview();
 }
 
@@ -607,7 +621,7 @@ pub fn reload() {
  * and in the overview. The window stays mapped with an empty child when it shows nothing, so its
  * layer order, fixed when it was created before the other windows, never changes. It draws from
  * `Preview` and keeps the visit's last ready picture while the next loads, from the runtime's
- * bounded image cache: no scrim and no decoder of its own
+ * bounded image cache. Explicit transition previews use the setter's decode limits.
  */
 pub fn preview(monitor: &Monitor) -> LayerWindow {
     let focused = Preview::read().by.get(&monitor.name).cloned();
@@ -615,7 +629,8 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     let previous = SHOWN.locked().get(&monitor.name).cloned();
     let (transition, wanted) = match focused {
         Some((visit, Target::Browse(path))) => (
-            transition::frame(&monitor.name, View::Preview(&path)),
+            transition::frame(&monitor.name, View::Preview(&path))
+                .or_else(|| transition::preview_frame(&monitor.name, &path)),
             Some((visit, path)),
         ),
         Some((visit, Target::Pending)) => {
@@ -649,12 +664,7 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     let image = transition.or_else(|| path.map(Image::cover));
     let visible = image.is_some();
     let child: Box<dyn Widget> = match image {
-        Some(image) => Box::new(
-            Rectangle::new()
-                .width(Size::Parent)
-                .height(Size::Parent)
-                .fill(image),
-        ),
+        Some(image) => Effects::active(monitor).render(monitor, image),
         None => Box::new(Rectangle::new().width(0.0).height(0.0)),
     };
 
@@ -698,10 +708,20 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
 
     let shape = view::largest();
 
-    Rectangle::new()
-        .width(shape.width)
-        .height(shape.height)
-        .padding(INSET)
+    let mut body = Rectangle::new().width(shape.width).height(shape.height);
+    if Effects::configured(monitor).interactive() {
+        let output = monitor.to_owned();
+        body = body.on_move(move |at| {
+            effects::point(Some((
+                output.clone(),
+                (
+                    (at.x / shape.width).clamp(0.0, 1.0),
+                    (at.y / shape.height).clamp(0.0, 1.0),
+                ),
+            )));
+        });
+    }
+    body.padding(INSET)
         .align_child(Start, Start)
         .semantics(|| Semantics::new(Role::Region, "wallpapers"))
         .child(
@@ -711,7 +731,7 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
                     search::field(Icon::Search, &pick.query, "Search wallpapers", width()),
                 )) as Box<dyn Widget>,
                 Box::new(view::rise(1, grid)),
-                Box::new(view::rise(2, footer(monitor, &pick, &found, all))),
+                Box::new(view::rise(2, footer(monitor, &pick, &found, &current, all))),
             ])
             .width(width())
             .gap(GAP),
@@ -886,7 +906,7 @@ fn tile(
  * what the ring is on, or how the last set went, how many pictures there are, of how many while
  * searching, and Shuffle, faded while there is nothing else to show
  */
-fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], all: usize) -> Row {
+fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], current: &[PathBuf], all: usize) -> Row {
     let (said, failed) = match &pick.setting {
         Setting::Failed(why) => (format!("Not set: {why}"), true),
         Setting::Waiting(path) => (format!("Setting {}", name(path)), false),
@@ -937,6 +957,14 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], all: usize) -> Row {
         pill.opacity(theme::DISABLED)
     };
 
+    let trial = trial_pair(pick, found, current);
+    let said = if trial.is_some() {
+        transition::preview_status()
+            .map(str::to_owned)
+            .unwrap_or(said)
+    } else {
+        said
+    };
     let said = Text::new(said)
         .size(theme::text::LABEL_SMALL)
         .color(if failed {
@@ -951,18 +979,59 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], all: usize) -> Row {
         })
         .elide();
 
-    Row::new(children![
+    let mut items = children![
         Column::new(children![said]).width(Parent),
         Text::new(count)
             .size(theme::text::LABEL_SMALL)
             .color(theme::island().on_surface_variant)
             .weight(theme::text::MEDIUM),
-        pill,
-    ])
-    .width(width())
-    .height(FOOTER)
-    .gap(GAP)
-    .align(Center)
+    ];
+    if let Some((source, target, index)) = trial {
+        let output = monitor.to_owned();
+        let from = at_tile(monitor, pick, index);
+        items.push(Box::new(
+            Rectangle::new()
+                .width(124.0)
+                .height(FOOTER)
+                .radius(theme::panel_radius(FOOTER / 2.0))
+                .border(1.0, theme::island().surface_container_high)
+                .align_child(Center, Center)
+                .cursor(Cursor::Pointer)
+                .semantics(|| Semantics::new(Role::Button, "Preview transition (Ctrl+P)"))
+                .on_click(super::on_left(move || {
+                    transition::preview(&output, source.clone(), target.clone(), from)
+                }))
+                .child(
+                    Text::new("Preview  Ctrl+P")
+                        .size(theme::text::LABEL_SMALL)
+                        .color(theme::island().on_surface)
+                        .weight(theme::text::SEMIBOLD),
+                ),
+        ));
+    }
+    items.push(Box::new(pill));
+    Row::new(items)
+        .width(width())
+        .height(FOOTER)
+        .gap(GAP)
+        .align(Center)
+}
+
+fn trial_pair(
+    pick: &Pick,
+    found: &[PathBuf],
+    current: &[PathBuf],
+) -> Option<(PathBuf, PathBuf, usize)> {
+    if pick.shuffle || matches!(pick.setting, Setting::Waiting(_)) {
+        return None;
+    }
+    let index = pick.selected?;
+    let target = found.get(index)?;
+    let source = current.first()?;
+    if source == target || !transition::can_preview() {
+        return None;
+    }
+    Some((source.clone(), target.clone(), index))
 }
 
 /*
@@ -990,7 +1059,15 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let pick = Pick::read().of(visit);
     let found = found(&pick.query);
 
-    let Some((mut pick, presses)) = pick.bounded(&found, &current).step(key, found.len()) else {
+    let pick = pick.bounded(&found, &current);
+    if key == Key::Shortcut('p') {
+        if let Some((source, target, index)) = trial_pair(&pick, &found, &current) {
+            transition::preview(monitor, source, target, at_tile(monitor, &pick, index));
+            IslandService::write().attend(monitor, Instant::now());
+        }
+        return true;
+    }
+    let Some((mut pick, presses)) = pick.step(key, found.len()) else {
         return false;
     };
 

@@ -1,4 +1,4 @@
-//! Static changes share the moving wallpaper's window. Only the setter decodes images.
+//! Static changes share the moving wallpaper's window. Setter and preview decode off the draw thread.
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ use kanade_runtime::{
 use super::{From, Output, Unset, decoded};
 use crate::config::{self, Transition};
 use crate::island::motion::Mode;
-use crate::sources::{compositor, niri, umbriel};
+use crate::sources::{compositor, niri, umbriel, wallpaper_moving};
 
 const FILE_LIMIT: u64 = 64 << 20;
 const PIXEL_BYTES: usize = 256 << 20;
@@ -213,6 +213,16 @@ pub(super) fn superseded() -> Unset {
     Unset::Refused(String::from("superseded by a newer wallpaper request"))
 }
 
+fn picture(path: &Path, remaining: &mut usize) -> Option<Arc<Bitmap>> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > FILE_LIMIT {
+        return None;
+    }
+    let (w, h, pixels) = decoded(path, 3840.0)?;
+    *remaining = remaining.checked_sub(pixels.len())?;
+    Some(Arc::new(Bitmap::from_rgba(w, h, pixels)))
+}
+
 impl Ticket {
     pub(super) fn new(output: &Output) -> Self {
         let ticket = Self::default();
@@ -265,21 +275,13 @@ impl Ticket {
                 if pictures.contains_key(file) {
                     continue;
                 }
-                if !self.current()
-                    || !file
-                        .metadata()
-                        .is_ok_and(|m| m.is_file() && m.len() <= FILE_LIMIT)
-                {
+                if !self.current() {
                     return false;
                 }
-                let Some((w, h, pixels)) = decoded(file, 3840.0) else {
+                let Some(image) = picture(file, &mut remaining) else {
                     return false;
                 };
-                let Some(left) = remaining.checked_sub(pixels.len()) else {
-                    return false;
-                };
-                remaining = left;
-                pictures.insert(file, Arc::new(Bitmap::from_rgba(w, h, pixels)));
+                pictures.insert(file, image);
             }
             layers.insert(
                 name,
@@ -391,6 +393,175 @@ pub(crate) fn frame(name: &str, view: View<'_>) -> Option<Image> {
     ))
 }
 
+// One picker can be expanded at a time. A trial never touches the setter's
+// tickets or layers, and superseded decodes cannot publish into another visit.
+#[derive(Default)]
+struct Trial {
+    request: Option<Arc<TrialRequest>>,
+    frame: Option<TrialFrame>,
+    failed: bool,
+}
+
+struct TrialFrame {
+    start: Instant,
+    target: PathBuf,
+    old: Arc<Bitmap>,
+    new: Arc<Bitmap>,
+}
+
+struct TrialRequest {
+    name: String,
+    source: PathBuf,
+    target: PathBuf,
+    transition: Transition,
+    origin: (f32, f32),
+}
+
+static TRIAL_CHANGED: LazyLock<Nudge> = LazyLock::new(Nudge::new);
+
+fn trial_path(path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    Some(wallpaper_moving::cached_still(path).unwrap_or_else(|| path.to_owned()))
+}
+
+impl TrialRequest {
+    fn decode(&self) -> Option<TrialFrame> {
+        let source = trial_path(&self.source)?;
+        let target = trial_path(&self.target)?;
+        let mut remaining = PIXEL_BYTES;
+        Some(TrialFrame {
+            old: picture(&source, &mut remaining)?,
+            new: picture(&target, &mut remaining)?,
+            target,
+            start: Instant::now(),
+        })
+    }
+}
+
+impl Service for Trial {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn listen() {
+        loop {
+            let request = {
+                let trial = Self::read();
+                TRIAL_CHANGED.clear();
+                trial.request.clone()
+            };
+            let Some(request) = request else {
+                let _ = TRIAL_CHANGED.receiver().recv();
+                continue;
+            };
+            let decoded = request.decode();
+            let mut trial = Self::write();
+            if !trial.current(&request) {
+                trial.quiet();
+                continue;
+            }
+            let Some(frame) = decoded else {
+                trial.failed = true;
+                drop(trial);
+                let _ = TRIAL_CHANGED.receiver().recv();
+                continue;
+            };
+            trial.frame = Some(frame);
+            drop(trial);
+            // The picker may be covered before it receives another frame.
+            if TRIAL_CHANGED
+                .receiver()
+                .recv_timeout(request.transition.duration)
+                .is_ok()
+            {
+                continue;
+            }
+            let mut trial = Self::write();
+            if trial.current(&request) {
+                *trial = Self::default();
+            } else {
+                trial.quiet();
+            }
+        }
+    }
+}
+
+impl Trial {
+    fn current(&self, request: &Arc<TrialRequest>) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, request))
+    }
+}
+
+pub(crate) fn can_preview() -> bool {
+    effect(config::get().transition)
+}
+
+pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, from: Option<From>) {
+    let transition = config::get().transition;
+    if source == target || !effect(transition) {
+        return;
+    }
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    let mut trial = Trial::write();
+    *trial = Trial {
+        request: Some(Arc::new(TrialRequest {
+            name: name.to_owned(),
+            source,
+            target,
+            transition: resolve(transition),
+            origin: origin(from),
+        })),
+        ..Trial::default()
+    };
+    TRIAL_CHANGED.nudge();
+    drop(trial);
+    STARTED.call_once(|| crate::supervise::spawn("wallpaper-preview", Trial::listen));
+}
+
+pub(crate) fn cancel_preview() {
+    if Trial::read().request.is_some() {
+        let mut trial = Trial::write();
+        *trial = Trial::default();
+        TRIAL_CHANGED.nudge();
+    }
+}
+
+pub(crate) fn preview_status() -> Option<&'static str> {
+    let trial = Trial::read();
+    trial.request.as_ref()?;
+    if trial.failed {
+        Some("Preview unavailable")
+    } else if trial.frame.is_none() {
+        Some("Loading preview")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn preview_frame(name: &str, path: &Path) -> Option<Image> {
+    let trial = Trial::read();
+    let request = trial.request.as_ref()?;
+    let frame = trial.frame.as_ref()?;
+    if request.name != name || frame.target != path || reduced() {
+        return None;
+    }
+    let elapsed = clock::now().saturating_duration_since(frame.start);
+    if elapsed >= request.transition.duration {
+        return None;
+    }
+    request_frame();
+    Some(Image::transition(
+        frame.old.clone(),
+        frame.new.clone(),
+        request.transition.kind,
+        elapsed.as_secs_f32() / request.transition.duration.as_secs_f32(),
+        request.origin,
+    ))
+}
+
 fn reduced() -> bool {
     config::get().island.motion == Mode::Reduced
 }
@@ -466,6 +637,36 @@ fn refresh<'a>(modes: impl Iterator<Item = (&'a str, u32)>, output: &Output) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trial_path_rejects_special_files_and_keeps_regular_stills() {
+        assert_eq!(trial_path(Path::new("/dev/null")), None);
+        let still = Path::new(file!());
+        assert_eq!(trial_path(still).as_deref(), Some(still));
+    }
+
+    #[test]
+    fn stale_trial_cannot_replace_a_replay_of_the_same_selection() {
+        let request = || {
+            Arc::new(TrialRequest {
+                name: "a".into(),
+                source: "ocean".into(),
+                target: "sunset".into(),
+                transition: Transition::default(),
+                origin: origin(None),
+            })
+        };
+        let first = request();
+        let second = request();
+        let mut trial = Trial {
+            request: Some(second.clone()),
+            ..Trial::default()
+        };
+        assert!(!trial.current(&first));
+        assert!(trial.current(&second));
+        trial.request = None;
+        assert!(!trial.current(&second));
+    }
 
     #[test]
     fn thumbnail_coordinates_count_from_the_top_and_cli_is_centered() {
