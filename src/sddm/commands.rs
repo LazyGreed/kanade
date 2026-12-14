@@ -232,7 +232,7 @@ fn info_text(w: &Where, config: &Config, name: &str) -> Result<String, String> {
             }
         }
 
-        match modes(&installed, false) {
+        match modes(&installed) {
             Ok(closed) if closed.is_empty() => {
                 text.push_str("readable by the sddm user: yes\n");
             }
@@ -311,7 +311,12 @@ fn bring(w: &Where, config: &Config) -> Result<String, String> {
     }
 
     let status = gather(w, config)?;
-    if status.steps.contains(&super::Step::Sync) {
+    if status.blocked {
+        return Ok(status.render());
+    }
+    if status.steps.contains(&super::Step::Sync)
+        && matches!(status.steps.first(), Some(super::Step::Root(_)))
+    {
         return Ok(status.then());
     }
     let mut text = locked(w, || apply(w, config, source_of, largest_output))?;

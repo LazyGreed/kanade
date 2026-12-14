@@ -19,7 +19,12 @@ If you’re switching display managers, read the [installer options](Installatio
 
 Run `kanade sddm status` as your desktop user after an upgrade. Read the report even if the command succeeds. SDDM can read the overlay while the selected theme is missing or outdated.
 
-Follow the printed steps in order. Run any requested `kanade sddm setup` and directory repairs as root before `kanade sddm sync` as your desktop user. If another config overrides the theme, edit the file the report names. Recheck status before logging out.
+Follow the printed steps in order. Stop if a step fails.
+
+1. If the report names stale theme files or a missing or stale `theme.conf.user`, run `kanade sddm setup` as root using the same Kanade version as your desktop. Both manual and automatic sync wait for a current installation.
+2. If the data directory is missing, run the printed `install -d` command as root. It uses the desktop user's numeric IDs. Inspect an existing directory before changing ownership. If the directory or backdrop is a link, inspect it and move the link aside before rerunning status.
+3. Run `kanade sddm sync` as your desktop user. This replaces or removes only the backdrop. An old image can remain visible after switching to a solid background until sync succeeds.
+4. If another config overrides the theme, edit the file the report names. Recheck status before logging out.
 
 ## Change the backdrop
 
