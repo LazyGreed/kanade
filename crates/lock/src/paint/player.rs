@@ -101,6 +101,35 @@ fn layout((width, height): (f32, f32), media: &Media, placement: Placement) -> O
     })
 }
 
+// A separate strip leaves the buttons and seek target in exactly the same place.
+fn meter(body: Body, height: f32) -> Option<Body> {
+    if body.x < 54.0 && height < 640.0 {
+        return None;
+    }
+    let (x, y) = if body.x >= 54.0 {
+        (body.x - 48.0, body.y + body.height * 0.5 - 18.0)
+    } else {
+        (body.x + body.width * 0.5 - 20.0, body.y - 44.0)
+    };
+    Some(Body {
+        x,
+        y,
+        width: 40.0,
+        height: 36.0,
+        radius: 14.0,
+    })
+}
+
+pub(crate) fn spectrum_visible(size: (f32, f32), scene: &Scene) -> bool {
+    scene
+        .media
+        .as_ref()
+        .filter(|m| m.playing)
+        .and_then(|m| layout(size, m, scene.preferences.placement))
+        .and_then(|panel| meter(panel.body, size.1))
+        .is_some()
+}
+
 pub(crate) fn hit(
     size: (f32, f32),
     media: &Media,
@@ -154,6 +183,23 @@ pub(super) fn draw(pixmap: &mut Pixmap, look: &Look) {
             fill(pixmap, &path, color);
         }
     };
+    if media.playing
+        && let Some(bars) = look.effects.bars
+        && let Some(strip) = meter(body, look.size.1)
+    {
+        plate(pixmap, look, strip);
+        for (i, level) in bars.into_iter().enumerate() {
+            let h = 3.0 + 19.0 * f32::from(level.min(100)) / 100.0;
+            block(
+                pixmap,
+                strip.x + 9.0 + i as f32 * 6.0,
+                strip.y + (strip.height - h) * 0.5,
+                4.0,
+                h,
+                palette.text,
+            );
+        }
+    }
     let right = layout
         .buttons
         .first()

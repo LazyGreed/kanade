@@ -35,6 +35,24 @@ impl Palette {
         media: Option<Media>,
         (width, height): (u32, u32),
     ) -> Option<Picture> {
+        self.preview_with_effects(
+            backdrop,
+            preferences,
+            media,
+            (width, height),
+            crate::Effects::default(),
+        )
+    }
+
+    /// A fixed frame and sample levels keep the miniature cacheable without audio capture.
+    pub fn preview_with_effects(
+        self,
+        backdrop: Backdrop,
+        preferences: Preferences,
+        media: Option<Media>,
+        (width, height): (u32, u32),
+        effects: crate::Effects,
+    ) -> Option<Picture> {
         if width == 0 || height == 0 || width > 4096 || height > 4096 {
             return None;
         }
@@ -91,6 +109,11 @@ impl Palette {
         };
         let look = Look {
             scene: &scene,
+            effects: paint::Frame {
+                depth: effects.depth,
+                phase: effects.animated.then_some(0.0),
+                bars: effects.spectrum.then_some([36, 90, 64, 24]),
+            },
             position: None,
             faces: Some(&faces),
             prepared: prepared.as_ref(),
