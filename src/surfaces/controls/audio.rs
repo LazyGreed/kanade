@@ -37,7 +37,7 @@ enum Line<'a> {
 
 impl Line<'_> {
     // what the row is, for the pointer to follow as the rows reorder
-    fn identity(self) -> (u8, Option<crate::sources::audio::Node>) {
+    fn identity(self) -> (u8, Option<Node>) {
         match self {
             Line::Speaker => (0, None),
             Line::Microphone => (1, None),
