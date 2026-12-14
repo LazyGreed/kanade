@@ -2282,6 +2282,22 @@ pub(crate) fn text_field(
     roles: &Palette,
     submit: impl Fn(String) + 'static,
 ) -> Box<dyn Widget> {
+    input_field(
+        TextInput::new(id).on_submit(submit),
+        id,
+        width,
+        placeholder,
+        roles,
+    )
+}
+
+pub(super) fn input_field(
+    input: TextInput,
+    id: &'static str,
+    width: f32,
+    placeholder: &str,
+    roles: &Palette,
+) -> Box<dyn Widget> {
     let token = ring::register(Stop::new(format!("field {id}")).input(id));
 
     outlined(
@@ -2292,11 +2308,10 @@ pub(crate) fn text_field(
             .padding(sides(10.0))
             .align_child(Start, Center)
             .child(input_hint(
-                TextInput::new(id)
+                input
                     .width(Parent)
                     .size(theme::text::LABEL)
-                    .color(roles.ink)
-                    .on_submit(submit),
+                    .color(roles.ink),
                 id,
                 placeholder,
                 theme::text::LABEL,
