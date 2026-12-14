@@ -18,6 +18,7 @@ struct LockSample {
     clock: u32,
     layout: &'static str,
     widgets: &'static str,
+    placement: &'static str,
     radius: u32,
     opacity: u32,
     spacing: u32,
@@ -42,6 +43,7 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
         clock: config.lock_clock_size,
         layout: config.lock_clock_layout,
         widgets: config.lock_widgets,
+        placement: config.lock_placement,
         radius: a.radius,
         opacity: a.opacity,
         spacing: a.spacing,
@@ -103,6 +105,8 @@ fn lock_layout_and_widgets_invalidate_cached_pixels() {
         assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
         previous = next;
     }
+    cfg.lock_placement = "right";
+    assert!(!Arc::ptr_eq(&previous, &lock_bitmap(&cfg).unwrap()));
 }
 
 #[test]
@@ -187,7 +191,10 @@ impl Playback {
         let (_, start, kind) = *self.run.get_or_insert_with(|| {
             let kind = if choice.kind == "random" {
                 use std::hash::{BuildHasher, RandomState};
-                let mut choices = Transition::KINDS.iter().copied().filter(|&k| k != "random");
+                let mut choices = Transition::KINDS
+                    .iter()
+                    .copied()
+                    .filter(|&k| !matches!(k, "random" | "simple"));
                 let index = RandomState::new().hash_one(now) as usize % choices.clone().count();
                 choices.nth(index).unwrap_or("fade")
             } else {
@@ -210,7 +217,7 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
         static PLAYER: RefCell<Playback> = RefCell::default();
     }
     let reduced = crate::config::get().island.motion == Mode::Reduced;
-    let image = PLAYER.with_borrow_mut(|player| {
+    let (image, effect) = PLAYER.with_borrow_mut(|player| {
         let (kind, progress) = player.frame(
             settings.read.transition,
             kanade_runtime::clock::now(),
@@ -220,13 +227,14 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
             kanade_runtime::request_frame();
         }
         let from = usize::from(player.reverse);
-        Image::transition(
+        let image = Image::transition(
             Arc::clone(&LANDSCAPES[from]),
             Arc::clone(&LANDSCAPES[1 - from]),
             kind,
             progress,
             (0.5, 0.5),
-        )
+        );
+        (image, kind)
     });
     let replay = text_button(
         "replay wallpaper.transition".into(),
@@ -240,6 +248,22 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
         roles,
         || PLAYER.with_borrow_mut(Playback::replay),
     );
+    let replay: Box<dyn Widget> = if settings.read.transition.kind == "random" && !reduced {
+        Box::new(
+            Column::new(vec![
+                replay,
+                Box::new(
+                    Text::new(humanized(effect))
+                        .size(theme::text::LABEL)
+                        .color(roles.graphite),
+                ),
+            ])
+            .gap(6.0)
+            .align(Center),
+        )
+    } else {
+        replay
+    };
     let width =
         (content() - fixed(replay.width()) - 16.0).min(if short_window() { 176.0 } else { 288.0 });
     let picture = Rectangle::new()
@@ -278,12 +302,44 @@ fn transition_tracks_duration_replay_choice_and_reduced_motion() {
 }
 
 #[test]
+fn replay_keeps_one_native_effect_for_the_entire_run() {
+    use std::time::Duration;
+    let mut player = Playback::default();
+    let start = Instant::now();
+    for &kind in Transition::KINDS {
+        let choice = Transition {
+            kind,
+            duration: Duration::from_secs(1),
+        };
+        player.replay();
+        let (selected, progress) = player.frame(choice, start, false);
+        assert_eq!(progress, 0.0);
+        assert_ne!(selected, "random");
+        if kind == "random" {
+            assert_ne!(selected, "simple");
+        }
+        assert!(Transition::KINDS.contains(&selected));
+        if kind != "random" {
+            assert_eq!(selected, kind);
+        }
+        assert_eq!(
+            player.frame(choice, start + choice.duration / 2, false),
+            (selected, 0.5)
+        );
+    }
+}
+
+#[test]
 fn chooser_exposes_all_transitions_and_replay() {
     let setting = crate::config::setting("wallpaper.transition").unwrap();
     let crate::config::Kind::Choice(options, _) = &setting.kind else {
         panic!()
     };
-    assert_eq!(options.names.len(), 9);
+    assert_eq!(options.names.len(), 14);
+    assert_eq!(options.names, Transition::KINDS);
+    for kind in ["liquid", "ink", "pixelate", "burn", "depth"] {
+        assert!(options.names.contains(&kind));
+    }
     assert!(LANDSCAPES[0].pixels != LANDSCAPES[1].pixels);
     let mut settings = Settings::default();
     let roles = Palette::notebook(Tone::Dark);
@@ -518,7 +574,7 @@ fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
 pub(super) fn custom_finish() -> Box<dyn Widget> {
     let live = crate::config::get();
     let a = &live.appearance;
-    let (radius, opacity, gap) = finish_metrics(a);
+    let (radius, _, gap) = finish_metrics(a);
     let shell = if a.finish == theme::finish() {
         theme::island()
     } else {
@@ -530,15 +586,13 @@ pub(super) fn custom_finish() -> Box<dyn Widget> {
         block(80.0, 0.0, 80.0, 116.0, desktop.primary),
         block(160.0, 0.0, 80.0, 116.0, desktop.ring()),
         block(240.0, 0.0, 80.0, 116.0, desktop.edge()),
-        block(
-            10.0,
-            10.0,
-            300.0,
-            96.0,
-            theme::faded(shell.surface, opacity)
-        )
-        .radius(radius)
-        .border(1.0, shell.outline),
+        crate::pane::layer(crate::pane::Pane {
+            width: 300.0,
+            height: 96.0,
+            radius,
+            united: None
+        })
+        .translate(10.0, 10.0),
         block(42.0, 40.0, 36.0, 36.0, shell.primary).radius(18.0),
         block(54.0, 51.0, 4.0, 14.0, shell.on_primary),
         block(62.0, 51.0, 4.0, 14.0, shell.on_primary),
