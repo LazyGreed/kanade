@@ -162,6 +162,7 @@ pub struct Seen {
     pub windows_count: usize,
     pub workspaces_count: usize,
     pub workspaces: Vec<WorkspaceInfo>,
+    pub(crate) trailing_empty: Vec<u64>,
     pub windows: Vec<StripWindow>,
 }
 
@@ -667,6 +668,16 @@ pub(crate) fn move_dragged_window(
     request_action(&action)
 }
 
+// Umbriel accepts Down into the automatic empty workspace but leaves the order unchanged.
+fn trailing_empty(rows: &[Json], row: &Json) -> bool {
+    row["occupied"] == false
+        && row["named"] != true
+        && row["persistent"] != true
+        && !rows.iter().any(|other| {
+            other["output"] == row["output"] && other["index"].as_u64() > row["index"].as_u64()
+        })
+}
+
 // These two actions address the focused workspace implicitly. Its ID and position
 // must still match the row the user chose, including the adjacent destination.
 fn reorder_action(
@@ -701,7 +712,12 @@ fn reorder_action(
     let mut adjacent = rows
         .iter()
         .filter(|ws| ws["output"] == output && ws["index"] == to);
-    if to == 0 || adjacent.next()?["id"] != target || adjacent.next().is_some() {
+    let destination = adjacent.next()?;
+    if to == 0
+        || destination["id"] != target
+        || adjacent.next().is_some()
+        || (!up && trailing_empty(rows, destination))
+    {
         return None;
     }
     Some(if up {
@@ -751,6 +767,32 @@ fn a_blocked_or_closed_toplevel_never_supplies_a_capture_identifier() {
     assert!(state.capture_identifier(id).is_none());
     state.raw_windows.clear();
     assert!(state.capture_identifier(id).is_none());
+}
+
+#[test]
+fn automatic_empty_workspace_can_move_up_but_cannot_receive_down() {
+    let mut rows = [
+        serde_json::json!({"id":"a","output":"DP","index":1,"occupied":true,"focused":true}),
+        serde_json::json!({"id":"b","output":"DP","index":2,"occupied":false,"focused":false}),
+        serde_json::json!({"id":"c","output":"HDMI","index":3,"occupied":true}),
+    ];
+    let mut state = Umbriel::default();
+    update_workspaces(&mut state, &rows);
+    assert_eq!(
+        state.seen.trailing_empty,
+        [state.workspace_bridge.id("b").unwrap()]
+    );
+    let down = |rows: &[Json]| reorder_action(rows, "a", "b", "DP", 1, false);
+    assert_eq!(down(&rows), None);
+    rows[0]["focused"] = false.into();
+    rows[1]["focused"] = true.into();
+    assert!(reorder_action(&rows, "b", "a", "DP", 2, true).is_some());
+    rows[0]["focused"] = true.into();
+    rows[1]["focused"] = false.into();
+    rows[1]["occupied"] = true.into();
+    update_workspaces(&mut state, &rows);
+    assert!(state.seen.trailing_empty.is_empty());
+    assert!(down(&rows).is_some());
 }
 
 #[test]
@@ -1181,6 +1223,7 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
     state.raw_workspaces = workspaces.to_vec();
     state.workspace_bridge.targets.clear();
     state.seen.workspaces_count = workspaces.len();
+    state.seen.trailing_empty.clear();
 
     let mut parsed_workspaces = Vec::with_capacity(workspaces.len());
     let mut explicit_focused_name = None;
@@ -1235,6 +1278,9 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
             }
         }
 
+        if trailing_empty(workspaces, ws) {
+            state.seen.trailing_empty.push(id);
+        }
         parsed_workspaces.push(WorkspaceInfo {
             id,
             index,
