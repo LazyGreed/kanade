@@ -51,7 +51,7 @@ Paths below are relative to `$XDG_CONFIG_HOME` (normally `~/.config`).
 
 - GTK 3 and 4 get CSS colors and selected corner rules. Themes and apps can override them. Qt uses palettes through `QT_QPA_PLATFORMTHEME=qt6ct` or `qt5ct`. The Qt style controls widget shapes. Restart GTK and Qt apps after changes.
 - Kitty needs an existing `kitty/kitty.conf`. Kanade appends `include kanade.conf` and signals running instances to reload when colors change.
-- Foot needs `include=colors.ini` in `foot/foot.ini` before sync writes `foot/colors.ini`. Start a new terminal to see changes.
+- For Foot 1.28, add `include=~/.config/foot/colors.ini` under `[main]` in `foot/foot.ini`. With a custom `$XDG_CONFIG_HOME`, use the literal absolute path to `foot/colors.ini`. Sync writes both palettes and selects the global tone for new terminals.
 - Luciole needs an existing `luciole/` directory. Use `color_scheme = "auto"` to follow the selected palette in `colors.toml`. Kanade seeds a missing `config.toml` with the corner scale. An existing user config or any edit to that seed leaves you in control of the scale.
 
 ### LibreWolf and Firefox

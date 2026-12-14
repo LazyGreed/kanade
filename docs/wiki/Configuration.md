@@ -160,7 +160,7 @@ edge = "top"
 align = "center"
 
 [appearance]
-# selects light or dark for Settings and all three finishes. Synced apps follow the global tone, per output
+# selects light or dark for Settings and all three finishes, per output
 tone = "dark"
 # "mono" uses wallpaper neutrals or gray with the selected accent. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque, per output
 finish = "mono"
