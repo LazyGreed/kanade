@@ -48,6 +48,7 @@ use spawn::*;
 use worker::*;
 
 use self::runtime::Runtime;
+pub(crate) use self::window::Cast;
 
 use std::collections::VecDeque;
 use std::fmt;
