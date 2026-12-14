@@ -2178,6 +2178,32 @@ mod tests {
     }
 
     #[test]
+    fn a_critical_primary_interrupts_and_restores_the_pinned_peek() {
+        let now = Instant::now();
+        let mut island = focused_on(MONITOR, now);
+        island.post(media(), now);
+        island.post(timer("a"), now);
+        island.input(MONITOR, Input::RightClick(Segment::Satellite), now);
+        island.input(MONITOR, Input::Wheel(1.0), now);
+
+        let check_peek = |island: &IslandService, at, activity: Activity| {
+            assert!(island.pinned(MONITOR));
+            assert_eq!(island.get(MONITOR).selected.as_ref(), Some(timer("a").id()));
+            let expected = Content {
+                presentation: Presentation::Peek,
+                activity: Some(activity),
+                satellite: None,
+            };
+            assert_eq!(island.content(MONITOR, at), [None, Some((expected, 1.0))]);
+        };
+        check_peek(&island, now + ms(1000), timer("a"));
+        island.post(battery(), now + ms(1000));
+        check_peek(&island, now + ms(2000), battery());
+        island.withdraw(battery().id(), now + ms(2000));
+        check_peek(&island, now + ms(3000), timer("a"));
+    }
+
+    #[test]
     fn stack_scroll_owns_the_wheel_only_while_there_is_a_choice() {
         let now = Instant::now();
         let mut island = focused_on(MONITOR, now);

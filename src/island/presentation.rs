@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::activity::{Activity, Detail, Frame, Id, Kind, Lifetime};
+use super::activity::{Activity, Detail, Frame, Id, Kind, Lifetime, Priority};
 use super::fade::InPlace;
 use super::geometry::TRAY_SLOTS;
 
@@ -555,12 +555,15 @@ impl Presentations {
             .first()
             .filter(|_| layout == "auto")
             .map(Activity::id);
-        // A surviving stack takes over the open Peek in place. A transient
-        // replacing it must not inherit interactive state such as a pin.
+        // A new critical primary interrupts even a Peek that survives as a
+        // satellite. Once shown, the user can still peek that satellite.
+        let interrupt = primary.is_some_and(|next| {
+            next.priority() == Priority::Critical && island.primary.as_ref() != Some(next.id())
+        });
         if let Some(Raised::Peek(id)) = &mut island.raised
-            && let Some(next) = primary.filter(|_| persistent)
+            && let Some(next) = primary
             && next.id() != id
-            && Some(&*id) != satellite
+            && (interrupt || (persistent && Some(&*id) != satellite))
         {
             id.clone_from(next.id());
         }
