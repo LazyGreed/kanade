@@ -60,6 +60,22 @@ impl Renderer {
         });
     }
 
+    pub(crate) fn transition(
+        &mut self,
+        area: Area,
+        radius: Corners,
+        frame: crate::style::Transition,
+    ) {
+        if area.width > 0.0 && area.height > 0.0 {
+            self.commands.push(Command::Transition {
+                frame,
+                area,
+                radius,
+                transform: self.transform,
+            });
+        }
+    }
+
     pub fn image(
         &mut self,
         area: Area,

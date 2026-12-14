@@ -88,6 +88,8 @@ impl Gpu {
                 commands,
             } => self.clip(scene, area, radius, transform, commands, canvas),
 
+            Command::Transition { .. } => unreachable!("transitions are always routed to quads"),
+
             // cuts and shaders split the drawing, so run handles them before they get here
             Command::Cut { .. } | Command::Shader { .. } => {}
         }

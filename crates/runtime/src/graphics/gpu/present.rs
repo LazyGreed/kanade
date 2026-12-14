@@ -6,7 +6,7 @@ use super::{Gpu, texture};
 
 impl Gpu {
     // false when the frame was skipped, so nothing was committed
-    pub fn draw(&mut self, commands: Vec<Command>, width: u32, height: u32) -> bool {
+    pub(crate) fn draw(&mut self, commands: Vec<Command>, width: u32, height: u32) -> bool {
         let atlas_drops = self.atlas_drops.get();
         let resized = self.config.width != width || self.config.height != height;
         let atlas_changed = self.atlas_seen != atlas_drops;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::animation::moving;
 use crate::graphics::{Area, Corners, Renderer, image};
 use crate::input::Target;
-use crate::style::Kind;
+use crate::style::{Kind, Picture};
 use crate::{Fill, Image, Radius, Size, Widget};
 
 use super::{Rectangle, child, targets, transform};
@@ -124,7 +124,10 @@ fn paint(rectangle: &Rectangle, renderer: &mut Renderer, area: Area, radius: Cor
 
 fn paint_image(fill: &Image, renderer: &mut Renderer, area: Area, radius: Corners) {
     let image = match &fill.picture {
-        Some(picture) => Arc::clone(picture),
+        Some(Picture::Still(picture)) => Arc::clone(picture),
+        Some(Picture::Transition(frame)) => {
+            return renderer.transition(area, radius, frame.clone());
+        }
 
         // still decoding, or unreadable
         None => match image::load(&fill.path, fill.thumbnail) {
