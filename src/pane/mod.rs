@@ -38,6 +38,8 @@ const EDGE_ROW: usize = 6;
 const RIM_ROW: usize = 7;
 const OUTER_ROW: usize = 8;
 const GLASS_EDGE_ROW: usize = 9;
+const GRADIENT_ROW: usize = 10;
+const EFFECTS_ROW: usize = 11;
 
 // Keep outer separation whisper-subtle so glass panes read as a single clean 1 px rim.
 const OUTER_SEPARATION_SCALE: f32 = 0.15;
@@ -48,15 +50,23 @@ const OUTER_SEPARATION_SCALE: f32 = 0.15;
  * content over it keep their place mid-press or mid-drag
  */
 pub fn layer(pane: Pane) -> Rectangle {
+    let roles = theme::island();
     let mut values = shader_values_for(
         &pane,
-        theme::island(),
+        roles,
         blur::translucent(),
         theme::pane_edge(),
         theme::pane_rim(),
         theme::pane_outer_border(),
     );
     values[FILL_ROW][3] *= theme::pane_opacity();
+    if let Some(effects) = theme::pane_effects(roles, values[FILL_ROW][3]) {
+        values[FILL_ROW][3] = effects.opacity;
+        let [x, y] = effects.axis;
+        let span = (x.abs() * pane.width + y.abs() * pane.height).max(f32::EPSILON);
+        values[GRADIENT_ROW] = rgba(effects.end);
+        values[EFFECTS_ROW] = [x / span, y / span, effects.grain, 1.0];
+    }
 
     Rectangle::new()
         .width(pane.width)
@@ -74,7 +84,7 @@ fn shader_values_for(
     outer: Color,
 ) -> Vec<[f32; 4]> {
     let surface = roles.surface;
-    let mut values = vec![[0.0; 4]; GLASS_EDGE_ROW + 1];
+    let mut values = vec![[0.0; 4]; EFFECTS_ROW + 1];
     let glass_flag = if translucent { 1.0 } else { 0.0 };
 
     values[0] = [pane.radius, glass_flag, 0.0, 0.0];
@@ -135,10 +145,11 @@ fn shader_values_for(
  * is filled with, so a dot and the body are one pane
  */
 pub fn body_fill() -> Color {
-    let surface = theme::island().surface;
-
+    let roles = theme::island();
     let base = if blur::translucent() { blur::FILL } else { 1.0 };
-    theme::faded(surface, base * theme::pane_opacity())
+    let opacity = base * theme::pane_opacity();
+    let alpha = theme::pane_effects(roles, opacity).map_or(opacity, |effects| effects.opacity);
+    theme::faded(roles.surface, alpha)
 }
 
 fn rgba(color: Color) -> [f32; 4] {
@@ -160,7 +171,7 @@ mod tests {
     fn pane_uniform_rows_respect_wgsl_alignment_and_budget() {
         assert_eq!(size_of::<[f32; 4]>(), 16);
         assert_eq!(align_of::<[f32; 4]>(), 4);
-        const { assert!(GLASS_EDGE_ROW < 16) };
+        const { assert!(EFFECTS_ROW < 16) };
 
         let pane = Pane {
             width: 320.0,
@@ -174,7 +185,8 @@ mod tests {
         let outer = Color::rgba(0, 0, 0, 108);
 
         let solid = shader_values_for(&pane, roles, false, edge, rim, outer);
-        assert_eq!(solid.len(), GLASS_EDGE_ROW + 1);
+        assert_eq!(solid.len(), EFFECTS_ROW + 1);
+        assert_eq!(solid[EFFECTS_ROW], [0.0; 4]);
         assert_eq!(solid[0], [20.0, 0.0, 0.0, 0.0]);
         assert!((solid[FILL_ROW][3] - 1.0).abs() < 1e-6);
         assert!((solid[OUTER_ROW][3] - (108.0 / 255.0) * OUTER_SEPARATION_SCALE).abs() < 1e-5);
