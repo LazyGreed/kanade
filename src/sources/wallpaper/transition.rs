@@ -596,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn random_resolves_to_a_native_effect_and_classics_keep_their_fallback() {
+    fn random_resolves_to_one_native_effect() {
         let random = Transition {
             kind: "random",
             ..Transition::default()
@@ -606,10 +606,30 @@ mod tests {
         assert!(animate(selected, false));
         assert_eq!(resolve(selected), selected);
         assert_eq!(selected.duration, random.duration);
+    }
+
+    #[test]
+    fn classic_effects_keep_their_kind_on_native_reversal_and_backend_fallback() {
+        let now = Instant::now();
+        let mut layer = ocean_to_sunset(&Ticket::default(), now);
+        layer.start = Some(now);
         for kind in ["simple", "fade", "wipe", "grow", "outer"] {
-            let classic = Transition { kind, ..random };
+            assert!(Transition::KINDS.contains(&kind));
+            let classic = Transition {
+                kind,
+                ..Transition::default()
+            };
             assert_eq!(resolve(classic), classic);
             assert!(animate(classic, false));
+            layer.transition = resolve(classic);
+            let mut reverse = layer
+                .retrace(&layer.path, &layer.source, &Ticket::default(), &layer.ready)
+                .unwrap();
+            reverse.hold(now + classic.duration / 2);
+            assert!(reverse.backwards);
+            assert_eq!(reverse.transition, classic);
+            assert_eq!(reverse.origin, layer.origin);
+
             assert_eq!(select_backend(classic, false, false), classic);
             assert_eq!(select_backend(classic, true, false).kind, "none");
             assert_eq!(select_backend(classic, false, true).kind, "none");
