@@ -23,6 +23,7 @@ use crate::look::Tone;
 mod colors;
 mod desktop;
 mod finish;
+mod icons;
 mod ini;
 mod portal;
 mod qt;
@@ -37,6 +38,7 @@ pub use worker::sync;
 use worker::*;
 
 use desktop::*;
+use icons::IconThemes;
 use ini::*;
 use qt::*;
 use state::*;
@@ -102,6 +104,98 @@ mod tests {
     }
 
     const GTK_THEMES: [&str; 2] = ["adw-gtk3", "adw-gtk3-dark"];
+
+    #[test]
+    fn installed_icon_and_cursor_choices_are_independent_of_tone() {
+        let root = temp_dir("icons");
+        let mut appearance = Appearance::default();
+        let resolve = |a: &Appearance| IconThemes::from_roots(a, [root.clone()]);
+        assert!(resolve(&appearance).icon.is_none());
+        assert!(resolve(&appearance).cursor.is_none());
+        for name in [ICON_LIGHT, ICON_DARK, "My Icons", "bad\nname"] {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("index.theme"), "[Icon Theme]\n").unwrap();
+        }
+        for name in [CURSOR_DARK, CURSOR_LIGHT, "My Cursor"] {
+            fs::create_dir_all(root.join(name).join("cursors")).unwrap();
+        }
+        for (tone, icon, cursor) in [
+            (Tone::Light, ICON_LIGHT, CURSOR_LIGHT),
+            (Tone::Dark, ICON_DARK, CURSOR_DARK),
+        ] {
+            appearance.tone = tone;
+            appearance.icon_theme = Some("  ".into());
+            appearance.cursor_theme = None;
+            let auto = resolve(&appearance);
+            assert_eq!(auto.icon.as_deref(), Some(icon));
+            assert_eq!(auto.cursor.as_deref(), Some(cursor));
+            appearance.icon_theme = Some("My Icons".into());
+            appearance.cursor_theme = Some("My Cursor".into());
+            let pinned = resolve(&appearance);
+            assert_eq!(pinned.icon, appearance.icon_theme);
+            assert_eq!(pinned.cursor, appearance.cursor_theme);
+        }
+        for invalid in [
+            "../My Icons",
+            "/My Icons",
+            "My Cursor",
+            "missing",
+            "bad\nname",
+        ] {
+            appearance.icon_theme = Some(invalid.into());
+            let found = resolve(&appearance);
+            assert!(found.icon.is_none());
+            assert_eq!(found.cursor, appearance.cursor_theme);
+        }
+        appearance.cursor_theme = Some("My Icons".into());
+        assert!(resolve(&appearance).cursor.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn gtk_skips_unavailable_choices_and_restores_only_owned_keys() {
+        let root = temp_dir("gtk-icons");
+        for which in GtkConfig::ALL {
+            let path = gtk_settings_path(&root, which);
+            fs::write(
+                &path,
+                "[Settings]\ngtk-icon-theme-name=Before\ngtk-cursor-theme-name=Original\n",
+            )
+            .unwrap();
+            let mut state = SyncState::default();
+            let mut icons = IconThemes {
+                icon: Some("Selected".into()),
+                cursor: None,
+            };
+            let apply = |icons: &IconThemes, state: &mut SyncState| {
+                let settings = GtkSettings {
+                    tone: Tone::Dark,
+                    desktop_theme: None,
+                    themes: &[],
+                    icons,
+                };
+                apply_gtk_config_with_save(which, &path, &settings, state, |_| Ok(())).unwrap();
+            };
+            apply(&icons, &mut state);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("gtk-icon-theme-name=Selected\n"));
+            assert!(text.contains("gtk-cursor-theme-name=Original\n"));
+            assert!(which.saved(&state).unwrap().cursor_theme.is_none());
+            icons.icon = None;
+            icons.cursor = Some("Pointer".into());
+            apply(&icons, &mut state);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(text.contains("gtk-icon-theme-name=Selected\n"));
+            assert!(text.contains("gtk-cursor-theme-name=Pointer\n"));
+            fs::write(&path, text.replace("Pointer", "Manual")).unwrap();
+            restore_gtk_config_with_save(which, &path, &mut state, |_| Ok(())).unwrap();
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                "[Settings]\ngtk-icon-theme-name=Before\ngtk-cursor-theme-name=Manual\n"
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn maps_tone_to_the_desktop_preference() {
@@ -306,9 +400,12 @@ mod tests {
             apply_gtk_config_with_save(
                 which,
                 &path,
-                Tone::Light,
-                Some("adw-gtk3-dark"),
-                &themes,
+                &GtkSettings {
+                    tone: Tone::Light,
+                    desktop_theme: Some("adw-gtk3-dark"),
+                    themes: &themes,
+                    icons: &IconThemes::default(),
+                },
                 &mut state,
                 |_| Ok(()),
             )
@@ -330,9 +427,12 @@ mod tests {
             apply_gtk_config_with_save(
                 which,
                 &path,
-                Tone::Dark,
-                Some("adw-gtk3"),
-                &themes,
+                &GtkSettings {
+                    tone: Tone::Dark,
+                    desktop_theme: Some("adw-gtk3"),
+                    themes: &themes,
+                    icons: &IconThemes::default(),
+                },
                 &mut state,
                 |_| Ok(()),
             )
@@ -369,9 +469,12 @@ mod tests {
             apply_gtk_config_with_save(
                 which,
                 &path,
-                Tone::Light,
-                Some("adw-gtk3"),
-                &themes,
+                &GtkSettings {
+                    tone: Tone::Light,
+                    desktop_theme: Some("adw-gtk3"),
+                    themes: &themes,
+                    icons: &IconThemes::default(),
+                },
                 &mut state,
                 |_| Ok(()),
             )
@@ -411,9 +514,12 @@ mod tests {
                 apply_gtk_config_with_save(
                     which,
                     &path,
-                    Tone::Light,
-                    None,
-                    &themes,
+                    &GtkSettings {
+                        tone: Tone::Light,
+                        desktop_theme: None,
+                        themes: &themes,
+                        icons: &IconThemes::default()
+                    },
                     &mut state,
                     |_| Ok(()),
                 )
