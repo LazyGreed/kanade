@@ -132,17 +132,19 @@ fn validate_text(key: &str, value: &Value) -> Result<(), String> {
             let mut apps = std::collections::HashSet::new();
             for pair in raw.split(',') {
                 let Some((app, tone)) = pair.split_once('=') else {
-                    return Err("expected comma-separated app=dark or app=light entries".into());
+                    return Err("expected comma-separated app=mode entries".into());
                 };
                 let app = app.trim();
-                if app.is_empty()
-                    || !app
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"._-+".contains(&b))
-                    || !matches!(tone.trim(), "dark" | "light")
+                if !matches!(
+                    app,
+                    "kitty" | "foot" | "luciole" | "browser" | "niri" | "umbriel"
+                ) {
+                    return Err(format!("unknown app {app:?}"));
+                }
+                if !matches!(tone.trim(), "dark" | "light" | "inherit" | "off")
                     || pair.contains(char::is_control)
                 {
-                    return Err("expected comma-separated app=dark or app=light entries".into());
+                    return Err(format!("expected dark, light, inherit or off for {app}"));
                 }
                 if !apps.insert(app) {
                     return Err(format!("duplicate tone override for {app}"));
@@ -244,6 +246,11 @@ pub(super) fn apply(
             {
                 problems.push((entry.line, format!("{shown}: expected a color as #RRGGBB")));
             }
+            Some(Setting {
+                key: "appearance.app_overrides",
+                kind: Kind::Text(field),
+                ..
+            }) if entry.node.value().as_str() == Some("") => (field.set)(config, None),
             Some(setting) => {
                 let value = entry.node.value();
                 if let Err(what) = validate_text(setting.key, &value)
