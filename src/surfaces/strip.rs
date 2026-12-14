@@ -4,11 +4,14 @@
 //! Clicking a tile focuses that window and collapses the island; arrows move a 2D ring across
 //! columns and stacked tiles, Enter focuses, Escape collapses.
 
+mod drag;
+
+use drag::Interaction;
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Image, ImageState, Key, Monitors, Padding, Parent, Rectangle, Reveal,
-    Row, ScrollArea, Stack, Start, Text, Widget, children,
+    Center, Column, Image, ImageState, Key, Monitors, Padding, Parent, Rectangle, Reveal, Row,
+    ScrollArea, Stack, Start, Text, Widget, children,
 };
 
 use super::pad::{self, Focus};
@@ -26,31 +29,39 @@ use crate::view;
 
 #[derive(Default)]
 struct Seen {
+    stream: Option<drag::Stream>,
     focused_output: Option<String>,
     workspaces: Vec<WorkspaceInfo>,
     windows: Vec<StripWindow>,
 }
 
 fn seen() -> Seen {
-    if crate::sources::compositor::active() == crate::sources::compositor::Compositor::Umbriel {
-        let source = Umbriel::read();
-        if !source.connected {
-            return Seen::default();
+    use crate::sources::compositor::{self, Compositor};
+    match compositor::active() {
+        Compositor::None => Seen::default(),
+        Compositor::Umbriel => {
+            let source = Umbriel::read();
+            if !source.connected {
+                return Seen::default();
+            }
+            Seen {
+                stream: Some(drag::Stream::Umbriel(source.drag_window())),
+                focused_output: source.seen.focused_output.clone(),
+                workspaces: source.seen.workspaces.clone(),
+                windows: source.seen.windows.clone(),
+            }
         }
-        Seen {
-            focused_output: source.seen.focused_output.clone(),
-            workspaces: source.seen.workspaces.clone(),
-            windows: source.seen.windows.clone(),
-        }
-    } else {
-        let source = Niri::read();
-        if !source.is_connected() {
-            return Seen::default();
-        }
-        Seen {
-            focused_output: source.seen.focused_output.clone(),
-            workspaces: source.seen.workspaces.clone(),
-            windows: source.seen.windows.clone(),
+        Compositor::Niri => {
+            let source = Niri::read();
+            if !source.is_connected() {
+                return Seen::default();
+            }
+            Seen {
+                stream: Some(drag::Stream::Niri(source.stream_id)),
+                focused_output: source.seen.focused_output.clone(),
+                workspaces: source.seen.workspaces.clone(),
+                windows: source.seen.windows.clone(),
+            }
         }
     }
 }
@@ -367,12 +378,26 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     } else {
         None
     };
+    let interaction = Interaction::read(seen.stream.filter(|_| open).map(|stream| {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // Changing row positions or revealing a keyboard selection cancels pointer capture.
+        let mut layout = DefaultHasher::new();
+        (room.to_bits(), reveal).hash(&mut layout);
+        for row in &strips {
+            row.workspace.hash(&mut layout);
+        }
+        drag::Session {
+            visit,
+            stream,
+            layout: layout.finish(),
+        }
+    }));
     let listed = Column::new(
         strips
             .iter()
             .enumerate()
             .map(|(index, strip)| -> Box<dyn Widget> {
-                let row = workspace(&seen, strip, ring);
+                let row = workspace(&seen, strip, ring, interaction);
                 match reveal {
                     Some((selected, token)) if selected == index => {
                         Box::new(Reveal::new(row, token))
@@ -388,9 +413,12 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     // workspaces past the room scroll inside the body
     let body: Box<dyn Widget> = if natural > room {
         Box::new(
-            ScrollArea::new("strip workspaces", listed)
-                .width(WIDTH)
-                .height(room),
+            ScrollArea::new(
+                "strip workspaces",
+                interaction.scroll_content(listed, natural),
+            )
+            .width(WIDTH)
+            .height(room),
         )
     } else {
         Box::new(listed)
@@ -406,13 +434,15 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
 }
 
 // one workspace's header and strip
-fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
+fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interaction) -> Rectangle {
     let roles = theme::island();
     let info = seen
         .workspaces
         .iter()
         .find(|workspace| workspace.id == strip.workspace);
 
+    let targeted = interaction.target == Some(strip.workspace);
+    let hint = if targeted { "Move here · " } else { "" };
     let index = info.map_or(strip.workspace, |info| info.index as u64);
     let name = info
         .and_then(|info| info.name.clone())
@@ -427,9 +457,10 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
         _ => "",
     };
     let mut title_children = children![
-        Text::new(format!("{output}{status} · {name}"))
+        Text::new(format!("{hint}{output}{status} · {name}"))
             .size(theme::text::LABEL_SMALL)
             .color(match info {
+                _ if targeted => roles.primary,
                 Some(info) if info.is_focused => roles.primary,
                 Some(info) if info.is_active => roles.on_surface,
                 _ => roles.on_surface_variant,
@@ -452,15 +483,18 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>) -> Column {
         .align(Center)
         .gap(COLUMN_GAP);
 
-    Column::new(vec![
-        Box::new(header) as Box<dyn Widget>,
-        Box::new(strip_view(seen, strip, ring)),
-    ])
-    .width(WIDTH)
+    let row = Rectangle::new().width(WIDTH).height(WORKSPACE).child(
+        Column::new(vec![
+            Box::new(header) as Box<dyn Widget>,
+            Box::new(strip_view(seen, strip, ring, interaction)),
+        ])
+        .width(WIDTH),
+    );
+    interaction.row(row, strip.workspace)
 }
 
 // the horizontal strip of one workspace: its columns and the viewport frame over the active one
-fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
+fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interaction) -> Stack {
     let roles = theme::island();
     let workspace = seen.workspaces.iter().find(|ws| ws.id == strip.workspace);
     let active = workspace.is_some_and(|ws| ws.is_active);
@@ -544,6 +578,7 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
                     ring == Some(At::Window(window.id)),
                     width - 2.0 * inset,
                     tile_h,
+                    interaction,
                 )) as Box<dyn Widget>
             })
             .collect();
@@ -609,17 +644,39 @@ fn strip_view(seen: &Seen, strip: &Strip, ring: Option<At>) -> Stack {
             if let Some(window) = windows_by_id.get(id) {
                 let width = slot - COLUMN_GAP.min(slot / 4.0);
                 layers.push(Box::new(
-                    tile(window, ring == Some(At::Window(*id)), width, STRIP - top)
-                        .translate(TILE_INSET + i as f32 * slot, top),
+                    tile(
+                        window,
+                        ring == Some(At::Window(*id)),
+                        width,
+                        STRIP - top,
+                        interaction,
+                    )
+                    .translate(TILE_INSET + i as f32 * slot, top),
                 ));
             }
         }
+    }
+    if interaction.target == Some(strip.workspace) {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(WIDTH)
+                .height(STRIP)
+                .radius(theme::panel_radius(radius::TILE))
+                .fill(theme::faded(roles.primary, 0.12))
+                .border(2.0, roles.primary),
+        ));
     }
     Stack::new(layers).width(WIDTH).height(STRIP)
 }
 
 // a window's tile: its app's icon beside its title, on a card the ring can sit on
-fn tile(window: &StripWindow, ring: bool, width: f32, height: f32) -> Rectangle {
+fn tile(
+    window: &StripWindow,
+    ring: bool,
+    width: f32,
+    height: f32,
+    interaction: Interaction,
+) -> Rectangle {
     let roles = theme::island();
     let focused = window.is_focused;
 
@@ -634,19 +691,22 @@ fn tile(window: &StripWindow, ring: bool, width: f32, height: f32) -> Rectangle 
         window.title.clone()
     };
 
+    let size = if height >= 40.0 && width >= 48.0 {
+        28.0
+    } else {
+        16.0
+    };
     let mark = match &icon {
         Some(path) => {
             let picture = Image::contain(path).thumbnail(48, 48);
 
             match picture.state() {
-                ImageState::Ready => Rectangle::new().width(16.0).height(16.0).fill(picture),
-                _ => Icon::Columns.on(16.0, roles.on_surface_variant),
+                ImageState::Ready => Rectangle::new().width(size).height(size).fill(picture),
+                _ => Icon::Columns.on(size, roles.on_surface_variant),
             }
         }
-        None => Icon::Columns.on(16.0, roles.on_surface_variant),
+        None => Icon::Columns.on(size, roles.on_surface_variant),
     };
-
-    let press = window.id;
 
     let mut row_children = children![
         mark,
@@ -688,10 +748,8 @@ fn tile(window: &StripWindow, ring: bool, width: f32, height: f32) -> Rectangle 
             left: TILE_INSET.min(width / 4.0),
         })
         .align_child(Start, Center)
-        .cursor(Cursor::Pointer)
-        .identity(("strip tile", window.id))
-        .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title))
-        .on_click(on_left(move || click(At::Window(press))));
+        .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title));
+    let card = interaction.tile(card, window.workspace_id, window.id);
     let card = if width >= 30.0 && height >= 16.0 {
         if width < 70.0 {
             row_children.truncate(1);
@@ -701,7 +759,9 @@ fn tile(window: &StripWindow, ring: bool, width: f32, height: f32) -> Rectangle 
         card
     };
 
-    if ring {
+    if interaction.window == Some(window.id) {
+        card.border(2.0, roles.primary).opacity(0.65)
+    } else if ring {
         card.border_if(true)
     } else if focused {
         card.border(1.0, roles.primary)
@@ -793,7 +853,7 @@ mod tests {
     use super::super::grid;
     use super::*;
 
-    fn window(id: u64, workspace: u64, col: u64, row: u64, width: f64) -> StripWindow {
+    pub(super) fn window(id: u64, workspace: u64, col: u64, row: u64, width: f64) -> StripWindow {
         StripWindow {
             id,
             title: String::new(),
@@ -809,7 +869,7 @@ mod tests {
         }
     }
 
-    fn info(id: u64, index: u32) -> WorkspaceInfo {
+    pub(super) fn info(id: u64, index: u32) -> WorkspaceInfo {
         WorkspaceInfo {
             id,
             index,
