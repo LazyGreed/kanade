@@ -1,7 +1,7 @@
 // Kanade's pane, under a body's content (src/pane/): clean single-rim frosted
 // glass with overhead sheen, subtle outer separation, and fast single-IGN anti-banding dither.
 // The runtime gives uv (0 to 1 across the body), size in logical pixels and `values` (16 vec4s):
-//   values[0]: radius, translucent glass flag (1 when blurred), reserved, united flag (1 when joined)
+//   values[0]: radius, translucent glass flag (1 when blurred), blur inset, united flag (1 when joined)
 //   values[1] to [3], only when values[0].w is 1, a body united with a second one, as the Island
 //   with the Dock, the whole rect being the two's bounds: the body's rect, the second
 //   rect, then the second's radius and the fillet radius
@@ -10,6 +10,7 @@
 //   values[6]: the top specular lip, rgba softly blended along the upper 1 px rim
 //   values[7]: the single 1 px luminous inner bevel rim around the outline
 //   values[8]: subtle outer dark separation (attenuated in src/pane/mod.rs), outermost half-pixel
+//   values[9]: opaque glass color at the blur cutoff
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it, so a body at rest draws no frames of its own.
@@ -56,8 +57,11 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let half = size * 0.5;
     let p = uv * size - half;
     let d = outline(p, half, radius);
-    let aa = max(fwidth(d) * 0.5, 0.5);
-    let inside = smoothstep(aa, -aa, d);
+    let glass = values[0].y > 0.5;
+    let gradient = vec2<f32>(dpdx(d), dpdy(d));
+    let width = select(abs(gradient.x) + abs(gradient.y), length(gradient), glass);
+    let aa = max(width * 0.5, 0.5);
+    let inside = smoothstep(-aa, aa, -d);
     if inside <= 0.0 {
         return vec4<f32>(0.0);
     }
@@ -66,7 +70,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     var color = mix(values[5].rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
 
     // Subtle overhead sheen near the top edge on translucent glass; opaque finishes stay calm.
-    if values[0].y > 0.5 || base_fill.a < 0.95 {
+    if glass || base_fill.a < 0.95 {
         let sheen = (1.0 - smoothstep(0.0, 0.35, uv.y)) * 0.04;
         color = mix(color, vec3<f32>(1.0), sheen);
     }
@@ -84,8 +88,17 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let outer_hair = inside * (1.0 - smoothstep(aa, -aa, d + 0.5));
     color = mix(color, outer.rgb, outer.a * outer_hair);
 
+    var alpha = base_fill.a;
+    if glass {
+        // Cover the compositor's stepped blur boundary, then fade inward in premultiplied space.
+        let inset = values[0].z;
+        let seal = 1.0 - smoothstep(inset, inset + 1.0, -d);
+        alpha = mix(base_fill.a, 1.0, seal);
+        color = mix(color, values[9].rgb, seal / alpha);
+    }
+
     let dither = (ign(uv * size) - 0.5) / 255.0;
     color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    return vec4<f32>(color, base_fill.a * inside);
+    return vec4<f32>(color, alpha * inside);
 }
