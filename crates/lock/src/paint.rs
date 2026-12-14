@@ -816,12 +816,9 @@ pub(crate) fn shaken(since: f32) -> Option<f32> {
     })
 }
 
-fn plate(pixmap: &mut Pixmap, look: &Look, mut body: Body) {
+fn plate(pixmap: &mut Pixmap, look: &Look, body: Body) {
     let palette = look.scene.palette;
     let scale = look.scale;
-    if palette.finish == Finish::Paper && body.width != body.height {
-        body.radius = 0.0;
-    }
     let Some(shape) = rounded(body, scale) else {
         return;
     };
