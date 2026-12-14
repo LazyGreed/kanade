@@ -1,11 +1,27 @@
 use kanade_runtime::{Cursor, Point, Rectangle, service::Service};
 
-use super::{At, IslandService, Seen, Surface, click, niri, seen};
+use super::{At, IslandService, Seen, Surface, Umbriel, click, niri, seen, umbriel};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Stream {
+    Niri(u64),
+    Umbriel(Option<u64>),
+}
+
+impl Stream {
+    fn allows(self, window: u64) -> bool {
+        match self {
+            Self::Niri(_) => true,
+            Self::Umbriel(active) => active == Some(window),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Session {
     pub visit: u64,
-    pub stream: u64,
+    pub stream: Stream,
+    pub layout: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +36,7 @@ struct Drag {
     source: Source,
     start: Point,
     moved: bool,
+    cancelled: bool,
     target: Option<u64>,
 }
 
@@ -47,14 +64,26 @@ impl Pointer {
                     source,
                     start: point,
                     moved: false,
+                    cancelled: matches!(source.session.stream, Stream::Umbriel(_))
+                        && Umbriel::read().drag_window() != Some(source.window),
                     target: None,
                 })
             }
         }
     }
 
+    fn cancel_scroll(&mut self, session: Session) {
+        if let Some(drag) = &mut self.drag
+            && drag.source.session == session
+        {
+            drag.cancelled = true;
+            drag.target = None;
+        }
+    }
+
     fn hover(&mut self, session: Session, workspace: u64, inside: bool) {
         if let Some(drag) = &mut self.drag
+            && !drag.cancelled
             && drag.source.session == session
         {
             if inside {
@@ -69,15 +98,16 @@ impl Pointer {
     fn finish(&mut self, source: Source, released: bool) -> Option<u64> {
         let drag = self.drag.filter(|drag| drag.source == source)?;
         self.drag = None;
-        self.suppress_click = drag.moved.then_some(source);
+        self.suppress_click = (drag.moved || drag.cancelled).then_some(source);
         drag.target
-            .filter(|&id| released && drag.moved && id != source.workspace)
+            .filter(|&id| released && !drag.cancelled && drag.moved && id != source.workspace)
     }
 }
 
 impl Source {
     fn valid(self, snapshot: &Seen, target: u64) -> bool {
         snapshot.stream == Some(self.session.stream)
+            && self.session.stream.allows(self.window)
             && self.workspace != target
             && snapshot.workspaces.iter().any(|ws| ws.id == self.workspace)
             && snapshot.workspaces.iter().any(|ws| ws.id == target)
@@ -102,6 +132,14 @@ impl Source {
                 if !self.valid(&seen(), target) {
                     return;
                 }
+                if matches!(self.session.stream, Stream::Umbriel(_)) {
+                    if let Err(err) =
+                        umbriel::move_dragged_window(self.window, self.workspace, target)
+                    {
+                        eprintln!("strip: {err}");
+                    }
+                    return;
+                }
                 match niri::move_window_to_workspace(self.window, target) {
                     Ok(niri::Acted::Done) => {}
                     Ok(niri::Acted::Unknown(_)) => eprintln!("strip: window move unconfirmed"),
@@ -114,6 +152,7 @@ impl Source {
 #[derive(Clone, Copy)]
 pub(super) struct Interaction {
     session: Option<Session>,
+    scrolling_guard: bool,
     pub window: Option<u64>,
     pub target: Option<u64>,
 }
@@ -122,11 +161,30 @@ impl Interaction {
     pub fn read(session: Option<Session>) -> Self {
         let drag = Pointer::read()
             .drag
-            .filter(|d| d.moved && Some(d.source.session) == session);
+            .filter(|d| !d.cancelled && Some(d.source.session) == session);
+        let scrolling_guard = drag.is_some();
+        let drag = drag.filter(|d| d.moved);
         Self {
             session,
+            scrolling_guard,
             window: drag.map(|d| d.source.window),
             target: drag.and_then(|d| d.target),
+        }
+    }
+
+    pub fn scroll_content(self, listed: kanade_runtime::Column, height: f32) -> Rectangle {
+        let content = Rectangle::new()
+            .width(super::WIDTH)
+            .height(height)
+            .child(listed);
+        // ScrollArea keeps the old hover until motion. Consume the cancelling wheel tick
+        // inside the list, including row gaps. Subsequent ticks scroll normally.
+        if let Some(session) = self.session
+            && self.scrolling_guard
+        {
+            content.on_scroll(move |_| Pointer::write().cancel_scroll(session))
+        } else {
+            content
         }
     }
 
@@ -144,7 +202,9 @@ impl Interaction {
     }
 
     pub fn tile(self, card: Rectangle, workspace: Option<u64>, window: u64) -> Rectangle {
-        let (Some(session), Some(workspace)) = (self.session, workspace) else {
+        let (Some(session), Some(workspace)) =
+            (self.session.filter(|s| s.stream.allows(window)), workspace)
+        else {
             return card
                 .cursor(Cursor::Pointer)
                 .identity(("strip tile", window))
@@ -178,7 +238,8 @@ mod tests {
     const SOURCE: Source = Source {
         session: Session {
             visit: 3,
-            stream: 8,
+            stream: Stream::Niri(8),
+            layout: 1,
         },
         workspace: 103,
         window: 712,
@@ -223,13 +284,48 @@ mod tests {
         assert!(!SOURCE.valid(&snapshot, 4));
         snapshot.stream = None;
         assert!(!SOURCE.valid(&snapshot, 301));
-        snapshot.stream = Some(SOURCE.session.stream + 1);
+        snapshot.stream = Some(Stream::Niri(9));
         assert!(!SOURCE.valid(&snapshot, 301));
         snapshot.stream = Some(SOURCE.session.stream);
         snapshot.windows[0].workspace_id = Some(301);
         assert!(!SOURCE.valid(&snapshot, 301));
         snapshot.windows.remove(0);
         assert!(!SOURCE.valid(&snapshot, 301));
+    }
+
+    #[test]
+    fn scroll_cancels_the_capture_even_if_old_hover_is_replayed() {
+        let mut pointer = Pointer::default();
+        pointer.motion(SOURCE, Point::default());
+        pointer.motion(SOURCE, Point { x: 0.0, y: 130.0 });
+        pointer.hover(SOURCE.session, 301, true);
+        pointer.cancel_scroll(SOURCE.session);
+        assert_eq!(pointer.drag.unwrap().target, None);
+        pointer.hover(SOURCE.session, 301, true);
+        assert_eq!(pointer.finish(SOURCE, true), None);
+        assert_eq!(pointer.suppress_click, Some(SOURCE));
+
+        pointer.motion(SOURCE, Point::default());
+        pointer.motion(SOURCE, Point { x: 0.0, y: 130.0 });
+        pointer.hover(
+            Session {
+                layout: 2,
+                ..SOURCE.session
+            },
+            301,
+            true,
+        );
+        assert_eq!(pointer.drag.unwrap().target, None);
+        pointer.hover(SOURCE.session, 404, true);
+        assert_eq!(pointer.finish(SOURCE, true), Some(404));
+    }
+
+    #[test]
+    fn only_the_active_umbriel_tile_can_start_a_drag() {
+        assert!(Stream::Umbriel(Some(712)).allows(712));
+        assert!(!Stream::Umbriel(Some(808)).allows(712));
+        assert!(!Stream::Umbriel(None).allows(712));
+        assert!(Stream::Niri(8).allows(712));
     }
 
     #[test]
