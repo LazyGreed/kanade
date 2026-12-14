@@ -25,7 +25,7 @@ use crate::settings::{
     Origin, Settings, change as super_change, change_all as super_change_all, hover, input, path,
     turn_to_setting,
 };
-use crate::theme::space::TARGET;
+use crate::theme::space::{TARGET, scaled};
 use crate::theme::{self, Palette};
 use crate::tiles::{self, Placed};
 
@@ -198,7 +198,7 @@ pub(crate) fn section_view(
         items.push(Box::new(ruled(rows_view, roles)));
     }
 
-    Column::new(items).width(content()).gap(HEADING)
+    Column::new(items).width(content()).gap(scaled(HEADING))
 }
 
 fn custom_finish_row(row: &Line) -> bool {
@@ -252,7 +252,7 @@ pub(crate) fn section_view_matched(
         items.push(Box::new(ruled(rows_view, roles)));
     }
 
-    Column::new(items).width(content()).gap(HEADING)
+    Column::new(items).width(content()).gap(scaled(HEADING))
 }
 
 // "Page  ›  Section" over a result, pressed to open the page
@@ -360,7 +360,7 @@ pub(crate) fn flow(items: Vec<Box<dyn Widget>>, width: f32, gap: f32) -> Column 
     if !row.is_empty() {
         lines.push(Box::new(Row::new(row).gap(gap).align(Center)));
     }
-    Column::new(lines).gap(6.0)
+    Column::new(lines).gap(scaled(6.0))
 }
 
 #[test]
@@ -537,14 +537,14 @@ pub(crate) fn health_view(settings: &Settings, roles: &Palette) -> Box<dyn Widge
                         .color(ink)
                         .weight(theme::text::SEMIBOLD),
                 ),
-                Column::new(lines).width(body).gap(2.0),
+                Column::new(lines).width(body).gap(scaled(2.0)),
             ])
             .width(content())
             .gap(10.0),
         ));
     }
 
-    Box::new(Column::new(items).width(content()).gap(10.0))
+    Box::new(Column::new(items).width(content()).gap(scaled(10.0)))
 }
 
 pub(crate) fn is_status_warning(text: &str) -> bool {
@@ -681,7 +681,7 @@ pub(crate) fn login_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget
         None => {}
     }
 
-    Box::new(Column::new(items).width(content()).gap(8.0))
+    Box::new(Column::new(items).width(content()).gap(scaled(8.0)))
 }
 
 // a row's label over its help, with its marks, and what Show technical details shows
@@ -916,7 +916,7 @@ pub(crate) fn labeled(
             text_width,
         )));
     }
-    let text = Column::new(lines).width(text_width).gap(4.0);
+    let text = Column::new(lines).width(text_width).gap(scaled(4.0));
 
     let short = super::short_window();
     let line_content: Box<dyn Widget> = if beside {
@@ -933,11 +933,11 @@ pub(crate) fn labeled(
         Box::new(
             Column::new(vec![Box::new(text), control])
                 .width(content())
-                .gap(if short { 6.0 } else { 12.0 }),
+                .gap(scaled(if short { 6.0 } else { 12.0 })),
         )
     };
 
-    let inset = if short { 8.0 } else { 16.0 };
+    let inset = scaled(if short { 8.0 } else { 16.0 });
     let height = fixed(line_content.height()) + 2.0 * inset;
 
     let node = label.node;
@@ -1100,7 +1100,7 @@ pub(crate) fn control(
                     Box::new(
                         Column::new(vec![control, preview])
                             .width(content())
-                            .gap(PREVIEW_GAP),
+                            .gap(scaled(PREVIEW_GAP)),
                     ),
                     false,
                 );
@@ -1352,7 +1352,10 @@ pub(crate) fn control(
                 },
             ));
 
-            (Box::new(Column::new(rows).width(content()).gap(6.0)), false)
+            (
+                Box::new(Column::new(rows).width(content()).gap(scaled(6.0))),
+                false,
+            )
         }
         Kind::Modules(_) => unreachable!("section_view draws the Modules row itself"),
         Kind::Gestures(_) => unreachable!("gestures are set in config files only"),
@@ -1445,7 +1448,10 @@ pub(crate) fn control(
                 },
             ));
 
-            (Box::new(Column::new(rows).width(content()).gap(6.0)), false)
+            (
+                Box::new(Column::new(rows).width(content()).gap(scaled(6.0))),
+                false,
+            )
         }
         Kind::Quicklinks(_) => unreachable!("launcher.quicklinks is set in config files only"),
         Kind::Argv(_) => unreachable!("hooks are set in config files only"),
@@ -1668,7 +1674,7 @@ pub(crate) fn list(
         },
     ));
 
-    Column::new(rows).width(content()).gap(6.0)
+    Column::new(rows).width(content()).gap(scaled(6.0))
 }
 
 // a list's entry with its actions at the end
@@ -2142,7 +2148,7 @@ pub(crate) fn field_with_hint(
             .weight(theme::text::MEDIUM),
     ])
     .width(WIDE)
-    .gap(4.0)
+    .gap(scaled(4.0))
 }
 
 // a square button with a sign
