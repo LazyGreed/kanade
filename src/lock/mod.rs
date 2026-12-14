@@ -231,11 +231,7 @@ impl Requests {
 
     // the check `check` asks for another secret no more: answered, dropped or timed out
     fn answered(&mut self, check: u64) -> bool {
-        if !self.checking || self.check != check || self.prompt.take().is_none() {
-            return false;
-        }
-
-        true
+        self.checking && self.check == check && self.prompt.take().is_some()
     }
 
     // what PAM said during the check `check`; whether it is shown, which it is not once dropped
