@@ -176,9 +176,21 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     );
     sync(&root, None).unwrap();
     assert!(!config.exists() && !colors.exists() && !browser.exists() && !foot.exists());
-    for text in [format!("{base}# my change\n"), String::from("[browser]\n")] {
+    let mut rounded = scheme.clone();
+    rounded.dark.insert("kanade_radius".into(), "12px".into());
+    sync(&root, Some((&rounded, Tone::Dark))).unwrap();
+    let original = fs::read_to_string(&config).unwrap();
+    let edited = original.replace("corner_radius_scale = 1.0", "corner_radius_scale = 0.83");
+    assert_ne!(original, edited);
+    for text in [
+        edited,
+        format!("# {HEADER}\n[browser]\ncorner_radius_scale = 1.0\n"),
+        format!("{base}# my change\n"),
+        String::from("[browser]\n"),
+    ] {
         fs::write(&config, &text).unwrap();
         apply(Tone::Light).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), text);
         sync(&root, None).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
     }

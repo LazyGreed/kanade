@@ -98,8 +98,8 @@ wallpaper = false
     return env
 
 
-# RGB baselines for the empty desktop. Blur can be opaque on compositors
-# without background effects. Settings always uses its own neutral palette.
+# Settings follows the active finish and draws Blur opaque. Other Blur surfaces
+# can be translucent depending on compositor support.
 PALETTE = {
     'mono': {'dark': (27, 27, 27), 'light': (241, 241, 241)},
     'paper': {'dark': (23, 25, 27), 'light': (247, 247, 242)},
@@ -133,12 +133,13 @@ def compare(frame, finish, tone, surface):
         below_timer = frame.getpixel((640, 275)) != frame.getpixel((0, 275))
         if below_timer != (surface == 'controls'):
             raise ValueError('unexpected panel height')
-    palette = 'paper' if surface == 'settings' else finish
-    expected = PALETTE[palette][tone]
+    expected = PALETTE[finish][tone]
+    if finish == 'blur' and surface == 'settings':
+        expected = (9, 13, 22) if tone == 'dark' else (240, 242, 246)
     colors = crop.getcolors(crop.width * crop.height)
 
     def matches(rgb):
-        if palette == 'blur':
+        if finish == 'blur' and surface != 'settings':
             red, _, blue = rgb
             return blue > red and expected[0] - 5 <= red <= (20 if tone == 'dark' else 250)
         return max(abs(a - b) for a, b in zip(rgb, expected)) <= 1
