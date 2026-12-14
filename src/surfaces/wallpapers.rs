@@ -1031,7 +1031,7 @@ fn trial_pair(
     if source == target || !transition::can_preview() {
         return None;
     }
-    Some((still_of(source), still_of(target), index))
+    Some((source.clone(), target.clone(), index))
 }
 
 /*
