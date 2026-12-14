@@ -155,9 +155,6 @@ pub const ISLAND_LIGHT: ThemeRoles = ThemeRoles {
     outline: Color::rgba(0, 0, 0, 48),
 };
 
-// Nothing OS widget tones. Keep shared controls neutral and reserve red for media actions.
-pub const WIDGET_ACTION: (Color, Color) = (Color::rgb(215, 25, 33), Color::WHITE);
-
 pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles {
     let shade = |step, gray| neutral(step).unwrap_or(Color::rgb(gray, gray, gray));
     let dark = shade("10", 27);

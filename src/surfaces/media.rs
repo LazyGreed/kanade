@@ -100,7 +100,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
         .then(|| Focus::<At>::read().of(visit, held).ring.on(&grid, chips))
         .flatten();
     let ring = ring.as_ref();
-    let accent = deck.map_or(theme::island().on_surface, |deck| deck.accent.at(now));
+    let accent = deck.map_or(theme::island().on_surface, |deck| media_accent(deck, now));
 
     // the dissolve and the tint are the follower's, so the Surface asks for frames until they rest
     if deck.is_some_and(|deck| !deck.track.settled(now) || !deck.accent.settled(now)) {
@@ -171,7 +171,7 @@ fn lyric_rows(view: &View, deck: &Deck, width: f32, now: Instant, ring: Option<&
                 .elide()
         ]),
         View::Lines { rows, active } => {
-            let accent = theme::paper().map_or_else(|| deck.accent.at(now), |p| p.link);
+            let accent = theme::paper().map_or_else(|| media_accent(deck, now), |p| p.link);
             let lines = rows.iter().enumerate().map(|(index, line)| {
                 let current = *active == Some(index);
                 let text = Text::new(&line.text)
@@ -275,7 +275,11 @@ fn header(
             left: 0.0,
         });
     let moving = match deck {
-        Some(deck) => moving.child(state(deck.track.target().playing, deck.accent.at(now), now)),
+        Some(deck) => moving.child(state(
+            deck.track.target().playing,
+            media_accent(deck, now),
+            now,
+        )),
         None => moving,
     };
 
@@ -361,7 +365,7 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
     let (fill, ink) = if let Some(p) = paper {
         (p.inset, p.link)
     } else if selected && theme::finish() == crate::look::Finish::Mono {
-        theme::WIDGET_ACTION
+        (roles.primary, roles.on_primary)
     } else {
         (roles.surface_container_high, roles.on_surface)
     };
@@ -698,11 +702,17 @@ fn play_pause(deck: Option<&Deck>) -> (Transport, Option<Control>) {
     }
 }
 
+fn media_accent(deck: &Deck, now: Instant) -> Color {
+    if theme::finish() == crate::look::Finish::Mono {
+        theme::island().primary
+    } else {
+        deck.accent.at(now)
+    }
+}
+
 fn media_action() -> (Color, Color) {
     if let Some(p) = theme::paper() {
         (p.ink, p.paper)
-    } else if theme::finish() == crate::look::Finish::Mono {
-        theme::WIDGET_ACTION
     } else {
         let roles = theme::island();
         (roles.primary, roles.on_primary)

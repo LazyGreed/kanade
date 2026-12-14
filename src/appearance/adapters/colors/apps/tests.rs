@@ -1,6 +1,7 @@
 use super::*;
 use std::os::unix::fs::MetadataExt;
 
+#[cfg(test)]
 fn scheme() -> Scheme {
     let dark = super::super::tests::sample_roles();
     let mut light = dark.clone();
@@ -11,6 +12,59 @@ fn scheme() -> Scheme {
         dark,
         light,
     }
+}
+
+#[test]
+fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
+    use super::super::super::finish;
+    use crate::look::Finish;
+
+    let root = env::temp_dir().join(format!("kanade-finish-{}", std::process::id()));
+    fs::create_dir_all(root.join("foot")).unwrap();
+    fs::create_dir_all(root.join("luciole")).unwrap();
+    fs::write(root.join("foot/foot.ini"), "include=colors.ini\n").unwrap();
+    let mut appearance = crate::config::Appearance::default();
+    for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+        appearance.finish = finish;
+        let scheme = finish::scheme(&appearance, None, None);
+        for tone in [Tone::Dark, Tone::Light] {
+            sync(&root, Some((&scheme, tone))).unwrap();
+            let roles = scheme.roles(tone);
+            let gtk = render(GTK, roles).unwrap();
+            let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
+            let qt = render(QT, roles).unwrap();
+            let browser = fs::read_to_string(root.join("kanade/browser.css")).unwrap();
+            let selected = browser.split_once("prefers-color-scheme:").unwrap().0;
+            let foot = fs::read_to_string(root.join("foot/colors.ini")).unwrap();
+            let luciole = fs::read_to_string(root.join("luciole/colors.toml"))
+                .unwrap()
+                .parse::<toml::Table>()
+                .unwrap();
+            for &role in LUCIOLE {
+                assert_eq!(luciole["colors"][role].as_str(), Some(roles[role].as_str()));
+            }
+            let surface = &roles["surface"];
+            let primary = &roles["primary"];
+            let ink = &roles["on_primary"];
+            let radius = &roles["kanade_radius"];
+            assert!(gtk.contains(&format!("window_bg_color {surface};")));
+            assert!(gtk.contains(&format!("accent_bg_color {primary};")));
+            assert!(gtk.contains(&format!("accent_fg_color {ink};")));
+            assert!(gtk.contains(&format!("border-radius: {radius};")));
+            assert!(selected.contains(&format!("--kanade-window: {surface};")));
+            assert!(selected.contains(&format!("--kanade-focus: {primary};")));
+            assert!(selected.contains(&format!("--kanade-radius: {radius};")));
+            assert!(kitty.contains(&format!("background {surface}\n")));
+            assert!(kitty.contains(&format!("active_tab_background {primary}\n")));
+            assert!(kitty.contains(&format!("active_tab_foreground {ink}\n")));
+            assert!(foot.contains(&format!("background={}\n", &surface[1..])));
+            assert!(qt.contains(&format!(
+                ", {surface}, {}, {primary}, {ink},",
+                roles["shadow"]
+            )));
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
