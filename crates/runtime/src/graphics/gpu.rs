@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vello::peniko::ImageData;
-use vello::wgpu::{CommandEncoder, Device, Queue, Surface, SurfaceConfiguration, Texture};
+use vello::wgpu::{CommandEncoder, Device, Queue, Surface, SurfaceConfiguration};
 
 use crate::graphics::image::Bitmap;
 
@@ -83,7 +83,7 @@ pub struct Gpu {
     shaders: Rc<RefCell<HashMap<PathBuf, Rc<Shader>>>>,
 
     // finished canvas and scratch textures waiting to be reused
-    spare: Vec<(Texture, crate::diagnostics::Allocation)>,
+    spare: Vec<pool::Spare>,
 
     // last frame's vello results in the order they were painted, and how far this frame got
     painted: Vec<Option<painted::Painted>>,

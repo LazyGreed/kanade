@@ -5,9 +5,29 @@ use vello::wgpu::{
 
 use super::{Gpu, texture};
 
-// keep enough spares for a canvas/group pass and a vello scratch without retaining transient spikes
-const MAX_SPARE_CANVAS: usize = 2;
+// Two UHD RGBA8 surfaces fit. Reserve the main canvas first, then Vello scratch,
+// then a group canvas if it fits. Independent quotas prevent per-pass eviction churn.
+const MAX_SPARE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SPARE_SCRATCH: usize = 4;
+
+pub(super) struct Spare {
+    texture: Texture,
+    _allocation: crate::diagnostics::Allocation,
+    fresh: bool,
+}
+
+fn bytes(width: u32, height: u32) -> u64 {
+    (u64::from(width) * u64::from(height)).saturating_mul(4)
+}
+
+fn budget(canvas: u64) -> (usize, u64) {
+    if canvas == 0 || canvas > MAX_SPARE_BYTES {
+        return (0, MAX_SPARE_BYTES.min(canvas));
+    }
+    let scratch = canvas.min(MAX_SPARE_BYTES - canvas);
+    let canvases = if canvas <= MAX_SPARE_BYTES / 3 { 2 } else { 1 };
+    (canvases, scratch)
+}
 
 /*
  * textures the size of the window are needed several times a frame,
@@ -35,32 +55,59 @@ impl Gpu {
 
     pub(super) fn give_back(&mut self, texture: Texture) {
         let usage = texture.usage();
-        let matching = self.spare.iter().filter(|(t, _)| t.usage() == usage);
+        let (canvases, scratch) = budget(bytes(self.config.width, self.config.height));
+        let matching = self.spare.iter().filter(|s| s.texture.usage() == usage);
         if usage == texture::SCRATCH {
-            // Keep recent buckets within the previous one-canvas pixel budget.
-            let pixels = |t: &Texture| u64::from(t.width()) * u64::from(t.height());
-            let budget = u64::from(self.config.width) * u64::from(self.config.height);
-            let mut total =
-                pixels(&texture) + matching.clone().map(|(t, _)| pixels(t)).sum::<u64>();
-            let mut count = matching.count();
-            while count >= MAX_SPARE_SCRATCH || total > budget {
-                let Some(old) = self.spare.iter().position(|(t, _)| t.usage() == usage) else {
+            let size = bytes(texture.width(), texture.height());
+            if size > scratch {
+                return;
+            }
+            let mut count = 0;
+            let mut total = size;
+            for spare in matching {
+                let t = &spare.texture;
+                // Retiring several painted scenes at once should not crowd
+                // out other sizes with duplicates of the same bucket.
+                if t.width() == texture.width() && t.height() == texture.height() {
+                    return;
+                }
+                total += bytes(t.width(), t.height());
+                count += 1;
+            }
+            while count >= MAX_SPARE_SCRATCH || total > scratch {
+                let Some(old) = self.spare.iter().position(|s| s.texture.usage() == usage) else {
                     return;
                 };
-                total -= pixels(&self.spare.remove(old).0);
+                let t = self.spare.remove(old).texture;
+                total -= bytes(t.width(), t.height());
                 count -= 1;
             }
-        } else if usage != texture::CANVAS || matching.count() >= MAX_SPARE_CANVAS {
+        } else if usage != texture::CANVAS || matching.count() >= canvases {
             return;
         }
-        let allocation = crate::diagnostics::SPARES.rgba(&texture);
-        self.spare.push((texture, allocation));
+        self.spare.push(Spare {
+            _allocation: crate::diagnostics::SPARES.rgba(&texture),
+            texture,
+            fresh: true,
+        });
     }
 
-    // a size the window left is not drawn again; a spare of the size it has now still is
+    // A take removes the spare and a return marks it fresh again. Drop buckets
+    // that sat unused for an entire submitted frame after a burst.
+    pub(crate) fn finish_spares(&mut self) {
+        self.spare.retain_mut(|s| std::mem::take(&mut s.fresh));
+    }
+
+    pub(crate) fn spare_bytes(&self) -> u64 {
+        self.spare
+            .iter()
+            .map(|s| bytes(s.texture.width(), s.texture.height()))
+            .sum()
+    }
+
     pub(super) fn evict_other_sizes(&mut self, width: u32, height: u32) {
         self.spare
-            .retain(|(texture, _)| texture.width() == width && texture.height() == height);
+            .retain(|s| s.texture.width() == width && s.texture.height() == height);
     }
 
     // drop retained spares on visit collapse so device.poll can reclaim GPU device memory
@@ -74,10 +121,10 @@ impl Gpu {
             texture.width() == width && texture.height() == height && texture.usage() == usage
         };
 
-        let index = self.spare.iter().position(|(t, _)| fits(t));
+        let index = self.spare.iter().position(|s| fits(&s.texture));
         if let Some(index) = index {
             crate::diagnostics::SPARES.hit();
-            Some(self.spare.remove(index).0)
+            Some(self.spare.remove(index).texture)
         } else {
             crate::diagnostics::SPARES.miss();
             None
@@ -103,5 +150,32 @@ impl Gpu {
             color_attachments: &[Some(attachment)],
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn idle_textures_fit_the_budget_at_every_scale() {
+        let hd = bytes(1920, 1080);
+        let uhd = bytes(3840, 2160);
+        assert_eq!(budget(hd), (2, hd));
+        assert_eq!(budget(uhd), (1, uhd));
+        assert_eq!(budget(bytes(7680, 4320)), (0, MAX_SPARE_BYTES));
+        for size in [
+            0,
+            hd,
+            uhd,
+            MAX_SPARE_BYTES / 3 + 1,
+            MAX_SPARE_BYTES / 2 + 1,
+            MAX_SPARE_BYTES,
+            bytes(u32::MAX, u32::MAX),
+        ] {
+            let (count, scratch) = budget(size);
+            assert!(count as u64 * size + scratch <= MAX_SPARE_BYTES);
+            assert!(scratch <= size);
+        }
     }
 }
