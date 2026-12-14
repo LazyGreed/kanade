@@ -1,4 +1,4 @@
-//! The clock, playback controls and sign-in field share a centered column.
+//! The clock, playback controls and sign-in field share one column.
 
 pub(crate) mod player;
 
@@ -8,7 +8,9 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, S
 
 use crate::picture;
 use crate::text::{Font, Line};
-use crate::{Backdrop, Battery, ClockLayout, Color, Finish, MediaControl, Palette, Scene};
+use crate::{
+    Backdrop, Battery, ClockLayout, Color, Finish, MediaControl, Palette, Placement, Scene,
+};
 
 #[cfg(test)]
 mod tests;
@@ -22,8 +24,19 @@ const TIME: f32 = 112.0;
 const NAME: f32 = 18.0;
 const BODY: f32 = 15.0;
 
-// Keep the three groups together on tall outputs. Pointer input only knows the
-// output size, so the player's center stays fixed even when the avatar is off.
+impl Placement {
+    // Leave room for the widest player, the field shake and the clock on either side.
+    fn middle(self, width: f32) -> f32 {
+        let inset = (width * 0.25).max(240.0).min(width * 0.5);
+        match self {
+            Self::Left => inset,
+            Self::Right => width - inset,
+            Self::Auto | Self::Center => width * 0.5,
+        }
+    }
+}
+
+// Keep the three groups together on tall outputs, even when the avatar is off.
 struct Column {
     date_top: f32,
     player: f32,
@@ -186,9 +199,9 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     let scale = look.scale;
     let (logical_width, logical_height) = look.size;
     let palette = look.scene.palette;
-    let middle = logical_width / 2.0;
-
-    let available = (logical_width - 32.0).max(1.0) * scale;
+    let middle = look.scene.preferences.placement.middle(logical_width);
+    let span = 2.0 * middle.min(logical_width - middle);
+    let available = (span - 32.0).max(1.0) * scale;
     let text = |pixmap: &mut Pixmap,
                 font: fn(&Faces) -> &Font,
                 text: &str,
@@ -353,7 +366,10 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     {
         let message = &look.scene.status;
         let font = faces.medium.family(&faces.fallbacks, message);
-        let line = font.shape(message, BODY * scale, false);
+        let mut line = font.shape(message, BODY * scale, false);
+        if line.width > available {
+            line = font.shape(message, BODY * scale * available / line.width, false);
+        }
         if matches!(look.scene.backdrop, Backdrop::Wallpaper { .. }) {
             let width = line.width / scale + 24.0;
             plate(
@@ -394,7 +410,7 @@ fn field(look: &Look) -> Body {
     let width = WIDTH.min((look.size.0 - 32.0).max(1.0));
     let top = column(look.size.1).field_top;
     Body {
-        x: (look.size.0 - width) / 2.0 + look.shaken,
+        x: look.scene.preferences.placement.middle(look.size.0) - width / 2.0 + look.shaken,
         y: if look.scene.preferences.avatar {
             top
         } else {

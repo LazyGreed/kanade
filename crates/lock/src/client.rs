@@ -1095,6 +1095,7 @@ impl State {
         paint::player::hit(
             (width as f32, height as f32),
             scene.media.as_ref()?,
+            scene.preferences.placement,
             position,
         )
     }
