@@ -185,10 +185,20 @@ pub enum Input {
     Media(MediaControl),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClockLayout {
+    Classic,
+    Stacked,
+    Compact,
+}
+
 /// Logical pixels. The clock stays within the space reserved above the player.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Preferences {
     pub clock_px: u8,
+    pub clock_layout: ClockLayout,
+    pub battery: bool,
+    pub weather: bool,
     pub avatar: bool,
     /// Maximum radius for field, status and media. None uses the finish's plates and a round field.
     pub radius: Option<u8>,
@@ -198,6 +208,9 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             clock_px: 112,
+            clock_layout: ClockLayout::Classic,
+            battery: true,
+            weather: false,
             avatar: true,
             radius: None,
         }
@@ -230,6 +243,7 @@ pub struct Scene {
     // the battery, if there is one, and how many notifications wait: numbers only, never a
     // notification's content
     pub battery: Option<Battery>,
+    pub temperature: Option<String>,
     pub waiting: usize,
 
     pub media: Option<Media>,

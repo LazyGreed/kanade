@@ -8,7 +8,7 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, PixmapPaint, Rect, S
 
 use crate::picture;
 use crate::text::{Font, Line};
-use crate::{Backdrop, Battery, Color, Finish, MediaControl, Palette, Scene};
+use crate::{Backdrop, Battery, ClockLayout, Color, Finish, MediaControl, Palette, Scene};
 
 #[cfg(test)]
 mod tests;
@@ -224,43 +224,68 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     if clock_bottom > time_top + 40.0
         && let Some(faces) = look.faces
     {
+        let layout = look.scene.preferences.clock_layout;
+        let size = f32::from(look.scene.preferences.clock_px)
+            .clamp(64.0, TIME)
+            .min(clock_bottom - time_top - 10.0);
+        let compact = layout == ClockLayout::Compact;
+        let date_top = if compact {
+            column.date_top + size * 0.6 + 6.0
+        } else {
+            column.date_top
+        };
         text(
             &mut pixmap,
             |faces| &faces.medium,
             &look.scene.date,
-            DATE,
-            &|line| column.date_top + line.cap / scale,
+            if compact { BODY } else { DATE },
+            &|line| date_top + line.cap / scale,
         );
-        let size = f32::from(look.scene.preferences.clock_px)
-            .clamp(64.0, TIME)
-            .min(clock_bottom - time_top - 10.0);
         let font = faces.display.family(&faces.fallbacks, &look.scene.time);
         let (digits, suffix) = match look.scene.time.rsplit_once(' ') {
             Some((digits, half @ ("AM" | "PM"))) => (digits, Some(half)),
             _ => (look.scene.time.as_str(), None),
         };
-        // Fit both runs together so the smaller meridiem stays on the same baseline.
-        let shape = |size: f32| {
-            let line = font.shape(digits, size, true);
-            let half = suffix.map(|half| font.shape(half, size * 0.28, false));
-            let width = line.width + half.as_ref().map_or(0.0, |half| half.width + size * 0.1);
-            (line, half, width)
+        let row = |pixmap: &mut Pixmap, digits: &str, suffix: Option<&str>, top: f32, size: f32| {
+            // Fit both runs together so the smaller meridiem stays on the same baseline.
+            let shape = |size: f32| {
+                let line = font.shape(digits, size, true);
+                let half = suffix.map(|half| font.shape(half, size * 0.28, false));
+                let width = line.width + half.as_ref().map_or(0.0, |half| half.width + size * 0.1);
+                (line, half, width)
+            };
+            let (mut line, mut half, mut width) = shape(size * scale);
+            if width > available {
+                (line, half, width) = shape(size * scale * available / width);
+            }
+            let x = middle * scale - width / 2.0;
+            let baseline = top * scale + line.cap;
+            font.draw(pixmap, &line, (x, baseline), palette.text, 1.0);
+            if let Some(half) = half {
+                font.draw(
+                    pixmap,
+                    &half,
+                    (x + width - half.width, baseline),
+                    palette.text,
+                    1.0,
+                );
+            }
         };
-        let (mut line, mut half, mut width) = shape(size * scale);
-        if width > available {
-            (line, half, width) = shape(size * scale * available / width);
-        }
-        let x = middle * scale - width / 2.0;
-        let baseline = time_top * scale + line.cap;
-        font.draw(&mut pixmap, &line, (x, baseline), palette.text, 1.0);
-        if let Some(half) = half {
-            font.draw(
+        if layout == ClockLayout::Stacked
+            && let Some((hour, minute)) = digits.split_once(':')
+        {
+            row(&mut pixmap, hour, None, time_top, size * 0.52);
+            row(
                 &mut pixmap,
-                &half,
-                (x + width - half.width, baseline),
-                palette.text,
-                1.0,
+                minute,
+                suffix,
+                time_top + size * 0.48,
+                size * 0.52,
             );
+        } else if compact {
+            row(&mut pixmap, digits, suffix, column.date_top, size * 0.6);
+        } else {
+            row(&mut pixmap, digits, suffix, time_top, size);
         }
     }
 
@@ -606,21 +631,23 @@ fn media_glyph(
     }
 }
 
-// the battery, and how many notifications wait, at the top right; numbers only, never what they say
+// Keep the count and selected widgets on one line. Drop whole items that do not fit.
 fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32, scale: f32) {
     let palette = scene.palette;
     let middle = CORNER + SMALL * 0.5;
     let mut right = width - CORNER;
 
-    // the label right of `right`, which moves left of it; nothing without text
-    let label = |pixmap: &mut Pixmap, right: &mut f32, text: &str| {
+    let label = |pixmap: &mut Pixmap, right: &mut f32, text: &str, icon: f32| {
         let Some(faces) = faces else {
-            return;
+            return *right >= CORNER + icon;
         };
 
         let font = faces.medium.family(&faces.fallbacks, text);
         let line = font.shape(text, SMALL * scale, true);
         let x = *right - line.width / scale;
+        if x < CORNER + icon + 5.0 {
+            return false;
+        }
         font.draw(
             pixmap,
             &line,
@@ -629,11 +656,18 @@ fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32,
             1.0,
         );
         *right = x - 5.0;
+        true
     };
 
-    if let Some(battery) = scene.battery {
-        label(pixmap, &mut right, &format!("{}%", battery.percent));
-
+    if scene.preferences.battery
+        && let Some(battery) = scene.battery
+        && label(
+            pixmap,
+            &mut right,
+            &format!("{}%", battery.percent),
+            BATTERY.0,
+        )
+    {
         battery_glyph(
             pixmap,
             right - BATTERY.0,
@@ -651,11 +685,17 @@ fn corner(pixmap: &mut Pixmap, faces: Option<&Faces>, scene: &Scene, width: f32,
         } else {
             scene.waiting.to_string()
         };
-        label(pixmap, &mut right, &count);
-
-        if let Some(path) = bell(right - BELL, middle - BELL / 2.0, BELL, scale) {
+        if label(pixmap, &mut right, &count, BELL)
+            && let Some(path) = bell(right - BELL, middle - BELL / 2.0, BELL, scale)
+        {
             fill(pixmap, &path, palette.text);
+            right -= BELL + 18.0;
         }
+    }
+    if scene.preferences.weather
+        && let Some(temperature) = &scene.temperature
+    {
+        label(pixmap, &mut right, temperature, 0.0);
     }
 }
 
