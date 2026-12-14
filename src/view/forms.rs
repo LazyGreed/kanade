@@ -85,11 +85,8 @@ pub(super) fn surface(
         Surface::Weather => Some(surfaces::weather::surface(monitor)),
         Surface::Wallpapers => Some(surfaces::wallpapers::surface(monitor, island.visit())),
         Surface::Keys => Some(surfaces::keys::surface(monitor, island.visit())),
-        Surface::Session => Some(surfaces::session::surface(
-            open,
-            island.visit(),
-            island.held(monitor),
-        )),
+        // Session occupies the whole output, outside the clipped island body.
+        Surface::Session => None,
         Surface::Timer => Some(surfaces::timer::surface(
             open,
             island.visit(),
