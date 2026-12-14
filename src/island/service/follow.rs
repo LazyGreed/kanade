@@ -32,6 +32,13 @@ pub(super) fn follow(
         nudge();
     }
 
+    if motion == Mode::Reduced {
+        island.swap = None;
+    }
+    if let Some(track) = &mut island.track {
+        track.set_mode(motion);
+    }
+
     // the same content in a new visit may be sized otherwise
     if content == *island.content.target() {
         reaim(
@@ -45,10 +52,10 @@ pub(super) fn follow(
     }
 
     /*
-     * they slide from where they stand, the shape the same, so the spring alone carries the leg;
-     * trading back mid-slide turns around from there
+     * A swap carries the segments in place. Trading back mid-slide
+     * reverses the same spring without restarting the content fade.
      */
-    if island.content.target().swapped(&content) {
+    if motion == Mode::Spring && island.content.target().swapped(&content) {
         let swap = island
             .swap
             .get_or_insert_with(|| Spring::new([0.0], motion));
@@ -68,9 +75,20 @@ pub(super) fn follow(
         )
     });
     let from = island.content.target().presentation;
-    let closing = rank(presentation) < rank(from);
+    // Removing a Split segment or replacing a Peek is a handoff within
+    // the live stack. Only a real dismissal should squeeze the body.
+    let handoff = match (&island.content.target().activity, &content.activity) {
+        (Some(before), Some(after)) => {
+            before.id() != after.id()
+                || (from == Presentation::Split && presentation == Presentation::Compact)
+        }
+        _ => false,
+    };
+    let closing = rank(presentation) < rank(from) && !handoff;
     spring.configure(
-        if closing {
+        if handoff {
+            timings.handoff_damping()
+        } else if closing {
             timings.closing_damping()
         } else {
             timings.damping
@@ -89,13 +107,17 @@ pub(super) fn follow(
         .outgoing(phase)
         .and(island.compact_from)
         .unwrap_or_else(|| sizes.compact_width(island.content.target(), holds));
-    if island.content.to(content, spring.progress(now)) {
+    if island.content.to(content, phase) {
         island.compact_from = island.content.outgoing(0.0).map(|_| outgoing_width);
         if island.inside && island.under.is_none() && !matches!(from, Presentation::Expanded(_)) {
             island.under = Some(Shape::from(spring.target()));
         }
 
-        let duration = timings.for_motion(response(from, presentation, timings));
+        let duration = timings.for_motion(if handoff {
+            timings.expand
+        } else {
+            response(from, presentation, timings)
+        });
         island.departure_at = island.content.outgoing(0.0).map(|_| now + duration);
         if island.departure_at.is_some() {
             nudge();
@@ -121,8 +143,25 @@ pub(super) fn follow(
 
         // new content fades in whole, its track with it
         island.track = track.map(|track| Dissolve::new(track, motion));
-    } else if let (Some(dissolve), Some(track)) = (&mut island.track, track) {
-        dissolve.to(track, timings.for_motion(timings.track_change()), now);
+    } else {
+        match (&mut island.track, track) {
+            (Some(dissolve), Some(track)) => {
+                dissolve.to(track, timings.for_motion(timings.track_change()), now);
+            }
+            (_, next) => island.track = next.map(|track| Dissolve::new(track, motion)),
+        }
+        // A segment swap keeps its content but may change the measured width.
+        let mut timings = timings;
+        if handoff {
+            timings.damping = timings.handoff_damping();
+        }
+        reaim(
+            island,
+            (sizes, visit, holds),
+            timings,
+            timings.for_motion(timings.expand),
+            now,
+        );
     }
 }
 

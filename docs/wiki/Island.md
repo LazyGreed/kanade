@@ -1,0 +1,25 @@
+# Island
+
+Scroll over the Island to cycle through ongoing activities and media on that monitor. Scroll down to move forward or up to go back. You can reach activities behind the `+N` count. Click the selected activity to open its Surface. Right-click to pin a Peek while you browse.
+
+A critical alert can interrupt the selection. When it clears, the Island returns to your choice if that activity is still running. If the selected activity ends, the next one takes its place. An open Surface keeps its own scrolling behavior.
+
+## Layout
+
+Set `layout` in the `[island]` section of your [configuration](Configuration.md).
+
+```toml
+[island]
+layout = "auto"
+wheel = true
+```
+
+| Layout | What you see |
+| --- | --- |
+| `auto` (default) | The Island splits when a second activity is available. |
+| `compact` | One activity in the body, with the others shown as dots. Hover to Peek. |
+| `expanded` | Persistent activities show their Peek details without a hover or a keyboard grab. |
+
+With media alone or a volume indicator, scrolling still adjusts speaker volume. Set `wheel = false` to disable both Island wheel shortcuts.
+
+[Reduced motion](Accessibility.md) skips the spring and segment slide while keeping short content fades.
