@@ -7,7 +7,7 @@ use ttf_parser::Face;
 
 use crate::graphics::{Area, BezierPath, Cap, Color, Corners, Gradient, Transform};
 
-pub enum Command {
+pub(crate) enum Command {
     // one letter as a picture, at a whole device pixel; x and y are where its baseline starts
     Glyph {
         face: &'static Face<'static>,

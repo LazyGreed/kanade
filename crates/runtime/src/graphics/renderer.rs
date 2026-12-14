@@ -5,7 +5,7 @@ mod text;
 
 use super::{Area, Corners, Transform};
 
-pub use command::Command;
+pub(crate) use command::Command;
 pub use effect::VALUE_ROWS;
 
 /*
@@ -31,7 +31,7 @@ impl Renderer {
         }
     }
 
-    pub fn finish(self) -> Vec<Command> {
+    pub(crate) fn finish(self) -> Vec<Command> {
         self.commands
     }
 
