@@ -126,9 +126,9 @@ impl WaylandState {
      * window's size, margin and regions, and the backdrop regions follow it as the windows draw
      * again, so nothing is drawn at one scale and told to the compositor at another
      */
-    pub fn follow_ui_scale(&mut self) {
+    pub fn follow_ui_scale(&mut self) -> bool {
         if !ui_scale::adopt() {
-            return;
+            return false;
         }
 
         for window in &mut self.windows {
@@ -150,7 +150,7 @@ impl WaylandState {
         }
 
         self.publish(None);
-        self.request_frames();
+        true
     }
 
     // wayland events name the surface they are about, this finds its window
@@ -197,16 +197,20 @@ impl WaylandState {
         }
     }
 
-    // only windows that read a service that changed draw again
-    pub fn request_changed_frames(&mut self) {
+    // A scale change affects every window, even those without service reads.
+    pub fn request_changed_frames(&mut self, scale_changed: bool) {
         // writes derived from a change are changes too, so they come before what is taken
         service::derive();
 
-        let Some(changed) = changes::take() else {
+        let Some(changed) = changes::take().filter(|_| !scale_changed) else {
             self.request_frames();
 
             return;
         };
+
+        if changed.is_empty() {
+            return;
+        }
 
         for window in &mut self.windows {
             if !changed.touches(&window.reads) {
