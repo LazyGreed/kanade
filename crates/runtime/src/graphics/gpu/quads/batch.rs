@@ -5,7 +5,8 @@ use ttf_parser::Face;
 use crate::graphics::gpu::atlas::Placement;
 use crate::graphics::gpu::picture;
 use crate::graphics::image::Bitmap;
-use crate::graphics::{Area, Color, Corners};
+use crate::graphics::{Area, Color, Corners, Transform};
+use crate::style::Transition;
 
 use super::clip::NO_CLIP;
 use super::pipeline::picture_group;
@@ -112,9 +113,65 @@ impl Quads {
         area: Area,
         clips: Clips,
     ) {
-        let key = std::ptr::from_ref(image) as usize;
         let mipmaps =
             area.width.abs() < image.width() as f32 || area.height.abs() < image.height() as f32;
+        let key = self.cache_picture(device, queue, image, mipmaps);
+        self.push(
+            area,
+            (Corners::default(), 0.0),
+            Color::WHITE,
+            clips,
+            PICTURE,
+            [0.0, 0.0, 1.0, 1.0],
+            Some(key),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn transition(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        frame: Transition,
+        area: Area,
+        radius: Corners,
+        transform: Transform,
+        clips: Clips,
+    ) {
+        let width = area.width * transform.sx.hypot(transform.ky);
+        let height = area.height * transform.sy.hypot(transform.kx);
+        let mut cover = |image: &Bitmap| {
+            let smaller = width < image.width() as f32 && height < image.height() as f32;
+            self.cache_picture(device, queue, image, smaller)
+        };
+        let from = cover(&frame.from);
+        let to = cover(&frame.to);
+        let params = [
+            frame.origin.0,
+            frame.origin.1,
+            frame.progress,
+            frame.effect as u8 as f32,
+        ];
+        self.append(
+            area,
+            radius,
+            clips,
+            [transform.sx, transform.ky, transform.kx, transform.sy],
+            [transform.tx, transform.ty, PICTURE],
+            params,
+            Some(from),
+            Some(to),
+        );
+    }
+
+    fn cache_picture(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+        image: &Bitmap,
+        mipmaps: bool,
+    ) -> usize {
+        let key = std::ptr::from_ref(image) as usize;
 
         let needs_upload = match self.pictures.get(&key) {
             Some((has_mipmaps, ..)) => mipmaps && !has_mipmaps,
@@ -133,17 +190,7 @@ impl Quads {
             crate::diagnostics::PICTURES.hit();
         }
 
-        let corners = [0.0, 0.0, 1.0, 1.0];
-
-        self.push(
-            area,
-            (Corners::default(), 0.0),
-            Color::WHITE,
-            clips,
-            PICTURE,
-            corners,
-            Some(key),
-        );
+        key
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -157,10 +204,39 @@ impl Quads {
         source: [f32; 4],
         picture: Option<usize>,
     ) {
+        let channel = |value: u8| f32::from(value) / 255.0;
+        let rgba = [
+            channel(color.r),
+            channel(color.g),
+            channel(color.b),
+            channel(color.a),
+        ];
+        self.append(
+            area,
+            radius,
+            clips,
+            rgba,
+            [thickness, 0.0, kind],
+            source,
+            picture,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn append(
+        &mut self,
+        area: Area,
+        radius: Corners,
+        clips: Clips,
+        color_row: [f32; 4],
+        [x, z, kind]: [f32; 3],
+        source: [f32; 4],
+        picture: Option<usize>,
+        destination: Option<usize>,
+    ) {
         let outer = clips.outer.unwrap_or(NO_CLIP);
         let inner = clips.inner.unwrap_or(NO_CLIP);
-
-        let channel = |value: u8| f32::from(value) / 255.0;
 
         let index = (self.waiting.len() / QUAD_SIZE) as u32;
 
@@ -172,18 +248,12 @@ impl Quads {
             outer.area.width,
             outer.area.height,
         ];
-        let color_row = [
-            channel(color.r),
-            channel(color.g),
-            channel(color.b),
-            channel(color.a),
-        ];
         let flags = u8::from(radius.continuous)
             | (u8::from(outer.radius.continuous) << 1)
             | (u8::from(inner.radius.continuous) << 2)
             | (u8::from(clips.outer.is_some()) << 3)
             | (u8::from(clips.inner.is_some()) << 4);
-        let shape_row = [thickness, f32::from(flags), 0.0, kind];
+        let shape_row = [x, f32::from(flags), z, kind];
         let radius_row = radius.to_array();
         let clip_radius_row = outer.radius.to_array();
         let source_row = source;
@@ -214,6 +284,7 @@ impl Quads {
         // a quad reading the same image as the one before joins its run
         if let Some(run) = self.runs.last_mut()
             && run.picture == picture
+            && run.destination == destination
         {
             run.count += 1;
 
@@ -222,6 +293,7 @@ impl Quads {
 
         self.runs.push(Run {
             picture,
+            destination,
             first: index,
             count: 1,
         });

@@ -12,7 +12,29 @@ pub struct Image {
     pub(crate) thumbnail: Option<(u32, u32)>,
 
     // pixels a caller already decoded, drawn as they are and no file read
-    pub(crate) picture: Option<Arc<Bitmap>>,
+    pub(crate) picture: Option<Picture>,
+}
+
+pub(crate) enum Picture {
+    Still(Arc<Bitmap>),
+    Transition(Transition),
+}
+
+#[derive(Clone)]
+pub(crate) struct Transition {
+    pub from: Arc<Bitmap>,
+    pub to: Arc<Bitmap>,
+    pub effect: Effect,
+    pub progress: f32,
+    pub origin: (f32, f32),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Effect {
+    Fade = 0,
+    Contagion = 1,
+    Outline = 2,
+    Ripple = 3,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,7 +86,43 @@ impl Image {
             path: PathBuf::new(),
             fit: Fit::Cover,
             thumbnail: None,
-            picture: Some(picture),
+            picture: Some(Picture::Still(picture)),
+        }
+    }
+
+    /// Cover the box with two bitmaps. Progress and the top-left-relative origin
+    /// are normalized. Unknown effects crossfade.
+    pub fn transition(
+        from: Arc<Bitmap>,
+        to: Arc<Bitmap>,
+        kind: &str,
+        progress: f32,
+        origin: (f32, f32),
+    ) -> Self {
+        if progress.is_nan() || progress <= 0.0 {
+            return Self::bitmap(from);
+        }
+        if progress >= 1.0 {
+            return Self::bitmap(to);
+        }
+        let effect = match kind {
+            "contagion" => Effect::Contagion,
+            "outline" => Effect::Outline,
+            "ripple" => Effect::Ripple,
+            _ => Effect::Fade,
+        };
+        let unit = |v: f32| if v.is_nan() { 0.5 } else { v.clamp(0.0, 1.0) };
+        Self {
+            path: PathBuf::new(),
+            fit: Fit::Cover,
+            thumbnail: None,
+            picture: Some(Picture::Transition(Transition {
+                from,
+                to,
+                effect,
+                progress,
+                origin: (unit(origin.0), unit(origin.1)),
+            })),
         }
     }
 
@@ -74,7 +132,7 @@ impl Image {
             path: PathBuf::new(),
             fit: Fit::Contain,
             thumbnail: None,
-            picture: Some(picture),
+            picture: Some(Picture::Still(picture)),
         }
     }
 
@@ -130,5 +188,56 @@ impl Fit {
         let y = area.y + (area.height - height) / 2.0;
 
         Area::new(x, y, width, height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transition_endpoints_draw_the_original_bitmaps_directly() {
+        let from = Arc::new(Bitmap::empty());
+        let to = Arc::new(Bitmap::empty());
+        for kind in ["contagion", "outline", "ripple"] {
+            for (t, expected) in [
+                (f32::NAN, &from),
+                (-1.0, &from),
+                (0.0, &from),
+                (1.0, &to),
+                (2.0, &to),
+            ] {
+                let image = Image::transition(from.clone(), to.clone(), kind, t, (0.5, 0.5));
+                assert_eq!(image.fit, Fit::Cover);
+                assert!(
+                    matches!(image.picture, Some(Picture::Still(value)) if Arc::ptr_eq(&value, expected))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transition_params_are_ready_for_the_gpu() {
+        for (kind, code) in [
+            ("contagion", 1),
+            ("outline", 2),
+            ("ripple", 3),
+            ("unknown", 0),
+        ] {
+            let image = Image::transition(
+                Arc::new(Bitmap::empty()),
+                Arc::new(Bitmap::empty()),
+                kind,
+                0.4,
+                (1.3, f32::NAN),
+            );
+            assert_eq!(image.state(), ImageState::Ready);
+            let Some(Picture::Transition(frame)) = image.picture else {
+                panic!("missing transition")
+            };
+            assert_eq!(frame.effect as u8, code);
+            assert_eq!(frame.origin, (1.0, 0.5));
+            assert_eq!(frame.progress, 0.4);
+        }
     }
 }

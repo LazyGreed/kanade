@@ -58,6 +58,13 @@ pub enum Command {
         cap: Cap,
     },
 
+    Transition {
+        frame: crate::style::Transition,
+        area: Area,
+        radius: Corners,
+        transform: Transform,
+    },
+
     // the image is only shown inside the rounded rectangle
     Image {
         image: Arc<Bitmap>,
@@ -361,6 +368,25 @@ fn hash_command(hasher: &mut FnvHasher, command: &Command) {
             hash_color(hasher, *color);
             hash_cap(hasher, *cap);
         }
+        Command::Transition {
+            frame,
+            area,
+            radius,
+            transform,
+        } => {
+            hasher.write_u8(13);
+            for image in [&frame.from, &frame.to] {
+                hasher.write_usize(Arc::as_ptr(image) as usize);
+                hasher.write_usize(Arc::as_ptr(&image.pixels) as usize);
+            }
+            hasher.write_u8(frame.effect as u8);
+            hasher.write_f32(frame.progress);
+            hasher.write_f32(frame.origin.0);
+            hasher.write_f32(frame.origin.1);
+            hash_area(hasher, *area);
+            hash_corners(hasher, *radius);
+            hash_transform(hasher, *transform);
+        }
         Command::Image {
             image,
             transform,
@@ -620,6 +646,30 @@ mod tests {
             Command::fingerprint_frame(&hello_a, 400, 100, 0),
             Command::fingerprint_frame(&world, 400, 100, 0),
         );
+    }
+
+    #[test]
+    fn transition_redraws_when_either_bitmap_or_effect_inputs_change() {
+        use crate::style::Picture;
+        let a = Arc::new(Bitmap::empty());
+        let b = Arc::new(Bitmap::empty());
+        let hash = |from: &Arc<Bitmap>, to: &Arc<Bitmap>, kind, t, origin| {
+            let image = crate::Image::transition(from.clone(), to.clone(), kind, t, origin);
+            let Some(Picture::Transition(frame)) = image.picture else {
+                panic!("missing transition")
+            };
+            let mut renderer = Renderer::new(1.0);
+            renderer.transition(Area::new(0.0, 0.0, 200.0, 100.0), Corners::default(), frame);
+            Command::fingerprint_frame(&renderer.finish(), 200, 100, 0)
+        };
+        let center = (0.5, 0.5);
+        let base = hash(&a, &b, "ripple", 0.2, center);
+        assert_eq!(base, hash(&a, &b, "ripple", 0.2, center));
+        assert_ne!(base, hash(&b, &b, "ripple", 0.2, center));
+        assert_ne!(base, hash(&a, &a, "ripple", 0.2, center));
+        assert_ne!(base, hash(&a, &b, "outline", 0.2, center));
+        assert_ne!(base, hash(&a, &b, "ripple", 0.3, center));
+        assert_ne!(base, hash(&a, &b, "ripple", 0.2, (0.7, 0.5)));
     }
 
     #[test]
