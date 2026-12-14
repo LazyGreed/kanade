@@ -636,9 +636,9 @@ pub(super) fn mode(presentation: Presentation, mode: Mode) -> Option<Rectangle> 
     let glyph = lamp * 0.6;
 
     let lit = Rectangle::new()
-        .semantics(|| mode_semantics(mode))
         .width(lamp)
         .height(lamp)
+        .semantics(|| mode_semantics(mode))
         .radius(lamp / 2.0)
         .continuous()
         .fill(if on {
@@ -746,9 +746,9 @@ pub(super) fn layout(presentation: Presentation, layout: &Layout) -> Option<Rect
     let roles = theme::island();
 
     let lit = Rectangle::new()
-        .semantics(|| layout_semantics(layout))
         .width(lamp)
         .height(lamp)
+        .semantics(|| layout_semantics(layout))
         .radius(lamp / 2.0)
         .continuous()
         .fill(roles.primary)

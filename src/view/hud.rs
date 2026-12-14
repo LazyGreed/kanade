@@ -149,16 +149,17 @@ fn device_feedback(
     let stroke = |offset: f32, length: f32| {
         let at = start + offset * span;
         let length = (length * span).max(2.0);
-        let line = Rectangle::new().radius(1.0).fill(tone);
-        if sideways {
-            line.width(2.0)
-                .height(length)
-                .translate(body.width - 4.0, at)
+        let (width, height, x, y) = if sideways {
+            (2.0, length, body.width - 4.0, at)
         } else {
-            line.width(length)
-                .height(2.0)
-                .translate(at, body.height - 4.0)
-        }
+            (length, 2.0, at, body.height - 4.0)
+        };
+        Rectangle::new()
+            .width(width)
+            .height(height)
+            .radius(1.0)
+            .fill(tone)
+            .translate(x, y)
     };
     let eased = 1.0 - (1.0 - t).powi(3);
     let marks = match event.class {
