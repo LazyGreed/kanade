@@ -71,6 +71,9 @@ pub enum Action {
     // focuses the open window of this compositor id
     Focus(String),
 
+    File(String),
+    Restore(u64),
+
     // puts the text on the clipboard
     Copy(String),
 
