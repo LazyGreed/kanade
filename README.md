@@ -14,7 +14,9 @@
 
 Each monitor has an Island where a status bar would go. Start a timer and the clock gives way to a countdown. Hover to reveal the pause button, or click the Island to open the timer. If you play music, the countdown can sit beside the track title.
 
-Kanade also runs the Dock, [notification server](docs/wiki/Notifications.md) and lock screen. The [CLI](docs/wiki/CLI.md) opens the Launcher, controls the shell and lets [scripts show progress](docs/wiki/Live-Activities.md) on the Island.
+Kanade also runs the Dock, [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
+
+Use the [CLI](docs/wiki/CLI.md) to share [appearance presets](docs/wiki/Presets.md) or [show progress](docs/wiki/Live-Activities.md) on the Island. [Plugins](docs/wiki/Plugins.md) can also publish desktop widgets.
 
 > [!WARNING]
 > Expect bugs and breaking changes.
