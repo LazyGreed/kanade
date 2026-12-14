@@ -48,7 +48,10 @@ fn seen() -> Seen {
                 return Seen::default();
             }
             Seen {
-                stream: Some(drag::Stream::Umbriel(source.drag_window())),
+                stream: Some(drag::Stream::Umbriel {
+                    active: source.drag_window(),
+                    close: source.addressed_close,
+                }),
                 trailing_empty: source.seen.trailing_empty.clone(),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
