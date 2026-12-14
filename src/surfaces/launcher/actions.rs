@@ -70,8 +70,12 @@ pub fn of(answer: &Answer, apps: &[App], pinned: &[String]) -> Panel {
         }
     }
 
-    offers.push(copied(&answer.action));
-    offers.push(to_dock(&answer.action, pinned));
+    if !matches!(answer.action, Action::Restore(_)) {
+        offers.push(copied(&answer.action));
+    }
+    if !matches!(answer.action, Action::Restore(_) | Action::File(_)) {
+        offers.push(to_dock(&answer.action, pinned));
+    }
 
     Panel { offers }
 }
@@ -88,7 +92,8 @@ fn pressing(answer: &Answer) -> Offer {
         Action::Launch(..) => "Start",
         Action::Perform(..) => "Run this action",
         Action::Focus(_) => "Switch to",
-        Action::Open(_) => "Open",
+        Action::Open(_) | Action::File(_) => "Open",
+        Action::Restore(_) => "Restore to clipboard",
         Action::Run(_) => "Run",
         Action::Copy(_) => "Copy",
         Action::Choose(_) => "Choose",
@@ -121,6 +126,8 @@ fn copied(action: &Action) -> Offer {
         Action::Focus(id) => copies("Copy id", id.to_string()),
         Action::Run(verb) => copies("Copy command", verb.join(" ")),
         Action::Open(destination) => copies("Copy id", destination.name().to_owned()),
+        Action::File(path) => copies("Copy path", path.clone()),
+        Action::Restore(_) => cannot("Restore the original entry instead"),
         Action::Copy(text) => copies("Copy", text.clone()),
         Action::Choose(_) => cannot("A choice has no path or id"),
         // the address is what a web row sends, and it is the query itself, so there is nothing of
