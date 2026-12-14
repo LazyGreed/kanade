@@ -151,6 +151,9 @@ struct Island {
     // since niri drops the focus on any switch to OnDemand, even right after a press
     held: bool,
 
+    // Files visits that have seen ordinary pointer or keyboard focus can safely take the keyboard.
+    files_focus: Option<u64>,
+
     // the toplevel focused when the pointer entered, before OnDemand dropped it; none if nothing was
     hover_focus: Option<Option<u64>>,
 
@@ -591,6 +594,24 @@ mod tests {
 
         island.input(MONITOR, Input::Click(Segment::Primary), Instant::now());
         assert_eq!(island.keyboard(MONITOR), Keyboard::OnDemand);
+    }
+
+    #[test]
+    fn files_waits_for_normal_input_before_taking_the_keyboard() {
+        let mut island = IslandService::new();
+        let now = Instant::now();
+        island.open(MONITOR, Surface::Files, now);
+        let visit = island.visit();
+        assert_eq!(island.keyboard(MONITOR), Keyboard::OnDemand);
+        island.focus_files(MONITOR, visit);
+        assert_eq!(island.keyboard(MONITOR), Keyboard::Exclusive);
+
+        island.input(MONITOR, Input::Collapse, now);
+        island.open(MONITOR, Surface::Files, now);
+        island.focus_files(MONITOR, visit);
+        assert_eq!(island.keyboard(MONITOR), Keyboard::OnDemand);
+        island.hover(MONITOR, true, true, now);
+        assert_eq!(island.keyboard(MONITOR), Keyboard::Exclusive);
     }
 
     #[test]

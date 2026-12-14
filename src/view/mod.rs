@@ -291,6 +291,9 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         )
         && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
     let name = monitor.name.clone();
+    let hovered = name.clone();
+    let visit = island.visit();
+    let files = island.presentation(&name) == Presentation::Expanded(Surface::Files);
 
     let areas = if active {
         let _on = shape::On::take(monitor);
@@ -350,6 +353,11 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
             Rectangle::new()
                 .width(Parent)
                 .height(Parent)
+                .on_hover(move |inside| {
+                    if files && inside {
+                        IslandService::write().focus_files(&hovered, visit);
+                    }
+                })
                 .on_click(move |_| input::dismiss(&name)),
         )
 }
@@ -386,6 +394,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let _on = shape::On::take(monitor);
 
     let keyboard = island.keyboard(&monitor.name);
+    let files_open = island.presentation(&monitor.name) == Presentation::Expanded(Surface::Files);
     let canvas = canvas(monitor);
     let place = config::get().island_placement();
     let hang = place.anchor.hang();
@@ -716,6 +725,8 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         .on_keyboard_ready(move || {
             if launcher_open {
                 surfaces::launcher::ready::confirm(&ready_on, ready_visit);
+            } else if files_open && keyboard == Keyboard::OnDemand {
+                IslandService::write().focus_files(&ready_on, ready_visit);
             }
         })
         .on_lost(move || input::dismiss(&lost_on))
