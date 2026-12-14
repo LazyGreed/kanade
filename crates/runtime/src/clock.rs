@@ -197,6 +197,30 @@ mod tests {
     }
 
     #[test]
+    fn jitter_and_an_isolated_drop_keep_the_120_hz_prediction() {
+        let mut clock = FrameClock::new();
+        let mut now = Instant::now();
+        let frame = Duration::from_micros(8_333);
+        clock.next(now);
+        now += frame;
+        clock.next(now);
+        now += frame;
+        assert_eq!(clock.next(now), now + frame);
+
+        for i in 0..120 {
+            if i == 60 {
+                let settled = clock.interval;
+                now += frame * 2;
+                assert_eq!(clock.next(now), now);
+                assert_eq!(clock.interval, settled);
+            }
+            now += Duration::from_micros(if i % 2 == 0 { 8_000 } else { 8_666 });
+            let prediction = clock.next(now) - now;
+            assert!(prediction.abs_diff(frame) < Duration::from_micros(100));
+        }
+    }
+
+    #[test]
     fn sixty_hertz_stays_the_interval() {
         let start = Instant::now();
         let mut clock = FrameClock::new();
