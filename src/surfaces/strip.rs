@@ -29,7 +29,7 @@ use crate::view;
 
 #[derive(Default)]
 struct Seen {
-    stream: Option<u64>,
+    stream: Option<drag::Stream>,
     focused_output: Option<String>,
     workspaces: Vec<WorkspaceInfo>,
     windows: Vec<StripWindow>,
@@ -45,7 +45,7 @@ fn seen() -> Seen {
                 return Seen::default();
             }
             Seen {
-                stream: None,
+                stream: Some(drag::Stream::Umbriel(source.drag_window())),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
                 windows: source.seen.windows.clone(),
@@ -57,7 +57,7 @@ fn seen() -> Seen {
                 return Seen::default();
             }
             Seen {
-                stream: Some(source.stream_id),
+                stream: Some(drag::Stream::Niri(source.stream_id)),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
                 windows: source.seen.windows.clone(),
@@ -378,11 +378,20 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     } else {
         None
     };
-    let interaction = Interaction::read(
-        seen.stream
-            .filter(|_| open)
-            .map(|stream| drag::Session { visit, stream }),
-    );
+    let interaction = Interaction::read(seen.stream.filter(|_| open).map(|stream| {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // Changing row positions or revealing a keyboard selection cancels pointer capture.
+        let mut layout = DefaultHasher::new();
+        (room.to_bits(), reveal).hash(&mut layout);
+        for row in &strips {
+            row.workspace.hash(&mut layout);
+        }
+        drag::Session {
+            visit,
+            stream,
+            layout: layout.finish(),
+        }
+    }));
     let listed = Column::new(
         strips
             .iter()
@@ -404,9 +413,12 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     // workspaces past the room scroll inside the body
     let body: Box<dyn Widget> = if natural > room {
         Box::new(
-            ScrollArea::new("strip workspaces", listed)
-                .width(WIDTH)
-                .height(room),
+            ScrollArea::new(
+                "strip workspaces",
+                interaction.scroll_content(listed, natural),
+            )
+            .width(WIDTH)
+            .height(room),
         )
     } else {
         Box::new(listed)

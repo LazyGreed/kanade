@@ -6,12 +6,16 @@ Kanade draws the thumbnails from layout information, app icons and titles. It do
 
 Click a window to focus it, or use the arrow keys and press Enter. The first key reveals the selection if it is hidden. Escape closes the overview. A pinned overview stays open after selection.
 
-## Move a window on Niri
+## Move a window
 
-Drag a tiled or floating window onto another workspace, including an empty one. Release when **Move here** appears on the desired row. The overview stays open and requests the move without following focus. To cancel, return to the original row or release between rows.
+Drag a tiled or floating window onto another workspace, including an empty one. Release when **Move here** appears on the desired row. The overview stays open and requests the move without following focus. To cancel, return to the original row or release between rows. Scrolling cancels the drag. Scroll to the desired row before starting a new drag.
+
+### Niri
 
 Kanade sends the window ID and workspace ID to Niri. It discards a drop if the source window has moved or disappeared, the destination is gone, or the event stream has reconnected. The thumbnails follow compositor updates. Kanade does not retry an unconfirmed move.
 
-## Umbriel
+### Umbriel
 
-Click and keyboard navigation are available. Umbriel’s workspace move commands act on the focused window and cannot specify a window ID. Dragging is disabled because focus can change between selecting a window and moving it. Use Umbriel’s own workspace controls to move windows.
+Only the focused window can be dragged. Click a different window to focus it first, then reopen the overview if it closed. Kanade never changes focus to complete a drag.
+
+On release, Kanade asks Umbriel to confirm both workspaces and the active window. If it cannot confirm them, it cancels the move. Umbriel’s move command acts on whichever window has focus when the command runs. If focus changes after the last check, Umbriel can move the newly focused window.
