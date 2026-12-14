@@ -2222,6 +2222,35 @@ fn umbriel_saved_sibling_is_not_overridden_or_written() {
 }
 
 #[test]
+fn umbriel_failed_undo_after_cleanup_allows_another_move() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), dell()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    port.cannot_undo.set(true);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Position(3200, 0), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    assert!(matches!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true
+            })
+        ),
+        Kept::NotUndone(_, Ok(()))
+    ));
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Position(-1280, 0), None)
+        .unwrap();
+    control.revert(&port).unwrap();
+}
+
+#[test]
 fn umbriel_timeout_and_recovery_clear_only_owned_overrides() {
     let dir = Dir::new();
     let port = Fake::new(vec![panel(), dell()], &dir.file());
