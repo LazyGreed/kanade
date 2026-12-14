@@ -11,7 +11,7 @@ use kanade_runtime::{
 use crate::island::activity::{Class, Detail, Hardware, Layout, Mode};
 use crate::island::geometry::{self, Edge};
 use crate::island::motion::Mode as Motion;
-use crate::island::presentation::Presentation;
+use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::pane;
 use crate::sources::devices;
@@ -89,8 +89,17 @@ pub(super) fn hud(
         _ => return None,
     };
 
-    let rect = match hang.edge {
-        Edge::Bottom => Rectangle::new()
+    let top = match (hang.edge, presentation) {
+        (Edge::Bottom, _) => None,
+        (_, Presentation::Expanded(Surface::Controls)) => crate::surfaces::controls::hud_space()
+            .and_then(|(left, right)| header_padding(body.width, width, left, right)),
+        _ => Some(Padding {
+            top: HUD_MARGIN,
+            ..Padding::default()
+        }),
+    };
+    let rect = match top {
+        None => Rectangle::new()
             .width(body.width)
             .height(body.height)
             .padding(Padding {
@@ -99,18 +108,24 @@ pub(super) fn hud(
             })
             .align_child(Center, End)
             .child(inner),
-        _ => Rectangle::new()
+        Some(padding) => Rectangle::new()
             .width(body.width)
             .height(body.height)
-            .padding(Padding {
-                top: HUD_MARGIN,
-                ..Padding::default()
-            })
+            .padding(padding)
             .align_child(Center, Start)
             .child(inner),
     };
 
     Some(rect)
+}
+
+fn header_padding(body: f32, width: f32, left: f32, right: f32) -> Option<Padding> {
+    (body - left - right >= width).then_some(Padding {
+        top: HUD_MARGIN,
+        left,
+        right,
+        ..Padding::default()
+    })
 }
 
 // A short trace runs in the clear margin below the title. It never changes layout or hit targets.
@@ -356,6 +371,16 @@ mod tests {
             width: 300.0,
             height: 52.0,
         }));
+    }
+
+    #[test]
+    fn controls_hud_clears_title_and_edit_or_uses_bottom() {
+        let body = geometry::CONTROLS.width;
+        let width = hud_capsule_width(body);
+        let padding = header_padding(body, width, 152.0, 50.0).unwrap();
+        let x = padding.left + (body - padding.left - padding.right - width) / 2.0;
+        assert!(x >= 152.0 && x + width <= body - 50.0);
+        assert!(header_padding(body, width, 170.0, 50.0).is_none());
     }
 
     #[test]
