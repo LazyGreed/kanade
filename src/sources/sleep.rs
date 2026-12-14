@@ -175,6 +175,22 @@ impl Retry {
     }
 }
 
+pub(super) fn sleep_rule() -> MatchRule<'static> {
+    // `sender(LOGIND)` ensures `Bus` tracks `org.freedesktop.login1` ownership synchronously before
+    // delivering any `PrepareForSleep` signal or `Reconnected` event.
+    MatchRule::builder()
+        .msg_type(Type::Signal)
+        .sender(LOGIND)
+        .expect("valid logind bus name")
+        .path(PATH)
+        .expect("valid logind path")
+        .interface(MANAGER)
+        .expect("valid logind manager interface")
+        .member("PrepareForSleep")
+        .expect("valid member")
+        .build()
+}
+
 pub fn spawn() {
     supervise::spawn("sleep", follow);
 }
@@ -210,19 +226,7 @@ fn follow() {
     health(Health::Starting);
     let (tell, events) = mpsc::channel();
 
-    // `sender(LOGIND)` ensures `Bus` tracks `org.freedesktop.login1` ownership synchronously before
-    // delivering any `PrepareForSleep` signal or `Reconnected` event.
-    let sleep_rule = MatchRule::builder()
-        .msg_type(Type::Signal)
-        .sender(LOGIND)
-        .expect("valid logind bus name")
-        .path(PATH)
-        .expect("valid logind path")
-        .interface(MANAGER)
-        .expect("valid logind manager interface")
-        .member("PrepareForSleep")
-        .expect("valid member")
-        .build();
+    let sleep_rule = sleep_rule();
     let sleep_tell = tell.clone();
     let _sleep_guard = Bus::system().watch_signals(sleep_rule, true, move |event| match event {
         SignalEvent::Disconnected => sleep_tell.send(Event::Disconnected).is_ok(),
