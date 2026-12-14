@@ -21,6 +21,9 @@ pub(crate) fn sync_changed(old: &Appearance, new: &Appearance) -> bool {
                 || old.shape != new.shape
                 || old.accent != new.accent
                 || old.custom_accent != new.custom_accent
+                || old.surface != new.surface
+                || old.foreground != new.foreground
+                || old.app_overrides != new.app_overrides
                 || old.high_contrast != new.high_contrast
                 || old.icon_theme != new.icon_theme
                 || old.cursor_theme != new.cursor_theme)
@@ -31,6 +34,9 @@ fn appearance_sync_tracks_global_visual_changes_only_while_enabled() {
     use crate::look::{Accent, Corners, Profile};
     let mut a = Appearance::default();
     let mut b = a.clone();
+    b.app_overrides = "foot=off".into();
+    assert!(!sync_changed(&a, &b));
+    b.app_overrides.clear();
     b.profile = Profile::Notebook;
     assert!(!sync_changed(&a, &b));
     a.sync = true;
@@ -44,6 +50,9 @@ fn appearance_sync_tracks_global_visual_changes_only_while_enabled() {
         |a: &mut Appearance| a.tone = Tone::Light,
         |a: &mut Appearance| a.accent = Accent::Wallpaper,
         |a: &mut Appearance| a.custom_accent = Some("#ffffff".into()),
+        |a: &mut Appearance| a.surface = Some("#121212".into()),
+        |a: &mut Appearance| a.foreground = Some("#eeeeee".into()),
+        |a: &mut Appearance| a.app_overrides = "kitty=dark".into(),
         |a: &mut Appearance| a.high_contrast = true,
         |a: &mut Appearance| a.icon_theme = Some("Papirus".into()),
         |a: &mut Appearance| a.cursor_theme = Some("Breeze".into()),

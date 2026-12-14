@@ -157,17 +157,8 @@ pub(super) fn apply(
         Err(error) => eprintln!("kanade: could not write KDE colors: {error}"),
     }
 
-    if let Err(error) = colors::apply_niri(scheme, tone) {
-        eprintln!("kanade: could not write niri colors: {error}");
-    }
-    if let Err(error) = colors::apply_kitty(scheme, tone) {
-        eprintln!("kanade: could not write kitty colors: {error}");
-    }
-    if let Err(error) = colors::apply_apps(scheme, tone) {
+    if let Err(error) = colors::apply_apps(scheme, tone, &appearance.app_overrides) {
         eprintln!("kanade: could not write app colors: {error}");
-    }
-    if let Err(error) = colors::apply_umbriel(scheme, tone) {
-        eprintln!("kanade: could not write umbriel colors: {error}");
     }
 
     if let Some(newer) = take_pending(requests) {
@@ -257,17 +248,8 @@ pub(super) fn disable(requests: &Receiver<Request>) -> Helper<()> {
         eprintln!("kanade: could not remove KDE colors: {error}");
     }
 
-    if let Err(error) = colors::restore_niri() {
-        eprintln!("kanade: could not remove niri colors: {error}");
-    }
-    if let Err(error) = colors::restore_kitty() {
-        eprintln!("kanade: could not remove kitty colors: {error}");
-    }
     if let Err(error) = colors::restore_apps() {
         eprintln!("kanade: could not remove app colors: {error}");
-    }
-    if let Err(error) = colors::restore_umbriel() {
-        eprintln!("kanade: could not remove umbriel colors: {error}");
     }
 
     if let Err(error) = update_zen_profiles(false, &mut state) {
