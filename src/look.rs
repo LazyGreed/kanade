@@ -46,13 +46,13 @@ choice! {
 choice! {
     // what the Island, Dock and Banners are made of: `appearance.finish`
     Finish {
-        // opaque and dark, tinted toward the wallpaper's hue, with light text
+        // opaque Nothing OS widgets in the wallpaper's neutral shades, following appearance.tone
         TintedSolid = "tinted-solid",
 
         // opaque and light, tinted toward the wallpaper's hue, with dark ink
         Paper = "paper",
 
-        // the tinted solid's ramp, or paper's while `appearance.tone` is light, translucent over the
+        // the dark wallpaper ramp, or paper's while `appearance.tone` is light, translucent over the
         // compositor's blur of what lies behind it, the windows too
         Blur = "blur",
     }

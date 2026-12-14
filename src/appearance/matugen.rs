@@ -32,6 +32,8 @@ struct Palettes {
 
     // the Island's ramps, one per finish, built once from the source color rather than every frame
     island: ThemeRoles,
+    widget_dark: ThemeRoles,
+    widget_light: ThemeRoles,
     paper: ThemeRoles,
 }
 
@@ -120,24 +122,26 @@ pub fn roles(tone: Tone) -> ThemeRoles {
         })
 }
 
-/*
- * the ramp of the wallpaper's source color in a finish; slate while there is none.
- * Blur follows `appearance.tone`: the dark ramp, or paper's while it is light
- */
 pub fn island_roles(finish: Finish) -> ThemeRoles {
-    static SLATE: LazyLock<[ThemeRoles; 2]> =
-        LazyLock::new(|| [tint::roles(tint::NEUTRAL), tint::paper(tint::NEUTRAL)]);
+    let tone = crate::config::get().appearance.tone;
+    shell_roles(Generated::read().palettes.as_ref(), finish, tone)
+}
 
-    let finish = match finish {
-        Finish::Blur if crate::config::get().appearance.tone == Tone::Light => Finish::Paper,
-        finish => finish,
-    };
-
-    match (Generated::read().palettes, finish) {
-        (Some(palettes), Finish::TintedSolid | Finish::Blur) => palettes.island,
-        (Some(palettes), Finish::Paper) => palettes.paper,
-        (None, Finish::TintedSolid | Finish::Blur) => SLATE[0],
-        (None, Finish::Paper) => SLATE[1],
+fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> ThemeRoles {
+    static DARK: LazyLock<ThemeRoles> = LazyLock::new(|| tint::roles(tint::NEUTRAL));
+    static PAPER: LazyLock<ThemeRoles> = LazyLock::new(|| tint::paper(tint::NEUTRAL));
+    match (finish, tone) {
+        (Finish::TintedSolid, _) => palettes.map_or_else(
+            || theme::widget(tone, |_| None),
+            |p| match tone {
+                Tone::Dark => p.widget_dark,
+                Tone::Light => p.widget_light,
+            },
+        ),
+        (Finish::Blur, Tone::Dark) => palettes.map_or_else(|| *DARK, |p| p.island),
+        (Finish::Paper, _) | (Finish::Blur, Tone::Light) => {
+            palettes.map_or_else(|| *PAPER, |p| p.paper)
+        }
     }
 }
 
@@ -588,7 +592,16 @@ fn parse(output: &[u8]) -> Result<Palettes, String> {
         .and_then(hex)
         .map_or(tint::NEUTRAL, tint::Source::of);
 
+    let neutral = |step: &str| {
+        json.get("palettes")?
+            .get("neutral")?
+            .get(step)
+            .and_then(color_value)
+            .and_then(hex)
+    };
     Ok(Palettes {
+        widget_dark: theme::widget(Tone::Dark, neutral),
+        widget_light: theme::widget(Tone::Light, neutral),
         dark: parse_roles(&json, Tone::Dark)?,
         light: parse_roles(&json, Tone::Light)?,
         island: tint::roles(source),
@@ -598,7 +611,10 @@ fn parse(output: &[u8]) -> Result<Palettes, String> {
 
 // a role's color in one mode, as Matugen writes it: a string or an object with `color`
 fn mode_color<'a>(role: &'a Json, mode: &str) -> Option<&'a str> {
-    let value = role.get(mode)?;
+    color_value(role.get(mode)?)
+}
+
+fn color_value(value: &Json) -> Option<&str> {
     value
         .as_str()
         .or_else(|| value.get("color").and_then(Json::as_str))
@@ -837,6 +853,8 @@ input_path = "include"
                         dark: theme::ISLAND_DARK,
                         light: theme::ISLAND_LIGHT,
                         island: theme::ISLAND_DARK,
+                        widget_dark: theme::widget(Tone::Dark, |_| None),
+                        widget_light: theme::widget(Tone::Light, |_| None),
                         paper: theme::ISLAND_LIGHT,
                     }))
                 },
@@ -940,7 +958,59 @@ input_path = "include"
         assert_eq!(palettes.light.outline.alpha(), 46);
     }
 
-    // the Island's tint comes from the wallpaper's source color, whatever the tone's palettes say
+    #[test]
+    fn widgets_use_matugen_neutrals_in_both_tones_without_changing_blur_or_paper() {
+        let mut json: Json = serde_json::from_slice(&palette_json("#112233")).unwrap();
+        json["palettes"] = serde_json::json!({"neutral": {
+            "95": {"color": "#f2eff5"}, "10": "#1b191d",
+            "90": "#e5e1e7", "20": {"color": "#323035"},
+            "80": "#cac6cc", "30": "#49464a", "40": "#605e61"
+        }});
+        let palettes = parse(&serde_json::to_vec(&json).unwrap()).unwrap();
+        let roles = |finish, tone| shell_roles(Some(&palettes), finish, tone);
+        let dark = roles(Finish::TintedSolid, Tone::Dark);
+        let light = roles(Finish::TintedSolid, Tone::Light);
+        assert_eq!(dark.surface, hex("#1b191d").unwrap());
+        assert_eq!(light.surface, hex("#f2eff5").unwrap());
+        assert_eq!(dark.on_surface, light.surface);
+        assert_eq!(light.on_surface, dark.surface);
+        assert_eq!(dark.track(), hex("#323035").unwrap());
+        assert_eq!(light.track(), hex("#e5e1e7").unwrap());
+        assert_eq!(roles(Finish::Blur, Tone::Dark), palettes.island);
+        assert_eq!(roles(Finish::Blur, Tone::Light), palettes.paper);
+        assert_eq!(roles(Finish::Paper, Tone::Dark), palettes.paper);
+        for widget in [dark, light] {
+            assert!(theme::contrast(widget.on_surface, widget.track()) >= 7.0);
+            assert!(theme::contrast(widget.on_surface_variant, widget.track()) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn widgets_fall_back_to_opaque_gray_without_neutral_shades() {
+        let palettes = parse(&palette_json("#112233")).unwrap();
+        for tone in [Tone::Light, Tone::Dark] {
+            let roles = shell_roles(None, Finish::TintedSolid, tone);
+            assert_eq!(
+                roles,
+                shell_roles(Some(&palettes), Finish::TintedSolid, tone)
+            );
+            assert_eq!(roles.surface.alpha(), 255);
+            assert_eq!(roles.surface.red(), roles.surface.blue());
+            assert_eq!(roles.surface.green(), roles.surface.blue());
+            assert_eq!(
+                roles.surface.red() > roles.on_surface.red(),
+                tone == Tone::Light
+            );
+            assert!(theme::contrast(roles.on_surface, roles.track()) >= 7.0);
+            assert!(theme::contrast(roles.on_surface_variant, roles.track()) >= 4.5);
+        }
+        let (fill, ink) = theme::WIDGET_ACTION;
+        assert_eq!(fill, Color::rgb(215, 25, 33));
+        assert_eq!(ink, Color::WHITE);
+        assert!(theme::contrast(fill, ink) >= 4.5);
+    }
+
+    // Blur's dark ramp comes from the wallpaper's source color.
     #[test]
     fn the_island_is_tinted_from_the_source_color() {
         let role = |dark: &str, light: &str| serde_json::json!({ "dark": dark, "light": light });

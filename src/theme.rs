@@ -4,14 +4,14 @@
 //!
 //! App adapters take light or dark roles Matugen derives from the wallpaper awww
 //! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
-//! Dock and Banners take a tinted solid ramp from that wallpaper's hue (`tint`).
+//! Dock and Banners use neutral widget shades or wallpaper tints (`tint`).
 
 use std::ffi::CString;
 
 use fontconfig::{FC_FAMILY, FC_STYLE, Fontconfig, Pattern};
 use kanade_runtime::{App, Color};
 
-use crate::look::Finish;
+use crate::look::{Finish, Tone};
 
 pub mod tint;
 
@@ -55,21 +55,20 @@ const SIGNALS_LIGHT: SemanticColors = SemanticColors {
     ..SEMANTIC
 };
 
-// the colors that mean something on the Island: the bright ones on a dark finish, the darker hues on paper
 pub fn signals() -> SemanticColors {
-    match finish() {
-        Finish::TintedSolid => SEMANTIC,
-        Finish::Blur if !blur_light() => SEMANTIC,
-        Finish::Blur | Finish::Paper => SIGNALS_LIGHT,
+    let config = crate::config::get();
+    if config.appearance.finish == Finish::Paper || config.appearance.tone == Tone::Light {
+        SIGNALS_LIGHT
+    } else {
+        SEMANTIC
     }
 }
 
-// whether Blur is paper's ramp: `appearance.tone` is light
-fn blur_light() -> bool {
-    crate::config::get().appearance.tone == crate::look::Tone::Light
+fn light_tone() -> bool {
+    crate::config::get().appearance.tone == Tone::Light
 }
 
-fn finish() -> Finish {
+pub fn finish() -> Finish {
     crate::config::get().appearance.finish
 }
 
@@ -125,8 +124,41 @@ pub const ISLAND_LIGHT: ThemeRoles = ThemeRoles {
     outline: Color::rgba(0, 0, 0, 48),
 };
 
-// the Island's roles, the same whatever `appearance.tone` is: tinted by the wallpaper, dark or
-// light as `appearance.finish` says
+// Nothing OS widget tones. Keep shared controls neutral and reserve red for media actions.
+pub const WIDGET_ACTION: (Color, Color) = (Color::rgb(215, 25, 33), Color::WHITE);
+
+pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles {
+    let shade = |step, gray| neutral(step).unwrap_or(Color::rgb(gray, gray, gray));
+    let dark = shade("10", 27);
+    let light = shade("95", 241);
+    let (surface, ink, secondary, container, outline) = match tone {
+        Tone::Light => (
+            light,
+            dark,
+            shade("30", 71),
+            shade("90", 226),
+            shade("80", 198),
+        ),
+        Tone::Dark => (
+            dark,
+            light,
+            shade("80", 198),
+            shade("20", 48),
+            shade("40", 94),
+        ),
+    };
+    ThemeRoles {
+        primary: ink,
+        on_primary: surface,
+        surface,
+        on_surface: ink,
+        on_surface_variant: secondary,
+        surface_container: container,
+        surface_container_high: container,
+        outline,
+    }
+}
+
 pub fn island() -> ThemeRoles {
     crate::appearance::island_roles(finish())
 }
@@ -171,14 +203,7 @@ pub const SHADOW_CONTACT: Color = Color::rgba(0, 0, 0, 44);
 // the ring of a pinned Island on the tinted ramp: white, so it reads on every hue
 pub const TINT_OUTLINE: Color = Color::rgba(255, 255, 255, 74);
 
-/*
- * a pane's top specular lip, inner bevel rim, and outer contrast hairline: the edge is a 1 px
- * luminous highlight along the top inner bevel, the rim is a 1 px inner bevel all round, and the
- * outer border is a crisp 1 px hairline on the perimeter for legibility over any wallpaper
- */
-const PANE_EDGE: Color = Color::rgba(255, 255, 255, 62);
-const PANE_RIM: Color = Color::rgba(255, 255, 255, 40);
-const PANE_OUTER: Color = Color::rgba(0, 0, 0, 84);
+const MATTE_EDGE: Color = Color::rgba(0, 0, 0, 0);
 
 // paper's: a white edge catching the light, a faint ink rim, a crisp outer hairline, and ink outline
 const PAPER_EDGE: Color = Color::rgba(255, 255, 255, 235);
@@ -197,8 +222,8 @@ const GLASS_DARK_OUTER: Color = Color::rgba(0, 0, 0, 108);
 // the pane's top light edge, inner bevel rim, and outer hairline border in the finish
 pub fn pane_edge() -> Color {
     match finish() {
-        Finish::TintedSolid => PANE_EDGE,
-        Finish::Blur if blur_light() => GLASS_LIGHT_EDGE,
+        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Blur if light_tone() => GLASS_LIGHT_EDGE,
         Finish::Blur => GLASS_DARK_EDGE,
         Finish::Paper => PAPER_EDGE,
     }
@@ -206,8 +231,8 @@ pub fn pane_edge() -> Color {
 
 pub fn pane_rim() -> Color {
     match finish() {
-        Finish::TintedSolid => PANE_RIM,
-        Finish::Blur if blur_light() => GLASS_LIGHT_RIM,
+        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Blur if light_tone() => GLASS_LIGHT_RIM,
         Finish::Blur => GLASS_DARK_RIM,
         Finish::Paper => PAPER_RIM,
     }
@@ -215,8 +240,8 @@ pub fn pane_rim() -> Color {
 
 pub fn pane_outer_border() -> Color {
     match finish() {
-        Finish::TintedSolid => PANE_OUTER,
-        Finish::Blur if blur_light() => GLASS_LIGHT_OUTER,
+        Finish::TintedSolid => MATTE_EDGE,
+        Finish::Blur if light_tone() => GLASS_LIGHT_OUTER,
         Finish::Blur => GLASS_DARK_OUTER,
         Finish::Paper => PAPER_OUTER,
     }

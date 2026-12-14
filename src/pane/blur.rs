@@ -1,6 +1,6 @@
 //! The Blur finish: the compositor blurs what lies behind each pane.
 //!
-//! Under niri the pane is the tinted solid's ramp, translucent, and the window asks
+//! Under niri the pane uses a translucent wallpaper tint and the window asks
 //! `ext-background-effect` (in the runtime) to blur behind the rects this module cuts from the
 //! outline. Under Umbriel there is no such protocol: the pane is translucent, and Umbriel's own
 //! `blur-kanade` layer rule blurs the layer surface where its alpha passes. The blur is the
@@ -29,7 +29,7 @@ pub const FILL: f32 = 0.75;
 pub(super) const INSET: f32 = 0.5;
 
 // whether the finish is translucent with what each compositor path offers: niri's protocol, or
-// Umbriel's own layer rule. Either is enough, and neither leaves the opaque tinted solid behind
+// Umbriel's own layer rule. Either enables translucency. Without both, Blur keeps its tint opaque.
 fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool {
     finish == Finish::Blur && (protocol || umbriel_rule)
 }
@@ -37,7 +37,7 @@ fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool 
 /*
  * whether panes are translucent now: the finish is Blur and the compositor will show its blur
  * behind them, through `ext-background-effect` or, under Umbriel, its own layer rule. Without one
- * the finish is the tinted solid, opaque, as a translucent pane would show what lies behind it sharp
+ * the tint stays opaque to avoid showing sharp windows behind the pane
  */
 pub fn translucent() -> bool {
     translucent_with(
@@ -420,7 +420,7 @@ mod tests {
         assert!(translucent_with(Finish::Blur, true, false));
         // Umbriel: its layer rule alone, with no region request
         assert!(translucent_with(Finish::Blur, false, true));
-        // neither: the opaque tinted solid
+        // neither: opaque Blur
         assert!(!translucent_with(Finish::Blur, false, false));
         // both say the same
         assert!(translucent_with(Finish::Blur, true, true));

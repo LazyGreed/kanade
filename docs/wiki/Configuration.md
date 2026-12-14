@@ -155,9 +155,9 @@ edge = "top"
 align = "center"
 
 [appearance]
-# selects light or dark for Settings and apps; the Island, Dock and Banners follow the finish. Matugen derives both palettes from the wallpaper awww shows at startup or Kanade sets
+# selects light or dark for Settings, apps and the `tinted-solid` and `blur` finishes. Matugen derives both palettes from the wallpaper awww shows at startup or Kanade sets
 tone = "dark"
-# what the Island, Dock and Banners are made of, tinted toward the wallpaper's hue in each: "tinted-solid", dark with light text, "paper", light with dark ink, or "blur", the tinted solid translucent over what the compositor blurs behind it, paper while `appearance.tone` is "light". Blur needs niri 26.04 with ext_background_effect, or Umbriel with the blur-kanade layer rule; without either it draws the opaque tinted solid
+# "tinted-solid" gives the Island, Dock and Banners a flat Nothing OS widget finish with wallpaper neutrals or gray and red media controls. "paper" uses light wallpaper-tinted surfaces. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque
 finish = "tinted-solid"
 # sets the desktop color preference and paired GTK theme; writes the wallpaper colors for GTK, qt5ct/qt6ct, KDE apps, niri, kitty and Pywalfox. Kvantum gives way to Darkly or Fusion; GTK and Qt apps need restart. Other apps are unchanged
 sync = false
