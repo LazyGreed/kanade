@@ -28,6 +28,51 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn desktop_effects_are_opt_in() {
+    let effects = |cfg: &Config| {
+        [
+            cfg.wallpaper_parallax,
+            cfg.wallpaper_gradient,
+            cfg.wallpaper_glow,
+            cfg.lock_depth,
+            cfg.lock_animated,
+            cfg.lock_spectrum,
+        ]
+    };
+    assert_eq!(effects(&Config::default()), [false; 6]);
+    let (cfg, problems) = one(
+        "wallpaper.parallax = true\nwallpaper.gradient = true\nwallpaper.glow = true\nlock.depth = true\nlock.animated = true\nlock.spectrum = true",
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(effects(&cfg), [true; 6]);
+}
+
+#[test]
+fn desk_geometry_round_trips_per_output() {
+    let spot = Spot {
+        x: 72,
+        y: 92,
+        size: Some((520, 130)),
+    };
+    let (cfg, problems) = one(&format!(
+        "desk.place.clock = {{ x = 60, y = 80 }}\noutput.external.desk.place.clock = {}",
+        spot.value()
+    ));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(cfg.on("external").desk_place["clock"], spot);
+    assert_eq!(cfg.on("other").desk_place["clock"], Spot::new(60, 80));
+    for dims in [
+        "width = 1",
+        "height = 2",
+        "width = 0, height = 2",
+        "width = 22, height = 1.5",
+    ] {
+        let (_, problems) = one(&format!("desk.place.clock = {{ x = 1, y = 2, {dims} }}"));
+        assert_eq!(problems.len(), 1);
+    }
+}
+
+#[test]
 fn profiles_can_switch_without_changing_tone_or_losing_custom_values() {
     let (mut cfg, problems) = one(r#"
         weather.location = [0, 0]
@@ -567,6 +612,9 @@ fn every_key_is_in_the_registry() {
             "wallpaper.per_monitor",
             "wallpaper.transition",
             "wallpaper.moving",
+            "wallpaper.parallax",
+            "wallpaper.gradient",
+            "wallpaper.glow",
             "wallpaper.transition_duration",
             "launcher.actions",
             "launcher.commands",
@@ -602,6 +650,9 @@ fn every_key_is_in_the_registry() {
             "lock.widgets",
             "lock.clock_size",
             "lock.avatar",
+            "lock.depth",
+            "lock.animated",
+            "lock.spectrum",
             "lock.media",
             "lock.pam_service",
             "lock.grace",
