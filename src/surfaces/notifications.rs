@@ -2108,8 +2108,8 @@ impl Fields {
 
         let mut fields = HashMap::new();
 
-        for slot in 0..SLOTS {
-            if let Some(owner) = &mut self.owners[slot]
+        for (slot, owner) in self.owners.iter_mut().enumerate() {
+            if let Some(owner) = owner
                 && owner.monitor == monitor
                 && present.contains(&owner.id)
             {
