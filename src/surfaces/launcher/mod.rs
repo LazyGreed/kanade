@@ -1078,11 +1078,9 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
                     field(
                         monitor,
                         &search,
-                        match &choosing {
-                            Some((Some(prompt), _)) => prompt,
-                            Some((None, _)) => "Search choices",
-                            None => placeholder(),
-                        },
+                        choosing
+                            .as_ref()
+                            .map(|(prompt, _)| prompt.as_deref().unwrap_or("Search choices")),
                         hint,
                         &roles,
                     ),
@@ -1102,7 +1100,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
 fn field(
     monitor: &str,
     search: &Search,
-    placeholder: &str,
+    choice_prompt: Option<&str>,
     hint: Option<&'static str>,
     roles: &ThemeRoles,
 ) -> Rectangle {
@@ -1124,6 +1122,10 @@ fn field(
         .radius(radius::HAIRLINE)
         .fill(roles.primary);
 
+    let palette = choice_prompt.is_none().then(palette_hint);
+    // A dmenu prompt comes from the client and must stay out of the public label.
+    let label = palette.as_deref().unwrap_or("Search choices");
+    let placeholder = choice_prompt.unwrap_or(label);
     let typed: Box<dyn Widget> = if query.is_empty() {
         Box::new(
             Row::new(children![
@@ -1211,6 +1213,7 @@ fn field(
         .align_child(Start, Center)
         .semantics(|| {
             Semantics::new(Role::TextInput, "search")
+                .label(label)
                 .text(query)
                 .focused(true)
         })
@@ -1245,12 +1248,21 @@ fn field(
         )
 }
 
-fn placeholder() -> &'static str {
-    if modules::on("clipboard-surface") {
-        "Search or calculate · clip: for clipboard"
-    } else {
-        "Search apps, settings, or calculate\u{2026}"
+fn palette_hint() -> String {
+    let mut hint = String::from("Apps");
+    if modules::on("files-surface") {
+        hint.push_str(", recent files");
     }
+    if modules::on("settings") {
+        hint.push_str(", settings");
+    }
+    if config::get().launcher_commands {
+        hint.push_str(" · ? actions");
+    }
+    if modules::on("clipboard-surface") {
+        hint.push_str(" · clip: history");
+    }
+    hint
 }
 
 // quiet macOS-style keyboard shortcut keycap pill (`↵`, `^K`, `Esc`, `^1`..`^9`)
@@ -2688,6 +2700,50 @@ mod tests {
         learned_first(&mut ranked, "fx", now, &usage);
 
         assert_eq!(titles(&ranked), ["fx.desktop", "Fable X.desktop"]);
+    }
+
+    #[test]
+    fn palette_abbreviations_respect_gates_and_enter_selects_the_ranked_action() {
+        let apps = [named("New Leaf", ""), named("NL", "")];
+        let commands = Commands {
+            night_light: true,
+            ..Default::default()
+        };
+        let found = Found::ranked(provider::ranked(&[&commands, &AppsProvider(&apps)], "nl"));
+        assert_eq!(found.answers[0].title, "NL");
+        assert_eq!(found.answers[0].fit, Fit::Exact);
+        assert!(
+            found
+                .answers
+                .iter()
+                .any(|answer| answer.title == "New Leaf" && answer.fit == Fit::Terms)
+        );
+
+        let action = Action::Run(&["night-light", "toggle"]);
+        let layout = found.layout();
+        let mut search = Search::default().pasted("nl").unwrap();
+        let at = found
+            .answers
+            .iter()
+            .position(|answer| answer.action == action)
+            .unwrap();
+        for _ in 0..at {
+            search = search.step(Key::Down, &layout).unwrap().0;
+        }
+        let (search, intent) = search.step(Key::Enter, &layout).unwrap();
+        assert_eq!(intent, Intent::Selected);
+        assert_eq!(found.get(search.selected).unwrap().action, action);
+        assert_eq!(commands.find_any("nl")[0].action, action);
+        assert!(Commands::default().find("nl").is_empty());
+
+        let settings = Destinations {
+            settings: true,
+            ..Default::default()
+        };
+        assert!(settings.find("hc").iter().any(|answer| answer.action
+            == Action::Open(Destination::Settings("health"))
+            && answer.title == "Health Checks"));
+        assert!(Destinations::default().find("hc").is_empty());
     }
 
     #[test]
