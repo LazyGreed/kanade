@@ -51,36 +51,47 @@ impl Font {
         })
     }
 
-    // the same face at `weight`, as a fallback is set to the face it stands in for
-    pub(crate) fn weighted(&self, weight: f32) -> Font {
-        let mut font = self.clone();
-        font.file.weight = weight;
-        font
+    pub(crate) fn family<'a>(&'a self, fallbacks: &'a [Font], text: &str) -> Family<'a> {
+        let weight = self.file.weight;
+        let mut faces = vec![self.face(weight)];
+        if !text.is_ascii() {
+            faces.extend(fallbacks.iter().map(|font| font.face(weight)));
+        }
+        Family(faces)
     }
 
-    pub(crate) fn weight(&self) -> f32 {
-        self.file.weight
-    }
-
-    // whether it has a glyph for every character of `text` but spaces and controls
-    pub(crate) fn covers(&self, text: &str) -> bool {
-        let face = self.face();
-        text.chars()
-            .filter(|character| !character.is_whitespace() && !character.is_control())
-            .all(|character| face.glyph_index(character).is_some())
-    }
-
-    fn face(&self) -> Face<'_> {
+    fn face(&self, weight: f32) -> Face<'_> {
         // parsed when read, so it parses
         let mut face = Face::from_slice(&self.data, self.file.face())
             .unwrap_or_else(|| unreachable!("a font read parses"));
 
         face.set_variations(&[Variation {
             tag: Tag::from_bytes(b"wght"),
-            value: self.file.weight,
+            value: weight,
         }]);
 
         face
+    }
+}
+
+// Reuse the parsed faces when fitting and drawing a label.
+pub(crate) struct Family<'a>(Vec<Face<'a>>);
+
+impl Family<'_> {
+    pub(crate) fn fitted(&self, text: &str, size: f32, width: f32) -> Line {
+        let line = self.shape(text, size, false);
+        if line.width <= width {
+            return line;
+        }
+        let starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+        let end = starts.partition_point(|&i| {
+            self.shape(&format!("{}…", &text[..i]), size, false).width <= width
+        });
+        self.shape(
+            &format!("{}…", &text[..starts[end.saturating_sub(1)]]),
+            size,
+            false,
+        )
     }
 
     /*
@@ -88,29 +99,51 @@ impl Font {
      * shift as it ticks
      */
     pub(crate) fn shape(&self, text: &str, size: f32, tabular: bool) -> Line {
-        let face = self.face();
+        let face = &self.0[0];
         let scale = size / face.units_per_em() as f32;
-
-        let mut buffer = UnicodeBuffer::new();
-        buffer.push_str(text);
-
         let features = if tabular {
             vec![Feature::new(Tag::from_bytes(b"tnum"), 1, ..)]
         } else {
             Vec::new()
         };
-        let shaped = rustybuzz::shape(&face, &features, buffer);
-
         let mut x = 0.0;
         let mut glyphs = Vec::new();
-        for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
-            glyphs.push(Glyph {
-                id: info.glyph_id as u16,
-                x: x + position.x_offset as f32 * scale,
-                y: position.y_offset as f32 * scale,
-            });
-            x += position.x_advance as f32 * scale;
+        let mut run = |index: usize, part: &str| {
+            let face = &self.0[index];
+            let scale = size / face.units_per_em() as f32;
+            let mut buffer = UnicodeBuffer::new();
+            buffer.push_str(part);
+            let shaped = rustybuzz::shape(face, &features, buffer);
+            for (info, position) in shaped.glyph_infos().iter().zip(shaped.glyph_positions()) {
+                glyphs.push(Glyph {
+                    face: index,
+                    id: info.glyph_id as u16,
+                    x: x + position.x_offset as f32 * scale,
+                    y: position.y_offset as f32 * scale,
+                });
+                x += position.x_advance as f32 * scale;
+            }
+        };
+        let (mut start, mut current) = (0, 0);
+        if self.0.len() > 1 {
+            for (i, ch) in text.char_indices() {
+                if ch.is_whitespace() && self.0[current].glyph_index(ch).is_some() {
+                    continue;
+                }
+                let index = self
+                    .0
+                    .iter()
+                    .position(|f| f.glyph_index(ch).is_some())
+                    .unwrap_or(0);
+                if current != index {
+                    if i > start {
+                        run(current, &text[start..i]);
+                    }
+                    (start, current) = (i, index);
+                }
+            }
         }
+        run(current, &text[start..]);
 
         Line {
             glyphs,
@@ -136,16 +169,16 @@ impl Font {
         color: Color,
         opacity: f32,
     ) {
-        let face = self.face();
-        let scale = line.size / face.units_per_em() as f32;
         let mut outline = Outline {
             path: PathBuilder::new(),
-            scale,
+            scale: 0.0,
             x: 0.0,
             y: 0.0,
         };
 
         for glyph in &line.glyphs {
+            let face = &self.0[glyph.face];
+            outline.scale = line.size / face.units_per_em() as f32;
             outline.x = x + glyph.x;
             outline.y = baseline - glyph.y;
             face.outline_glyph(GlyphId(glyph.id), &mut outline);
@@ -170,6 +203,7 @@ impl Font {
 
 #[derive(Debug, Clone, Copy)]
 struct Glyph {
+    face: usize,
     id: u16,
     x: f32,
     y: f32,

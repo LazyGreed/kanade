@@ -437,7 +437,7 @@ fn audio_bars(bars: [u8; spectrum::BARS], ink: Color) -> Row {
         .into_iter()
         .enumerate()
         .map(|(index, bar)| {
-            let level = waveform_curve(f32::from(bar) / f32::from(spectrum::PEAK));
+            let level = f32::from(bar) / f32::from(spectrum::PEAK);
             let height = 3.5 + (TALL - 3.5) * level;
 
             Box::new(mark(3.0, height, ink, bar_opacity(index, total))) as Box<dyn Widget>

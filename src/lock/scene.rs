@@ -2,6 +2,7 @@
 
 use std::cell::OnceCell;
 use std::ffi::CString;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -105,9 +106,6 @@ fn scened(monitor: &Monitor) -> Scene {
         || NowPlaying::read().0.clone(),
     );
 
-    // the date and status are English, in the face
-    let fonts = fonts_for(&who.name);
-
     // the clock is read, and with it the minute timer armed, only while a lock shows it
     let (date, time) = if said.locked {
         (
@@ -117,6 +115,8 @@ fn scened(monitor: &Monitor) -> Scene {
     } else {
         Default::default()
     };
+
+    let fonts = fonts_for(&who.name, &layout, status, &date, media.as_ref());
 
     Scene {
         preferences: preferences(&config),
@@ -272,27 +272,28 @@ fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
                 (640, 800, 640 * 800 * 4)
             );
             assert_eq!(pixel(&frame, 0, 0), surface);
-            assert_eq!(pixel(&frame, 320, 395), p.action);
+            assert_eq!(pixel(&frame, 320, 380), p.action);
             let ink = |frame: &Picture, rows: std::ops::Range<usize>| {
                 rows.map(|y| (140..500).filter(|&x| pixel(frame, x, y) == p.text).count())
                     .sum::<usize>()
             };
-            assert!(ink(&frame, 70..110) > 50);
-            assert!(ink(&frame, 120..230) > 1000);
-            assert!(ink(&frame, 510..590) > 20);
+            assert!(ink(&frame, 100..130) > 50);
+            assert!(ink(&frame, 140..246) > 1000);
+            assert!(ink(&frame, 535..570) > 20);
             if finish != Finish::Blur {
-                assert_eq!(pixel(&frame, 221, 678), p.plate);
+                assert_eq!(pixel(&frame, 190, 671), p.plate);
             }
             let compact = draw(Preferences {
                 clock_px: 64,
                 avatar: false,
                 radius: Some(0),
             });
-            assert!(ink(&compact, 120..230) < ink(&frame, 120..230) / 2);
-            assert_eq!(ink(&compact, 510..590), 0);
-            assert_ne!(pixel(&frame, 202, 662), pixel(&compact, 202, 662));
-            assert_ne!(pixel(&frame, 232, 370), pixel(&compact, 232, 370));
-            assert_eq!(pixel(&frame, 221, 678), pixel(&compact, 221, 678));
+            assert!(ink(&compact, 140..246) < ink(&frame, 140..246) / 2);
+            assert_eq!(ink(&compact, 535..570), 0);
+            // Compare the curved and square corners relative to each field's top.
+            assert_ne!(pixel(&frame, 179, 651), pixel(&compact, 179, 613));
+            assert_ne!(pixel(&frame, 243, 355), pixel(&compact, 243, 355));
+            assert_eq!(pixel(&frame, 190, 671), pixel(&compact, 190, 633));
             assert!(preview(&config::Config::default(), roles, (320, 0)).is_none());
         }
     }
@@ -454,7 +455,7 @@ fn fonts() -> &'static Fonts {
             regular,
             semibold,
             display,
-            fallback: None,
+            fallbacks: Vec::new(),
         }
     })
 }
@@ -472,52 +473,145 @@ fn family() -> &'static str {
     })
 }
 
-/*
- * the fonts, with a fallback for `text` beyond ASCII, which the face may lack, as a name in
- * another script: the face fontconfig likes best with all its characters, set to the weight of
- * each face it stands in for. The last one is kept
- */
-fn fonts_for(text: &str) -> Fonts {
-    static LAST: Mutex<Option<(String, Option<FontFile>)>> = Mutex::new(None);
-
+fn fonts_for(
+    name: &str,
+    layout: &str,
+    status: &str,
+    date: &str,
+    media: Option<&kanade_lock::Media>,
+) -> Fonts {
+    static LAST: Mutex<Option<(u64, Vec<FontFile>)>> = Mutex::new(None);
     let mut fonts = fonts().clone();
-    if text.is_ascii() {
+    let details = media.and_then(|media| media.details.as_ref());
+    let mut chars: Vec<_> = [name, layout, status, date]
+        .into_iter()
+        .chain(
+            details
+                .into_iter()
+                .flat_map(|d| [d.title.as_str(), d.artist.as_str()]),
+        )
+        .flat_map(str::chars)
+        .filter(|c| !c.is_ascii() && !c.is_control() && !c.is_whitespace())
+        .collect();
+    if chars.is_empty() {
         return fonts;
     }
 
+    // Cache only the coverage fingerprint, never the labels or their character order.
+    chars.sort_unstable_by_key(|c| (c.is_alphanumeric(), *c));
+    chars.dedup();
+    let mut hash = DefaultHasher::new();
+    chars.hash(&mut hash);
+    let key = hash.finish();
     let mut last = LAST.locked();
-    if let Some((kept, fallback)) = last.as_ref()
-        && kept == text
+    if let Some((kept, files)) = last.as_ref()
+        && *kept == key
     {
-        fonts.fallback = fallback.clone();
+        fonts.fallbacks.clone_from(files);
         return fonts;
     }
-
-    let fallback = Fontconfig::new().and_then(|fontconfig| {
-        let mut characters = CharSet::new(&fontconfig).ok()?;
-        for character in text.chars().filter(|character| !character.is_ascii()) {
-            characters.add_char(character).ok()?;
+    if let Some(bytes) = fonts.regular.bytes
+        && let Some(face) = rustybuzz::Face::from_slice(bytes, 0)
+    {
+        chars.retain(|&c| face.glyph_index(c).is_none());
+    }
+    if !chars.is_empty()
+        && let Some(fc) = Fontconfig::new()
+    {
+        // Ask for letters first. A bitmap emoji or an unsupported symbol must not
+        // cost the title its fallback. Bound the work even for arbitrary metadata.
+        for _ in 0..8 {
+            let Some(ch) = chars.pop() else { break };
+            let Some(file) = fallback(&fc, ch) else {
+                continue;
+            };
+            let Ok(bytes) = std::fs::read(&file.path) else {
+                continue;
+            };
+            let Some(face) = rustybuzz::Face::from_slice(&bytes, file.index & 0xffff) else {
+                continue;
+            };
+            if face
+                .glyph_index(ch)
+                .and_then(|id| face.glyph_bounding_box(id))
+                .is_some()
+            {
+                chars.retain(|&c| face.glyph_index(c).is_none());
+                fonts.fallbacks.push(file);
+            }
         }
-
-        let mut pattern = Pattern::new(&fontconfig).ok()?;
-        pattern
-            .add_string(FC_FAMILY, &CString::new(family()).ok()?)
-            .ok()?;
-        pattern.add_integer(FC_WEIGHT, 180).ok()?;
-        pattern.add_charset(characters).ok()?;
-
-        let found = pattern.font_match().ok()?;
-        Some(FontFile {
-            path: PathBuf::from(found.filename().ok()?),
-            index: u32::try_from(found.face_index().ok()?).ok()?,
-            weight: 0.0,
-            bytes: None,
-        })
-    });
-
-    *last = Some((String::from(text), fallback.clone()));
-    fonts.fallback = fallback;
+    }
+    *last = Some((key, fonts.fallbacks.clone()));
     fonts
+}
+
+#[test]
+fn lock_fallback_covers_visible_cjk_with_a_latin_account_and_mixed_labels() {
+    let media = kanade_lock::Media {
+        playing: true,
+        previous: true,
+        play_pause: true,
+        next: true,
+        details: Some(kanade_lock::Details {
+            title: "Sunrise 夜明け 中文 \u{1f389}\u{10ffff}".into(),
+            artist: "가수".into(),
+            cover: None,
+            progress: None,
+        }),
+    };
+    assert!(
+        fonts_for("Alex", "US", "", "Monday", None)
+            .fallbacks
+            .is_empty()
+    );
+    let Some(fc) = Fontconfig::new() else { return };
+    let installed = |ch| {
+        let mut chars = CharSet::new(&fc).unwrap();
+        chars.add_char(ch).unwrap();
+        let mut pattern = Pattern::new(&fc).unwrap();
+        pattern.add_charset(chars).unwrap();
+        fontconfig::list_fonts(&pattern, None)
+            .unwrap()
+            .iter()
+            .next()
+            .is_some()
+    };
+    for (fonts, required) in [
+        (
+            fonts_for("Alex", "US", "", "Monday", Some(&media)),
+            "夜明け中文가수",
+        ),
+        (fonts_for("林 Alex 김", "US", "", "Monday", None), "林김"),
+        (fonts_for("Alex", "한", "", "Monday", None), "한"),
+        (fonts_for("Alex", "US", "再試行", "Monday", None), "再試行"),
+        (fonts_for("Alex", "US", "", "月曜日", None), "月曜日"),
+    ] {
+        let mut missing: Vec<_> = required.chars().filter(|&ch| installed(ch)).collect();
+        for file in fonts.fallbacks {
+            let bytes = std::fs::read(file.path).unwrap();
+            let face = rustybuzz::Face::from_slice(&bytes, file.index & 0xffff).unwrap();
+            missing.retain(|&ch| {
+                face.glyph_index(ch)
+                    .and_then(|id| face.glyph_bounding_box(id))
+                    .is_none()
+            });
+        }
+        assert!(missing.is_empty(), "missing installed glyphs {missing:?}");
+    }
+}
+
+fn fallback(fc: &Fontconfig, ch: char) -> Option<FontFile> {
+    let mut characters = CharSet::new(fc).ok()?;
+    characters.add_char(ch).ok()?;
+    let mut pattern = Pattern::new(fc).ok()?;
+    pattern.add_charset(characters).ok()?;
+    pattern.add_integer(FC_WEIGHT, 180).ok()?;
+    let found = pattern.font_match().ok()?;
+    Some(FontFile {
+        path: PathBuf::from(found.filename().ok()?),
+        index: u32::try_from(found.face_index().ok()?).ok()?,
+        ..Default::default()
+    })
 }
 
 /*

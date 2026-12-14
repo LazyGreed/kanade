@@ -34,7 +34,7 @@ use crate::supervise;
 // how often a running stream looks at the asks
 const WATCH: Duration = Duration::from_millis(500);
 
-// how long without an ask before the stream ends: a frame draws every 33 ms while it runs
+// how long without an ask before the stream ends
 const LAPSE: Duration = Duration::from_millis(1500);
 
 // how long a connected stream that gives no audio is kept, as when the sink is idle, suspended or
@@ -164,8 +164,8 @@ struct Feed {
     // built when the format is known, then keeps its buffers
     analyzer: Option<Analyzer>,
 
-    // the bars the view already has, so a frame that changes nothing draws nothing
-    published: Option<[u8; BARS]>,
+    // last redraw, including the occasional refresh that renews demand during silence
+    published: Option<([u8; BARS], Instant)>,
 
     // when the stream last gave a buffer
     last: Option<Instant>,
@@ -356,7 +356,8 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
     let publish = {
         let mut feed = feed.borrow_mut();
 
-        feed.last = Some(Instant::now());
+        let now = Instant::now();
+        feed.last = Some(now);
 
         let mut latest = None;
 
@@ -371,8 +372,8 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
         }
 
         latest
-            .filter(|bars| should_publish(feed.published, *bars))
-            .inspect(|bars| feed.published = Some(*bars))
+            .filter(|bars| should_publish(feed.published, *bars, now))
+            .inspect(|bars| feed.published = Some((*bars, now)))
     };
 
     if let Some(bars) = publish {
@@ -381,10 +382,15 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
 }
 
 // whether `next` differs visibly from `previous` (always settles cleanly to silence)
-fn should_publish(previous: Option<[u8; BARS]>, next: [u8; BARS]) -> bool {
-    let Some(previous) = previous else {
+fn should_publish(previous: Option<([u8; BARS], Instant)>, next: [u8; BARS], now: Instant) -> bool {
+    let Some((previous, last)) = previous else {
         return true;
     };
+    // Only a visible playing view calls want() on redraw. Without this refresh a
+    // steady signal would time out, briefly switching the view to synthetic bars.
+    if now.duration_since(last) >= LAPSE / 2 {
+        return true;
+    }
     if next == [0; BARS] {
         return previous != [0; BARS];
     }
@@ -452,11 +458,16 @@ mod tests {
 
     #[test]
     fn unchanged_or_subpixel_frames_are_skipped_while_silence_settles() {
-        assert!(should_publish(None, [0, 0, 0, 0]));
-        assert!(!should_publish(Some([0, 0, 0, 0]), [0, 0, 0, 0]));
-        assert!(!should_publish(Some([10, 20, 30, 40]), [10, 21, 29, 40]));
-        assert!(should_publish(Some([10, 20, 30, 40]), [10, 22, 30, 40]));
-        assert!(should_publish(Some([1, 0, 0, 0]), [0, 0, 0, 0]));
+        let now = Instant::now();
+        let silent = Some(([0; BARS], now));
+        let playing = Some(([10, 20, 30, 40], now));
+        assert!(should_publish(None, [0; BARS], now));
+        assert!(!should_publish(silent, [0; BARS], now));
+        assert!(!should_publish(playing, [10, 21, 29, 40], now));
+        assert!(should_publish(playing, [10, 22, 30, 40], now));
+        assert!(should_publish(Some(([1, 0, 0, 0], now)), [0; BARS], now));
+        assert!(should_publish(silent, [0; BARS], now + LAPSE / 2));
+        assert!(should_publish(playing, [10, 20, 30, 40], now + LAPSE / 2));
     }
 
     // the stream is a capture of the default sink, never of a source

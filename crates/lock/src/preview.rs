@@ -143,7 +143,7 @@ pub(crate) fn embedded_faces() -> Option<(Fonts, Faces)> {
         ),
         display: semibold.clone(),
         semibold,
-        fallback: None,
+        fallbacks: Vec::new(),
     };
     let read = |file: &FontFile| Font::new(file, file.bytes?.into());
     let semibold = read(&fonts.semibold)?;
@@ -152,7 +152,7 @@ pub(crate) fn embedded_faces() -> Option<(Fonts, Faces)> {
         medium: read(&fonts.medium)?,
         display: semibold.clone(),
         semibold,
-        fallback: None,
+        fallbacks: Vec::new(),
     };
     Some((fonts, faces))
 }

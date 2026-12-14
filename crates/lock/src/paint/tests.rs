@@ -40,7 +40,7 @@ fn scene(palette: Palette, otherwise: Color, scrim: Color) -> Scene {
             medium: FontFile::default(),
             semibold: FontFile::default(),
             display: FontFile::default(),
-            fallback: None,
+            fallbacks: Vec::new(),
         },
     }
 }
@@ -55,7 +55,7 @@ fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
         semibold: regular.clone(),
         display: regular.clone(),
         regular,
-        fallback: None,
+        fallbacks: Vec::new(),
     };
     let look = Look {
         scene,
@@ -121,8 +121,7 @@ fn lock_preview_matches_the_prepared_lock_frame() {
     }
 }
 
-#[test]
-fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() {
+fn paper() -> (Palette, Color) {
     let surface = Color::rgba(247, 247, 242, 255);
     let palette = Palette {
         finish: Finish::Paper,
@@ -134,6 +133,50 @@ fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() 
         action: Color::rgba(72, 91, 255, 255),
         on_action: surface,
     };
+    (palette, surface)
+}
+
+#[test]
+fn compact_password_hint_leaves_the_layout_and_caps_lock_clear() {
+    let (palette, surface) = paper();
+    let (_, faces) = crate::preview::embedded_faces().unwrap();
+    let mut sample = scene(palette, surface, surface);
+    sample.layout = "日本語入力".into();
+    for width in [200, 640] {
+        let look = Look {
+            scene: &sample,
+            position: None,
+            faces: Some(&faces),
+            prepared: None,
+            face: None,
+            field: Field {
+                typed: 0,
+                caps_lock: true,
+            },
+            shaken: 0.0,
+            size: (width as f32, 800.0),
+            scale: 1.0,
+        };
+        let body = field(&look);
+        let mut frame = Pixmap::new(width, 800).unwrap();
+        typed(&mut frame, &look, body);
+        let right = (body.x + body.width - HEIGHT / 2.0) as u32;
+        let layout = right - 22;
+        let ink = |cols: std::ops::Range<u32>| {
+            (body.y as u32..(body.y + HEIGHT) as u32).any(|y| {
+                cols.clone()
+                    .any(|x| frame.pixel(x, y).unwrap().alpha() != 0)
+            })
+        };
+        assert_eq!(ink(0..layout - LAYOUT_ROOM as u32), width == 640);
+        assert!(ink(layout - LAYOUT_ROOM as u32..layout));
+        assert!(ink(right - 16..right));
+    }
+}
+
+#[test]
+fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() {
+    let (palette, surface) = paper();
     let scene = scene(palette, surface, Color::rgba(255, 255, 255, 160));
     let frame = render(&scene, None);
     let pixels = |frame: Pixmap| {
@@ -144,12 +187,12 @@ fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() 
     };
     let pixel = pixels(frame);
     assert_eq!(pixel(0, 0), surface);
-    assert_eq!(pixel(232, 370), surface);
-    assert_eq!(pixel(235, 395), palette.plate);
+    assert_eq!(pixel(230, 346), surface);
+    assert_eq!(pixel(250, 380), palette.plate);
     // First password dot, caret and pause button.
-    assert_eq!(pixel(221, 678), palette.text);
-    assert_eq!(pixel(261, 678), palette.action);
-    assert_eq!(pixel(320, 395), palette.action);
+    assert_eq!(pixel(202, 671), palette.text);
+    assert_eq!(pixel(242, 671), palette.action);
+    assert_eq!(pixel(320, 380), palette.action);
     assert!((712..740).any(|y| (240..400).any(|x| pixel(x, y) == palette.critical)));
 
     for (background, plate) in [
@@ -170,12 +213,24 @@ fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() 
             progress: None,
         });
         let pixel = pixels(render(&detailed, None));
-        assert_eq!(pixel(202, 662), background);
-        assert_eq!(pixel(205, 678), plate);
-        assert_eq!(pixel(146, 332), background);
-        assert_eq!(pixel(161, 345), plate);
-        assert_eq!(pixel(184, 368), Color::rgba(255, 0, 0, 255));
+        assert_eq!(pixel(166, 640), background);
+        assert_eq!(pixel(185, 671), plate);
+        assert_eq!(pixel(120, 334), background);
+        assert_eq!(pixel(139, 380), plate);
+        assert_eq!(pixel(165, 380), Color::rgba(255, 0, 0, 255));
     }
+
+    let mut hidden = scene.clone();
+    hidden.preferences.avatar = false;
+    let without_avatar = pixels(render(&hidden, None));
+    assert_eq!(without_avatar(320, 562), surface);
+    assert_eq!(without_avatar(202, 633), palette.text);
+    assert_eq!(without_avatar(242, 633), palette.action);
+    assert!((670..690).any(|y| (240..400).any(|x| without_avatar(x, y) == palette.critical)));
+    hidden.status.clear();
+    let ready = pixels(render(&hidden, None));
+    assert_eq!(ready(242, 633), palette.action);
+    assert_eq!(ready(320, 680), surface);
 
     let mut black = Pixmap::new(1, 1).unwrap();
     black.fill(tiny_skia::Color::BLACK);

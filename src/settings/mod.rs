@@ -728,14 +728,20 @@ fn reset_inputs(changed: Option<&[Vec<String>]>) {
             continue;
         }
 
+        let number = |value: u64| {
+            STEPPER_VALUES.with_borrow_mut(|values| values.insert(input(setting), value));
+            value.to_string()
+        };
         let text = match &setting.kind {
-            Kind::Millis(field) => (field.get)(&read).as_millis().to_string(),
+            Kind::Millis(field) => {
+                number(u64::try_from((field.get)(&read).as_millis()).unwrap_or(config::LONGEST))
+            }
             Kind::Pixels(_, field)
             | Kind::Percent(_, field)
             | Kind::Seconds(_, field)
             | Kind::Kelvin(_, field)
-            | Kind::Count(_, field) => (field.get)(&read).to_string(),
-            Kind::Minutes(_, field) => ((field.get)(&read).as_secs() / 60).to_string(),
+            | Kind::Count(_, field) => number(u64::from((field.get)(&read))),
+            Kind::Minutes(_, field) => number((field.get)(&read).as_secs() / 60),
             Kind::DayTime(field) => (field.get)(&read)
                 .map(|time| time.to_string())
                 .unwrap_or_default(),
@@ -772,9 +778,26 @@ pub(crate) const FONT_SEARCH: &str = "settings font search";
 pub(crate) const MODULE_FILTER: &str = "settings module filter";
 
 thread_local! {
+    static STEPPER_VALUES: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
+
     // each setting's text input id, made once, as an id lives as long as the input's text
     static INPUTS: RefCell<HashMap<&'static str, &'static str>> =
         RefCell::new(HashMap::new());
+}
+
+// A reload can change the backing value while a draft is still in the input.
+fn sync_stepper(id: &'static str, value: u64) {
+    STEPPER_VALUES.with_borrow_mut(|values| {
+        let previous = values.get(id).copied();
+        if previous == Some(value) || TextInput::is_focused(id) {
+            return;
+        }
+        let text = TextInput::text(id);
+        if previous.map_or_else(|| text.is_empty(), |old| text == old.to_string()) {
+            TextInput::set_text(id, &value.to_string());
+            values.insert(id, value);
+        }
+    });
 }
 
 // the id of a setting's one text input
