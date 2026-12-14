@@ -2,9 +2,7 @@
 //! Island's own `island::service::Timings` and `island::motion::REDUCED_FADE`, as `island/` cannot
 //! see this file. No component writes a color literal (`src/boundary.rs`).
 //!
-//! App adapters take light or dark roles Matugen derives from the wallpaper awww
-//! shows at startup or one Kanade sets; otherwise the shell uses its built-in roles. The Island,
-//! Dock and Banners use Mono, fixed Paper colors or wallpaper tints (`tint`).
+//! Shell, Settings and app adapters share Mono, fixed Paper colors or wallpaper tints (`tint`).
 
 use std::cell::RefCell;
 use std::ffi::CString;
@@ -194,8 +192,7 @@ pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles
 
 pub fn island() -> ThemeRoles {
     let a = &current().appearance;
-    let roles = crate::appearance::island_roles(a.finish, a.tone);
-    roles.accented(a)
+    crate::appearance::active_roles(a, a.tone)
 }
 
 pub(crate) fn paper() -> Option<Palette> {
@@ -702,27 +699,25 @@ pub fn roles() -> ThemeRoles {
 }
 
 impl ThemeRoles {
-    fn accented(mut self, appearance: &Appearance) -> Self {
+    pub(crate) fn accented(mut self, appearance: &Appearance, wallpaper: Option<Color>) -> Self {
         let color = match appearance.accent {
             Accent::Finish => None,
-            Accent::Wallpaper => crate::appearance::wallpaper_accent(appearance.tone),
+            Accent::Wallpaper => wallpaper,
             Accent::Custom => appearance
                 .custom_accent
                 .as_deref()
                 .and_then(crate::appearance::hex),
         };
-        let Some(color) = color else { return self };
-        let minimum = if appearance.high_contrast { 7.0 } else { 4.5 };
+        let Some(color) = color.or_else(|| appearance.high_contrast.then_some(self.primary)) else {
+            return self;
+        };
         let grounds = self.grounds();
         let ink = if luminance(self.surface) > 0.18 {
             Color::rgb(0, 0, 0)
         } else {
             Color::WHITE
         };
-        self.primary = (0..=32)
-            .map(|i| mix(color, ink, i as f32 / 32.0))
-            .find(|&candidate| grounds.iter().all(|&g| contrast(candidate, g) >= minimum))
-            .unwrap_or(ink);
+        self.primary = readable_on(color, ink, &grounds, appearance.high_contrast);
         self.on_primary = self.surface;
         self
     }
@@ -837,6 +832,19 @@ pub fn mix(from: Color, to: Color, amount: f32) -> Color {
     Color::rgb(channel(0), channel(1), channel(2))
 }
 
+pub(crate) fn readable_on(
+    color: Color,
+    ink: Color,
+    grounds: &[Color],
+    high_contrast: bool,
+) -> Color {
+    let minimum = if high_contrast { 7.0 } else { 4.5 };
+    (0..=32)
+        .map(|i| mix(color, ink, i as f32 / 32.0))
+        .find(|&candidate| grounds.iter().all(|&g| contrast(candidate, g) >= minimum))
+        .unwrap_or(ink)
+}
+
 // WCAG contrast ratio, 1 to 21
 pub fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (luminance(a), luminance(b));
@@ -876,7 +884,7 @@ pub fn channels(color: Color) -> [f32; 3] {
     [color.red(), color.green(), color.blue()].map(|channel| f32::from(channel) / 255.0)
 }
 
-/// Settings follows the configured tone independently of wallpaper and shell finish.
+/// Settings uses the active finish. Tone swatches keep their own preview palette.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
     pub paper: Color,
@@ -932,8 +940,8 @@ impl Palette {
     }
 
     fn accented(mut self, appearance: &Appearance) -> Self {
-        if appearance.accent != Accent::Finish {
-            let roles = self.shell().accented(appearance);
+        if appearance.accent != Accent::Finish || appearance.high_contrast {
+            let roles = crate::appearance::active_roles(appearance, appearance.tone);
             if roles.primary != self.cobalt {
                 self.cobalt = roles.primary;
                 self.link = roles.primary;
@@ -949,7 +957,27 @@ impl Palette {
         } else {
             a.tone
         };
-        Self::preview(tone).accented(a)
+        let roles = crate::appearance::active_roles(a, tone);
+        Self::from_roles(roles, tone, a.high_contrast)
+    }
+
+    pub(crate) fn from_roles(roles: ThemeRoles, tone: Tone, high_contrast: bool) -> Self {
+        let paper = roles.surface;
+        let inset = over(roles.surface_container, paper);
+        let ink = roles.on_surface;
+        let readable = |color| readable_on(color, ink, &[paper, inset], high_contrast);
+        let signals = Self::notebook(tone);
+        Self {
+            paper,
+            inset,
+            ink,
+            graphite: readable(over(roles.on_surface_variant, paper)),
+            cobalt: roles.primary,
+            link: readable(roles.primary),
+            rule: over(roles.outline, paper),
+            warning: readable(signals.warning),
+            critical: readable(signals.critical),
+        }
     }
 
     pub(crate) fn preview(tone: Tone) -> Self {
@@ -983,7 +1011,7 @@ mod tests {
                     let mut a = Appearance::default();
                     a.accent = Accent::Custom;
                     a.custom_accent = Some(hex.to_owned());
-                    let roles = base.accented(&a);
+                    let roles = base.accented(&a, None);
                     assert!(contrast(roles.primary, roles.on_primary) >= 4.5);
                     for g in roles.grounds() {
                         assert!(contrast(roles.primary, g) >= 4.5);

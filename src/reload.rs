@@ -135,9 +135,7 @@ pub fn reload() -> Outcome {
                     kanade_runtime::set_ui_scales(scale, outputs);
                 }
 
-                if next.appearance.sync != running.appearance.sync
-                    || next.appearance.sync && next.appearance.tone != running.appearance.tone
-                {
+                if appearance::sync_changed(&running.appearance, &next.appearance) {
                     appearance::sync(&next);
                 }
 

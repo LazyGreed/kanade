@@ -3,14 +3,55 @@
 mod adapters;
 pub mod child;
 mod matugen;
-pub(crate) use matugen::{hex, wallpaper_accent};
+pub(crate) use matugen::{active_roles, hex};
 pub mod pywalfox;
 
-use crate::config::Config;
+use crate::config::{Appearance, Config};
 use crate::look::{Finish, Tone};
 use crate::theme::ThemeRoles;
 
 pub const MATUGEN: &str = "matugen";
+
+pub(crate) fn sync_changed(old: &Appearance, new: &Appearance) -> bool {
+    old.sync != new.sync
+        || new.sync
+            && (old.tone != new.tone
+                || old.profile != new.profile
+                || old.finish != new.finish
+                || old.shape != new.shape
+                || old.accent != new.accent
+                || old.custom_accent != new.custom_accent
+                || old.high_contrast != new.high_contrast)
+}
+
+#[test]
+fn appearance_sync_tracks_global_visual_changes_only_while_enabled() {
+    use crate::look::{Accent, Corners, Profile};
+    let mut a = Appearance::default();
+    let mut b = a.clone();
+    b.profile = Profile::Notebook;
+    assert!(!sync_changed(&a, &b));
+    a.sync = true;
+    assert!(sync_changed(&a, &b));
+    assert!(sync_changed(&b, &a));
+    b.sync = true;
+    assert!(sync_changed(&a, &b));
+    for change in [
+        |a: &mut Appearance| a.shape = Corners::Balanced,
+        |a: &mut Appearance| a.finish = Finish::Blur,
+        |a: &mut Appearance| a.tone = Tone::Light,
+        |a: &mut Appearance| a.accent = Accent::Wallpaper,
+        |a: &mut Appearance| a.custom_accent = Some("#ffffff".into()),
+        |a: &mut Appearance| a.high_contrast = true,
+    ] {
+        let mut changed = a.clone();
+        change(&mut changed);
+        assert!(sync_changed(&a, &changed));
+    }
+    let mut scaled = a.clone();
+    scaled.scale += 10;
+    assert!(!sync_changed(&a, &scaled));
+}
 
 pub fn sync(config: &Config) {
     adapters::sync(config);

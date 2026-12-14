@@ -15,12 +15,14 @@ use std::thread::Builder;
 use std::time::{Duration, Instant};
 
 use super::child::{self, Interrupt, Ran};
+use super::matugen::Generation;
 use crate::atomic::{self, Mode};
-use crate::config::Config;
+use crate::config::{Appearance, Config};
 use crate::look::Tone;
 
 mod colors;
 mod desktop;
+mod finish;
 mod ini;
 mod portal;
 mod qt;
@@ -29,9 +31,10 @@ mod worker;
 mod zen;
 
 pub(crate) use state::{home_dir, state_dir};
+pub(super) use worker::colors;
+pub use worker::sync;
 #[cfg(test)]
 use worker::*;
-pub use worker::{colors, sync};
 
 use desktop::*;
 use ini::*;
@@ -63,9 +66,9 @@ pub const GTK_THEME_LIGHT: &str = "adw-gtk3";
 
 #[derive(Clone, Debug, PartialEq)]
 enum Request {
-    Set(Tone),
+    Set(Box<Appearance>),
     Disable,
-    Colors(Box<Scheme>),
+    Colors(Box<Generation>),
 }
 
 type Helper<T> = Ran<Request, T>;
@@ -1246,7 +1249,9 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         let newer = thread::spawn(move || {
             thread::sleep(Duration::from_millis(60));
-            sender.send(Request::Set(Tone::Light)).unwrap();
+            let mut a = Appearance::default();
+            a.tone = Tone::Light;
+            sender.send(Request::Set(Box::new(a))).unwrap();
         });
         let mut command = Command::new("/bin/sleep");
         command.arg("10");
@@ -1256,7 +1261,7 @@ mod tests {
 
         assert!(matches!(
             result,
-            Helper::Superseded(Request::Set(Tone::Light))
+            Helper::Superseded(Request::Set(a)) if a.tone == Tone::Light
         ));
     }
 }
