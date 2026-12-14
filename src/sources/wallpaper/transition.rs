@@ -13,7 +13,7 @@ use kanade_runtime::{
 use super::{From, Output, Unset, decoded};
 use crate::config::{self, Transition};
 use crate::island::motion::Mode;
-use crate::sources::{compositor, niri, umbriel};
+use crate::sources::{compositor, niri, umbriel, wallpaper_moving};
 
 const FILE_LIMIT: u64 = 64 << 20;
 const PIXEL_BYTES: usize = 256 << 20;
@@ -398,8 +398,15 @@ pub(crate) fn frame(name: &str, view: View<'_>) -> Option<Image> {
 #[derive(Default)]
 struct Trial {
     request: Option<Arc<TrialRequest>>,
-    frame: Option<(Instant, Arc<Bitmap>, Arc<Bitmap>)>,
+    frame: Option<TrialFrame>,
     failed: bool,
+}
+
+struct TrialFrame {
+    start: Instant,
+    target: PathBuf,
+    old: Arc<Bitmap>,
+    new: Arc<Bitmap>,
 }
 
 struct TrialRequest {
@@ -412,13 +419,24 @@ struct TrialRequest {
 
 static TRIAL_CHANGED: LazyLock<Nudge> = LazyLock::new(Nudge::new);
 
+fn trial_path(path: &Path) -> Option<PathBuf> {
+    if !path.is_file() {
+        return None;
+    }
+    Some(wallpaper_moving::cached_still(path).unwrap_or_else(|| path.to_owned()))
+}
+
 impl TrialRequest {
-    fn decode(&self) -> Option<(Arc<Bitmap>, Arc<Bitmap>)> {
+    fn decode(&self) -> Option<TrialFrame> {
+        let source = trial_path(&self.source)?;
+        let target = trial_path(&self.target)?;
         let mut remaining = PIXEL_BYTES;
-        Some((
-            picture(&self.source, &mut remaining)?,
-            picture(&self.target, &mut remaining)?,
-        ))
+        Some(TrialFrame {
+            old: picture(&source, &mut remaining)?,
+            new: picture(&target, &mut remaining)?,
+            target,
+            start: Instant::now(),
+        })
     }
 }
 
@@ -443,13 +461,13 @@ impl Service for Trial {
                 trial.quiet();
                 continue;
             }
-            let Some((old, new)) = decoded else {
+            let Some(frame) = decoded else {
                 trial.failed = true;
                 drop(trial);
                 let _ = TRIAL_CHANGED.receiver().recv();
                 continue;
             };
-            trial.frame = Some((Instant::now(), old, new));
+            trial.frame = Some(frame);
             drop(trial);
             // The picker may be covered before it receives another frame.
             if TRIAL_CHANGED
@@ -526,18 +544,18 @@ pub(crate) fn preview_status() -> Option<&'static str> {
 pub(crate) fn preview_frame(name: &str, path: &Path) -> Option<Image> {
     let trial = Trial::read();
     let request = trial.request.as_ref()?;
-    if request.name != name || request.target != path || reduced() {
+    let frame = trial.frame.as_ref()?;
+    if request.name != name || frame.target != path || reduced() {
         return None;
     }
-    let (start, old, new) = trial.frame.as_ref()?;
-    let elapsed = clock::now().saturating_duration_since(*start);
+    let elapsed = clock::now().saturating_duration_since(frame.start);
     if elapsed >= request.transition.duration {
         return None;
     }
     request_frame();
     Some(Image::transition(
-        old.clone(),
-        new.clone(),
+        frame.old.clone(),
+        frame.new.clone(),
         request.transition.kind,
         elapsed.as_secs_f32() / request.transition.duration.as_secs_f32(),
         request.origin,
@@ -619,6 +637,13 @@ fn refresh<'a>(modes: impl Iterator<Item = (&'a str, u32)>, output: &Output) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trial_path_rejects_special_files_and_keeps_regular_stills() {
+        assert_eq!(trial_path(Path::new("/dev/null")), None);
+        let still = Path::new(file!());
+        assert_eq!(trial_path(still).as_deref(), Some(still));
+    }
 
     #[test]
     fn stale_trial_cannot_replace_a_replay_of_the_same_selection() {
