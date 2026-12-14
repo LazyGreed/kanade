@@ -15,7 +15,36 @@ fn scheme() -> Scheme {
 }
 
 #[test]
-fn overrides_use_only_known_targets_and_the_last_valid_choice() {
+fn documented_overrides_load_and_select_app_themes() {
+    use crate::config::{Config, apply_table, settings_table};
+
+    let example = include_str!("../../../../../docs/wiki/App-Overrides.md")
+        .split_once("```toml")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    let table = settings_table(&format!("[appearance]\n{example}")).unwrap();
+    let mut config = Config::default();
+    let problems = apply_table(&mut config, &table);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(config.appearance.sync);
+
+    let scheme = scheme();
+    for tone in [Tone::Dark, Tone::Light] {
+        let themes = Themes::new(&scheme, tone, &config.appearance.app_overrides);
+        assert_eq!(themes.kitty, Some((&scheme, Tone::Dark)));
+        assert_eq!(themes.foot, Some((&scheme, Tone::Light)));
+        assert!(themes.luciole.is_none());
+        assert_eq!(themes.browser, Some((&scheme, tone)));
+        assert_eq!(themes.niri, themes.browser);
+        assert_eq!(themes.umbriel, themes.browser);
+    }
+}
+
+#[test]
+fn adapter_ignores_malformed_entries_when_called_without_validation() {
     let scheme = scheme();
     let themes = Themes::new(
         &scheme,
