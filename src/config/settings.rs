@@ -1009,6 +1009,124 @@ pub const ISLAND: &[Setting] = &[
         },
     },
     Setting {
+        key: "appearance.surface",
+        label: "Surface color",
+        help: "Enter #RRGGBB or leave empty to follow the finish",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.surface.clone(),
+            set: |c, v| c.appearance.surface = v,
+        }),
+        tail: Tail {
+            example: Some("\"#20242A\""),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.foreground",
+        label: "Text color",
+        help: "Enter #RRGGBB or leave empty for automatic text color",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.foreground.clone(),
+            set: |c, v| c.appearance.foreground = v,
+        }),
+        tail: Tail {
+            example: Some("\"#F5F5F6\""),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.gradient_end",
+        label: "Gradient end color",
+        help: "Enter #RRGGBB to blend from the surface color or leave empty for a solid surface",
+        kind: Kind::Text(Field {
+            get: |c| c.appearance.gradient_end.clone(),
+            set: |c, v| c.appearance.gradient_end = v,
+        }),
+        tail: Tail {
+            example: Some("\"#38405A\""),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.gradient_angle",
+        label: "Gradient angle",
+        help: "Set the gradient direction in degrees",
+        kind: Kind::Count(
+            Count {
+                range: Range {
+                    least: 0,
+                    most: 359,
+                },
+                unit: "°",
+                expected: "whole degrees",
+            },
+            Field {
+                get: |c| c.appearance.gradient_angle,
+                set: |c, v| c.appearance.gradient_angle = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.noise",
+        label: "Noise",
+        help: "Adjust the amount of grain on surfaces",
+        kind: Kind::Percent(
+            Range {
+                least: 0,
+                most: 100,
+            },
+            Field {
+                get: |c| c.appearance.noise,
+                set: |c, v| c.appearance.noise = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.ambient",
+        label: "Ambient light",
+        help: "Adjust the strength of ambient lighting",
+        kind: Kind::Percent(
+            Range {
+                least: 0,
+                most: 100,
+            },
+            Field {
+                get: |c| c.appearance.ambient,
+                set: |c, v| c.appearance.ambient = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "appearance.app_overrides",
+        label: "App tone overrides",
+        help: "Set kitty, foot, luciole, browser, niri or umbriel to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.",
+        kind: Kind::Text(Field {
+            get: |c| {
+                (!c.appearance.app_overrides.is_empty()).then(|| c.appearance.app_overrides.clone())
+            },
+            set: |c, v| c.appearance.app_overrides = v.unwrap_or_default(),
+        }),
+        tail: Tail {
+            example: Some("\"kitty=dark,foot=light\""),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "appearance.sync",
         label: "Sync desktop appearance",
         help: "shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes",
@@ -1156,6 +1274,19 @@ pub const ISLAND: &[Setting] = &[
             hint: None,
             ..Tail::DEFAULT
         },
+    },
+    Setting {
+        key: "island.layout",
+        label: "Island layout",
+        help: "Choose automatic, compact or expanded layout for the Island",
+        kind: Kind::Choice(
+            Choices::named(&["auto", "compact", "expanded"]),
+            Field {
+                get: |c| c.island_layout,
+                set: |c, v| c.island_layout = v,
+            },
+        ),
+        tail: Tail::DEFAULT,
     },
     Setting {
         key: "island.width",
@@ -1959,7 +2090,7 @@ pub const WALLPAPER: &[Setting] = &[
     Setting {
         key: "wallpaper.transition",
         label: "Transition",
-        help: "contagion, outline and ripple animate in Kanade. For awww transitions, \"simple\" fades at its own pace, \"fade\" fades, \"wipe\" sweeps across, \"grow\" opens a circle and \"outer\" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and \"random\" lets awww pick one each time",
+        help: "contagion, outline, ripple, liquid, ink, pixelate, burn and depth animate in Kanade. For awww transitions, \"simple\" fades at its own pace, \"fade\" fades, \"wipe\" sweeps across, \"grow\" opens a circle and \"outer\" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and \"random\" lets awww pick one each time",
         kind: Kind::Choice(
             Choices::named(Transition::KINDS),
             Field {
@@ -2426,6 +2557,22 @@ pub const LOCK: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("What shows behind the lock screen clock"),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "lock.placement",
+        label: "Placement",
+        help: "Position the lock screen content horizontally",
+        kind: Kind::Choice(
+            Choices::named(&["auto", "left", "center", "right"]),
+            Field {
+                get: |c| c.lock_placement,
+                set: |c, v| c.lock_placement = v,
+            },
+        ),
+        tail: Tail {
+            per_output: true,
             ..Tail::DEFAULT
         },
     },

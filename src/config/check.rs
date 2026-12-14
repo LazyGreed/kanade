@@ -128,6 +128,30 @@ fn validate_text(key: &str, value: &Value) -> Result<(), String> {
     };
     let text = raw.trim();
     match key {
+        "appearance.app_overrides" => {
+            let mut apps = std::collections::HashSet::new();
+            for pair in raw.split(',') {
+                let Some((app, tone)) = pair.split_once('=') else {
+                    return Err("expected comma-separated app=mode entries".into());
+                };
+                let app = app.trim();
+                if !matches!(
+                    app,
+                    "kitty" | "foot" | "luciole" | "browser" | "niri" | "umbriel"
+                ) {
+                    return Err(format!("unknown app {app:?}"));
+                }
+                if !matches!(tone.trim(), "dark" | "light" | "inherit" | "off")
+                    || pair.contains(char::is_control)
+                {
+                    return Err(format!("expected dark, light, inherit or off for {app}"));
+                }
+                if !apps.insert(app) {
+                    return Err(format!("duplicate tone override for {app}"));
+                }
+            }
+            Ok(())
+        }
         "appearance.icon_theme" | "appearance.cursor_theme"
             if raw.len() > 128
                 || matches!(text, "" | "." | "..")
@@ -208,15 +232,25 @@ pub(super) fn apply(
                 Node::Value(_) => problems.push((entry.line, format!("{path}: expected a table"))),
             },
             Some(setting)
-                if setting.key == "appearance.custom_accent"
-                    && !entry.node.value().as_str().is_some_and(|s| {
-                        s.strip_prefix('#').is_some_and(|hex| {
-                            hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                        })
-                    }) =>
+                if matches!(
+                    setting.key,
+                    "appearance.custom_accent"
+                        | "appearance.surface"
+                        | "appearance.foreground"
+                        | "appearance.gradient_end"
+                ) && !entry.node.value().as_str().is_some_and(|s| {
+                    s.strip_prefix('#').is_some_and(|hex| {
+                        hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    })
+                }) =>
             {
                 problems.push((entry.line, format!("{shown}: expected a color as #RRGGBB")));
             }
+            Some(Setting {
+                key: "appearance.app_overrides",
+                kind: Kind::Text(field),
+                ..
+            }) if entry.node.value().as_str() == Some("") => (field.set)(config, None),
             Some(setting) => {
                 let value = entry.node.value();
                 if let Err(what) = validate_text(setting.key, &value)
