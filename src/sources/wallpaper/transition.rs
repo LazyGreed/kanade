@@ -81,6 +81,18 @@ fn targets(output: &Output, name: &str) -> bool {
     }
 }
 
+// The backend applies one transition to every targeted monitor.
+fn previous_images<'a>(
+    names: impl Iterator<Item = String>,
+    output: &Output,
+    previous: &'a HashMap<String, PathBuf>,
+) -> Option<Vec<(String, &'a PathBuf)>> {
+    names
+        .filter(|name| targets(output, name))
+        .map(|name| previous.get(&name).map(|old| (name, old)))
+        .collect()
+}
+
 impl Scenes {
     fn finish(&mut self, ticket: &Ticket, success: bool, now: Instant) {
         self.layers.retain(|_, layer| {
@@ -141,19 +153,18 @@ impl Ticket {
         transition: Transition,
         from: Option<From>,
     ) -> bool {
-        let monitors = Monitors::read().all().to_vec();
+        let Some(monitors) = previous_images(
+            Monitors::read().all().iter().map(|m| m.name.clone()),
+            output,
+            previous,
+        ) else {
+            return false;
+        };
         let mut pictures = HashMap::new();
         let mut remaining = PIXEL_BYTES;
         let mut layers = HashMap::new();
         let (ready, mapped) = mpsc::sync_channel(monitors.len());
-        for monitor in monitors {
-            let name = monitor.name;
-            if !targets(output, &name) {
-                continue;
-            }
-            let Some(old) = previous.get(&name) else {
-                continue;
-            };
+        for (name, old) in monitors {
             if old == path {
                 continue;
             }
@@ -387,6 +398,22 @@ mod tests {
         assert!(scenes.layers.contains_key("b"));
         scenes.finish(&ticket, false, now);
         assert!(scenes.layers.is_empty());
+    }
+
+    #[test]
+    fn mixed_image_and_solid_targets_fall_back_to_one_backend_fade() {
+        let previous = HashMap::from([("a".to_owned(), PathBuf::from("old.png"))]);
+        let images = |output: &Output| {
+            previous_images(["a", "b"].into_iter().map(str::to_owned), output, &previous)
+        };
+        let effect = Transition {
+            kind: "ripple",
+            ..Transition::default()
+        };
+        let all = images(&Output::All);
+        assert!(all.is_none());
+        assert_eq!(select_backend(effect, all.is_some(), false).kind, "fade");
+        assert!(images(&Output::Named("a".into())).is_some());
     }
 
     #[test]
