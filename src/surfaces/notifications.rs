@@ -187,7 +187,7 @@ enum At {
 // what a row is: one notification, or the stack of an app, closed or open
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Item {
-    Card(u32),
+    Card(CardKey),
     Group(u64),
 
     // a live Activity, by the start it shows
@@ -524,26 +524,33 @@ fn reveal(offset: f32, cards: &[Shape], row: usize) -> f32 {
     offset.min(top).max(top + card.height() - room())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CardKey {
+    id: u32,
+    version: u64,
+}
+
+impl CardKey {
+    fn current(self) -> bool {
+        Notifications::read()
+            .active()
+            .any(|note| note.id() == self.id && note.version() == self.version)
+    }
+}
+
 // what the ring presses
 #[derive(Debug, Clone, PartialEq)]
 enum Press {
-    // the notification itself: its default action, or a dismiss without one
-    Open {
-        id: u32,
-        default: bool,
-    },
+    Open(CardKey),
     Action {
-        id: u32,
+        card: CardKey,
         key: String,
     },
-    Dismiss(u32),
-    Snooze {
-        id: u32,
-        version: u64,
-    },
+    Dismiss(CardKey),
+    Snooze(CardKey),
 
     // the reply field of the notification, given the keyboard
-    Reply(u32),
+    Reply(CardKey),
 
     // no Banner and no sound for this app, including Critical; history stays
     Silence {
@@ -566,7 +573,7 @@ enum Press {
 
     // a stack: open it or close it, or dismiss all it holds
     Toggle(u64),
-    DismissAll(Vec<u32>),
+    DismissAll(Vec<CardKey>),
     Critical,
     Reset,
     Dnd,
@@ -616,9 +623,16 @@ impl Card {
         }
     }
 
+    fn key(&self) -> CardKey {
+        CardKey {
+            id: self.id,
+            version: self.version,
+        }
+    }
+
     fn shape(&self) -> Shape {
         Shape {
-            item: Item::Card(self.id),
+            item: Item::Card(self.key()),
             look: Look::Card,
             actions: self.actions.len(),
             reply: self.reply.is_some(),
@@ -627,24 +641,18 @@ impl Card {
 
     fn press(&self, part: Part) -> Press {
         match part {
-            Part::Body => Press::Open {
-                id: self.id,
-                default: self.default,
-            },
+            Part::Body if self.default => Press::Open(self.key()),
+            Part::Body | Part::Dismiss => Press::Dismiss(self.key()),
             Part::Action(index) => Press::Action {
-                id: self.id,
+                card: self.key(),
                 key: self.actions[index].0.clone(),
             },
-            Part::Reply => Press::Reply(self.id),
+            Part::Reply => Press::Reply(self.key()),
             Part::Silence => Press::Silence {
                 app: self.toast.app.clone(),
                 desktop: self.desktop.clone(),
             },
-            Part::Dismiss => Press::Dismiss(self.id),
-            Part::Snooze => Press::Snooze {
-                id: self.id,
-                version: self.version,
-            },
+            Part::Snooze => Press::Snooze(self.key()),
         }
     }
 }
@@ -652,7 +660,7 @@ impl Card {
 // an app's notifications, newest first: `front` is the newest
 struct Group {
     key: u64,
-    ids: Vec<u32>,
+    ids: Vec<CardKey>,
     front: Card,
 
     // a Critical one among them shows on the stack
@@ -774,7 +782,7 @@ fn rows_of(cards: &[Card], open: &[u64]) -> Vec<Entry> {
 
         let stack = Group {
             key,
-            ids: cards.iter().map(|card| card.id).collect(),
+            ids: cards.iter().map(Card::key).collect(),
             critical: cards.iter().any(|card| card.critical),
             front: cards[0].clone(),
         };
@@ -1257,6 +1265,10 @@ impl Swipe {
         self.moved |= self.dx.hypot(self.dy) >= 6.0;
     }
 
+    fn ready(&self) -> bool {
+        self.dx.abs() >= 64.0 && self.dx.abs() >= self.dy.abs() * 2.0
+    }
+
     fn finish(&mut self, source: Source, released: bool) -> bool {
         if self.source != Some(source) {
             return false;
@@ -1264,7 +1276,7 @@ impl Swipe {
         self.source = None;
         // The runtime dispatches a same-target click immediately after drag end.
         self.suppress = self.moved.then_some(source);
-        released && self.dx.abs() >= 64.0 && self.dx.abs() >= self.dy.abs() * 2.0
+        released && self.ready()
     }
 }
 
@@ -1274,12 +1286,12 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
         id: card.id,
         version: card.version,
     };
-    let shift = {
+    let (shift, ready) = {
         let swipe = Swipe::read();
         if swipe.source == Some(source) && swipe.moved {
-            swipe.dx.clamp(-80.0, 80.0)
+            (swipe.dx.clamp(-80.0, 80.0), swipe.ready())
         } else {
-            0.0
+            (0.0, false)
         }
     };
     let monitor = monitor.to_owned();
@@ -1295,8 +1307,15 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
     .gap(TILE_GAP)
     .align(Start);
 
+    let content = Rectangle::new()
+        .width(width)
+        .height(height)
+        .align_child(Start, Start)
+        .translate(shift, 0.0)
+        .child(body);
+
     // Keep the hit area stationary and separate from the reply, actions and controls.
-    Rectangle::new()
+    let target = Rectangle::new()
         .width(width)
         .height(height)
         .clip()
@@ -1311,15 +1330,27 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
             if Swipe::read().suppress != Some(source) {
                 click(&monitor, press.clone());
             }
-        }))
+        }));
+    if !ready {
+        return target.child(content);
+    }
+
+    let cue = Rectangle::new()
+        .width(shift.abs())
+        .height(height)
+        .translate(if shift < 0.0 { width + shift } else { 0.0 }, 0.0)
+        .align_child(Center, Center)
         .child(
-            Rectangle::new()
-                .width(width)
-                .height(height)
-                .align_child(Start, Start)
-                .translate(shift, 0.0)
-                .child(body),
-        )
+            Text::new("Dismiss")
+                .size(theme::text::LABEL_SMALL)
+                .weight(theme::text::SEMIBOLD)
+                .color(theme::island().primary),
+        );
+    target.child(
+        Stack::new(children![cue, content])
+            .width(width)
+            .height(height),
+    )
 }
 
 /*
@@ -1358,7 +1389,7 @@ fn card(
             ),
         ])
         .gap(2.0),
-        dismiss(monitor, Press::Dismiss(card.id), ring == Some(tail + 2)),
+        dismiss(monitor, card.press(Part::Dismiss), ring == Some(tail + 2)),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -1392,7 +1423,7 @@ fn card(
         .fill(roles.surface_container)
         .padding(CARD_INSET)
         .align_child(Start, Start)
-        .identity(card.id)
+        .identity((visit, card.key()))
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Item, "card").content(card.toast.summary.as_str()))
         .on_click(super::on_left(move || {
@@ -1640,7 +1671,7 @@ fn reply(
         Some(field) => {
             let output = monitor.to_owned();
             let sent = monitor.to_owned();
-            let id = card.id;
+            let key = card.key();
 
             let input = TextInput::new(field.name())
                 .width(width - 2.0 * PILL_PADDING - 2.0)
@@ -1648,7 +1679,7 @@ fn reply(
                 .color(roles.on_surface)
                 .placeholder(placeholder)
                 .on_change(move |_| typing(&output))
-                .on_submit(move |text| send(&sent, visit, id, field, &text));
+                .on_submit(move |text| send(&sent, visit, key, field, &text));
 
             pill.on_click(super::on_left(move || TextInput::focus(field.name())))
                 .child(input)
@@ -1723,6 +1754,11 @@ fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
     let monitor = monitor.to_owned();
     let roles = theme::island();
 
+    let label = if matches!(press, Press::DismissAll(_)) {
+        "Dismiss stack"
+    } else {
+        "Dismiss notification"
+    };
     // on the same 20 unit grid as every icon, so its 10 point cross keeps the icons' line
     let cross = Icon::Dismiss.on(16.0, roles.on_surface_variant);
 
@@ -1733,7 +1769,7 @@ fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
         .fill(theme::faded(roles.surface_container_high, 0.65))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
-        .semantics(|| Semantics::new(Role::Button, "dismiss"))
+        .semantics(|| Semantics::new(Role::Button, "dismiss").label(label))
         .on_click(super::on_left(move || {
             click(&monitor, press.clone());
         }))
@@ -1981,8 +2017,13 @@ impl Focus {
             return None;
         }
 
-        if !self.ring.shown {
+        // A replacement can reuse both the row and the action index. Let the
+        // first activation show the new target before accepting another key.
+        let lost = matches!(self.ring.at, Some(At::Card { item, .. })
+            if !shapes.iter().any(|shape| shape.item == item));
+        if !self.ring.shown || (lost && press.is_some()) {
             self.ring.shown = true;
+            self.ring = self.ring.onto(at);
 
             return Some((self, None));
         }
@@ -1995,7 +2036,7 @@ impl Focus {
             let head = match entry {
                 Entry::Head(_) => Some(place.row),
                 Entry::Card(card) => cards[..place.row].iter().rposition(
-                    |row| matches!(row, Entry::Head(group) if group.ids.contains(&card.id)),
+                    |row| matches!(row, Entry::Head(group) if group.ids.contains(&card.key())),
                 ),
                 _ => None,
             };
@@ -2040,29 +2081,36 @@ fn click(monitor: &str, press: Press) {
 // what opens something elsewhere closes the island, so it is not in the way of what opened
 fn run(monitor: &str, press: Press) {
     match press {
-        Press::Open { id, default } => {
-            Notifications::click(id);
-
-            if default {
+        Press::Open(card) => {
+            if card.current() {
+                Notifications::click(card.id);
                 view::collapse(monitor);
             }
         }
-        Press::Action { id, key } => {
-            Notifications::invoke(id, &key);
-            view::collapse(monitor);
+        Press::Action { card, key } => {
+            if card.current() {
+                Notifications::invoke(card.id, &key);
+                view::collapse(monitor);
+            }
         }
         Press::LiveOpen => view::open(monitor, Surface::Controls, false),
         Press::Live { id, serial, key } => live::act(&key, &format!("{id}#{serial}")),
         Press::None => {}
-        Press::Dismiss(id) => Notifications::dismiss(id),
-        Press::Snooze { id, version } => Notifications::snooze(
-            id,
-            version,
+        Press::Dismiss(card) => Notifications::dismiss_version(card.id, card.version),
+        Press::Snooze(card) => Notifications::snooze(
+            card.id,
+            card.version,
             Instant::now() + Duration::from_secs(SNOOZE_MINUTES * 60),
         ),
-        Press::DismissAll(ids) => Notifications::dismiss_all(&ids),
-        Press::Reply(id) => {
-            if let Some(field) = reply_field(monitor, id) {
+        Press::DismissAll(cards) => {
+            for card in cards {
+                Notifications::dismiss_version(card.id, card.version);
+            }
+        }
+        Press::Reply(card) => {
+            if card.current()
+                && let Some(field) = reply_field(monitor, card.id)
+            {
                 TextInput::focus(field.name());
             }
         }
@@ -2356,16 +2404,16 @@ fn typing(monitor: &str) {
  * notification when it closes. A callback kept from a field since given to another card, or since
  * an earlier visit, sends nothing
  */
-fn send(monitor: &str, visit: u64, id: u32, field: Field, text: &str) {
+fn send(monitor: &str, visit: u64, card: CardKey, field: Field, text: &str) {
     let owns = FIELDS.locked().owners[field.0]
         .as_ref()
-        .is_some_and(|owner| owner.monitor == monitor && owner.id == id && owner.visit == visit);
+        .is_some_and(|owner| {
+            owner.monitor == monitor && owner.id == card.id && owner.visit == visit
+        });
 
-    if !owns {
+    if !owns || !card.current() || !Notifications::reply(card.id, text) {
         return;
     }
-
-    Notifications::reply(id, text);
 
     TextInput::set_text(field.name(), "");
     TextInput::blur_if_focused(field.name());
@@ -2411,17 +2459,18 @@ mod tests {
             version: 4,
         };
         let mut swipe = Swipe::default();
-        for (x, y, released, dismiss, suppress) in [
+        for (x, y, released, ready, suppress) in [
             (70.0, 4.0, true, true, true),
             (-64.0, 0.0, true, true, true),
-            (90.0, 0.0, false, false, true),
+            (90.0, 0.0, false, true, true),
             (90.0, 80.0, true, false, true),
             (40.0, 0.0, true, false, true),
             (2.0, 1.0, true, false, false),
         ] {
             swipe.motion(source, Point::default());
             swipe.motion(source, Point { x, y });
-            assert_eq!(swipe.finish(source, released), dismiss);
+            assert_eq!(swipe.ready(), ready);
+            assert_eq!(swipe.finish(source, released), released && ready);
             assert_eq!(swipe.suppress == Some(source), suppress);
         }
         swipe.motion(source, Point::default());
@@ -2436,6 +2485,43 @@ mod tests {
         swipe.motion(source, Point::default());
         assert!(!swipe.finish(source, true));
         assert!(swipe.suppress.is_some());
+    }
+
+    #[test]
+    fn pointer_and_keyboard_dismiss_only_the_version_they_showed() {
+        use super::{Entry, Focus, Press, Ring};
+        let mut card = message(7, false);
+        let pointer = card.press(Part::Dismiss);
+        assert_eq!(pointer, Press::Dismiss(card.key()));
+        assert_eq!(card.press(Part::Body), pointer);
+        let shapes = [card.shape()];
+        let place = Place {
+            row: 0,
+            column: shapes[0].columns() - 1,
+        };
+        let focus = Focus {
+            ring: Ring::start(1, true).onto(At::on(place, &shapes)),
+            ..Focus::default()
+        };
+        let rows = [Entry::Card(card.clone())];
+        for key in [Key::Enter, Key::Space, Key::Backspace] {
+            assert_eq!(
+                focus.clone().step(key, &rows, &shapes).unwrap().1,
+                Some(pointer.clone())
+            );
+        }
+
+        card.version += 1;
+        let replacement = card.press(Part::Dismiss);
+        assert_ne!(pointer, replacement);
+        let shapes = [card.shape()];
+        let rows = [Entry::Card(card)];
+        let (focus, stale) = focus.step(Key::Backspace, &rows, &shapes).unwrap();
+        assert_eq!(stale, None);
+        assert_eq!(
+            focus.step(Key::Enter, &rows, &shapes).unwrap().1,
+            Some(replacement)
+        );
     }
 
     #[test]
@@ -2458,17 +2544,14 @@ mod tests {
             assert_eq!(
                 at,
                 At::Card {
-                    item: Item::Card(7),
+                    item: Item::Card(card.key()),
                     row: 0,
                     part
                 }
             );
             assert_eq!(At::place(Some(at), &shapes, false), place);
         }
-        assert_eq!(
-            card.press(Part::Snooze),
-            super::Press::Snooze { id: 7, version: 1 }
-        );
+        assert_eq!(card.press(Part::Snooze), super::Press::Snooze(card.key()));
     }
 
     #[test]
@@ -2485,14 +2568,17 @@ mod tests {
             assert_eq!(super::count(&closed), 2);
             assert_eq!(
                 closed[0].press(Part::Dismiss),
-                Press::DismissAll(vec![2, 1])
+                Press::DismissAll(vec![cards[0].key(), cards[1].key()])
             );
             let open = rows_of(&cards, &[group("Mail")]);
-            assert_eq!(open[0].press(Part::Dismiss), Press::DismissAll(vec![2, 1]));
+            assert_eq!(
+                open[0].press(Part::Dismiss),
+                Press::DismissAll(vec![cards[0].key(), cards[1].key()])
+            );
             assert_eq!(
                 open[1].press(Part::Action(0)),
                 Press::Action {
-                    id: 2,
+                    card: cards[0].key(),
                     key: "pay".into()
                 }
             );
@@ -2564,7 +2650,7 @@ mod tests {
             reply: false,
         };
         let card = Shape {
-            item: Item::Card(1),
+            item: Item::Card(message(1, false).key()),
             look: Look::Card,
             actions: 1,
             reply: false,
