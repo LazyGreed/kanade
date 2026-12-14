@@ -132,7 +132,6 @@ impl WorkspaceBridge {
         self.targets.get(&id).cloned()
     }
 
-    #[cfg(test)]
     fn str_id(&self, id: u64) -> Option<String> {
         self.id_to_str.get(&id).cloned()
     }
@@ -185,6 +184,14 @@ pub struct Umbriel {
 }
 
 impl Umbriel {
+    // Overview highlighting can fall back to remembered focus. Moving a window cannot.
+    pub(crate) fn drag_window(&self) -> Option<u64> {
+        let focused = self.seen.focused_window.as_ref()?;
+        let hex = self.window_bridge.hex(focused.id)?;
+        let workspace = self.workspace_bridge.str_id(focused.workspace_id?)?;
+        (self.connected && active_window(&self.raw_windows, &hex, &workspace)).then_some(focused.id)
+    }
+
     pub fn output_origin(&self, name: &str) -> Option<(i32, i32)> {
         self.output_origins.get(name).copied()
     }
@@ -500,6 +507,148 @@ pub fn move_window_to_workspace(workspace_id: u64) -> Result<(), String> {
     let action = move_window_to_workspace_action(workspace_id)?;
     let reply = request(&action)?;
     decode_response(&reply.to_string())
+}
+
+fn active_window(windows: &[Json], hex: &str, workspace: &str) -> bool {
+    let mut active = windows.iter().filter(|w| w["active"] == true);
+    active
+        .next()
+        .is_some_and(|w| w["id"] == hex && w["workspace"] == workspace)
+        && active.next().is_none()
+}
+
+fn move_selector(
+    workspaces: &[Json],
+    source: &str,
+    destination: &str,
+    hex: &str,
+) -> Option<(u32, String)> {
+    let unique = |id: &str| {
+        let mut matches = workspaces.iter().filter(|ws| ws["id"] == id);
+        let ws = matches.next()?;
+        matches.next().is_none().then_some(ws)
+    };
+    let from = unique(source)?;
+    let focused =
+        |ws: &Json| ws.get("is_focused").unwrap_or(&ws["focused"]).as_bool() == Some(true);
+    if source == destination
+        || source.is_empty()
+        || destination.is_empty()
+        || from["focused_window"] != hex
+        || !focused(from)
+        || workspaces.iter().filter(|ws| focused(ws)).count() != 1
+    {
+        return None;
+    }
+    let to = unique(destination)?;
+    let output = to["output"].as_str()?;
+    let index = u32::try_from(to["index"].as_u64()?).ok()?;
+    if output.is_empty()
+        || index == 0
+        || workspaces
+            .iter()
+            .filter(|ws| ws["output"] == output && ws["index"] == index)
+            .count()
+            != 1
+    {
+        return None;
+    }
+    Some((index, output.to_owned()))
+}
+
+#[derive(PartialEq)]
+struct DragMove {
+    hex: String,
+    from: String,
+    to: String,
+    expected: (u32, String),
+}
+
+impl DragMove {
+    fn capture(
+        state: &Umbriel,
+        window: u64,
+        source: u64,
+        destination: u64,
+    ) -> Result<Self, String> {
+        let stale = || String::from("overview move no longer confirmed");
+        if state.drag_window() != Some(window)
+            || state
+                .seen
+                .focused_window
+                .as_ref()
+                .and_then(|w| w.workspace_id)
+                != Some(source)
+        {
+            return Err(stale());
+        }
+        let hex = state.window_bridge.hex(window).ok_or_else(stale)?;
+        let from = state.workspace_bridge.str_id(source).ok_or_else(stale)?;
+        let to = state
+            .workspace_bridge
+            .str_id(destination)
+            .ok_or_else(stale)?;
+        let expected = move_selector(&state.raw_workspaces, &from, &to, &hex).ok_or_else(stale)?;
+        Ok(Self {
+            hex,
+            from,
+            to,
+            expected,
+        })
+    }
+
+    fn action(
+        &self,
+        mut query: impl FnMut(&str) -> Result<Json, String>,
+    ) -> Result<String, String> {
+        let Self {
+            hex,
+            from,
+            to,
+            expected,
+        } = self;
+        let stale = || String::from("overview move no longer confirmed");
+        let workspaces = query(r#"{"cmd":"workspaces"}"#)?;
+        let selector = move_selector(
+            workspaces["ok"].as_array().ok_or_else(stale)?,
+            from,
+            to,
+            hex,
+        );
+        if !workspaces["err"].is_null() || selector.as_ref() != Some(expected) {
+            return Err(stale());
+        }
+        let (index, output) = expected;
+        let action = serde_json::json!({
+            "cmd": "action",
+            "action": "window-move-to-workspace-silent",
+            "workspace": index,
+            "output": output,
+        })
+        .to_string();
+        // The command has no window selector. Query seat focus last and never try to restore it.
+        let windows = query(r#"{"cmd":"windows"}"#)?;
+        if !windows["err"].is_null()
+            || !active_window(windows["ok"].as_array().ok_or_else(stale)?, hex, from)
+        {
+            return Err(stale());
+        }
+        Ok(action)
+    }
+}
+
+pub(crate) fn move_dragged_window(
+    window: u64,
+    source: u64,
+    destination: u64,
+) -> Result<(), String> {
+    let capture = || DragMove::capture(&Umbriel::read(), window, source, destination);
+    let drag = capture()?;
+    let action = drag.action(request)?;
+    if capture()? != drag {
+        return Err("overview changed during move".into());
+    }
+    request_action(&action)
 }
 
 /// Sends one already-encoded Umbriel action and reads whether it was accepted.
@@ -1213,6 +1362,66 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_move_requires_fresh_workspace_identity_and_seat_focus() {
+        use serde_json::json;
+        let mut state = Umbriel {
+            connected: true,
+            ..Umbriel::default()
+        };
+        let rows = json!([
+            {"id":"A:7","output":"A","index":1,"focused":true,"focused_window":"abc"},
+            {"id":"HEADLESS-1:8","output":"HEADLESS-1","index":2,"focused":false}
+        ]);
+        let windows = json!([{"id":"abc","workspace":"A:7","output":"A","active":true}]);
+        apply_event(&mut state, &json!({"event":"workspaces","data":rows}));
+        apply_event(&mut state, &json!({"event":"windows","data":windows}));
+        let window = state.drag_window().unwrap();
+        let source = state.workspace_bridge.id("A:7").unwrap();
+        let destination = state.workspace_bridge.id("HEADLESS-1:8").unwrap();
+        let drag = DragMove::capture(&state, window, source, destination).unwrap();
+        let action = |rows: &Json, windows: &Json| {
+            drag.action(|request| match request {
+                r#"{"cmd":"workspaces"}"# => Ok(json!({"ok":rows})),
+                r#"{"cmd":"windows"}"# => Ok(json!({"ok":windows})),
+                _ => panic!("unexpected IPC {request}"),
+            })
+        };
+        assert_eq!(
+            json::parse(&action(&rows, &windows).unwrap()).unwrap(),
+            json!({
+                "cmd":"action","action":"window-move-to-workspace-silent","workspace":2,"output":"HEADLESS-1"
+            })
+        );
+        for (row, field, value) in [
+            (0, "id", json!("A:2")),
+            (0, "focused_window", json!("def")),
+            (1, "id", json!("HEADLESS-1:9")),
+            (1, "index", json!(3)),
+            (1, "output", json!("B")),
+        ] {
+            let mut changed = rows.clone();
+            changed[row][field] = value;
+            assert!(action(&changed, &windows).is_err());
+        }
+        for (field, value) in [
+            ("id", json!("def")),
+            ("active", json!(false)),
+            ("workspace", json!("A:9")),
+        ] {
+            let mut changed = windows.clone();
+            changed[0][field] = value;
+            assert!(action(&rows, &changed).is_err());
+        }
+        assert!(action(&rows, &json!([windows[0], windows[0]])).is_err());
+        assert!(drag.action(|_| Err("disconnected".into())).is_err());
+        state.raw_windows[0]["active"] = json!(false);
+        update_windows_from_raw(&mut state);
+        assert!(state.seen.focused_window.is_some());
+        assert_eq!(state.drag_window(), None);
+        assert!(DragMove::capture(&state, window, source, destination).is_err());
+    }
 
     #[test]
     fn workspace_reconnect_and_empty_outputs_drop_old_previews() {
