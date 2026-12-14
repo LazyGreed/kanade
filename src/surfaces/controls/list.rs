@@ -56,7 +56,7 @@ const TOGGLE_INSET: f32 = (TARGET - TOGGLE_KNOB) / 2.0;
 const HALO: f32 = 4.0;
 
 const PILL: f32 = 32.0;
-const PILL_PADDING: f32 = 14.0;
+const PILL_PADDING: f32 = 8.0;
 
 // pixels per wheel line
 const WHEEL: f32 = 40.0;
@@ -251,6 +251,23 @@ impl Rows {
  * is. Its switch presses `At::Radio`, as Enter on it does
  */
 pub fn header(title: &str, radio: Option<Radio>, ring: Option<&At>) -> Row {
+    let end = radio.map(|radio| {
+        let state = match radio {
+            Radio::On => "On",
+            Radio::Off => "Off",
+            Radio::Missing => "Unavailable",
+        };
+        Row::new(children![
+            label(state),
+            toggle(radio, ring == Some(&At::Radio))
+        ])
+        .gap(4.0)
+        .align(Center)
+    });
+    heading(title, ring, end)
+}
+
+pub fn heading(title: &str, ring: Option<&At>, end: Option<Row>) -> Row {
     let title = Row::new(children![
         back(ring == Some(&At::Back)),
         Text::new(title)
@@ -263,8 +280,8 @@ pub fn header(title: &str, radio: Option<Radio>, ring: Option<&At>) -> Row {
 
     let mut parts = children![title];
 
-    if let Some(radio) = radio {
-        parts.push(Box::new(toggle(radio, ring == Some(&At::Radio))));
+    if let Some(end) = end {
+        parts.push(Box::new(end));
     }
 
     Row::new(parts)

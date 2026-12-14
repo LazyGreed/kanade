@@ -50,7 +50,7 @@ use crate::sources::notifications::{self, timed};
 use crate::sources::power::{self, Profile, Profiles};
 use crate::sources::privacy::{self, Privacy};
 use crate::sources::system::Radio;
-use crate::sources::wifi::{self as wireless, Failure, Join, Link, Networks, Security};
+use crate::sources::wifi::{self as wireless, Join, Networks};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
 use crate::tiles::{self, Placed, Size, Tile};
@@ -80,6 +80,8 @@ const KNOB_INSET: f32 = (SWITCH - KNOB) / 2.0;
 
 const ICON_GAP: f32 = 10.0;
 const VALUE_GAP: f32 = 6.0;
+const LEVEL_LABEL: f32 = 76.0;
+const MIXER: f32 = 72.0;
 
 // Three section gaps and one between the sliders share the fixed panel height.
 fn vertical_spacing() -> (f32, f32) {
@@ -151,9 +153,13 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
                 ring,
             )
         }
-        Some(Subsurface::Audio) => {
-            audio::sound(&mixer(), *Switching::read(), focus.offset, ring.as_ref())
-        }
+        Some(Subsurface::Audio { apps_only }) => audio::sound(
+            &mixer(),
+            *Switching::read(),
+            *apps_only,
+            focus.offset,
+            ring.as_ref(),
+        ),
         Some(Subsurface::Focus) => focus_drawer(dnd, focus.offset, ring.as_ref()),
         Some(Subsurface::Arrange { draft, chosen }) => arrange::view(draft, *chosen, ring.as_ref()),
     };
@@ -226,6 +232,9 @@ fn tile_rows() -> Vec<Vec<(At, f32)>> {
                 let at = |across: f32| (left + across) / WIDTH;
 
                 match placed.tile {
+                    Tile::Focus if placed.size == Size::Icon => {
+                        targets.push((At::FocusSwitch, at(width / 2.0)))
+                    }
                     Tile::Wifi | Tile::Bluetooth | Tile::Focus => {
                         let (knob, tile) = match placed.tile {
                             Tile::Wifi => (At::WifiSwitch, At::Wifi),
@@ -281,7 +290,7 @@ fn rows(sub: Option<&Subsurface>) -> Vec<Vec<(At, f32)>> {
         None => tile_rows(),
         Some(Subsurface::Wifi) => wifi::rows(Connectivity::read().wifi, &Networks::read()),
         Some(Subsurface::Bluetooth) => bluetooth::rows(&Adapter::read(), &Prompt::read()),
-        Some(Subsurface::Audio) => audio::rows(&mixer()),
+        Some(Subsurface::Audio { apps_only }) => audio::rows(&mixer(), *apps_only),
         Some(Subsurface::Focus) => focus_rows(),
         Some(Subsurface::Arrange { draft, chosen }) => arrange::rows(draft, *chosen),
         _ => Vec::new(),
@@ -299,7 +308,7 @@ fn mixer() -> Mixer {
 
 fn header(ring: Option<&At>) -> Row {
     let mut header = children![
-        Text::new("Controls")
+        Text::new("Quick Settings")
             .size(theme::text::TITLE)
             .color(theme::island().on_surface)
             .weight(theme::text::SEMIBOLD)
@@ -310,15 +319,12 @@ fn header(ring: Option<&At>) -> Row {
         header.extend(capturing(&Privacy::read(), ring == Some(&At::Stop)));
     }
 
-    // the time left at the header's end, over whatever room the capture leaves
-    if let Some(left) = modules::on("battery")
+    // Give capture names and Stop sharing the full header when privacy is active.
+    if let Some(left) = (header.len() == 1 && modules::on("battery"))
         .then(|| Remaining::read().said())
         .flatten()
     {
-        if header.len() == 1 {
-            header.push(Box::new(Rectangle::new().width(Parent).height(HEADER)));
-        }
-
+        header.push(Box::new(Rectangle::new().width(Parent).height(HEADER)));
         header.push(Box::new(
             Text::new(left)
                 .size(theme::text::LABEL_SMALL)
@@ -350,7 +356,7 @@ fn pencil(ring: bool) -> Rectangle {
         .align_child(Center, Center)
         .border_if(ring)
         .cursor(Cursor::Pointer)
-        .semantics(|| Semantics::new(Role::Button, "edit"))
+        .semantics(|| Semantics::new(Role::Button, "edit").label("Edit tiles"))
         .on_click(super::on_left(|| {
             click(Act::Press(At::Edit));
         }))
@@ -478,7 +484,7 @@ fn tile(
     let ring = on(target(placed.tile));
 
     Some(if placed.size == Size::Icon {
-        Box::new(round(item, ring))
+        Box::new(round(item, ring || knob))
     } else {
         Box::new(switch(item, width, knob, ring, opens))
     })
@@ -515,7 +521,9 @@ enum Press {
 fn wifi(connectivity: &Connectivity) -> Switch {
     let joined = match &connectivity.uplink {
         Some(Uplink::Wifi(ssid)) => ssid.clone(),
-        _ => String::from("Not connected"),
+        Some(Uplink::Wired) => String::from("On · Wired active"),
+        Some(Uplink::Other(_)) => String::from("On"),
+        None => String::from("On · No network"),
     };
 
     radio(
@@ -537,7 +545,11 @@ fn bluetooth(adapter: &Adapter) -> Switch {
         .collect();
 
     let status = if connected.is_empty() {
-        String::from("On")
+        String::from(if adapter.discovering {
+            "Scanning…"
+        } else {
+            "On · No devices"
+        })
     } else if let [only] = connected[..] {
         only.to_owned()
     } else {
@@ -807,23 +819,18 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .focus_border(knob_ring, item.on)
         .child(item.icon.on(18.0, ink));
 
-    let right = 14.0;
+    let right = 10.0;
+    let gap = if opens.is_some() { 6.0 } else { ICON_GAP };
     let chevron = if opens.is_some() {
-        16.0 + ICON_GAP
+        // Reserve a separator between the power button and drawer.
+        1.0 + gap + 16.0 + gap
     } else {
         0.0
     };
-    // off is quiet all through: a dim glyph, a dim name, a body with no lift; on is lit
-    let name = if item.on {
-        roles.on_surface
-    } else {
-        roles.on_surface_variant
-    };
-
     let words = Column::new(children![
         Text::new(item.name)
             .size(theme::text::LABEL)
-            .color(name)
+            .color(roles.on_surface)
             .weight(theme::text::SEMIBOLD)
             .elide(),
         Text::new(&item.status)
@@ -832,7 +839,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             .weight(theme::text::MEDIUM)
             .elide(),
     ])
-    .width(width - KNOB_INSET - KNOB - ICON_GAP - right - chevron)
+    .width(width - KNOB_INSET - KNOB - gap - right - chevron)
     .gap(2.0);
 
     let on = item.on;
@@ -856,11 +863,20 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         _ => knob,
     };
 
-    let mut parts = children![knob, words];
-
-    if opens.is_some() {
-        parts.push(Box::new(Icon::Forward.on(16.0, roles.on_surface_variant)));
-    }
+    let parts = if opens.is_some() {
+        let divider = Rectangle::new()
+            .width(1.0)
+            .height(24.0)
+            .fill(theme::faded(roles.outline, 0.6));
+        children![
+            knob,
+            divider,
+            words,
+            Icon::Forward.on(16.0, roles.on_surface)
+        ]
+    } else {
+        children![knob, words]
+    };
 
     let switch = Rectangle::new()
         .width(width)
@@ -890,7 +906,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
 
             toggle(role, item.name, &item.status, on, press.is_none())
         })
-        .child(Row::new(parts).gap(ICON_GAP).align(Center));
+        .child(Row::new(parts).gap(gap).align(Center));
 
     match (press, opens) {
         (None, _) => switch.opacity(DISABLED),
@@ -940,7 +956,7 @@ fn run(press: Press) {
 
 /*
  * the speaker, its icon pressed to mute and its chevron to open the Audio sub-surface, then the
- * screen; with `audio` or `brightness` off its Service is never read, and its row is faded and empty
+ * screen. Disabled modules skip the service read and show N/A.
  */
 fn levels(ring: Option<&At>, gap: f32) -> Column {
     let speaker = modules::on("audio").then(|| {
@@ -1026,16 +1042,28 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
     Column::new(children![volume, brightness]).gap(gap)
 }
 
-// opens the Audio sub-surface, faded and not pressable while `audio` is off
+// The whole label opens the mixer.
 fn chevron(ring: bool, on: bool) -> Rectangle {
     let chevron = Rectangle::new()
-        .width(TARGET)
+        .width(MIXER)
         .height(TARGET)
+        .fill(theme::island().surface_container_high)
         .radius(TARGET / 2.0)
         .align_child(Center, Center)
         .border_if(ring)
-        .semantics(|| Semantics::new(Role::Button, "sound").disabled(!on))
-        .child(Icon::Forward.on(16.0, theme::island().on_surface_variant));
+        .semantics(|| {
+            Semantics::new(Role::Button, "sound")
+                .label("Mixer")
+                .disabled(!on)
+        })
+        .child(
+            Row::new(children![
+                list::label("Mixer"),
+                Icon::Forward.on(14.0, theme::island().on_surface)
+            ])
+            .gap(4.0)
+            .align(Center),
+        );
 
     if !on {
         return chevron.opacity(DISABLED);
@@ -1049,11 +1077,11 @@ fn chevron(ring: bool, on: bool) -> Rectangle {
 // row width and slider track width for a level row with or without a trailing chevron
 fn level_widths(has_end: bool) -> (f32, f32) {
     let row_width = if has_end {
-        WIDTH - VALUE_GAP - TARGET
+        WIDTH - VALUE_GAP - MIXER
     } else {
         WIDTH
     };
-    let slider_width = row_width - TARGET - ICON_GAP - VALUE_GAP - NUMBER;
+    let slider_width = row_width - TARGET - ICON_GAP - LEVEL_LABEL - 2.0 * VALUE_GAP - NUMBER;
 
     (row_width, slider_width)
 }
@@ -1065,7 +1093,7 @@ fn level_widths(has_end: bool) -> (f32, f32) {
 fn numerals(percent: Option<u8>, ink: Color) -> Rectangle {
     let shown = percent
         .map(|percent| percent.to_string())
-        .unwrap_or_default();
+        .unwrap_or_else(|| String::from("N/A"));
     let readout: Box<dyn Widget> = match theme::dots::text(&shown, DOT_PITCH, DOT_RADIUS, ink) {
         Some(dots) => Box::new(dots),
         None => Box::new(
@@ -1104,12 +1132,32 @@ fn level(
 
     let capsule = match slider {
         Some(slider) => slider.capsule(slider_width, fraction, tone, muted, ring),
-        None => Slider::disabled_capsule(slider_width),
+        None => Slider::disabled_capsule(slider_width).semantics(|| {
+            Semantics::new(
+                Role::Slider,
+                if end.is_some() {
+                    "volume"
+                } else {
+                    "brightness"
+                },
+            )
+            .disabled(true)
+        }),
     };
 
-    let number = numerals(percent, theme::island().on_surface_variant);
+    let number = numerals(percent, theme::island().on_surface);
 
-    let control = Row::new(children![capsule, number])
+    let label = match (end.is_some(), muted) {
+        (false, _) => "Brightness",
+        (true, true) => "Muted",
+        (true, false) => "Volume",
+    };
+    let label = Rectangle::new()
+        .width(LEVEL_LABEL)
+        .height(TARGET)
+        .align_child(Start, Center)
+        .child(list::label(label).elide());
+    let control = Row::new(children![label, capsule, number])
         .gap(VALUE_GAP)
         .align(Center);
 
@@ -1602,7 +1650,14 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
                 return focus;
             }
 
-            return focus.enter(Subsurface::Audio);
+            return focus.enter(Subsurface::Audio { apps_only: false });
+        }
+        At::AppsOnly => {
+            if let Some(Subsurface::Audio { apps_only }) = &focus.sub {
+                let apps_only = !apps_only;
+                return focus.enter(Subsurface::Audio { apps_only });
+            }
+            None
         }
         At::MicrophoneLevel => {
             if modules::on("audio") {
@@ -1696,16 +1751,11 @@ fn network(focus: Focus, ssid: &str) -> Focus {
         return focus;
     };
 
-    let joining = network.link == Link::Joining || join.joining(ssid);
-    let asks = network.profile.is_none() || join.failed(ssid) == Some(Failure::WrongPassword);
-
-    if network.link == Link::Joined {
-        wireless::disconnect(&networks);
-    } else if joining || network.security == Security::Unsupported {
-    } else if network.security.password() && asks {
-        return focus.into_password(ssid);
-    } else {
-        wireless::join(&networks, network, None);
+    match wifi::action(network, &join) {
+        Some(wifi::Action::Disconnect) => wireless::disconnect(&networks),
+        Some(wifi::Action::Password) => return focus.into_password(ssid),
+        Some(wifi::Action::Connect) => wireless::join(&networks, network, None),
+        None => {}
     }
 
     focus
@@ -1828,11 +1878,38 @@ mod tests {
         let (vol_row, vol_slider) = level_widths(true);
         let (bri_row, bri_slider) = level_widths(false);
 
-        assert_eq!(vol_row + VALUE_GAP + TARGET, WIDTH);
+        assert_eq!(vol_row + VALUE_GAP + MIXER, WIDTH);
         assert_eq!(bri_row, WIDTH);
-        assert_eq!(TARGET + ICON_GAP + vol_slider + VALUE_GAP + NUMBER, vol_row);
-        assert_eq!(TARGET + ICON_GAP + bri_slider + VALUE_GAP + NUMBER, bri_row);
+        assert_eq!(
+            TARGET + ICON_GAP + LEVEL_LABEL + vol_slider + 2.0 * VALUE_GAP + NUMBER,
+            vol_row
+        );
+        assert_eq!(
+            TARGET + ICON_GAP + LEVEL_LABEL + bri_slider + 2.0 * VALUE_GAP + NUMBER,
+            bri_row
+        );
         assert!(bri_slider > vol_slider);
+        assert!(vol_slider >= 6.0 * TARGET);
+    }
+
+    #[test]
+    fn mixer_filter_resets_scroll_and_keeps_keyboard_access_when_empty() {
+        let mut focus = Focus::default()
+            .of(1, true)
+            .enter(Subsurface::Audio { apps_only: false });
+        focus.offset = 120.0;
+        let filtered = press(focus, At::AppsOnly, 1);
+        assert_eq!(filtered.offset, 0.0);
+        assert_eq!(filtered.sub, Some(Subsurface::Audio { apps_only: true }));
+        let grid = filtered.grid(vec![], false);
+        let (focus, _) = filtered.step(Key::Tab, &grid).unwrap();
+        assert_eq!(focus.ring(&grid), Some(At::AppsOnly));
+        let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::AppsOnly)));
+        assert_eq!(
+            press(focus, At::AppsOnly, 1).sub,
+            Some(Subsurface::Audio { apps_only: false })
+        );
     }
 
     #[test]
