@@ -267,7 +267,7 @@ fn clear(rect: Rect, area: Option<Rect>, output: (f32, f32)) -> Rect {
 }
 
 // whether two boxes share any part of the output
-fn over(a: Rect, b: Rect) -> bool {
+pub(super) fn over(a: Rect, b: Rect) -> bool {
     a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
 }
 

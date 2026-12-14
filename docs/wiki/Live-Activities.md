@@ -46,6 +46,8 @@ kanade activity end export "Photos exported"
 
 IDs accept 1 to 64 ASCII letters, digits, `.`, `_` or `-`. The prefixes `notification.` and `launcher.` are reserved. Starting the same ID again resets the Activity. Titles and details fit one line each, up to 80 and 160 characters respectively.
 
+For a versioned CLI and a desktop widget example, see [Plugins](Plugins.md).
+
 ## Progress from other apps
 
 Kanade can show up to eight live Activities. If all slots are full, end one before starting another. Notifications with a `value` progress hint can use three slots and follow Banner rules, including Do Not Disturb. Unity launcher entries can use two. Any app on the session bus can claim a launcher entry's identity.
