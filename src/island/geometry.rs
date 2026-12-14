@@ -592,7 +592,7 @@ pub fn tray_slots(slots: u8, largest: Shape, hang: Hang, peek: TimePeek) -> usiz
  * `largest`
  */
 pub fn shape(presentation: Presentation, largest: Shape, hang: Hang, peek: TimePeek) -> Shape {
-    match presentation {
+    let mut shape = match presentation {
         Presentation::Rest => rest(hang, peek.battery),
         Presentation::Compact => compact(hang),
         Presentation::Split => split(hang),
@@ -626,7 +626,11 @@ pub fn shape(presentation: Presentation, largest: Shape, hang: Hang, peek: TimeP
             | Surface::ScreenTime
             | Surface::Files,
         ) => largest,
+    };
+    if matches!(presentation, Presentation::Expanded(_)) {
+        shape.radius = largest.radius;
     }
+    shape
 }
 
 pub fn with_compact(
@@ -1117,6 +1121,26 @@ mod tests {
         for pill in [REST, COMPACT, SPLIT, PEEK] {
             assert_eq!(pill.radius, pill.height / 2.0);
         }
+        let square = Shape {
+            radius: 0.0,
+            ..DEFAULT_LARGEST
+        };
+        let target =
+            |presentation| shape(presentation, square, Hang::default(), TimePeek::default());
+        assert_eq!(target(Presentation::Compact), COMPACT);
+        assert_eq!(target(Presentation::Peek), PEEK);
+        assert_eq!(
+            target(Presentation::Expanded(Surface::Media)),
+            Shape {
+                radius: 0.0,
+                ..MEDIA
+            }
+        );
+        assert_eq!(
+            target(Presentation::Expanded(Surface::Controls)).radius,
+            0.0
+        );
+        assert_eq!(target(Presentation::Expanded(Surface::Launcher)), square);
         const { assert!(EXPANDED_RADIUS > PEEK.radius) };
         assert_eq!(EXPANDED_RADIUS, 32.0);
         const { assert!(SATELLITE < COMPACT.height && SATELLITE >= REST.height * 0.8) };

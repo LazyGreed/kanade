@@ -242,7 +242,7 @@ fn face(placed: &Placed, width: f32, chosen: bool, ring: bool) -> Rectangle {
         .height(SWITCH)
         .radius(SWITCH / 2.0)
         .fill(fill)
-        .border_if(ring)
+        .focus_border(ring, chosen)
         .cursor(Cursor::Pointer)
         .semantics(|| {
             Semantics::new(Role::Button, "tile")
@@ -315,7 +315,7 @@ fn pill(text: &'static str, width: f32, current: bool, ring: bool, at: Option<At
         .radius(BUTTON / 2.0)
         .fill(fill)
         .align_child(Center, Center)
-        .border_if(ring)
+        .focus_border(ring, current)
         .child(
             Text::new(text)
                 .size(theme::text::LABEL_SMALL)

@@ -180,15 +180,19 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let body = Rectangle::new()
         .width(shape.width)
         .height(shape.height)
-        .radius(radius::CARD)
+        .radius(theme::panel_radius(radius::CARD))
         .fill(roles.surface)
         .border(1.0, theme::pane_rim())
-        .shadow(
+        .child(super::surface(&monitor.name, visit, rec));
+    let body = if theme::paper().is_some() {
+        body
+    } else {
+        body.shadow(
             kanade_runtime::Shadow::drop(theme::SHADOW_AMBIENT)
                 .blur(16.0)
                 .offset(0.0, 6.0),
         )
-        .child(super::surface(&monitor.name, visit, rec));
+    };
 
     let name = monitor.name.clone();
     let ready_on = monitor.name.clone();

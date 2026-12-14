@@ -541,7 +541,10 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
 
     // a pinned island says why it stays open with nobody on it
     if island.pinned(&monitor.name) {
-        body = body.border(1.0, theme::island().outline);
+        body = body.border(
+            1.0,
+            theme::paper().map_or_else(|| theme::island().outline, |p| p.cobalt),
+        );
     }
 
     let compact = island.compact_width(&monitor.name, None);

@@ -119,7 +119,7 @@ fn shader_values_for(
     outer_rgba[3] *= OUTER_SEPARATION_SCALE;
 
     values[FILL_ROW] = fill;
-    if translucent || rim.alpha() != 0 {
+    if translucent || edge.alpha() != 0 {
         values[LIT_ROW] = rgba(theme::tint::lit(surface));
     }
     values[EDGE_ROW] = rgba(edge);
@@ -201,6 +201,25 @@ mod tests {
             assert_eq!(values[FILL_ROW], rgba(roles.surface));
             assert_eq!(values[RIM_ROW][3], 0.0);
             assert_eq!(values[LIT_ROW], [0.0; 4]);
+        }
+    }
+
+    #[test]
+    fn paper_has_only_a_flat_fill_and_a_rule() {
+        let pane = Pane {
+            width: 440.0,
+            height: 224.0,
+            radius: 0.0,
+            united: None,
+        };
+        for tone in [crate::look::Tone::Light, crate::look::Tone::Dark] {
+            let p = theme::Palette::notebook(tone);
+            let clear = Color::rgba(0, 0, 0, 0);
+            let values = shader_values_for(&pane, p.shell(), false, clear, p.rule, clear);
+            assert_eq!(values[FILL_ROW], rgba(p.paper));
+            assert_eq!(values[RIM_ROW], rgba(p.rule));
+            assert_eq!(values[LIT_ROW], [0.0; 4]);
+            assert_eq!(values[EDGE_ROW], [0.0; 4]);
         }
     }
 

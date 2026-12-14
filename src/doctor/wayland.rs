@@ -33,7 +33,7 @@ const OPTIONAL: &[(&str, &str)] = &[
 // the compositor's blur, which the finish `blur` draws over
 const BLUR: (&str, &str) = (
     "ext_background_effect_manager_v1",
-    "the finish blur draws as the tinted solid, not translucent",
+    "Blur uses an opaque wallpaper tint",
 );
 
 // `blur` is whether the finish is `blur` on a compositor that supplies the compositor's blur

@@ -1,5 +1,5 @@
 //! The finishes' roles: the Island, Dock and Banners' ramp, taken from one hue,
-//! the wallpaper's: dark for Blur, light for Paper and light Blur. Built in OKLCH so the steps are
+//! the wallpaper's: dark for Blur, light for light Blur. Built in OKLCH so the steps are
 //! even to the eye whatever the hue, and the contrast of text on them does not depend on it.
 
 use kanade_runtime::Color;
@@ -70,7 +70,7 @@ pub fn roles(source: Source) -> ThemeRoles {
 }
 
 /*
- * paper's roles toward `source`: the same steps turned over, so the surface is near white and each
+ * light Blur's roles toward `source`: the same steps turned over, so the surface is near white and each
  * container a step darker, the text near black and the accent a dark ink that stands on the
  * surface
  */

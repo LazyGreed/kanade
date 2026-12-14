@@ -214,12 +214,16 @@ fn parse(setting: &Setting, raw: &str) -> Result<Value, String> {
             | Kind::DayTime(_)
     );
 
-    if text && !raw.starts_with(['"', '\'']) {
-        return Ok(Value::String(raw.to_owned()));
+    let mut value = if text && !raw.starts_with(['"', '\'']) {
+        Value::String(raw.to_owned())
+    } else {
+        raw.parse::<Value>()
+            .map_err(|_| format!("{}: expected a TOML value, found {raw}", setting.key))?
+    };
+    if setting.key == "appearance.finish" {
+        config::canonical_finish(&mut value);
     }
-
-    raw.parse::<Value>()
-        .map_err(|_| format!("{}: expected a TOML value, found {raw}", setting.key))
+    Ok(value)
 }
 
 // writes the key to the settings file, refusing what its Kind does not take with that message
@@ -332,6 +336,19 @@ mod tests {
                 assert_eq!(found["enum"], json!(choices.names), "{}", setting.key);
             }
         }
+    }
+
+    #[test]
+    fn finish_alias_is_input_only() {
+        let key = "appearance.finish";
+        let setting = config::setting(key).unwrap();
+        for raw in ["tinted-solid", r#""tinted-solid""#, "mono"] {
+            assert_eq!(parse(setting, raw).unwrap(), Value::from("mono"));
+        }
+        let schema: Json = serde_json::from_str(&schema()).unwrap();
+        let leaf = at(&schema, key).unwrap();
+        assert_eq!(leaf["enum"], json!(["mono", "paper", "blur"]));
+        assert_eq!(leaf["default"], "mono");
     }
 
     // text is taken as typed, the rest as TOML

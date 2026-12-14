@@ -176,6 +176,10 @@ impl Tint {
     }
 
     fn at_for(&self, now: Instant, finish: Finish, island: theme::ThemeRoles) -> Color {
+        // Paper stays cobalt even while a cover fades to or from missing artwork.
+        if finish == Finish::Paper {
+            return island.primary;
+        }
         let [r, g, b, vivid] = self.value_at(now);
         let accent = fit_for(
             finish,
@@ -361,8 +365,10 @@ pub fn fit(accent: Option<Color>) -> Color {
 }
 
 fn fit_for(finish: Finish, island: theme::ThemeRoles, accent: Option<Color>) -> Color {
-    if finish == Finish::TintedSolid {
-        return island.on_surface;
+    match finish {
+        Finish::Mono => return island.on_surface,
+        Finish::Paper => return island.primary,
+        Finish::Blur => {}
     }
     accent
         .and_then(|vivid| {
@@ -384,12 +390,17 @@ mod tests {
         let tint = Tint::new(Some(green), Mode::Spring);
         for tone in [crate::look::Tone::Dark, crate::look::Tone::Light] {
             let roles = theme::widget(tone, |_| None);
-            assert_eq!(
-                tint.at_for(now, Finish::TintedSolid, roles),
-                roles.on_surface
-            );
+            assert_eq!(tint.at_for(now, Finish::Mono, roles), roles.on_surface);
         }
         assert_eq!(tint.at_for(now, Finish::Blur, theme::ISLAND_DARK), green);
+        for tone in [crate::look::Tone::Light, crate::look::Tone::Dark] {
+            let p = theme::Palette::notebook(tone);
+            for art in [Some(green), None] {
+                let tint = Tint::new(art, Mode::Spring);
+                assert_eq!(tint.at_for(now, Finish::Paper, p.shell()), p.cobalt);
+                assert_eq!(fit_for(Finish::Paper, p.shell(), art), p.cobalt);
+            }
+        }
     }
 
     // a player reports its own rate, and one near zero, a NaN or an enormous one would panic the

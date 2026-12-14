@@ -661,7 +661,7 @@ fn round(item: Switch, ring: bool) -> Rectangle {
         .radius(SWITCH / 2.0)
         .fill(fill)
         .align_child(Center, Center)
-        .border_if(ring)
+        .focus_border(ring, item.on)
         .child(item.icon.on(18.0, ink));
 
     let round = round.semantics(|| {
@@ -789,7 +789,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .radius(KNOB / 2.0)
         .fill(knob_fill)
         .align_child(Center, Center)
-        .border_if(knob_ring)
+        .focus_border(knob_ring, item.on)
         .child(item.icon.on(18.0, ink));
 
     let right = 14.0;
@@ -850,9 +850,9 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
     let switch = Rectangle::new()
         .width(width)
         .height(SWITCH)
-        .radius(radius::CARD)
+        .radius(theme::panel_radius(radius::CARD))
         .continuous()
-        .fill(if item.on {
+        .fill(if item.on && theme::paper().is_none() {
             theme::over(theme::faded(roles.primary, 0.22), roles.surface_container)
         } else {
             roles.surface_container
@@ -1185,7 +1185,7 @@ fn segment(profile: Profile, width: f32, active: bool, available: bool, ring: bo
         .radius(TARGET / 2.0)
         .continuous()
         .align_child(Center, Center)
-        .border_if(ring)
+        .focus_border(ring, active)
         .semantics(|| {
             Semantics::new(Role::Button, "profile")
                 .label(profile.label())

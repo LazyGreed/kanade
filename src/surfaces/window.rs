@@ -300,7 +300,7 @@ fn button(
     let text_color = if disabled {
         roles.outline
     } else if active {
-        roles.primary
+        theme::paper().map_or(roles.primary, |p| p.link)
     } else {
         roles.on_surface
     };
@@ -399,7 +399,7 @@ fn workspace_pill(
 
     let rect = rect.fill(fill);
     if ring {
-        rect.border_if(true)
+        rect.focus_border(true, active)
     } else if active {
         rect
     } else {

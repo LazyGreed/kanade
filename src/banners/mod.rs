@@ -675,7 +675,11 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             let age = relative_age(arrived.get(&placed.banner.id).copied(), now);
 
             let mut shadow = Vec::new();
-            shadow::draw(&mut shadow, at, now_look.radius);
+            if theme::paper().is_some() {
+                shadow::none(&mut shadow);
+            } else {
+                shadow::draw(&mut shadow, at, now_look.radius);
+            }
 
             cards.push(Box::new(
                 Layers::new(children![
@@ -1120,6 +1124,7 @@ fn entering(
     out: f32,
 ) -> Look {
     let shown = out.clamp(0.0, 1.0);
+    let card_radius = theme::panel_radius(radius::CARD);
 
     match entrance {
         /*
@@ -1128,7 +1133,7 @@ fn entering(
          */
         Entrance::Morph => Look {
             at: morph(from_body(body, card, hang), card, out),
-            radius: mix(body_radius, radius::CARD, shown),
+            radius: mix(body_radius, card_radius, shown),
             says: ((out - TAKES) / (1.0 - TAKES)).clamp(0.0, 1.0),
             seen: (out / PARTS).clamp(0.0, 1.0),
             shadow: shown,
@@ -1159,7 +1164,7 @@ fn entering(
 
             Look {
                 at,
-                radius: radius::CARD,
+                radius: card_radius,
                 says: 1.0,
                 seen: 1.0,
 
@@ -1182,7 +1187,7 @@ fn entering(
                     width,
                     height: tall,
                 },
-                radius: radius::CARD,
+                radius: card_radius,
                 says: 1.0,
                 seen: shown,
                 shadow: shown,

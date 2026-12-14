@@ -67,9 +67,11 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     let base_fill = values[4];
-    // Matte widgets use the same outline coverage with no lighting or dither.
-    if values[7].a == 0.0 && !glass {
-        return vec4<f32>(base_fill.rgb, base_fill.a * inside);
+    // Flat finishes skip lighting and dither. Only Paper draws a one-pixel rule.
+    if values[6].a == 0.0 && !glass {
+        let rule = values[7];
+        let band = smoothstep(-aa, aa, d + 1.0);
+        return vec4<f32>(mix(base_fill.rgb, rule.rgb, rule.a * band), base_fill.a * inside);
     }
     var color = mix(values[5].rgb, base_fill.rgb, smoothstep(0.0, 0.72, uv.y));
 

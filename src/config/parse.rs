@@ -117,7 +117,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             appearance.remove("highlight");
         }
     },
-    // 6: map the removed Liquid Glass finish to tinted solid and drop refraction
+    // 6: map the removed Liquid Glass finish to Mono and drop refraction
     |table| {
         if let Some(Node::Table(appearance)) =
             table.get_mut("appearance").map(|entry| &mut entry.node)
@@ -125,13 +125,19 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             if let Some(finish) = appearance.get_mut("finish")
                 && matches!(&finish.node, Node::Value(Value::String(value)) if value == "liquid-glass")
             {
-                finish.node = Node::Value(Value::String("tinted-solid".to_owned()));
+                finish.node = Node::Value(Value::String(Finish::Mono.name().to_owned()));
             }
 
             appearance.remove("refraction");
         }
     },
 ];
+
+pub fn canonical_finish(value: &mut Value) {
+    if value.as_str() == Some("tinted-solid") {
+        *value = Value::from(Finish::Mono.name());
+    }
+}
 
 // the `schema_version` this build writes and reads up to
 pub const SCHEMA_VERSION: usize = MIGRATIONS.len() + 1;
@@ -257,5 +263,11 @@ pub(super) fn migrate(table: &mut Table, migrations: &[Migration]) -> Result<(),
         migration(table);
     }
 
+    // The old spelling is valid even in current-version files. Normalize before Settings rewrites them.
+    if let Some(Node::Table(appearance)) = table.get_mut("appearance").map(|entry| &mut entry.node)
+        && let Some(Node::Value(value)) = appearance.get_mut("finish").map(|entry| &mut entry.node)
+    {
+        canonical_finish(value);
+    }
     Ok(())
 }

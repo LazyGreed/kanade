@@ -1070,7 +1070,7 @@ fn blur_check() -> Option<Check> {
 
 /*
  * whether Umbriel's own layer rule blurs behind Kanade's panes: with `blur-kanade` the pane's
- * translucent fill shows Umbriel's blur, without it the pane draws the opaque tinted solid.
+ * translucent fill shows Umbriel's blur, without it the pane draws an opaque wallpaper tint.
  * Umbriel blurs the layer surface where its alpha passes `blur_ignore_alpha`, not a region Kanade
  * sends
  */
@@ -1080,7 +1080,7 @@ fn umbriel_blur_check() -> Check {
         Err(problem) => {
             return Check::warn(format!(
                 "umbriel: cannot find its config ({problem}), so no blur-kanade layer rule is \
-                 known and panes draw the opaque tinted solid"
+                 known and panes draw an opaque wallpaper tint"
             ));
         }
     };
@@ -1097,12 +1097,12 @@ fn umbriel_blur_check() -> Check {
                  through Settings under Compositor",
             )],
             ..Check::warn(format!(
-                "umbriel: no blur-kanade layer rule in {}, so panes draw the opaque tinted solid",
+                "umbriel: no blur-kanade layer rule in {}, so panes draw an opaque wallpaper tint",
                 path.display()
             ))
         },
         Err(error) => Check::warn(format!(
-            "umbriel: cannot read {} ({error}), so panes draw the opaque tinted solid",
+            "umbriel: cannot read {} ({error}), so panes draw an opaque wallpaper tint",
             path.display()
         )),
     }
