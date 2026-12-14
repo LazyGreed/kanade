@@ -4,6 +4,7 @@ pub(crate) mod data_control;
 mod data_device;
 mod drag;
 mod effect;
+mod gestures;
 mod hidden;
 mod idle;
 mod ime;
@@ -66,6 +67,7 @@ use crate::window::Named;
 use crate::{Cursor, LayerWindow, Modifiers, Monitor};
 use capture::Captures;
 pub use effect::blur_available;
+pub use gestures::on_pointer_gesture;
 use hidden::HiddenBuffers;
 use ime::Ime;
 use toplevels::Toplevel;
@@ -137,6 +139,7 @@ struct WaylandState {
 
     // kept so they can be released when the mouse or keyboard is unplugged
     pointer_device: Option<ThemedPointer<()>>,
+    gestures: gestures::Gestures,
     keyboard_device: Option<WlKeyboard>,
 
     // what the pointer was last set to on one of the windows, none after it leaves
@@ -256,6 +259,7 @@ impl WaylandApp {
             connection: connection.clone(),
 
             pointer_device: None,
+            gestures: gestures::Gestures::bind(&globals, &qh),
             cursor_shown: None,
             keyboard_device: None,
 

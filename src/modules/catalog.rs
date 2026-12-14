@@ -1567,7 +1567,7 @@ notifications dnd on until <HH:MM>
      */
     Module {
         name: "gesture",
-        about: "Draw a pointer gesture to run a Kanade verb",
+        about: "Run Kanade verbs from strokes, swipes and pointer edges",
         requires: &[CORE],
         optional: &[],
         warns: None,
@@ -1576,10 +1576,10 @@ notifications dnd on until <HH:MM>
         hooks: Hooks::NONE,
         verbs: &[Verb {
             name: "gesture",
-            about: "Draw a pointer gesture to run a verb, record or forget one",
+            about: "Draw or trigger a gesture, record or forget a stroke",
             usage: || {
                 format!(
-                    "gesture\ngesture record <name>\ngesture forget <name>\ngesture list\n  <name>: {}",
+                    "gesture\ngesture trigger <name>\ngesture record <name>\ngesture forget <name>\ngesture list\n  <name>: {}",
                     gesture::NAME_RULE
                 )
             },

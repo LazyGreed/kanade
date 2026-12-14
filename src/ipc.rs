@@ -160,8 +160,8 @@ pub fn draws(arguments: &[String]) -> Draws {
         | Call::Reload
         | Call::Validate
         | Call::Turn(_, _)
-        // written to its own file, or listed, and no overlay is drawn for it
-        | Call::Gesture(gesture::Request::Forget(_) | gesture::Request::List)
+        // A triggered verb requests its own redraw through IPC.
+        | Call::Gesture(gesture::Request::Trigger(_) | gesture::Request::Forget(_) | gesture::Request::List)
         // the lock screen is `crates/lock`'s own process, and the lock's state is a Service
         | Call::Lock
         | Call::LockStatus

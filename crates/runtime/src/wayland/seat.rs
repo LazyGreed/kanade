@@ -38,6 +38,7 @@ impl SeatHandler for WaylandState {
                     )
                     .expect("failed to get pointer");
 
+                self.gestures.follow(pointer.pointer(), qh);
                 self.pointer_device = Some(pointer);
 
                 self.follow_data_device(qh, &seat);
@@ -103,6 +104,7 @@ impl WaylandState {
      * `show_cursor` keeps the shape it last set, and a re-plugged pointer starts with none
      */
     fn drop_pointer(&mut self) {
+        self.drop_gestures();
         if let Some(pointer) = self.pointer_device.take() {
             for window in &mut self.windows {
                 window.pointer.leave();

@@ -80,5 +80,5 @@ pub use placement::Justify::{SpaceAround, SpaceBetween, SpaceEvenly};
 pub use placement::Size::Parent;
 pub use toplevels::{FullscreenWindow, Toplevels};
 pub use ui_scale::{set_ui_scale, set_ui_scales, ui_scale, ui_scale_on};
-pub use wayland::blur_available;
+pub use wayland::{blur_available, on_pointer_gesture};
 pub use window::{Window, close_window, open_window, set_window_size, window_open, window_size};
