@@ -107,9 +107,17 @@ struct Body {
     radius: f32,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Frame {
+    pub depth: bool,
+    pub phase: Option<f32>,
+    pub bars: Option<[u8; 4]>,
+}
+
 // all a lock surface is drawn from
 pub(crate) struct Look<'a> {
     pub scene: &'a Scene,
+    pub effects: Frame,
     pub position: Option<std::time::Duration>,
 
     // none when they do not read: the lock screen still takes a password, with no text
@@ -167,6 +175,43 @@ pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32) {
     );
 }
 
+// A slow accent wash passes behind the player. Its edges fade before the clock and field.
+fn drift(pixmap: &mut Pixmap, ink: Color, phase: f32) {
+    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
+    let w = pixmap.width() as f32;
+    let h = pixmap.height() as f32;
+    let mid = h * (0.47 + 0.055 * phase.sin());
+    let slope = 0.06 * phase.cos() * h / w;
+    let radius = h * 0.19;
+    let start = Point::from_xy(w * 0.5 - slope * radius, mid - radius);
+    let end = Point::from_xy(w * 0.5 + slope * radius, mid + radius);
+    let clear = ink.faded(0.0).skia();
+    let Some(shader) = LinearGradient::new(
+        start,
+        end,
+        vec![
+            GradientStop::new(0.0, clear),
+            GradientStop::new(0.48, ink.faded(0.22).skia()),
+            GradientStop::new(1.0, clear),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    ) else {
+        return;
+    };
+    if let Some(rect) = Rect::from_xywh(0.0, 0.16 * h, w, 0.62 * h) {
+        pixmap.fill_rect(
+            rect,
+            &Paint {
+                shader,
+                ..Paint::default()
+            },
+            Transform::identity(),
+            None,
+        );
+    }
+}
+
 // how many physical pixels across the face is drawn at `scale`
 pub(crate) fn avatar(scale: f32) -> u32 {
     (AVATAR * scale).round() as u32
@@ -195,6 +240,9 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         }
     };
     let mut pixmap = backdrop.clone();
+    if let Some(phase) = look.effects.phase {
+        drift(&mut pixmap, look.scene.palette.action, phase);
+    }
 
     let scale = look.scale;
     let (logical_width, logical_height) = look.size;
@@ -273,6 +321,19 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             }
             let x = middle * scale - width / 2.0;
             let baseline = top * scale + line.cap;
+            if look.effects.depth {
+                // Recede along the same outline so the front digits always stay legible.
+                for step in (1..=6).rev() {
+                    let offset = line.cap * step as f32 * 0.016;
+                    font.draw(
+                        pixmap,
+                        &line,
+                        (x + offset * 0.65, baseline + offset),
+                        palette.action,
+                        0.24,
+                    );
+                }
+            }
             font.draw(pixmap, &line, (x, baseline), palette.text, 1.0);
             if let Some(half) = half {
                 font.draw(

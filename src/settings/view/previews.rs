@@ -15,6 +15,10 @@ struct LockSample {
     shape: Corners,
     backdrop: LockBackdrop,
     media: LockMedia,
+    depth: bool,
+    animated: bool,
+    spectrum: bool,
+    reduced: bool,
     clock: u32,
     layout: &'static str,
     widgets: &'static str,
@@ -40,6 +44,10 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
         shape: a.shape,
         backdrop: config.lock_backdrop,
         media: config.lock_media,
+        depth: config.lock_depth,
+        animated: config.lock_animated,
+        spectrum: config.lock_spectrum,
+        reduced: config.island.motion == Mode::Reduced,
         clock: config.lock_clock_size,
         layout: config.lock_clock_layout,
         widgets: config.lock_widgets,
@@ -119,6 +127,19 @@ fn lock_preview_reuses_pixels_until_visible_settings_change() {
         cfg.lock_media = mode;
         let next = lock_bitmap(&cfg).unwrap();
         assert!(previous.pixels != next.pixels);
+        previous = next;
+    }
+    for (depth, animated, spectrum) in [
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        cfg.lock_depth = depth;
+        cfg.lock_animated = animated;
+        cfg.lock_spectrum = spectrum;
+        let next = lock_bitmap(&cfg).unwrap();
+        assert!(previous.pixels != next.pixels);
+        assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
         previous = next;
     }
     for mode in [
