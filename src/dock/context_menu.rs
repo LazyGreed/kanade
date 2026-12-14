@@ -19,6 +19,9 @@ use super::{Item, Press, carry_out, desktop};
 
 const WIDTH: f32 = 248.0;
 const ROW: f32 = 30.0;
+const PREVIEW_ROW: f32 = 72.0;
+const PREVIEW_WIDTH: f32 = 96.0;
+const PREVIEW_DWELL: Duration = Duration::from_millis(180);
 const GAP: f32 = 2.0;
 const INSET: f32 = 6.0;
 const SCREEN_GAP: f32 = 8.0;
@@ -136,7 +139,8 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
         return;
     }
 
-    if let Some(open) = Menu::read().open.clone() {
+    let shown = Menu::read().open.clone();
+    if let Some(open) = shown {
         // one menu for every output: a right-click is not replaced by a hover on another monitor
         if !open.windows_only {
             return;
@@ -145,6 +149,13 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
             OVER_ICON.store(true, Ordering::Relaxed);
             CLOSE_TICK.fetch_add(1, Ordering::Relaxed);
             return;
+        }
+        // The new icon has its own dwell. Don't leave the previous app's actions under it.
+        let mut menu = Menu::write();
+        if menu.open.as_ref().is_some_and(|open| open.windows_only) {
+            menu.open = None;
+        } else {
+            menu.quiet();
         }
     }
 
@@ -155,6 +166,10 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
 
     thread::spawn(move || {
         let ids: Vec<WindowId> = item.windows.iter().map(|window| window.id).collect();
+        thread::sleep(PREVIEW_DWELL);
+        if ASKED.load(Ordering::SeqCst) != ticket || !OVER_ICON.load(Ordering::Relaxed) {
+            return;
+        }
         let windows = windows::titled(&ids).unwrap_or_else(|error| {
             eprintln!("dock: no window titles: {error}");
             ids.iter()
@@ -165,7 +180,7 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
                 .collect()
         });
 
-        if windows.is_empty() {
+        if windows.is_empty() || !OVER_ICON.load(Ordering::Relaxed) {
             return;
         }
 
@@ -371,17 +386,18 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
     let screen = (monitor.width as f32, monitor.height as f32);
     let dock = super::standing(monitor);
     let tall = tallest(screen, dock);
-    let (width, visible_rows) = size(monitor.width as f32, tall, count, separated);
+    let row_height = row_height(open.windows_only, tall);
+    let (width, visible_rows) = size(monitor.width as f32, tall, count, separated, row_height);
     let last_offset = count.saturating_sub(visible_rows);
     let offset = open.offset.min(last_offset);
     let end = (offset + visible_rows).min(count);
     let dividers = divider_count(&open, offset, end);
     let list_height =
-        (end - offset) as f32 * (ROW + GAP) - GAP + dividers as f32 * (SEPARATOR + GAP);
+        (end - offset) as f32 * (row_height + GAP) - GAP + dividers as f32 * (SEPARATOR + GAP);
     let height = 2.0 * INSET + list_height;
     let (x, y) = place(open.at, open.edge, screen, (width, height), dock);
     let roles = theme::island();
-    let content = rows(&open, offset, end, width - 2.0 * INSET, roles);
+    let content = rows(&open, offset, end, width - 2.0 * INSET, row_height, roles);
     let scroll_monitor = open.monitor.clone();
     let monitor_width = monitor.width;
 
@@ -517,8 +533,21 @@ fn silence_target(item: &Item) -> Option<crate::sources::notifications::silence:
     crate::sources::notifications::silence::App::named(name, desktop)
 }
 
-fn size(width: f32, tall: f32, count: usize, separated: bool) -> (f32, usize) {
-    let width = WIDTH.min((width - 2.0 * SCREEN_GAP).max(1.0));
+fn row_height(preview: bool, tall: f32) -> f32 {
+    if preview && tall >= PREVIEW_ROW + 2.0 * (SCREEN_GAP + INSET) {
+        PREVIEW_ROW
+    } else {
+        ROW
+    }
+}
+
+fn size(width: f32, tall: f32, count: usize, separated: bool, row_height: f32) -> (f32, usize) {
+    let preferred = if row_height == PREVIEW_ROW {
+        WIDTH + PREVIEW_WIDTH
+    } else {
+        WIDTH
+    };
+    let width = preferred.min((width - 2.0 * SCREEN_GAP).max(1.0));
     let max_height = (tall - 2.0 * SCREEN_GAP).max(ROW + 2.0 * INSET);
     let content_height = (max_height - 2.0 * INSET).max(ROW);
     let visible_rows = (0..=count)
@@ -526,7 +555,7 @@ fn size(width: f32, tall: f32, count: usize, separated: bool) -> (f32, usize) {
         .find(|rows| {
             let rows = (*rows).max(1);
             let separators = if separated { SEPARATOR + GAP } else { 0.0 };
-            rows as f32 * (ROW + GAP) - GAP + separators <= content_height
+            rows as f32 * (row_height + GAP) - GAP + separators <= content_height
         })
         .unwrap_or(1)
         .min(count.max(1));
@@ -704,11 +733,24 @@ fn divider_count(open: &Open, start: usize, end: usize) -> usize {
         .count()
 }
 
+fn window_label(item: &Item, title: &str) -> String {
+    if !title.trim().is_empty() {
+        return title.to_owned();
+    }
+    let label = tooltip_label(item);
+    if label.is_empty() {
+        "Window".to_owned()
+    } else {
+        label
+    }
+}
+
 fn rows(
     open: &Open,
     start: usize,
     end: usize,
     width: f32,
+    row_height: f32,
     roles: ThemeRoles,
 ) -> Vec<Box<dyn Widget>> {
     let all = entries(open);
@@ -726,13 +768,7 @@ fn rows(
                     .windows
                     .iter()
                     .any(|w| w.id == window.id && w.focused);
-                let title = if window.title.is_empty() {
-                    desktop(&open.item.app)
-                        .map_or("Window", |entry| entry.name.as_str())
-                        .to_owned()
-                } else {
-                    window.title.clone()
-                };
+                let title = window_label(&open.item, &window.title);
                 (title, true, is_focused)
             }
             Entry::Silence => {
@@ -756,12 +792,36 @@ fn rows(
             ),
         };
 
+        let thumbnail = match entry {
+            Entry::Window(window) if open.windows_only && width >= 160.0 => {
+                let large = row_height == PREVIEW_ROW && width >= WIDTH;
+                let mut frame = Rectangle::new()
+                    .width(if large { PREVIEW_WIDTH } else { 24.0 })
+                    .height(if large { 60.0 } else { 24.0 })
+                    .radius(ROW_RADIUS)
+                    .clip()
+                    .align_child(Center, Center);
+                if large && let Some(image) = windows::preview(window.id.0) {
+                    frame = frame.fill(image);
+                } else {
+                    frame = frame.child(super::mark(
+                        &open.item.app,
+                        if large { 36.0 } else { 22.0 },
+                        &roles,
+                    ));
+                }
+                Some(frame)
+            }
+            _ => None,
+        };
         let row = action_row(
             index,
             &label,
             closable,
             focused,
             open.selected == Some(index),
+            thumbnail,
+            row_height,
             width,
             roles,
             open.monitor.clone(),
@@ -809,6 +869,8 @@ fn action_row(
     closable: bool,
     focused: bool,
     selected: bool,
+    thumbnail: Option<Rectangle>,
+    row_height: f32,
     width: f32,
     roles: ThemeRoles,
     monitor: String,
@@ -824,6 +886,9 @@ fn action_row(
 
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
+    if let Some(frame) = thumbnail {
+        parts.push(Box::new(frame));
+    }
     if focused {
         parts.push(Box::new(
             Rectangle::new()
@@ -877,7 +942,7 @@ fn action_row(
 
     let mut row = Rectangle::new()
         .width(width)
-        .height(ROW)
+        .height(row_height)
         .radius(ROW_RADIUS)
         .continuous();
 
@@ -950,7 +1015,14 @@ fn scroll(monitor: &str, monitor_width: u32, tall: f32, delta: f32) {
     };
     let count = row_count(open);
     let separated = !open.windows_only && count > 1;
-    let visible = size(monitor_width as f32, tall, count, separated).1;
+    let visible = size(
+        monitor_width as f32,
+        tall,
+        count,
+        separated,
+        row_height(open.windows_only, tall),
+    )
+    .1;
     let (next, remainder) = scrolled(open.offset, open.scroll, delta, count, visible);
     open.scroll = remainder;
 
@@ -1025,7 +1097,14 @@ fn move_selection(monitor: &str, tall: f32, down: bool) {
         (Some(current), false) => current.checked_sub(1).unwrap_or(count - 1),
     };
     let separated = !open.windows_only && count > 1;
-    let visible = size(WIDTH.ceil() + 2.0 * SCREEN_GAP, tall, count, separated).1;
+    let visible = size(
+        WIDTH.ceil() + 2.0 * SCREEN_GAP,
+        tall,
+        count,
+        separated,
+        row_height(open.windows_only, tall),
+    )
+    .1;
 
     if next < open.offset {
         open.offset = next;
@@ -1126,6 +1205,26 @@ fn close() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_scroll_by_whole_thumbnails_and_fit_short_outputs() {
+        let height = row_height(true, 180.0);
+        let (_, visible) = size(640.0, 180.0, 6, false, height);
+        assert_eq!(visible, 2);
+        assert_eq!(scrolled(0, 0.0, 10.0, 6, visible).0, 4);
+        assert_eq!(row_height(false, 180.0), ROW);
+        assert_eq!(row_height(true, 85.0), ROW);
+    }
+
+    #[test]
+    fn missing_titles_use_the_app_id_then_a_generic_label() {
+        let mut item = menu_of("test").item;
+        item.pin = None;
+        assert_eq!(window_label(&item, ""), "Window");
+        item.app = windows::App::Unmatched(Some("kitty".into()));
+        assert_eq!(window_label(&item, "  "), "kitty");
+        assert_eq!(window_label(&item, "shell"), "shell");
+    }
 
     #[test]
     fn fractional_touchpad_scroll_accumulates_until_a_row_turns() {
@@ -1349,11 +1448,11 @@ mod tests {
     fn rows_fit_the_room_past_the_strip() {
         let dock = bottom_dock();
         let tall = tallest(SCREEN, Some(dock));
-        let (_, rows) = size(SCREEN.0, tall, 30, true);
+        let (_, rows) = size(SCREEN.0, tall, 30, true, ROW);
         let list = rows as f32 * (ROW + GAP) - GAP + SEPARATOR + GAP;
 
         assert!(list + 2.0 * INSET <= tall - 2.0 * SCREEN_GAP);
-        assert!(rows < size(SCREEN.0, SCREEN.1, 30, true).1);
+        assert!(rows < size(SCREEN.0, SCREEN.1, 30, true, ROW).1);
     }
 
     // the whole of it: the rows the room past the strip allows make a panel that place() then keeps
@@ -1371,7 +1470,7 @@ mod tests {
         let panel = |rows: usize| 2.0 * INSET + rows as f32 * (ROW + GAP) - GAP + SEPARATOR + GAP;
 
         let tall = tallest(SCREEN, Some(dock));
-        let (width, rows) = size(SCREEN.0, tall, 30, true);
+        let (width, rows) = size(SCREEN.0, tall, 30, true, ROW);
         let height = panel(rows);
         let (_, y) = place(at, Edge::Bottom, SCREEN, (width, height), Some(dock));
 
@@ -1379,7 +1478,7 @@ mod tests {
         assert!(y >= SCREEN_GAP);
         assert!(y + height <= SCREEN.1 - SCREEN_GAP);
 
-        let (width, rows) = size(SCREEN.0, SCREEN.1, 30, true);
+        let (width, rows) = size(SCREEN.0, SCREEN.1, 30, true, ROW);
         let height = panel(rows);
         let (_, y) = place(at, Edge::Bottom, SCREEN, (width, height), Some(dock));
 
