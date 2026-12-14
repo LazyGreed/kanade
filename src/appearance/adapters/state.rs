@@ -232,9 +232,6 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub(super) fn take_pending(requests: &Receiver<Request>) -> Option<Request> {
-    let mut pending = None;
-    while let Ok(request) = requests.try_recv() {
-        pending = Some(request);
-    }
-    pending
+    // The worker folds sync intent and wallpaper updates independently, in queue order.
+    requests.try_recv().ok()
 }
