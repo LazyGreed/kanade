@@ -310,7 +310,10 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let part = Moving::read_part(&monitor.name).part(&monitor.name);
 
     let Some(part) = part else {
+        // Sway stacks peers in creation order. Park only the transparent 1x1 surface on
+        // Bottom so showing it enters Background after awww, even when we launched it.
         return shell()
+            .layer(Layer::Bottom)
             .visible(false)
             .child(Rectangle::new().width(0.0).height(0.0));
     };
