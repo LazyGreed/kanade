@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::{IpcCall, ipc_socket};
 
+mod community;
 mod completions;
 mod dictate;
 mod keys;
@@ -198,6 +199,19 @@ config validate <file>
   set: writes the settings file, as the Settings window does, never your own files
   reset: removes the key from the settings file, so your files and the defaults give it again
   validate: says what a file alone would not apply, without a shell",
+    ),
+    (
+        "community",
+        "Share appearance themes and temporary Desk widgets",
+        "community download <https-url> <file>
+community inspect <file>
+community import <file>
+community export theme <name> [<file>]
+community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
+  download: validate and save a new file without applying it
+  inspect: print the validated local theme or widget
+  import: apply a local theme or show a widget for 1 to 3600 seconds
+  <percent>: whole number from 0 to 100",
     ),
     (
         "preset",
@@ -533,6 +547,25 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["sddm", "theme", "list"] => return sddm::list(),
         ["sddm", "theme", "info", name] => return sddm::info(name),
         ["sddm", "theme", "use", name] => return sddm::use_theme(name),
+        ["community", "download", url, path] => return keyed(community::download(url, path)),
+        ["community", "inspect", path] => return keyed(community::inspect(path)),
+        ["community", "import", path] => return community::import(path),
+        ["community", "export", "theme", name] => return keyed(preset::export(name, None)),
+        ["community", "export", "theme", name, path] => {
+            return keyed(preset::export(name, Some(path)));
+        }
+        [
+            "community",
+            "export",
+            "widget",
+            path,
+            id,
+            seconds,
+            text,
+            ref rest @ ..,
+        ] if rest.len() <= 2 => {
+            return keyed(community::export_widget(path, id, seconds, text, rest));
+        }
         ["preset", "export", name] => return keyed(preset::export(name, None)),
         ["preset", "export", name, file] => return keyed(preset::export(name, Some(file))),
         ["preset", "inspect", file] => return keyed(preset::inspect(file)),
