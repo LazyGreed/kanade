@@ -2278,6 +2278,46 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_peek_returns_to_the_live_pill_without_a_squeeze() {
+        for motion in [Mode::Spring, Mode::Reduced] {
+            let start = Instant::now();
+            let mut island = compact(start);
+            island.retime(Timings {
+                motion,
+                ..Timings::default()
+            });
+            let peek = start + HOVER_DELAY;
+            island.expire(peek);
+            assert_eq!(island.presentation(MONITOR), Presentation::Peek);
+
+            let at = peek + ms(50);
+            let pose = island.shape(MONITOR, at);
+            let velocity = island.velocity(MONITOR, at);
+            island.input(MONITOR, Input::Unhover, at);
+            assert_eq!(island.presentation(MONITOR), Presentation::Compact);
+            assert_eq!(island.spring(MONITOR).unwrap().next_due(), None);
+            assert_eq!(island.velocity(MONITOR, at), velocity);
+            if motion == Mode::Spring {
+                assert_ne!(velocity, [0.0; 3]);
+                assert_eq!(island.shape(MONITOR, at), pose);
+            } else {
+                assert_eq!(velocity, [0.0; 3]);
+                assert_eq!(
+                    island.shape(MONITOR, at),
+                    island.shape(MONITOR, at + ms(1000))
+                );
+            }
+
+            island.withdraw(media().id(), at + ms(20));
+            assert_eq!(island.presentation(MONITOR), Presentation::Rest);
+            assert_eq!(
+                island.spring(MONITOR).unwrap().next_due().is_some(),
+                motion == Mode::Spring
+            );
+        }
+    }
+
+    #[test]
     fn stack_handoff_retargets_width_without_a_collapse_or_velocity_reset() {
         let start = Instant::now();
         let mut island = focused_on(MONITOR, start);

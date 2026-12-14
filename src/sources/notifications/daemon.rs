@@ -27,6 +27,13 @@ pub struct Notifications {
     running: bool,
 }
 
+enum CardAction<'a> {
+    Click,
+    Invoke(&'a str),
+    Reply(&'a str),
+    Dismiss,
+}
+
 // the history's bounds: this many of one app, and this many in all
 const PER_APP: usize = 20;
 const TOTAL: usize = 100;
@@ -141,37 +148,41 @@ impl Notifications {
         self.running
     }
 
-    pub fn dismiss(id: u32) {
-        {
-            Self::write().close(id, Reason::Dismissed);
-        }
-        super::wake();
-    }
-
     pub(crate) fn dismiss_version(id: u32, version: u64) {
-        {
-            let mut notifications = Self::write();
-            if !notifications
-                .active()
-                .any(|n| n.id == id && n.version == version)
-            {
-                return;
-            }
-            notifications.close(id, Reason::Dismissed);
-        }
-        super::wake();
+        Self::dispatch(id, version, CardAction::Dismiss);
     }
 
-    // those of a stack, in one write
-    pub fn dismiss_all(ids: &[u32]) {
-        {
-            let mut notifications = Self::write();
+    pub(crate) fn click_version(id: u32, version: u64) -> bool {
+        Self::dispatch(id, version, CardAction::Click)
+    }
 
-            for &id in ids {
-                notifications.close(id, Reason::Dismissed);
-            }
+    pub(crate) fn invoke_version(id: u32, version: u64, key: &str) -> bool {
+        Self::dispatch(id, version, CardAction::Invoke(key))
+    }
+
+    pub(crate) fn reply_version(id: u32, version: u64, text: &str) -> bool {
+        Self::dispatch(id, version, CardAction::Reply(text))
+    }
+
+    fn dispatch(id: u32, version: u64, action: CardAction<'_>) -> bool {
+        let applied = Self::write().apply_version(id, version, action);
+        if applied {
+            super::wake();
         }
-        super::wake();
+        applied
+    }
+
+    fn apply_version(&mut self, id: u32, version: u64, action: CardAction<'_>) -> bool {
+        if !self.active().any(|n| n.id == id && n.version == version) {
+            return false;
+        }
+        match action {
+            CardAction::Click => self.run_click(id),
+            CardAction::Invoke(key) => self.run_action(id, key),
+            CardAction::Reply(text) => return self.send_reply(id, text),
+            CardAction::Dismiss => self.close(id, Reason::Dismissed),
+        }
+        true
     }
 
     pub fn clear() {
@@ -234,21 +245,16 @@ impl Notifications {
 
     // the notification itself was clicked: its default action, or a dismiss when it has none
     pub fn click(id: u32) {
-        {
-            let mut notifications = Self::write();
-
-            let has_default = notifications
-                .list
-                .iter()
-                .any(|notification| notification.id == id && notification.has_default);
-
-            if has_default {
-                notifications.run_action(id, server::DEFAULT_ACTION);
-            } else {
-                notifications.close(id, Reason::Dismissed);
-            }
-        }
+        Self::write().run_click(id);
         super::wake();
+    }
+
+    fn run_click(&mut self, id: u32) {
+        if self.list.iter().any(|n| n.id == id && n.has_default) {
+            self.run_action(id, server::DEFAULT_ACTION);
+        } else {
+            self.close(id, Reason::Dismissed);
+        }
     }
 
     /*
@@ -429,6 +435,31 @@ mod tests {
             .find(|notification| notification.id == id)
             .unwrap()
             .version
+    }
+
+    #[test]
+    fn stale_card_actions_leave_the_replacement_active() {
+        let mut notes = Notifications::new();
+        let message = || Notification {
+            sender: ":1.5".into(),
+            reply: Some("Reply".into()),
+            ..notification(true)
+        };
+        let id = notes.add(message(), 0);
+        let old = version(&notes, id);
+        notes.add(message(), id);
+        let current = version(&notes, id);
+        for action in [
+            CardAction::Click,
+            CardAction::Invoke("open"),
+            CardAction::Reply("old draft"),
+            CardAction::Dismiss,
+        ] {
+            assert!(!notes.apply_version(id, old, action));
+        }
+        assert_eq!(notes.active().next().unwrap().version(), current);
+        assert!(notes.apply_version(id, current, CardAction::Click));
+        assert!(notes.list().is_empty());
     }
 
     #[test]

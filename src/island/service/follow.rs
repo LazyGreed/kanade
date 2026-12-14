@@ -75,12 +75,18 @@ pub(super) fn follow(
         )
     });
     let from = island.content.target().presentation;
-    // Removing a Split segment or replacing a Peek is a handoff within
-    // the live stack. Only a real dismissal should squeeze the body.
+    // Returning from a Peek keeps the live stack, even when its primary
+    // activity stays the same. Reserve the squeeze for a real dismissal.
     let handoff = match (&island.content.target().activity, &content.activity) {
         (Some(before), Some(after)) => {
             before.id() != after.id()
-                || (from == Presentation::Split && presentation == Presentation::Compact)
+                || matches!(
+                    (from, presentation),
+                    (
+                        Presentation::Split | Presentation::Peek,
+                        Presentation::Compact
+                    ) | (Presentation::Peek, Presentation::Split)
+                )
         }
         _ => false,
     };
