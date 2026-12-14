@@ -1,5 +1,6 @@
 //! Static changes share the moving wallpaper's window. Only the setter decodes images.
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak, mpsc};
@@ -350,10 +351,17 @@ fn origin(from: Option<From>) -> (f32, f32) {
     })
 }
 
-pub(crate) fn frame(name: &str, preview: Option<&Path>) -> Option<Image> {
+pub(crate) enum View<'a> {
+    Background,
+    // Keep an interrupted change visible until the setter publishes its replacement.
+    Pending,
+    Preview(&'a Path),
+}
+
+pub(crate) fn frame(name: &str, view: View<'_>) -> Option<Image> {
     let scenes = Scenes::read();
     let layer = scenes.layers.get(name)?;
-    if preview.is_some_and(|path| path != layer.path) || reduced() {
+    if matches!(view, View::Preview(path) if path != layer.path) || reduced() {
         return None;
     }
     let now = clock::now();
@@ -362,7 +370,7 @@ pub(crate) fn frame(name: &str, preview: Option<&Path>) -> Option<Image> {
     }
     if layer.start.is_some() {
         request_frame();
-    } else if preview.is_none() {
+    } else if matches!(view, View::Background) {
         // Each output acknowledges its second draw exactly once.
         match layer.mapped.fetch_max(1, Ordering::Relaxed) {
             0 => request_frame(),
@@ -387,12 +395,31 @@ fn reduced() -> bool {
     config::get().island.motion == Mode::Reduced
 }
 
-fn custom(kind: &str) -> bool {
-    matches!(kind, "contagion" | "outline" | "ripple")
+const EFFECTS: &[&str] = &[
+    "contagion",
+    "outline",
+    "ripple",
+    "liquid",
+    "ink",
+    "pixelate",
+    "burn",
+    "depth",
+];
+
+// Resolve once per request, before preparing any monitor. Reversals retain the original shader.
+pub(super) fn resolve(mut transition: Transition) -> Transition {
+    if transition.kind == "random" {
+        transition.kind = EFFECTS[RandomState::new().hash_one(()) as usize % EFFECTS.len()];
+    }
+    transition
 }
 
 pub(super) fn effect(transition: Transition) -> bool {
-    custom(transition.kind) && !transition.duration.is_zero() && !reduced()
+    animate(transition, reduced())
+}
+
+fn animate(transition: Transition, reduced: bool) -> bool {
+    transition.kind != "none" && !transition.duration.is_zero() && !reduced
 }
 
 pub(super) fn backend(transition: Transition, prepared: bool) -> Transition {
@@ -400,9 +427,9 @@ pub(super) fn backend(transition: Transition, prepared: bool) -> Transition {
 }
 
 fn select_backend(mut transition: Transition, prepared: bool, reduced: bool) -> Transition {
-    if reduced || prepared || transition.duration.is_zero() {
+    if prepared || !animate(transition, reduced) {
         transition.kind = "none";
-    } else if custom(transition.kind) {
+    } else if EFFECTS.contains(&transition.kind) {
         transition.kind = "fade";
     }
     transition
@@ -569,8 +596,61 @@ mod tests {
     }
 
     #[test]
+    fn random_resolves_to_one_native_effect() {
+        let random = Transition {
+            kind: "random",
+            ..Transition::default()
+        };
+        let selected = resolve(random);
+        assert!(EFFECTS.contains(&selected.kind));
+        assert!(animate(selected, false));
+        assert_eq!(resolve(selected), selected);
+        assert_eq!(selected.duration, random.duration);
+    }
+
+    #[test]
+    fn classic_effects_keep_their_kind_on_native_reversal_and_backend_fallback() {
+        let now = Instant::now();
+        let mut layer = ocean_to_sunset(&Ticket::default(), now);
+        layer.start = Some(now);
+        for kind in ["simple", "fade", "wipe", "grow", "outer"] {
+            assert!(Transition::KINDS.contains(&kind));
+            let classic = Transition {
+                kind,
+                ..Transition::default()
+            };
+            assert_eq!(resolve(classic), classic);
+            assert!(animate(classic, false));
+            layer.transition = resolve(classic);
+            let mut reverse = layer
+                .retrace(&layer.path, &layer.source, &Ticket::default(), &layer.ready)
+                .unwrap();
+            reverse.hold(now + classic.duration / 2);
+            assert!(reverse.backwards);
+            assert_eq!(reverse.transition, classic);
+            assert_eq!(reverse.origin, layer.origin);
+
+            assert_eq!(select_backend(classic, false, false), classic);
+            assert_eq!(select_backend(classic, true, false).kind, "none");
+            assert_eq!(select_backend(classic, false, true).kind, "none");
+            assert_eq!(
+                select_backend(
+                    Transition {
+                        duration: Duration::ZERO,
+                        ..classic
+                    },
+                    false,
+                    false
+                )
+                .kind,
+                "none"
+            );
+        }
+    }
+
+    #[test]
     fn awww_never_receives_shader_names_or_plays_a_second_effect() {
-        for kind in ["ripple", "outline", "contagion"] {
+        for &kind in EFFECTS {
             let effect = Transition {
                 kind,
                 ..Transition::default()
