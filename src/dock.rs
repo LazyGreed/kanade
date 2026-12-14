@@ -144,7 +144,8 @@ const DIVIDER_RATIO: f32 = 0.74;
 
 // pill-rounded floating tray radius scaled to the Dock's rest depth
 fn tray_radius(size: Size) -> f32 {
-    (size.body() * 0.28).clamp(radius::CARD, 22.0)
+    let automatic = (size.body() * 0.28).clamp(radius::CARD, 22.0);
+    theme::tray_radius(automatic).min(size.body() / 2.0)
 }
 
 // gentle upward lift proportional to an icon's normalized magnification growth
@@ -2384,6 +2385,21 @@ mod tests {
         assert!(!umbriel.contains(&format!(r#""id":{}"#, id.0)));
         assert!(umbriel.contains(hex));
         assert_ne!(niri, umbriel);
+    }
+
+    #[test]
+    fn tray_corners_keep_auto_radius_and_fit_explicit_radius_to_depth() {
+        let size = Size::of(DockSize::Medium);
+        for (radius, expected) in [
+            (0, (size.body() * 0.28).clamp(radius::CARD, 22.0)),
+            (7, 7.0),
+            (48, size.body() / 2.0),
+        ] {
+            let mut config = config::Config::default();
+            config.appearance.radius = radius;
+            let _output = theme::Output::for_test(config);
+            assert_eq!(tray_radius(size), expected);
+        }
     }
 
     #[test]

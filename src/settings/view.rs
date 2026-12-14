@@ -190,7 +190,7 @@ fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette
             .weight(theme::text::SEMIBOLD)
             .color(roles.link);
         lines.push(Box::new(meta));
-        lines.push(Box::new(space(4.0)));
+        lines.push(Box::new(space(theme::space::scaled(4.0))));
     }
     if compact_search {
         lines.push(search_input(content(), roles));
@@ -205,7 +205,8 @@ fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette
         let heading = Text::new(title).size(size).weight(700).color(roles.ink);
         lines.push(Box::new(wrapped(heading, content())));
     }
-    lines.push(Box::new(space(if short { 10.0 } else { 14.0 })));
+    let bottom = if short { 10.0 } else { 14.0 };
+    lines.push(Box::new(space(theme::space::scaled(bottom))));
     let column = Column::new(lines).width(content());
     Rectangle::new()
         .width(Parent)
@@ -254,17 +255,22 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Colum
         items.push(Box::new(umbriel_page::bindings(settings, roles)));
     }
 
-    items.push(Box::new(space(PAD)));
+    items.push(Box::new(space(theme::space::scaled(PAD))));
 
     body_column(items)
 }
 
 fn body_column(items: Vec<Box<dyn Widget>>) -> Column {
+    let (top, gap) = if short_window() {
+        (8.0, 6.0)
+    } else {
+        (16.0, 10.0)
+    };
     Column::new(children![
-        space(if short_window() { 8.0 } else { 16.0 }),
+        space(theme::space::scaled(top)),
         Column::new(items)
             .width(content())
-            .gap(if short_window() { 6.0 } else { 10.0 })
+            .gap(theme::space::scaled(gap))
     ])
     .width(content())
 }
@@ -287,6 +293,26 @@ mod compositor_tests {
     use super::*;
     use crate::settings::layout::{MODULES, Row as Line};
     use crate::sources::compositor::Compositor;
+
+    #[test]
+    fn spacing_changes_measured_page_height_without_changing_focus_stops() {
+        let page = PAGES.iter().find(|page| page.name == "appearance").unwrap();
+        let heights = [80, 100, 120].map(|spacing| {
+            let mut settings = Settings {
+                page: page.name,
+                ..Default::default()
+            };
+            settings.read.appearance.spacing = spacing;
+            let _output = theme::Output::for_test(settings.read.clone());
+            ring::begin();
+            let body = page_body(page, &settings, &Palette::for_tone(crate::look::Tone::Dark));
+            assert_eq!(fixed(Widget::width(&body)), content());
+            assert!(ring::has_stop("choice appearance.finish"));
+            assert!(ring::has_stop("font"));
+            fixed(Widget::height(&body))
+        });
+        assert!(heights[0] < heights[1] && heights[1] < heights[2]);
+    }
 
     #[test]
     fn page_bodies_measure_in_both_tones_including_technical_details() {

@@ -299,6 +299,21 @@ fn chooser_exposes_all_transitions_and_replay() {
 }
 
 #[test]
+fn studio_preview_uses_resolved_corners_and_custom_spacing() {
+    let mut config = Config::default();
+    config.appearance.profile = crate::look::Profile::Studio;
+    config.appearance.shape = Corners::Square;
+    config.appearance.spacing = 80;
+    config.refresh_tone(43_200);
+    let _output = theme::Output::for_test(config.clone());
+    let (radius, _, gap) = finish_metrics(&config.appearance);
+    assert_eq!(radius, 10.0);
+    assert_eq!(radius, theme::panel_radius(48.0));
+    assert_eq!(gap, 19.2);
+    assert_eq!(gap, theme::space::scaled(24.0));
+}
+
+#[test]
 fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
     let mut a = Config::default().appearance;
     a.finish = Finish::Paper;
@@ -493,15 +508,10 @@ fn preview_opacity(finish: Finish, a: &Appearance, percent: u32) -> f32 {
 }
 
 fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
-    let radius = if a.radius == 0 {
-        a.shape.radius(a.finish, 48.0)
-    } else {
-        a.radius as f32
-    };
     (
-        radius,
+        theme::corner(a, a.finish, 48.0),
         preview_opacity(a.finish, a, a.opacity),
-        24.0 * a.spacing as f32 / 100.0,
+        theme::space::scaled_for(24.0, a),
     )
 }
 

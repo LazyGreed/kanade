@@ -30,6 +30,15 @@ thread_local! {
 pub(crate) struct Output(Option<Frame>);
 
 impl Output {
+    #[cfg(test)]
+    pub(crate) fn for_test(config: Config) -> Self {
+        Self(OUTPUT.replace(Some(Frame {
+            name: String::from("test"),
+            config: Arc::new(config),
+            roles: OnceCell::new(),
+        })))
+    }
+
     pub(crate) fn enter(name: &str) -> Self {
         Self(OUTPUT.replace(Some(Frame {
             name: name.to_owned(),
@@ -241,12 +250,16 @@ pub(crate) fn body_radius(radius: f32) -> f32 {
     corner(&current().appearance, Finish::Mono, radius)
 }
 
-fn corner(a: &Appearance, finish: Finish, radius: f32) -> f32 {
-    if a.radius == 0 {
-        a.shape.radius(finish, radius)
-    } else {
-        a.radius.min(48) as f32
-    }
+fn numeric_radius(a: &Appearance) -> Option<f32> {
+    (a.radius != 0).then_some(a.radius.min(48) as f32)
+}
+
+pub(crate) fn tray_radius(automatic: f32) -> f32 {
+    numeric_radius(&current().appearance).unwrap_or(automatic)
+}
+
+pub(crate) fn corner(a: &Appearance, finish: Finish, radius: f32) -> f32 {
+    numeric_radius(a).unwrap_or_else(|| a.shape.radius(finish, radius))
 }
 
 pub(crate) fn blur_enabled() -> bool {
@@ -731,7 +744,11 @@ pub mod radius {
 
 pub mod space {
     pub(crate) fn scaled(gap: f32) -> f32 {
-        gap * (super::current().appearance.spacing.clamp(80, 120) as f32 / 100.0)
+        scaled_for(gap, &super::current().appearance)
+    }
+
+    pub(crate) fn scaled_for(gap: f32, appearance: &super::Appearance) -> f32 {
+        gap * appearance.spacing.clamp(80, 120) as f32 / 100.0
     }
 
     // tight gap between paired icon and label or stacked caption lines
