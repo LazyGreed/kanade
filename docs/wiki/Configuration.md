@@ -17,7 +17,7 @@ kanade status
 
 `get` shows the value and its source. If a change doesn't take effect, check for a [Settings](Settings.md) override. Run `kanade config reset appearance.scale` to remove that override and use the value from your files again.
 
-The default finish is **Mono** (`appearance.finish = "mono"`). Existing files and `kanade config set` still accept `tinted-solid`. Settings and `kanade config get` use `mono`. Paper follows `appearance.tone` and keeps its colors when the wallpaper or track changes.
+The default finish is **Mono** (`appearance.finish = "mono"`). Existing files and `kanade config set` still accept `tinted-solid`. Settings and `kanade config get` use `mono`. Paper uses a fixed base palette for each tone. The wallpaper can still supply its accent.
 
 The lock screen uses the same finish and color tone for its clock, password field, status and media controls. `lock.backdrop` independently selects what appears behind them. Blur frosts the controls locally, so a sharp wallpaper stays sharp outside the controls. If the wallpaper cannot load, the current finish supplies the solid background.
 
@@ -99,10 +99,9 @@ Matugen derives light and dark colors from the wallpaper. Without it, Kanade use
 
 Before enabling `appearance.sync`, finish any screen share or remote desktop session. Changes to GTK colors can restart the running GTK and GNOME portal backends, closing open dialogs and interrupting your connection.
 
-Sync updates the desktop color preference and GTK themes. Matugen also writes colors for GTK, Qt, KDE, [niri](Niri.md#validate-changes) or [Umbriel](Umbriel.md#startup), kitty and Pywalfox. Change those colors in Kanade. Turning sync off restores the settings Kanade changed. Matugen’s own output templates are separate.
+Sync uses the global profile’s finish, accent and corner shape with the current global tone. Per-monitor overrides stay local to Kanade. Sync sets the desktop preference and GTK theme, writes app palettes and updates [niri](Niri.md#validate-changes) or [Umbriel](Umbriel.md#startup). Matugen’s own output templates are separate.
 
-- Restart GTK and Qt apps to pick up changes. Qt needs `QT_QPA_PLATFORMTHEME=qt6ct` or `qt5ct`.
-- For Firefox or Zen, install [Pywalfox](https://addons.mozilla.org/firefox/addon/pywalfox/) and press Fetch Pywal colors once.
+See [App sync](Appearance.md#app-sync) for GTK and Qt requirements, terminal and browser setup, and how to undo changes.
 
 ## Data and privacy
 
@@ -161,9 +160,9 @@ edge = "top"
 align = "center"
 
 [appearance]
-# selects light or dark for Settings, apps and all three finishes. Matugen derives app colors and the Mono and Blur palettes from the wallpaper awww shows at startup or Kanade sets, per output
+# selects light or dark for Settings and all three finishes. Synced apps follow the global tone, per output
 tone = "dark"
-# "mono" uses wallpaper neutrals or gray with red media controls. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque, per output
+# "mono" uses wallpaper neutrals or gray with the selected accent. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque, per output
 finish = "mono"
 # Manual uses Color tone. Schedule follows local switch times. Sun uses weather.location and falls back to Schedule without a location or daily sunrise and sunset.
 tone_mode = "manual"
@@ -179,7 +178,7 @@ shape = "finish"
 accent = "finish"
 # Enter #RRGGBB for the Custom accent. Leave empty to use the finish, per output
 # custom_accent = "#485BFF"
-# sets the desktop color preference and paired GTK theme; writes the wallpaper colors for GTK, qt5ct/qt6ct, KDE apps, niri, kitty and Pywalfox. Kvantum gives way to Darkly or Fusion; GTK and Qt apps need restart. Other apps are unchanged
+# shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
 accessibility = true

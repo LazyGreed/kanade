@@ -154,6 +154,9 @@ pub(super) fn apply(
     if let Err(error) = colors::apply_kitty(scheme, tone) {
         eprintln!("kanade: could not write kitty colors: {error}");
     }
+    if let Err(error) = colors::apply_apps(scheme, tone) {
+        eprintln!("kanade: could not write app colors: {error}");
+    }
     if let Err(error) = colors::apply_umbriel(scheme, tone) {
         eprintln!("kanade: could not write umbriel colors: {error}");
     }
@@ -250,6 +253,9 @@ pub(super) fn disable(requests: &Receiver<Request>) -> Helper<()> {
     }
     if let Err(error) = colors::restore_kitty() {
         eprintln!("kanade: could not remove kitty colors: {error}");
+    }
+    if let Err(error) = colors::restore_apps() {
+        eprintln!("kanade: could not remove app colors: {error}");
     }
     if let Err(error) = colors::restore_umbriel() {
         eprintln!("kanade: could not remove umbriel colors: {error}");

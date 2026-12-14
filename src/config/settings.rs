@@ -773,7 +773,7 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.tone",
         label: "Color tone",
-        help: "selects light or dark for Settings, apps and all three finishes. Matugen derives app colors and the Mono and Blur palettes from the wallpaper awww shows at startup or Kanade sets",
+        help: "selects light or dark for Settings and all three finishes. Synced apps follow the global tone",
         kind: Kind::Choice(
             Choices::named(Tone::NAMES),
             Field {
@@ -790,7 +790,7 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.finish",
         label: "Finish",
-        help: "\"mono\" uses wallpaper neutrals or gray with red media controls. \"paper\" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. \"blur\" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque",
+        help: "\"mono\" uses wallpaper neutrals or gray with the selected accent. \"paper\" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. \"blur\" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque",
         kind: Kind::Choice(
             Choices::named(Finish::NAMES),
             Field {
@@ -905,13 +905,13 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.sync",
         label: "Sync desktop appearance",
-        help: "sets the desktop color preference and paired GTK theme; writes the wallpaper colors for GTK, qt5ct/qt6ct, KDE apps, niri, kitty and Pywalfox. Kvantum gives way to Darkly or Fusion; GTK and Qt apps need restart. Other apps are unchanged",
+        help: "shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes",
         kind: Kind::Switch(Field {
             get: |config| config.appearance.sync,
             set: |config, sync| config.appearance.sync = sync,
         }),
         tail: Tail {
-            hint: Some("Match GTK, Qt, KDE, niri, Umbriel and kitty to the wallpaper"),
+            hint: Some("Match supported apps to the global appearance"),
             ..Tail::DEFAULT
         },
     },

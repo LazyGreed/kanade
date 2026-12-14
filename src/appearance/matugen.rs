@@ -1044,11 +1044,8 @@ input_path = "include"
             );
             assert!(theme::contrast(roles.on_surface, roles.track()) >= 7.0);
             assert!(theme::contrast(roles.on_surface_variant, roles.track()) >= 4.5);
+            assert!(theme::contrast(roles.primary, roles.on_primary) >= 4.5);
         }
-        let (fill, ink) = theme::WIDGET_ACTION;
-        assert_eq!(fill, Color::rgb(215, 25, 33));
-        assert_eq!(ink, Color::WHITE);
-        assert!(theme::contrast(fill, ink) >= 4.5);
     }
 
     // Blur's dark ramp comes from the wallpaper's source color.

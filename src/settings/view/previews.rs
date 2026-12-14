@@ -261,7 +261,11 @@ fn check_lock_sample() {
 
 pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
     let finish = Finish::named(option);
-    let shell = crate::appearance::island_roles(finish, tone);
+    let shell = if finish == Finish::Mono && theme::finish() == Finish::Mono {
+        theme::island()
+    } else {
+        crate::appearance::island_roles(finish, tone)
+    };
     if finish == Finish::Paper {
         return Box::new(
             Stack::new(children![
@@ -300,6 +304,11 @@ pub(super) fn finish_preview(option: &str, tone: Tone) -> Box<dyn Widget> {
         block(37.0, 22.0, 32.0, 4.0, shell.on_surface),
         block(37.0, 29.0, 22.0, 3.0, shell.on_surface_variant),
     ];
+    if widget {
+        for x in [22.0, 26.0] {
+            layers.push(Box::new(block(x, 24.0, 2.0, 6.0, shell.on_primary)));
+        }
+    }
     for (i, h) in [6.0, 12.0, 16.0, 8.0, 12.0].into_iter().enumerate() {
         layers.push(Box::new(block(
             77.0 + i as f32 * 4.0,
