@@ -24,19 +24,28 @@ pub enum Subsurface {
     Wifi,
 
     // a password being typed to join `ssid`, one of the networks
-    Password { ssid: String, secret: Secret },
+    Password {
+        ssid: String,
+        secret: Secret,
+    },
 
     // the Bluetooth devices, paired and nearby
     Bluetooth,
 
     // the sound devices and the apps playing or recording
-    Audio { apps_only: bool },
+    Audio {
+        apps_only: bool,
+    },
 
     // Focus & Do Not Disturb detail drawer (DND, timed DND, Caffeine, Night Light)
     Focus,
 
     // the tiles being arranged: the draft, not yet saved, and the one chosen
-    Arrange { draft: Vec<Placed>, chosen: usize },
+    Arrange {
+        draft: Vec<Placed>,
+        chosen: usize,
+        swapping: bool,
+    },
 }
 
 // what the ring can be on, by what it is rather than where, so a network moving keeps it
@@ -91,7 +100,7 @@ pub enum At {
     Input(Node),
     Stream(Node),
 
-    // the row under a playing app's level, pressed to move it to the next output
+    // the row under an app's level, pressed to cycle its output or microphone
     Route(Node),
 
     // the Focus detail drawer rows
@@ -105,6 +114,7 @@ pub enum At {
      * to bring back, and saving
      */
     Pick(Tile),
+    Swap,
     Earlier,
     Later,
     Resize(Size),
@@ -203,8 +213,9 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             grid
         }
         // `rows` are the tiles, the toolbar and the hidden ones
-        Some(Subsurface::Arrange { .. }) => {
-            let mut grid = vec![vec![(At::Back, 0.0), (At::Done, 1.0)]];
+        Some(Subsurface::Arrange { swapping, .. }) => {
+            let end = if *swapping { At::Swap } else { At::Done };
+            let mut grid = vec![vec![(At::Back, 0.0), (end, 1.0)]];
 
             grid.extend(rows);
             grid
@@ -291,7 +302,11 @@ impl Focus {
     pub fn arrange(self, draft: Vec<Placed>) -> Focus {
         Focus {
             ring: self.ring.top(),
-            sub: Some(Subsurface::Arrange { draft, chosen: 0 }),
+            sub: Some(Subsurface::Arrange {
+                draft,
+                chosen: 0,
+                swapping: false,
+            }),
             offset: 0.0,
         }
     }
@@ -299,9 +314,27 @@ impl Focus {
     // the arrangement now `draft`, with `chosen` chosen
     pub fn arranged(self, draft: Vec<Placed>, chosen: usize) -> Focus {
         Focus {
-            sub: Some(Subsurface::Arrange { draft, chosen }),
+            sub: Some(Subsurface::Arrange {
+                draft,
+                chosen,
+                swapping: false,
+            }),
             ..self
         }
+    }
+
+    pub fn swap_mode(mut self, enabled: bool) -> Focus {
+        if let Some(Subsurface::Arrange {
+            draft,
+            chosen,
+            swapping,
+        }) = &mut self.sub
+            && let Some(placed) = draft.get(*chosen)
+        {
+            *swapping = enabled;
+            self.ring = self.ring.onto(At::Pick(placed.tile));
+        }
+        self
     }
 
     // into the password for `ssid`, typed from nothing
@@ -340,6 +373,7 @@ impl Focus {
                 sub: None,
                 offset: 0.0,
             },
+            Some(Subsurface::Arrange { swapping: true, .. }) => self.swap_mode(false),
             Some(Subsurface::Arrange { .. }) => Focus {
                 ring: self.ring.onto(At::Edit),
                 sub: None,

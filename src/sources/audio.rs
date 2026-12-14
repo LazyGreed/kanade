@@ -36,6 +36,18 @@ pub struct Mixer {
     pub streams: Vec<Stream>,
 }
 
+impl Mixer {
+    pub fn routes(&self, stream: &Stream) -> Option<&[Device]> {
+        let devices = if stream.plays {
+            &self.outputs
+        } else {
+            &self.inputs
+        };
+        // Keep a pinned device accessible even if the others disconnect.
+        (devices.len() > 1 || stream.target.is_some()).then_some(devices.as_slice())
+    }
+}
+
 impl Service for Mixer {
     fn new() -> Self {
         Mixer::default()
@@ -113,8 +125,19 @@ pub struct Stream {
 
     pub level: Level,
 
-    // the output it was moved to, none while it follows the default or the one it names is gone
+    // the output or microphone it was moved to, none while following the default or the device is gone
     pub target: Option<Node>,
+}
+
+impl Stream {
+    // The last device cycles back to the system default.
+    pub fn next_route(&self, devices: &[Device]) -> Option<Node> {
+        let index = match self.target {
+            None => 0,
+            Some(node) => devices.iter().position(|device| device.node == node)? + 1,
+        };
+        devices.get(index).map(|device| device.node)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +160,7 @@ const DEFAULT_INPUT: &str = "default.audio.source";
 const CONFIGURED_OUTPUT: &str = "default.configured.audio.sink";
 const CONFIGURED_INPUT: &str = "default.configured.audio.source";
 
-// the key a stream is moved to an output by: the output's serial, which the session manager obeys
+// The session manager moves a stream to the device with this serial.
 const TARGET: &str = "target.object";
 
 // how long a wpctl or pw-dump action may run before it is killed, so one that hangs holds up
@@ -154,6 +177,14 @@ enum Role {
 }
 
 impl Role {
+    fn accepts(self, device: Role) -> bool {
+        matches!(
+            (self, device),
+            (Role::Playback, Role::Output | Role::Duplex)
+                | (Role::Recording, Role::Input | Role::Duplex)
+        )
+    }
+
     fn of(class: &str) -> Option<Role> {
         match class {
             "Audio/Sink" => Some(Role::Output),
@@ -318,13 +349,13 @@ impl Graph {
                 target: self.targets.get(&id).and_then(|target| {
                     self.nodes
                         .iter()
-                        .find(|(_, output)| {
-                            output.role == Role::Output
-                                && (output.name == *target || output.serial.to_string() == *target)
+                        .find(|(_, device)| {
+                            entry.role.accepts(device.role)
+                                && (device.name == *target || device.serial.to_string() == *target)
                         })
-                        .map(|(&id, output)| Node {
+                        .map(|(&id, device)| Node {
                             id,
-                            serial: output.serial,
+                            serial: device.serial,
                         })
                 }),
             })
@@ -595,11 +626,11 @@ pub fn ask_default(device: &Device, direction: Direction) {
 }
 
 /*
- * asks for a playing `stream` moved to `output`, or back to following the default for none. The
+ * asks for a stream moved to a device, or back to following the default for none. The
  * Mixer shows it once the session manager has relinked it
  */
-pub fn ask_route(stream: Node, output: Option<Node>) {
-    ask(Ask::Route(stream, output));
+pub fn ask_route(stream: Node, device: Option<Node>) {
+    ask(Ask::Route(stream, device));
 }
 
 // which list a device is in; a duplex device is in both
@@ -775,15 +806,17 @@ fn perform(
         Ask::Default(device, _) => device.node,
     };
 
-    if !shows(&dump(Some(node.id))?, node) {
-        return Err(gone(ask));
-    }
-
-    // the output it is moved to, which a serial not shown any more would leave the app without
-    if let Ask::Route(_, Some(output)) = ask
-        && !shows(&dump(Some(output.id))?, *output)
-    {
-        return Err(format!("output {} is gone", output.id));
+    let role = live_role(&dump(Some(node.id))?, node).ok_or_else(|| gone(ask))?;
+    if let Ask::Route(_, target) = ask {
+        if !matches!(role, Role::Playback | Role::Recording) {
+            return Err(gone(ask));
+        }
+        if let Some(device) = target
+            && !live_role(&dump(Some(device.id))?, *device)
+                .is_some_and(|device| role.accepts(device))
+        {
+            return Err(format!("device {} is unavailable", device.id));
+        }
     }
 
     let (program, args) = command(ask);
@@ -815,7 +848,7 @@ fn perform(
     }
 
     // gone while it was configured, which leaves only a preference for when it is back
-    match shows(&graph, node) {
+    match live_role(&graph, node).is_some() {
         true => Ok(()),
         false => Err(gone(ask)),
     }
@@ -830,19 +863,20 @@ fn gone(ask: &Ask) -> String {
     }
 }
 
-// whether `node` is still the object at its id, as pw-dump prints the graph
-fn shows(dump: &str, node: Node) -> bool {
-    let mut shows = false;
-
+// A reused id does not identify the original device or stream.
+fn live_role(dump: &str, node: Node) -> Option<Role> {
+    let mut role = None;
     pipewire::prints(dump.as_bytes(), |objects| {
-        shows |= objects.iter().map(Object).any(|object| {
-            object.id() == Some(node.id)
+        for object in objects.iter().map(Object) {
+            if object.id() == Some(node.id)
                 && object.kind() == Some(NODE)
                 && object.serial() == Some(node.serial)
-        });
+            {
+                role = object.prop("media.class").and_then(Role::of);
+            }
+        }
     });
-
-    shows
+    role
 }
 
 // the device `key` of the defaults' metadata names, as pw-dump prints the graph
@@ -882,14 +916,14 @@ fn command(ask: &Ask) -> (&'static str, Vec<String>) {
             &node.id.to_string(),
             if *muted { "1" } else { "0" },
         ]),
-        Ask::Route(stream, Some(output)) => (
+        Ask::Route(stream, Some(device)) => (
             pipewire::SET_METADATA,
             [
                 "-n",
                 DEFAULTS,
                 &stream.id.to_string(),
                 TARGET,
-                &output.serial.to_string(),
+                &device.serial.to_string(),
                 "Spa:Id",
             ]
             .map(String::from)
@@ -1239,6 +1273,41 @@ mod tests {
             )]),
             [(90, None), (91, None), (92, None)]
         );
+    }
+
+    #[test]
+    fn recording_routes_only_to_live_inputs_and_resets_to_default() {
+        let graph = print(&[
+            device(90, "Stream/Input/Audio", "recorder", "Recorder", "1.0"),
+            device(SPEAKER, "Audio/Sink", "speaker", "Output", "1.0"),
+            device(MICROPHONE, "Audio/Source", "mic", "A", "1.0"),
+            device(57, "Audio/Duplex", "usb", "B", "1.0"),
+            format!(
+                r#"{{ "id": {DEFAULTS_ID}, "type": "{METADATA}", "props": {{ "metadata.name": "default" }},
+                "metadata": [{{ "subject": 90, "key": "target.object", "type": "Spa:Id", "value": 1056 }}] }}"#
+            ),
+        ]);
+        let mixer = posts(std::slice::from_ref(&graph)).pop().unwrap();
+        let mut stream = mixer.streams[0].clone();
+        assert_eq!(stream.target, Some(Node::of(MICROPHONE)));
+        let devices = mixer.routes(&stream).unwrap();
+        assert_eq!(devices, mixer.inputs.as_slice());
+        stream.target = None;
+        for expected in [Some(Node::of(MICROPHONE)), Some(Node::of(57)), None] {
+            stream.target = stream.next_route(devices);
+            assert_eq!(stream.target, expected);
+            let (done, ran) = performed(&Ask::Route(stream.node, expected), &graph);
+            assert!(done.is_ok());
+            match expected {
+                Some(device) => assert_eq!(ran[0][5], device.serial.to_string()),
+                None => assert_eq!(ran[0][3], "-d"),
+            }
+        }
+        for device in [Node::of(SPEAKER), Node::of(MICROPHONE).again()] {
+            let (done, ran) = performed(&Ask::Route(stream.node, Some(device)), &graph);
+            assert!(done.is_err());
+            assert!(ran.is_empty());
+        }
     }
 
     #[test]
