@@ -4,7 +4,7 @@
 //!
 //! Shell, Settings and app adapters share Mono, fixed Paper colors or wallpaper tints (`tint`).
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::ffi::CString;
 use std::sync::Arc;
 
@@ -14,16 +14,28 @@ use kanade_runtime::{App, Color};
 use crate::config::{Appearance, Config};
 use crate::look::{Accent, Finish, Tone, ToneMode};
 
+mod transition;
+
+struct Frame {
+    name: String,
+    config: Arc<Config>,
+    roles: OnceCell<ThemeRoles>,
+}
+
 thread_local! {
-    static OUTPUT: RefCell<Option<Arc<Config>>> = const { RefCell::new(None) };
+    static OUTPUT: RefCell<Option<Frame>> = const { RefCell::new(None) };
 }
 
 // Keep the monitor's palette and shape together for the duration of one window build.
-pub(crate) struct Output(Option<Arc<Config>>);
+pub(crate) struct Output(Option<Frame>);
 
 impl Output {
     pub(crate) fn enter(name: &str) -> Self {
-        Self(OUTPUT.replace(Some(crate::config::on(name))))
+        Self(OUTPUT.replace(Some(Frame {
+            name: name.to_owned(),
+            config: crate::config::on(name),
+            roles: OnceCell::new(),
+        })))
     }
 }
 
@@ -35,7 +47,7 @@ impl Drop for Output {
 
 fn current() -> Arc<Config> {
     OUTPUT
-        .with_borrow(Clone::clone)
+        .with_borrow(|frame| frame.as_ref().map(|frame| frame.config.clone()))
         .unwrap_or_else(crate::config::get)
 }
 
@@ -188,23 +200,67 @@ pub fn widget(tone: Tone, neutral: impl Fn(&str) -> Option<Color>) -> ThemeRoles
 }
 
 pub fn island() -> ThemeRoles {
-    let a = &current().appearance;
-    crate::appearance::active_roles(a, a.tone)
+    OUTPUT.with_borrow(|frame| {
+        let Some(frame) = frame else {
+            let a = &crate::config::get().appearance;
+            return crate::appearance::active_roles(a, a.tone);
+        };
+        *frame.roles.get_or_init(|| {
+            let a = &frame.config.appearance;
+            let target = crate::appearance::active_roles(a, a.tone);
+            transition::visible(&frame.name, &frame.config, target)
+        })
+    })
 }
 
 pub(crate) fn paper() -> Option<Palette> {
     let a = &current().appearance;
-    (a.finish == Finish::Paper).then(|| Palette::notebook(a.tone).accented(a))
+    (a.finish == Finish::Paper).then(|| {
+        let mut palette = Palette::notebook(a.tone);
+        let roles = island();
+        if roles.primary != palette.cobalt {
+            palette.link = roles.primary;
+        }
+        palette.cobalt = roles.primary;
+        palette.rule = roles.outline;
+        palette.paper = roles.surface;
+        palette.inset = roles.surface_container;
+        palette.ink = roles.on_surface;
+        palette.graphite = roles.on_surface_variant;
+        palette
+    })
 }
 
 pub(crate) fn panel_radius(radius: f32) -> f32 {
     let a = &current().appearance;
-    a.shape.radius(a.finish, radius)
+    corner(a, a.finish, radius)
 }
 
 // The legacy small forms remain pills even on Paper.
 pub(crate) fn body_radius(radius: f32) -> f32 {
-    current().appearance.shape.radius(Finish::Mono, radius)
+    corner(&current().appearance, Finish::Mono, radius)
+}
+
+fn corner(a: &Appearance, finish: Finish, radius: f32) -> f32 {
+    if a.radius == 0 {
+        a.shape.radius(finish, radius)
+    } else {
+        a.radius.min(48) as f32
+    }
+}
+
+pub(crate) fn blur_enabled() -> bool {
+    let a = &current().appearance;
+    a.blur_enabled && !a.high_contrast
+}
+
+pub(crate) fn pane_opacity() -> f32 {
+    let a = &current().appearance;
+    if a.high_contrast {
+        1.0
+    } else {
+        a.opacity.clamp(50, 100) as f32 / 100.0
+    }
 }
 
 // Settings' mark, from top left to bottom right
@@ -543,13 +599,16 @@ pub mod dots {
             return None;
         }
 
+        // Keep dots round and the seven-row baseline fixed. Scale only horizontal air.
+        let gap = (pitch - 2.0 * radius).max(0.0);
+        let advance = pitch + (super::space::scaled(gap) - gap);
         let shapes: Vec<Box<dyn Shape>> = dots
             .into_iter()
             .map(|(column, row)| {
                 Box::new(
                     Circle::new()
                         .center(
-                            column as f32 * pitch + pitch / 2.0,
+                            column as f32 * advance + advance / 2.0,
                             row as f32 * pitch + pitch / 2.0,
                         )
                         .radius(radius)
@@ -560,7 +619,7 @@ pub mod dots {
 
         Some(
             Canvas::new()
-                .width(columns as f32 * pitch)
+                .width(columns as f32 * advance)
                 .height(ROWS as f32 * pitch)
                 .shapes(shapes),
         )
@@ -671,6 +730,10 @@ pub mod radius {
 }
 
 pub mod space {
+    pub(crate) fn scaled(gap: f32) -> f32 {
+        gap * (super::current().appearance.spacing.clamp(80, 120) as f32 / 100.0)
+    }
+
     // tight gap between paired icon and label or stacked caption lines
     #[allow(dead_code)]
     pub const GAP_TIGHT: f32 = 6.0;
@@ -818,6 +881,16 @@ pub fn saturation(color: Color) -> f32 {
     max - min
 }
 
+fn interpolate(from: Color, to: Color, amount: f32) -> Color {
+    let channel = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Color::rgba(
+        channel(from.red(), to.red()),
+        channel(from.green(), to.green()),
+        channel(from.blue(), to.blue()),
+        channel(from.alpha(), to.alpha()),
+    )
+}
+
 pub fn mix(from: Color, to: Color, amount: f32) -> Color {
     let [from, to] = [channels(from), channels(to)];
     let channel = |index: usize| {
@@ -936,17 +1009,6 @@ impl Palette {
         }
     }
 
-    fn accented(mut self, appearance: &Appearance) -> Self {
-        if appearance.accent != Accent::Finish || appearance.high_contrast {
-            let roles = crate::appearance::active_roles(appearance, appearance.tone);
-            if roles.primary != self.cobalt {
-                self.cobalt = roles.primary;
-                self.link = roles.primary;
-            }
-        }
-        self
-    }
-
     pub fn for_tone(tone: Tone) -> Self {
         let a = &current().appearance;
         let tone = if a.tone_mode == ToneMode::Manual {
@@ -998,6 +1060,41 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finish_controls_follow_the_output_and_keep_accessible_surfaces_solid() {
+        use kanade_runtime::{Size, Widget};
+
+        let mut config = Config::default();
+        let a = &mut config.appearance;
+        assert_eq!(corner(a, Finish::Paper, 20.0), 0.0);
+        assert_eq!(corner(a, Finish::Mono, 20.0), 20.0);
+        a.radius = 13;
+        a.opacity = 65;
+        a.spacing = 120;
+        a.finish = Finish::Blur;
+        a.blur_enabled = false;
+        let enter = |config| {
+            Output(OUTPUT.replace(Some(Frame {
+                name: String::from("custom"),
+                config: Arc::new(config),
+                roles: OnceCell::from(ISLAND_DARK),
+            })))
+        };
+        let _output = enter(config.clone());
+        assert_eq!(panel_radius(20.0), 13.0);
+        assert_eq!(body_radius(24.0), 13.0);
+        assert_eq!(space::scaled(space::INSET), 24.0);
+        let digits = dots::text("1", 3.0, 1.0, Color::WHITE).unwrap();
+        assert!(matches!(digits.width(), Size::Fixed(w) if (w - 16.0).abs() < 0.001));
+        assert_eq!(crate::pane::body_fill().alpha(), 166);
+        assert!(!blur_enabled());
+        config.appearance.blur_enabled = true;
+        config.appearance.high_contrast = true;
+        let _contrast = enter(config);
+        assert_eq!(crate::pane::body_fill().alpha(), 255);
+        assert!(!blur_enabled());
+    }
 
     #[test]
     fn accents_stay_readable_on_shell_and_controls() {
