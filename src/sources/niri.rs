@@ -126,6 +126,8 @@ pub enum Target {
 // what niri last said, written only when it changes; a lost stream writes the default again
 #[derive(Debug, Default)]
 pub struct Niri {
+    // Window and workspace IDs are only stable within one compositor session.
+    pub(crate) stream_id: u64,
     pub seen: Seen,
     pub connected: bool,
 }
@@ -816,9 +818,33 @@ pub fn maximize_column() -> io::Result<Acted> {
 }
 
 pub fn move_window_to_workspace(window_id: u64, workspace_id: u64) -> io::Result<Acted> {
-    act(&format!(
+    act(&move_request(window_id, workspace_id))
+}
+
+fn move_request(window_id: u64, workspace_id: u64) -> String {
+    format!(
         r#"{{"Action":{{"MoveWindowToWorkspace":{{"window_id":{window_id},"reference":{{"Id":{workspace_id}}},"focus":false}}}}}}"#
-    ))
+    )
+}
+
+#[test]
+fn move_request_addresses_both_ids_without_following_focus() {
+    let request = json::parse(&move_request(731, 902)).unwrap();
+    let action = request
+        .get("Action")
+        .unwrap()
+        .get("MoveWindowToWorkspace")
+        .unwrap();
+    assert_eq!(action.get("window_id").and_then(Json::as_u64), Some(731));
+    assert_eq!(
+        action
+            .get("reference")
+            .unwrap()
+            .get("Id")
+            .and_then(Json::as_u64),
+        Some(902)
+    );
+    assert_eq!(action.get("focus").and_then(Json::as_bool), Some(false));
 }
 
 pub fn focus_window(id: u64) -> io::Result<Acted> {
@@ -1484,7 +1510,11 @@ fn watch_accepted(
         }
     }
 
-    Niri::write().connected = true;
+    {
+        let mut niri = Niri::write();
+        niri.stream_id = niri.stream_id.wrapping_add(1);
+        niri.connected = true;
+    }
     eprintln!("kanade: niri event stream connected");
     accepted();
     let _guard = ConnectedGuard;
