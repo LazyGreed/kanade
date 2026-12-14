@@ -7,7 +7,7 @@
 //! track's title and artist need their own switches. The notes card is the one face typed into in
 //! place: it asks for the keyboard only while the pointer is on it or it is being typed
 //! into, never Exclusive. A face stands where `desk.place` puts it, else in the corner stack, and a
-//! handle moves it. The pointer on a media button that can act asks for that same
+//! vertical bar moves it while the diagonal grip resizes it. The pointer on a media button that can act asks for that same
 //! keyboard, and Left and Right then draw a ring over those buttons; Enter or Space runs the one it
 //! shows. A note being typed and a face held by its handle take their keys first, and
 //! the ring takes none of them.
@@ -254,37 +254,61 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         layers.push(Box::new(widget_face(widget, rect)));
     }
 
-    for ((name, _, face), rect) in faces.into_iter().zip(rects) {
-        let handle = place::handle(rect, corner);
-        let grip = grip(
-            name,
-            handle,
-            rect,
-            monitor,
-            config.desk_place.get(name).copied(),
-            output,
-        );
-
-        // the parts of a face that take the pointer, and nothing else of it: the handle, the card's
-        // typing area, the buttons that can act. Those that cannot are left to what lies below
-        areas.push(view::input_area(handle));
-
-        if name == "notes" {
-            areas.push(view::input_area(rect));
+    for ((name, height, face), rect) in faces.into_iter().zip(rects) {
+        let stored = config.desk_place.get(name).copied();
+        let content = content_box(rect, corner);
+        if content.width <= 0.0 {
+            continue;
         }
-
+        let scale = (rect.width / WIDTH)
+            .min(rect.height / height)
+            .min(content.width / BUTTONS);
+        let width = content.width / scale;
+        let height_unscaled = rect.height / scale;
+        // Rectangle scales its drawing and hit targets around the center.
+        let body = Rectangle::new()
+            .width(width)
+            .height(height_unscaled)
+            .translate(
+                content.x - rect.x + (content.width - width) / 2.0,
+                (rect.height - height_unscaled) / 2.0,
+            )
+            .scale(scale)
+            .clip()
+            .child(face);
+        let mut parts: Vec<Box<dyn Widget>> = vec![backing(rect), Box::new(body)];
+        for (handle, resize) in [
+            (place::handle(rect, corner), None),
+            (place::resize_handle(rect, corner), Some((corner, height))),
+        ] {
+            areas.push(view::input_area(handle));
+            parts.push(Box::new(grip(
+                name,
+                handle,
+                rect,
+                monitor,
+                stored,
+                place::Room {
+                    output,
+                    island: None,
+                    resize,
+                },
+            )));
+        }
+        if name == "notes" {
+            areas.push(view::input_area(content));
+        }
         if name == "media"
             && let Some(keys) = keys
         {
-            areas.extend(media_areas(corner, rect, titled, keys));
+            areas.extend(media_areas(corner, content, titled, keys, scale));
         }
-
         layers.push(Box::new(
             Rectangle::new()
                 .width(rect.width)
                 .height(rect.height)
                 .translate(rect.x, rect.y)
-                .child(Stack::new(vec![backing(rect), face, Box::new(grip)])),
+                .child(Stack::new(parts).width(Size::Parent).height(Size::Parent)),
         ));
     }
 
@@ -384,6 +408,25 @@ fn island_area(monitor: &Monitor) -> Option<Rect> {
     Some(geometry::placed(body, hang, canvas, output))
 }
 
+// Reserve the grip strip on the side opposite the text and transport controls.
+fn content_box(rect: Rect, corner: Corner) -> Rect {
+    let strip = if rect.height < 3.0 * place::HANDLE {
+        2.0 * place::HANDLE
+    } else {
+        place::HANDLE
+    };
+    let strip = strip.min(rect.width);
+    Rect {
+        x: if corner.left() {
+            rect.x
+        } else {
+            rect.x + strip
+        },
+        width: rect.width - strip,
+        ..rect
+    }
+}
+
 /*
  * a face's handle: the bar at its inner edge, faded so the faces stay as calm as they have always
  * been. A press on it takes hold of the face's box, and the pointer moves the box; a press on the
@@ -395,15 +438,23 @@ fn grip(
     rect: Rect,
     monitor: &Monitor,
     stored: Option<Spot>,
-    output: (f32, f32),
+    room: place::Room,
 ) -> Rectangle {
     let name = monitor.name.clone();
     let under = name.clone();
     let let_go = name.clone();
     let screen = monitor.clone();
+    let (cursor, angle, action) = match room.resize {
+        None => (Cursor::Grab, 0.0, "move"),
+        Some((Corner::TopLeft, _)) => (Cursor::ResizeBottomRight, 45.0, "resize"),
+        Some((Corner::TopRight, _)) => (Cursor::ResizeBottomLeft, -45.0, "resize"),
+        Some((Corner::BottomLeft, _)) => (Cursor::ResizeTopRight, -45.0, "resize"),
+        Some((Corner::BottomRight, _)) => (Cursor::ResizeTopLeft, 45.0, "resize"),
+    };
     let bar = Rectangle::new()
         .width(place::BAR)
         .height((handle.height * 0.6).max(place::BAR))
+        .rotate(angle)
         .radius(place::BAR / 2.0)
         .fill(theme::faded(theme::ON_SCENE, DISABLED));
 
@@ -411,19 +462,22 @@ fn grip(
         .width(handle.width)
         .height(handle.height)
         .translate(handle.x - rect.x, handle.y - rect.y)
-        .cursor(Cursor::Grab)
+        .identity((face, action))
+        .cursor(cursor)
+        .semantics(move || Semantics::new(Role::Button, format!("{action} {face}")))
         .align_child(Center, Center)
         // a press on the handle is the handle's, not the card's: it starts nothing being typed
         .on_click(|_| {})
         .on_hover(move |inside| place::hover(&under, inside))
-        .on_drag(move |point| {
+        .on_drag(move |mut point| {
             // where the Island stands now, read only while a drag is on: the window itself reads
             // no Island, so an Island morph does not draw the Desk again
             let room = place::Room {
-                output,
                 island: island_area(&screen),
+                ..room
             };
-
+            point.x += handle.x;
+            point.y += handle.y;
             place::drag(&name, face, rect, stored, room, point)
         })
         .on_drag_end(move |released| place::release(&let_go, released))
@@ -722,7 +776,7 @@ fn notes_card(
     // the newest note sits at the card's bottom, next to the buttons' row, so the card fills up
     let column = Column::new(lines)
         .width(Size::Parent)
-        .height(CARD)
+        .height(Size::Parent)
         .justify(End);
 
     let over = monitor.to_owned();
@@ -730,8 +784,8 @@ fn notes_card(
     let held = held.to_vec();
 
     Rectangle::new()
-        .width(WIDTH)
-        .height(CARD)
+        .width(Size::Parent)
+        .height(Size::Parent)
         .cursor(Cursor::Text)
         .semantics(|| Semantics::new(Role::TextInput, "notes"))
         .on_hover(move |inside| notes::hover(&over, inside))
@@ -890,13 +944,13 @@ fn button(
 
 // where the buttons that can act take the pointer, in the window's own space: those that cannot are
 // left to what lies below
-fn media_areas(corner: Corner, rect: Rect, titled: bool, keys: Keys) -> Vec<InputArea> {
+fn media_areas(corner: Corner, rect: Rect, titled: bool, keys: Keys, scale: f32) -> Vec<InputArea> {
     let x = if corner.left() {
         rect.x
     } else {
-        rect.x + WIDTH - BUTTONS
+        rect.right() - BUTTONS * scale
     };
-    let y = rect.y + if titled { LINE } else { 0.0 } + (ROW - BUTTON) / 2.0;
+    let y = rect.y + (if titled { LINE } else { 0.0 } + (ROW - BUTTON) / 2.0) * scale;
 
     [keys.can_previous, keys.can_play_pause, keys.can_next]
         .into_iter()
@@ -904,10 +958,10 @@ fn media_areas(corner: Corner, rect: Rect, titled: bool, keys: Keys) -> Vec<Inpu
         .filter(|(_, able)| *able)
         .map(|(at, _)| {
             view::input_area(Rect {
-                x: x + at as f32 * (BUTTON + GAP),
-                y,
-                width: BUTTON,
-                height: BUTTON,
+                x: (x + at as f32 * (BUTTON + GAP) * scale).round(),
+                y: y.round(),
+                width: (BUTTON * scale).round(),
+                height: (BUTTON * scale).round(),
             })
         })
         .collect()
@@ -1079,6 +1133,47 @@ fn glyph(letter: char) -> Option<([u8; 7], usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grip_strip_and_scaled_media_controls_leave_the_rest_click_through() {
+        let rect = Rect {
+            x: 80.0,
+            y: 100.0,
+            width: 630.0,
+            height: 126.0,
+        };
+        let keys = Keys {
+            playing: false,
+            can_previous: true,
+            can_play_pause: false,
+            can_next: true,
+        };
+        for corner in [Corner::BottomRight, Corner::TopLeft] {
+            for height in [LINE, ROW, rect.height, CARD] {
+                let face = Rect { height, ..rect };
+                let content = content_box(face, corner);
+                let bar = place::handle(face, corner);
+                let grip = place::resize_handle(face, corner);
+                assert!(!place::over(bar, grip));
+                assert!(!place::over(content, bar));
+                assert!(!place::over(content, grip));
+            }
+            let content = content_box(rect, corner);
+            let areas = media_areas(corner, content, true, keys, 1.5);
+            assert_eq!(areas.len(), 2);
+            let left = if corner.left() { 80 } else { 464 };
+            assert_eq!(
+                areas[0],
+                InputArea {
+                    x: left,
+                    y: 151,
+                    width: 66,
+                    height: 66
+                }
+            );
+            assert_eq!(areas[1].x, left + 180);
+        }
+    }
 
     #[test]
     fn plugin_faces_fit_the_output_and_skip_occupied_space() {

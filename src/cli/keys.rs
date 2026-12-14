@@ -90,8 +90,11 @@ fn spot() -> Json {
         "properties": {
             "x": { "type": "integer", "minimum": -100000, "maximum": 100000 },
             "y": { "type": "integer", "minimum": -100000, "maximum": 100000 },
+            "width": { "type": "integer", "minimum": 1, "maximum": 100000 },
+            "height": { "type": "integer", "minimum": 1, "maximum": 100000 },
         },
         "required": ["x", "y"],
+        "dependentRequired": { "width": ["height"], "height": ["width"] },
         "additionalProperties": false,
     })
 }
@@ -337,6 +340,23 @@ mod tests {
 
             if let Kind::Choice(choices, _) = &setting.kind {
                 assert_eq!(found["enum"], json!(choices.names), "{}", setting.key);
+            }
+        }
+    }
+
+    #[test]
+    fn desk_place_schema_allows_an_optional_pair_of_dimensions() {
+        let schema: Json = serde_json::from_str(&schema()).unwrap();
+        let output = &schema["properties"]["output"]["additionalProperties"];
+        for root in [&schema, output] {
+            let place = at(root, "desk.place.clock").unwrap();
+            assert_eq!(place["required"], json!(["x", "y"]));
+            for (dimension, other) in [("width", "height"), ("height", "width")] {
+                assert_eq!(
+                    place["properties"][dimension],
+                    json!({ "type": "integer", "minimum": 1, "maximum": 100000 })
+                );
+                assert_eq!(place["dependentRequired"][dimension], json!([other]));
             }
         }
     }

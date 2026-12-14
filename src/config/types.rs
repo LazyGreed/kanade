@@ -61,6 +61,9 @@ pub struct Config {
     // `wallpaper.moving`: an animated GIF or APNG is drawn by the shell rather than left to awww,
     // which shows its first picture
     pub wallpaper_moving: bool,
+    pub wallpaper_parallax: bool,
+    pub wallpaper_gradient: bool,
+    pub wallpaper_glow: bool,
 
     // `calendar.paths`: the iCalendar files and directories the calendar reads, else the default
     // directory
@@ -131,6 +134,9 @@ pub struct Config {
     pub lock_clock_layout: &'static str,
     pub lock_widgets: &'static str,
     pub lock_avatar: bool,
+    pub lock_depth: bool,
+    pub lock_animated: bool,
+    pub lock_spectrum: bool,
 
     // `lock.pam_service`, none being the default service (`lock::PAM`)
     pub lock_pam: Option<String>,
@@ -675,6 +681,9 @@ impl Default for Config {
             transition: Transition::default(),
             wallpaper_per_monitor: true,
             wallpaper_moving: false,
+            wallpaper_parallax: false,
+            wallpaper_gradient: false,
+            wallpaper_glow: false,
             calendars: Vec::new(),
             reminder: 0,
             subscriptions: Vec::new(),
@@ -712,6 +721,9 @@ impl Default for Config {
             lock_clock_layout: "classic",
             lock_widgets: "none",
             lock_avatar: true,
+            lock_depth: false,
+            lock_animated: false,
+            lock_spectrum: false,
             lock_pam: None,
             lock_grace: 0,
             sddm_theme: None,

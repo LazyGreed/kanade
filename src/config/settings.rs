@@ -1712,6 +1712,7 @@ pub const DESK_FACES: &[&str] = &["clock", "weather", "agenda", "notes", "media"
 pub struct Spot {
     pub x: i32,
     pub y: i32,
+    pub size: Option<(u32, u32)>,
 }
 
 impl Spot {
@@ -1719,10 +1720,9 @@ impl Spot {
     const FAR: i64 = 100_000;
 
     pub fn new(x: i32, y: i32) -> Self {
-        Spot { x, y }
+        Spot { x, y, size: None }
     }
 
-    // `{ x = 100, y = 200 }`, and nothing else
     fn read(face: &str, value: &Value) -> Result<Self, String> {
         let table = value
             .as_table()
@@ -1743,11 +1743,27 @@ impl Spot {
         };
         let (x, y) = (whole("x")?, whole("y")?);
 
-        if let Some(key) = table.keys().find(|key| !matches!(key.as_str(), "x" | "y")) {
-            return Err(format!("{face}: {key} means nothing here, only x and y"));
+        if let Some(key) = table
+            .keys()
+            .find(|key| !matches!(key.as_str(), "x" | "y" | "width" | "height"))
+        {
+            return Err(format!("{face}: unknown dimension or coordinate {key}"));
         }
-
-        Ok(Spot { x, y })
+        let mut spot = Self::new(x, y);
+        if table.contains_key("width") || table.contains_key("height") {
+            let dimension = |key: &str| {
+                table
+                    .get(key)
+                    .and_then(Value::as_integer)
+                    .filter(|v| (1..=Self::FAR).contains(v))
+                    .map(|v| v as u32)
+                    .ok_or_else(|| {
+                        format!("{face}: expected {key} in whole px from 1 to {}", Self::FAR)
+                    })
+            };
+            spot.size = Some((dimension("width")?, dimension("height")?));
+        }
+        Ok(spot)
     }
 
     pub fn value(self) -> Value {
@@ -1755,6 +1771,10 @@ impl Spot {
 
         table.insert(String::from("x"), Value::Integer(i64::from(self.x)));
         table.insert(String::from("y"), Value::Integer(i64::from(self.y)));
+        if let Some((width, height)) = self.size {
+            table.insert(String::from("width"), Value::Integer(i64::from(width)));
+            table.insert(String::from("height"), Value::Integer(i64::from(height)));
+        }
 
         Value::Table(table)
     }
@@ -1879,7 +1899,7 @@ pub const DESK: &[Setting] = &[
     Setting {
         key: "desk.place",
         label: "Desk face places",
-        help: "face = where it stands on the output, its top left corner in px from the output's top left: clock, weather, agenda, media or notes; a face given no place stands in the corner desk.clock_corner says, and dragging a face's handle sets this",
+        help: "set x and y in pixels from the output’s top left, optionally with width and height, for clock, weather, agenda, media or notes. Drag the bar to move a face or the diagonal grip to resize it",
         kind: Kind::DeskPlaces(Field {
             get: |config| config.desk_place.clone(),
             set: |config, place| config.desk_place = place,
@@ -2115,6 +2135,36 @@ pub const WALLPAPER: &[Setting] = &[
             hint: Some("Play animated GIFs, APNGs and local videos"),
             ..Tail::DEFAULT
         },
+    },
+    Setting {
+        key: "wallpaper.parallax",
+        label: "Wallpaper parallax",
+        help: "shift the wallpaper to give the desktop a sense of depth",
+        kind: Kind::Switch(Field {
+            get: |config| config.wallpaper_parallax,
+            set: |config, on| config.wallpaper_parallax = on,
+        }),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "wallpaper.gradient",
+        label: "Wallpaper gradient",
+        help: "shade the wallpaper with a color gradient",
+        kind: Kind::Switch(Field {
+            get: |config| config.wallpaper_gradient,
+            set: |config, on| config.wallpaper_gradient = on,
+        }),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "wallpaper.glow",
+        label: "Wallpaper glow",
+        help: "add a soft glow to the wallpaper",
+        kind: Kind::Switch(Field {
+            get: |config| config.wallpaper_glow,
+            set: |config, on| config.wallpaper_glow = on,
+        }),
+        tail: Tail::DEFAULT,
     },
     Setting {
         key: "wallpaper.transition_duration",
@@ -2639,6 +2689,36 @@ pub const LOCK: &[Setting] = &[
             per_output: true,
             ..Tail::DEFAULT
         },
+    },
+    Setting {
+        key: "lock.depth",
+        label: "Clock depth",
+        help: "layer the clock with the lock screen background",
+        kind: Kind::Switch(Field {
+            get: |config| config.lock_depth,
+            set: |config, on| config.lock_depth = on,
+        }),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "lock.animated",
+        label: "Animated background",
+        help: "allow motion in the lock screen background",
+        kind: Kind::Switch(Field {
+            get: |config| config.lock_animated,
+            set: |config, on| config.lock_animated = on,
+        }),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
+        key: "lock.spectrum",
+        label: "Audio spectrum",
+        help: "show an audio spectrum on the lock screen",
+        kind: Kind::Switch(Field {
+            get: |config| config.lock_spectrum,
+            set: |config, on| config.lock_spectrum = on,
+        }),
+        tail: Tail::DEFAULT,
     },
     Setting {
         key: "lock.media",

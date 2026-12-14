@@ -34,6 +34,8 @@ pub const BAR: f32 = 3.0;
 pub struct Room {
     pub output: (f32, f32),
     pub island: Option<Rect>,
+    // The fixed corner and natural height when pulling the opposite corner.
+    pub resize: Option<(Corner, f32)>,
 }
 
 // one face being moved, or moved and just let go
@@ -49,9 +51,8 @@ struct Moving {
     // whether the pointer is still down on it
     held: bool,
 
-    // where the pointer last was on the handle, as the handle reports it, and where the box is now:
-    // a move carries the box by how far that point has moved, never by where it is from the box
-    last: Point,
+    // Pointer position on the output at press time, independent of subsequent redraws.
+    press: Point,
     to: Rect,
 }
 
@@ -64,6 +65,8 @@ pub struct Places {
     // the outputs whose pointer is on a handle, so the window asks for the keyboard before the press
     // that takes hold, as the notes card does
     over: BTreeSet<String>,
+    // Escape cancels the whole gesture, including motion before the button comes up.
+    cancelled: BTreeSet<String>,
 }
 
 impl Service for Places {
@@ -94,6 +97,9 @@ impl Places {
         room: Room,
         point: Point,
     ) {
+        if self.cancelled.contains(monitor) {
+            return;
+        }
         let held = self
             .moving(monitor)
             .filter(|at| at.face == face && at.held)
@@ -107,7 +113,7 @@ impl Places {
                     stored,
                     from: drawn,
                     held: true,
-                    last: point,
+                    press: point,
                     to: drawn,
                 },
             );
@@ -115,25 +121,22 @@ impl Places {
             return;
         };
 
-        // the handle reports its point in its own space, so only its move since the last report
-        // says how far the face travels, not where it stands in the box
-        let delta = (point.x - at.last.x, point.y - at.last.y);
-        let to = clear(shifted(at.to, delta, room.output), room.island, room.output);
-
-        self.moving.insert(
-            monitor.to_owned(),
-            Moving {
-                held: true,
-                last: point,
-                to,
-                ..at
-            },
-        );
+        let delta = (point.x - at.press.x, point.y - at.press.y);
+        let candidate = match room.resize {
+            None => shifted(at.from, delta, room.output),
+            Some((corner, height)) => resized(at.from, delta, corner, height, room.output),
+        };
+        let to = clear(candidate, room.island, room.output);
+        self.moving.insert(monitor.to_owned(), Moving { to, ..at });
     }
 
     // the pointer let go: the face stays where it is, and a drag it started is over
     fn let_go(&mut self, monitor: &str) -> Option<(&'static str, Spot, Spot)> {
+        self.cancelled.remove(monitor);
         let at = self.moving.get_mut(monitor)?;
+        if !at.held {
+            return None;
+        }
 
         at.held = false;
 
@@ -145,10 +148,18 @@ impl Places {
         self.moving.remove(monitor);
     }
 
+    fn cancel(&mut self, monitor: &str) {
+        if self.moving(monitor).is_some_and(|at| at.held) {
+            self.cancelled.insert(monitor.to_owned());
+            self.back(monitor);
+        }
+    }
+
     // the Desk window went away: its face goes with it, and no handle of it is hovered
     fn clear(&mut self, monitor: &str) {
         self.moving.remove(monitor);
         self.over.remove(monitor);
+        self.cancelled.remove(monitor);
     }
 }
 
@@ -196,29 +207,125 @@ fn edge(corner: Corner, output: (f32, f32), width: f32) -> f32 {
  * and what a place the config gives is kept to
  */
 pub fn on_output(rect: Rect, output: (f32, f32)) -> Rect {
-    let keep = |at: f32, size: f32, room: f32| match size + 2.0 * MARGIN <= room {
-        true => at.clamp(MARGIN, room - MARGIN - size),
-        // a face too big for the margin still starts at it, as the stack does
-        false => MARGIN,
+    let width = rect.width.min(available(output.0));
+    let height = rect.height.min(available(output.1));
+    let keep = |at: f32, size: f32, room: f32| {
+        let end = room - size;
+        let margin = inset(room);
+        at.clamp(margin, (end - margin).max(margin))
     };
-
     Rect {
-        x: keep(rect.x, rect.width, output.0),
-        y: keep(rect.y, rect.height, output.1),
-        ..rect
+        x: keep(rect.x, width, output.0),
+        y: keep(rect.y, height, output.1),
+        width,
+        height,
     }
 }
 
-// the box `from` moved by `delta`, kept whole on the output
+fn inset(length: f32) -> f32 {
+    MARGIN.min((length / 4.0).floor())
+}
+
+fn available(length: f32) -> f32 {
+    (length - 2.0 * inset(length)).max(1.0)
+}
+
+const SNAP: f32 = 8.0;
+
+fn snap(value: f32, low: f32, high: f32) -> f32 {
+    if (value - low).abs() <= SNAP {
+        low
+    } else if (value - high).abs() <= SNAP {
+        high
+    } else {
+        value
+    }
+}
+
 pub fn shifted(from: Rect, delta: (f32, f32), output: (f32, f32)) -> Rect {
     on_output(
         Rect {
-            x: from.x + delta.0,
-            y: from.y + delta.1,
+            x: snap(
+                from.x + delta.0,
+                inset(output.0),
+                output.0 - inset(output.0) - from.width,
+            ),
+            y: snap(
+                from.y + delta.1,
+                inset(output.1),
+                output.1 - inset(output.1) - from.height,
+            ),
             ..from
         },
         output,
     )
+}
+
+fn bounded(size: f32, natural: f32, room: f32) -> f32 {
+    let max = (natural * 3.0).min(room).max(1.0);
+    size.clamp((natural * 0.65).ceil().max(HANDLE).min(max), max)
+}
+
+fn resized(
+    from: Rect,
+    delta: (f32, f32),
+    corner: Corner,
+    natural_height: f32,
+    output: (f32, f32),
+) -> Rect {
+    let dimension = |size: f32, change: f32, natural: f32, room: f32| {
+        let proposed = size + change;
+        let snapped = if (proposed - room).abs() <= SNAP {
+            room
+        } else {
+            proposed
+        };
+        bounded(snapped, natural, room)
+    };
+    let width = if corner.left() {
+        dimension(
+            from.width,
+            delta.0,
+            super::WIDTH,
+            output.0 - inset(output.0) - from.x,
+        )
+    } else {
+        dimension(
+            from.width,
+            -delta.0,
+            super::WIDTH,
+            from.right() - inset(output.0),
+        )
+    };
+    let height = if corner.top() {
+        dimension(
+            from.height,
+            delta.1,
+            natural_height,
+            output.1 - inset(output.1) - from.y,
+        )
+    } else {
+        dimension(
+            from.height,
+            -delta.1,
+            natural_height,
+            from.bottom() - inset(output.1),
+        )
+    };
+    Rect {
+        x: if corner.left() {
+            from.x
+        } else {
+            from.right() - width
+        },
+        y: if corner.top() {
+            from.y
+        } else {
+            from.bottom() - height
+        },
+        width,
+        height,
+    }
 }
 
 /*
@@ -285,17 +392,22 @@ pub fn at(
     output: (f32, f32),
 ) -> Rect {
     match places.moving(monitor) {
-        Some(at) if at.face == face && at.stored == stored => at.to,
+        Some(at) if at.face == face && at.stored == stored => on_output(at.to, output),
         _ => match stored {
             Some(spot) => on_output(
                 Rect {
                     x: spot.x as f32,
                     y: spot.y as f32,
-                    ..stack
+                    width: spot.size.map_or(stack.width, |(w, _)| {
+                        bounded(w as f32, stack.width, available(output.0))
+                    }),
+                    height: spot.size.map_or(stack.height, |(_, h)| {
+                        bounded(h as f32, stack.height, available(output.1))
+                    }),
                 },
                 output,
             ),
-            None => stack,
+            None => on_output(stack, output),
         },
     }
 }
@@ -303,7 +415,12 @@ pub fn at(
 // the handle at a face's inner edge, in the window's own space: the side away from the corner, where
 // the face draws nothing
 pub fn handle(rect: Rect, corner: Corner) -> Rect {
-    let (width, height) = (HANDLE.min(rect.width), HANDLE.min(rect.height));
+    let width = HANDLE.min(if rect.height < 3.0 * HANDLE {
+        rect.width / 2.0
+    } else {
+        rect.width
+    });
+    let height = HANDLE.min(rect.height);
 
     Rect {
         x: match corner.left() {
@@ -314,6 +431,24 @@ pub fn handle(rect: Rect, corner: Corner) -> Rect {
         width,
         height,
     }
+}
+
+// The resize grip shares the inner edge, beside the move bar on single-line faces.
+pub fn resize_handle(rect: Rect, corner: Corner) -> Rect {
+    let mut grip = handle(rect, corner);
+    if rect.height < 3.0 * HANDLE {
+        grip.x += if corner.left() {
+            -grip.width
+        } else {
+            grip.width
+        };
+    }
+    grip.y = if corner.top() {
+        rect.bottom() - grip.height
+    } else {
+        rect.y
+    };
+    grip
 }
 
 // a press on a handle, and every move after it, on this output
@@ -336,7 +471,9 @@ pub fn drag(
  */
 pub fn release(monitor: &str, released: bool) {
     if !released || !Monitors::read().has(monitor) {
-        Places::write().back(monitor);
+        let mut places = Places::write();
+        places.cancelled.remove(monitor);
+        places.back(monitor);
 
         return;
     }
@@ -373,7 +510,10 @@ pub fn hide(monitor: &str) {
     {
         let places = Places::read();
 
-        if places.moving(monitor).is_none() && !places.over.contains(monitor) {
+        if places.moving(monitor).is_none()
+            && !places.over.contains(monitor)
+            && !places.cancelled.contains(monitor)
+        {
             return;
         }
     }
@@ -383,14 +523,18 @@ pub fn hide(monitor: &str) {
     thread::spawn(move || Places::write().clear(&name));
 }
 
-// a box's corner as the config keeps it, in whole px
+// Commit all four dimensions in whole logical pixels on release.
 fn kept(rect: Rect) -> Spot {
-    Spot::new(rect.x.round() as i32, rect.y.round() as i32)
+    Spot {
+        x: rect.x.round() as i32,
+        y: rect.y.round() as i32,
+        size: Some((rect.width.round() as u32, rect.height.round() as u32)),
+    }
 }
 
 // the face goes back to where it stood before the drag: Escape, or the keyboard leaving the window
 pub fn back(monitor: &str) {
-    Places::write().back(monitor);
+    Places::write().cancel(monitor);
 }
 
 // whether the pointer is on a handle or holding one, so the window asks for the keyboard, for Escape
@@ -432,6 +576,7 @@ mod tests {
         Room {
             output: OUTPUT,
             island,
+            resize: None,
         }
     }
 
@@ -466,6 +611,98 @@ mod tests {
                 y: point.1,
             },
         );
+    }
+
+    #[test]
+    fn snapping_does_not_trap_small_moves_or_accumulate_after_redraw() {
+        let mut places = Places::default();
+        let from = boxes(Corner::TopLeft)[0];
+        for shift in [0.0, 4.0, 7.0, 10.0] {
+            let drawn = at(&places, MONITOR, "clock", None, from, OUTPUT);
+            let point = Point {
+                x: 450.0 + shift,
+                y: 120.0 + shift,
+            };
+            places.drag(MONITOR, "clock", drawn, None, room(None), point);
+            let to = places.moving(MONITOR).unwrap().to;
+            let expected = if shift <= SNAP {
+                MARGIN
+            } else {
+                MARGIN + shift
+            };
+            assert_eq!((to.x, to.y), (expected, expected));
+        }
+    }
+
+    #[test]
+    fn resize_keeps_the_opposite_corner_and_restores_on_restart() {
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let from = Rect {
+                x: 500.0,
+                y: 400.0,
+                width: WIDTH,
+                height: 150.0,
+            };
+            let dx: f32 = if corner.left() { 1.0 } else { -1.0 };
+            let dy: f32 = if corner.top() { 1.0 } else { -1.0 };
+            let resize = |d: f32| resized(from, (dx * d, dy * d), corner, from.height, OUTPUT);
+            let large = resize(5000.0);
+            assert_eq!(large, on_output(large, OUTPUT));
+            assert!(large.width <= WIDTH * 3.0 && large.height <= 450.0);
+            let small = resize(-5000.0);
+            assert_eq!((small.width, small.height), (273.0, 98.0));
+            let to = resize(60.0);
+            assert_eq!((to.width, to.height), (480.0, 210.0));
+            assert_eq!(to.x, if corner.left() { from.x } else { from.x - 60.0 });
+            assert_eq!(to.y, if corner.top() { from.y } else { from.y - 60.0 });
+            assert_eq!(
+                at(
+                    &Places::default(),
+                    MONITOR,
+                    "clock",
+                    Some(kept(to)),
+                    from,
+                    OUTPUT
+                ),
+                to
+            );
+        }
+    }
+
+    #[test]
+    fn resize_clears_the_island_and_escape_ignores_motion_until_release() {
+        let mut places = Places::default();
+        let from = boxes(Corner::TopLeft)[0];
+        let island = Rect {
+            x: 500.0,
+            y: 8.0,
+            width: 300.0,
+            height: 70.0,
+        };
+        let room = Room {
+            resize: Some((Corner::TopLeft, from.height)),
+            ..room(Some(island))
+        };
+        let pull = |places: &mut Places, x| {
+            places.drag(MONITOR, "clock", from, None, room, Point { x, y: 190.0 })
+        };
+        pull(&mut places, 460.0);
+        pull(&mut places, 550.0);
+        let to = places.moving(MONITOR).unwrap().to;
+        assert_eq!(to.width, WIDTH + 90.0);
+        assert!(!over(to, island));
+        places.cancel(MONITOR);
+        pull(&mut places, 610.0);
+        assert!(places.let_go(MONITOR).is_none());
+        assert_eq!(at(&places, MONITOR, "clock", None, from, OUTPUT), from);
+        pull(&mut places, 460.0);
+        pull(&mut places, 550.0);
+        assert_eq!(places.let_go(MONITOR).unwrap().2, kept(to));
     }
 
     // the Desk as it has always stood: the faces one under the other from the corner's top, the
@@ -641,7 +878,7 @@ mod tests {
 
         let free = at(&places, MONITOR, "clock", None, stack, OUTPUT);
 
-        assert_eq!((free.x, free.y), (390.0, 528.0));
+        assert_eq!((free.x, free.y), (390.0, 490.0));
 
         // with no Island there, nor is there a side to keep out of
         assert_eq!(clear(dragged, None, OUTPUT), dragged);
@@ -687,7 +924,14 @@ mod tests {
 
         let spot = kept(at(&places, MONITOR, "clock", None, stack, OUTPUT));
 
-        assert_eq!(spot, Spot::new(690, 390));
+        assert_eq!(
+            spot,
+            Spot {
+                x: 690,
+                y: 390,
+                size: Some((420, 150))
+            }
+        );
         assert_ne!(spot, kept(stack));
     }
 
