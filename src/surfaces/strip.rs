@@ -5,6 +5,7 @@
 //! columns and stacked tiles, Enter focuses, Escape collapses.
 
 mod drag;
+mod reorder;
 
 use drag::Interaction;
 use kanade_runtime::service::{self, Service};
@@ -116,9 +117,14 @@ pub fn start() {
 }
 
 // what a target the ring can be on
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum At {
     Window(u64),
+    Move {
+        workspace: u64,
+        target: u64,
+        up: bool,
+    },
 }
 
 impl Service for Focus<At> {
@@ -321,23 +327,47 @@ fn ring_grid(strips: &[Strip]) -> Vec<Vec<(At, f32)>> {
     grid
 }
 
-// Reveal the whole workspace, including its header. Empty workspaces take up space but
-// have no keyboard row, and one workspace may have several rows of tiles.
+// Keep the first window selected by default. Header actions are reachable to its right,
+// including on empty workspaces where there is no window to select.
+fn navigation(seen: &Seen, strips: &[Strip], workspaces: &[WorkspaceInfo]) -> Vec<Vec<(At, f32)>> {
+    let mut grid = Vec::new();
+    for (strip, workspace) in strips.iter().zip(workspaces) {
+        let mut rows = ring_grid(std::slice::from_ref(strip));
+        for at in reorder::moves(seen, workspace) {
+            if rows.is_empty() {
+                rows.push(Vec::new());
+            }
+            let x = if matches!(at, At::Move { up: true, .. }) {
+                1.05
+            } else {
+                1.15
+            };
+            rows[0].push((at, x));
+        }
+        grid.extend(rows);
+    }
+    grid
+}
+
+// Reveal the whole workspace, including its header.
 fn reveal_workspace(strips: &[Strip], ring: Option<At>, visit: u64) -> Option<(usize, u64)> {
     use std::hash::{DefaultHasher, Hash, Hasher};
 
-    let At::Window(id) = ring?;
-    let index = strips.iter().position(|strip| {
-        strip.floating.contains(&id)
-            || strip
-                .columns
-                .iter()
-                .any(|column| column.windows.contains(&id))
+    let at = ring?;
+    let index = strips.iter().position(|strip| match at {
+        At::Move { workspace, .. } => strip.workspace == workspace,
+        At::Window(id) => {
+            strip.floating.contains(&id)
+                || strip
+                    .columns
+                    .iter()
+                    .any(|column| column.windows.contains(&id))
+        }
     })?;
     // ScrollArea honors each token once. A reordered workspace needs a new request even
     // when the same window remains selected, while a redraw should allow manual scrolling.
     let mut token = DefaultHasher::new();
-    (visit, index, id).hash(&mut token);
+    (visit, index, at).hash(&mut token);
     Some((index, token.finish()))
 }
 
@@ -346,7 +376,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let seen = seen();
     let workspaces = strip_workspaces(&seen);
     let strips = strips(&seen.windows, &workspaces);
-    let grid = ring_grid(&strips);
+    let grid = navigation(&seen, &strips, &workspaces);
 
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
@@ -477,6 +507,11 @@ fn workspace(seen: &Seen, strip: &Strip, ring: Option<At>, interaction: Interact
         ));
     }
 
+    if let Some(info) = info {
+        for at in reorder::moves(seen, info) {
+            title_children.push(Box::new(reorder::button(at, ring, &name, seen)));
+        }
+    }
     let header = Row::new(title_children)
         .width(WIDTH)
         .height(HEADER)
@@ -691,7 +726,10 @@ fn tile(
         window.title.clone()
     };
 
-    let size = if height >= 40.0 && width >= 48.0 {
+    let preview = (interaction.open() && width >= 36.0 && height >= 24.0)
+        .then(|| crate::sources::windows::preview(window.id))
+        .flatten();
+    let size = if preview.is_none() && height >= 40.0 && width >= 48.0 {
         28.0
     } else {
         16.0
@@ -754,7 +792,27 @@ fn tile(
         if width < 70.0 {
             row_children.truncate(1);
         }
-        card.child(Row::new(row_children).gap(TILE_GAP).align(Center))
+        let caption = Row::new(row_children).gap(TILE_GAP).align(Center);
+        if let Some(image) = preview {
+            let caption_height = if height >= 48.0 && width >= 70.0 {
+                20.0
+            } else {
+                0.0
+            };
+            let picture = Rectangle::new()
+                .width(Parent)
+                .height(height - caption_height - 4.0)
+                .fill(image);
+            if caption_height > 0.0 {
+                card.child(
+                    Column::new(children![picture, caption.height(caption_height)]).width(Parent),
+                )
+            } else {
+                card.child(picture)
+            }
+        } else {
+            card.child(caption)
+        }
     } else {
         card
     };
@@ -826,15 +884,22 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
 pub fn key(monitor: &str, key: Key) -> bool {
     let seen = seen();
     let workspaces = strip_workspaces(&seen);
-    let grid = ring_grid(&strips(&seen.windows, &workspaces));
+    let grid = navigation(&seen, &strips(&seen.windows, &workspaces), &workspaces);
 
     pad::key(
         monitor,
         Surface::Strip,
         key,
         || grid.clone(),
-        |focus, At::Window(id)| {
-            focus_and_close(id, Some(monitor));
+        |focus, at| {
+            match at {
+                At::Window(id) => focus_and_close(id, Some(monitor)),
+                At::Move { .. } => {
+                    if let Some(action) = reorder::plan(&seen, at) {
+                        action.send();
+                    }
+                }
+            }
             focus
         },
     )
@@ -842,8 +907,10 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
 // the ring moved by a click lands hidden, as the pointer is what moves now
 pub fn click(at: At) {
-    pad::click(Surface::Strip, at, |focus, At::Window(id)| {
-        focus_and_close(id, None);
+    pad::click(Surface::Strip, at, |focus, at| {
+        if let At::Window(id) = at {
+            focus_and_close(id, None);
+        }
         focus
     });
 }
@@ -878,6 +945,39 @@ mod tests {
             is_active: index == 1,
             is_focused: index == 1,
         }
+    }
+
+    #[test]
+    fn keyboard_reaches_reorder_controls_including_empty_workspaces() {
+        let seen = Seen {
+            stream: Some(drag::Stream::Niri(8)),
+            workspaces: vec![info(103, 1), info(301, 2)],
+            windows: vec![window(10, 103, 1, 1, 400.0)],
+            ..Seen::default()
+        };
+        let layout = strips(&seen.windows, &seen.workspaces);
+        let grid = navigation(&seen, &layout, &seen.workspaces);
+        let focus = Focus::<At>::default().of(7, true);
+        assert_eq!(focus.ring(&grid), Some(At::Window(10)));
+        let (down, _) = focus.step(Key::Right, &grid).unwrap();
+        assert_eq!(
+            down.ring(&grid),
+            Some(At::Move {
+                workspace: 103,
+                target: 301,
+                up: false
+            })
+        );
+        let (up, _) = down.step(Key::Down, &grid).unwrap();
+        assert_eq!(reveal_workspace(&layout, up.ring(&grid), 7).unwrap().0, 1);
+        assert_eq!(
+            up.step(Key::Enter, &grid).unwrap().1,
+            Some(At::Move {
+                workspace: 301,
+                target: 103,
+                up: true
+            })
+        );
     }
 
     #[test]

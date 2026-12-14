@@ -158,6 +158,10 @@ pub(super) struct Interaction {
 }
 
 impl Interaction {
+    pub(super) fn open(self) -> bool {
+        self.session.is_some()
+    }
+
     pub fn read(session: Option<Session>) -> Self {
         let drag = Pointer::read()
             .drag

@@ -10,6 +10,8 @@
 //! read again only when an `app_id` or pinned id comes that none of them matches, or the config is
 //! reloaded, so nothing polls.
 
+mod previews;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::PathBuf;
@@ -25,6 +27,11 @@ use super::launch::Launch;
 use super::niri::{self, Heard, Window, WindowId};
 use super::umbriel::Umbriel;
 use crate::config;
+
+/// Request a live frame without blocking layout. Call only while the tile is shown.
+pub(crate) fn preview(window_id: u64) -> Option<kanade_runtime::Image> {
+    previews::request(window_id)
+}
 
 // the `.desktop` entry an app matched, as the Dock shows and launches it
 #[derive(Debug, Clone, PartialEq, Eq)]
