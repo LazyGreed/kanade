@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::activity::{Activity, Detail, Id, Kind};
+use super::activity::{Activity, Detail, Frame, Id, Kind, Lifetime};
 use super::fade::InPlace;
 use super::geometry::TRAY_SLOTS;
 
@@ -238,9 +238,7 @@ pub enum Input {
      */
     RightClick(Segment),
 
-    // routed but meaning nothing yet: the wheel belongs to the Surface under it; positive
-    // scrolls down. The view sets the speaker's level with it over Media or the volume
-    // (`IslandService::pointed`), which changes no Presentation
+    // Positive scrolls down the persistent stack. Surfaces keep their own wheel.
     Wheel(f32),
 
     // IPC or keybind asking for a Surface
@@ -262,10 +260,8 @@ pub enum Input {
 }
 
 impl Input {
-    // false for input no Presentation reacts to yet, so it neither ends a pending Peek or grace
-    // nor needs writing at all
     pub fn decides(self) -> bool {
-        !matches!(self, Input::Wheel(_))
+        !matches!(self, Input::Wheel(lines) if !lines.is_finite() || lines == 0.0)
     }
 
     // the user's own choice, which takes a pending AutoExpand over; the island's timers, a
@@ -274,7 +270,11 @@ impl Input {
         self.decides()
             && !matches!(
                 self,
-                Input::Hover(_) | Input::Unhover | Input::Preempt | Input::Release
+                Input::Hover(_)
+                    | Input::Unhover
+                    | Input::Preempt
+                    | Input::Release
+                    | Input::Wheel(_)
             )
     }
 }
@@ -297,7 +297,10 @@ struct Island {
     primary: Option<Id>,
     satellite: Option<Id>,
 
-    // a Peek only ever of one of the two, `set_shown` ends it once its Activity is neither
+    // Expanded layout uses the primary's Peek without taking a pin or keyboard hold.
+    preview: bool,
+
+    // A Peek only ever shows one of the two.
     raised: Option<Raised>,
 
     /*
@@ -481,8 +484,10 @@ impl Presentations {
             return None;
         }
 
-        match &self.islands.get(monitor).unwrap_or(&self.untouched).raised {
+        let island = self.islands.get(monitor).unwrap_or(&self.untouched);
+        match &island.raised {
             Some(Raised::Peek(id)) => Some(id),
+            None if island.preview => island.primary.as_ref(),
             _ => None,
         }
     }
@@ -520,6 +525,7 @@ impl Presentations {
             (Some(Raised::Expanded(surface)), ..) => Presentation::Expanded(*surface),
             (Some(Raised::Peek(_)), ..) => Presentation::Peek,
             (Some(Raised::Tray), ..) => Presentation::Tray(self.tray.min(TRAY_SLOTS) as u8),
+            (None, Some(_), _) if island.preview => Presentation::Peek,
             (None, Some(_), Some(_)) => Presentation::Split,
             (None, Some(_), None) => Presentation::Compact,
             (None, None, _) => Presentation::Rest,
@@ -531,8 +537,40 @@ impl Presentations {
      * while its Activity is still the primary or the top Satellite, so a later post starts at
      * Compact or Split again. An open Surface stays
      */
+    #[cfg(test)]
     pub fn set_shown(&mut self, monitor: &str, primary: Option<Id>, satellite: Option<Id>) {
         self.island(monitor).set_shown(primary, satellite);
+    }
+
+    pub(super) fn set_frame(&mut self, monitor: Option<&str>, frame: &Frame, layout: &str) {
+        let island = match monitor {
+            Some(name) => self.island(name),
+            None => &mut self.untouched,
+        };
+        let primary = frame.primary.as_ref();
+        let persistent = primary.is_some_and(|a| a.lifetime() == Lifetime::Persistent);
+        island.preview = layout == "expanded" && persistent;
+        let satellite = frame
+            .satellites
+            .first()
+            .filter(|_| layout == "auto")
+            .map(Activity::id);
+        // A surviving stack takes over the open Peek in place. A transient
+        // replacing it must not inherit interactive state such as a pin.
+        if let Some(Raised::Peek(id)) = &mut island.raised
+            && let Some(next) = primary.filter(|_| persistent)
+            && next.id() != id
+            && Some(&*id) != satellite
+        {
+            id.clone_from(next.id());
+        }
+        island.set_shown(primary.map(Activity::id).cloned(), satellite.cloned());
+    }
+
+    pub(super) fn browse(&mut self, monitor: &str, selected: &Id) {
+        if let Some(Raised::Peek(id)) = &mut self.island(monitor).raised {
+            id.clone_from(selected);
+        }
     }
 
     // the tray items there are now, which the Tray strip shows a slot for each, up to `TRAY_SLOTS`
@@ -545,6 +583,7 @@ impl Presentations {
     }
 
     // for every island not touched yet, which then starts from it
+    #[cfg(test)]
     pub fn set_untouched(&mut self, primary: Option<Id>, satellite: Option<Id>) {
         self.untouched.set_shown(primary, satellite);
     }
@@ -655,6 +694,10 @@ impl Presentations {
                     self.expand(monitor, surface);
                     self.island(monitor).pinned = true;
                 }
+            }
+            (Input::RightClick(_), Presentation::Peek) if island.raised.is_none() => {
+                island.peek(Segment::Primary);
+                island.pinned = true;
             }
             (Input::RightClick(_), Presentation::Peek | Presentation::Expanded(_)) => {
                 island.pinned = !island.pinned;
@@ -864,7 +907,10 @@ impl Presentations {
             && self
                 .islands
                 .get(monitor)
-                .is_none_or(|island| island.raised.is_none())
+                .unwrap_or(&self.untouched)
+                .raised
+                .is_none()
+            && self.get(monitor) != Presentation::Peek
     }
 
     // `peek down` raised what this island shows, so `peek up` has something to return
@@ -1242,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_changes_nothing_yet() {
+    fn wheel_alone_never_raises_a_presentation() {
         for setup in [&[][..], &[Input::Hover(Primary)], &[Input::Click(Primary)]] {
             for primary in [None, Some(Kind::Media)] {
                 let before = after(setup, primary);

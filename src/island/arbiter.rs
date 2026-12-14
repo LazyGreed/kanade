@@ -190,9 +190,7 @@ impl Arbiter {
 
     // `output` is the island's monitor; empty leaves `Scope::Output` out
     pub fn frame_on(&self, now: Instant, island: Island, output: &str) -> Frame {
-        let ranked = self.ranked(now, island.focused, output);
-
-        self.framed(&ranked, island.focused, now)
+        self.stack_on(now, island, output, false).select(None)
     }
 
     /*
@@ -201,12 +199,21 @@ impl Arbiter {
      */
     #[cfg(test)]
     pub fn beneath(&self, now: Instant, island: Island) -> Frame {
-        self.beneath_on(now, island, "")
+        self.stack_on(now, island, "", true).select(None)
     }
 
-    pub fn beneath_on(&self, now: Instant, island: Island, output: &str) -> Frame {
+    // Keep overflow available until a monitor has applied its own selection.
+    pub(super) fn stack_on(
+        &self,
+        now: Instant,
+        island: Island,
+        output: &str,
+        beneath: bool,
+    ) -> Frame {
         let mut ranked = self.ranked(now, island.focused, output);
-        ranked.retain(|entry| entry.activity.priority() != Priority::Feedback);
+        if beneath {
+            ranked.retain(|entry| entry.activity.priority() != Priority::Feedback);
+        }
 
         self.framed(&ranked, island.focused, now)
     }
@@ -230,7 +237,7 @@ impl Arbiter {
                 && matches!(activity.priority(), Priority::Ongoing | Priority::Critical)
         });
         let primary_id = primary.map(|index| body[index].activity.id());
-        let mut satellites: Vec<Activity> = ranked
+        let satellites = ranked
             .iter()
             .map(|entry| entry.activity.clone())
             .filter(|activity| Some(activity.id()) != primary_id)
@@ -241,13 +248,10 @@ impl Arbiter {
                         || media_beside && activity.priority() == Priority::Media)
             })
             .collect();
-        let overflow = satellites.len().saturating_sub(SATELLITES);
-        satellites.truncate(SATELLITES);
-
         Frame {
             primary: primary.map(|index| body[index].activity.clone()),
             satellites,
-            overflow,
+            overflow: 0,
         }
     }
 
@@ -321,6 +325,34 @@ impl Arbiter {
             && activity.kind() == Kind::Notification
             && matches!(activity.lifetime(), Lifetime::Transient(_))
             && activity.priority() != Priority::Critical
+    }
+}
+
+impl Frame {
+    // The user may browse persistent work, but never hide an interruption or
+    // promote an output-only notice to the body.
+    pub(super) fn browsable(activity: &Activity) -> bool {
+        activity.scope() != Scope::Output
+            && activity.lifetime() == Lifetime::Persistent
+            && matches!(activity.priority(), Priority::Ongoing | Priority::Media)
+    }
+
+    pub(super) fn select(mut self, selected: Option<&Id>) -> Self {
+        if let Some(id) = selected
+            && let Some(primary) = &mut self.primary
+            && Self::browsable(primary)
+            && let Some(index) = self
+                .satellites
+                .iter()
+                .position(|a| a.id() == id && Self::browsable(a))
+        {
+            let chosen = self.satellites.remove(index);
+            self.satellites
+                .insert(0, std::mem::replace(primary, chosen));
+        }
+        self.overflow = self.satellites.len().saturating_sub(SATELLITES);
+        self.satellites.truncate(SATELLITES);
+        self
     }
 }
 

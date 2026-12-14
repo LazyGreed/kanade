@@ -85,6 +85,8 @@ pub struct IslandService {
 
     // from `retime`, else the defaults
     timings: Timings,
+    layout: &'static str,
+    wheel: bool,
 
     /*
      * a left press's swell, from rest at 1.0; one press at a time, scoped to the monitor holding
@@ -137,6 +139,11 @@ struct Auto {
 
 #[derive(Clone, Default)]
 struct Island {
+    // A selection belongs to one output and survives short interruptions.
+    selected: Option<Id>,
+    scroll: f32,
+    can_browse: bool,
+
     // the pointer is in the input region and has not pressed Escape, so a press can take focus
     armed: bool,
 
@@ -237,6 +244,8 @@ impl Service for IslandService {
             focused_output: None,
             confirmed_output: None,
             timings,
+            layout: "auto",
+            wheel: true,
             press: Spring::new([1.0], timings.motion),
             pressed_on: None,
             sizes: Sizes::default(),
@@ -341,6 +350,11 @@ fn focus_toplevel(id: u64) {
 
 // the runtime seam: submodules under service/ stay pure, so anything naming the runtime or the
 // rest of Kanade lives here and they call these
+fn preferences() -> (&'static str, bool) {
+    let config = crate::config::get();
+    (config.island_layout, config.island_wheel)
+}
+
 pub(super) fn release_visit() {
     kanade_runtime::release_visit();
 }
@@ -2132,6 +2146,125 @@ mod tests {
         let id = |activity: &Option<Activity>| activity.as_ref().map(|a| a.id().clone());
 
         (id(&content.activity), id(&content.satellite))
+    }
+
+    #[test]
+    fn wheel_reaches_overflow_and_keeps_the_selection_local_through_interruptions() {
+        let now = Instant::now();
+        let mut island = focused_on(MONITOR, now);
+        for key in ["a", "b", "c", "d", "e"] {
+            island.post(timer(key), now);
+        }
+        let selected = |service: &IslandService, output| service.frame(output, now).primary;
+        island.input(MONITOR, Input::Wheel(-0.5), now);
+        assert_eq!(selected(&island, MONITOR), Some(timer("a")));
+        island.input(MONITOR, Input::Wheel(-0.5), now);
+        assert_eq!(selected(&island, MONITOR), Some(timer("b")));
+        assert_eq!(selected(&island, OTHER), Some(timer("a")));
+        assert_eq!(island.frame(MONITOR, now).overflow, 2);
+        island.post(battery(), now);
+        assert_eq!(selected(&island, MONITOR), Some(battery()));
+        island.withdraw(battery().id(), now);
+        assert_eq!(selected(&island, MONITOR), Some(timer("b")));
+        for key in ["a", "e", "d", "c", "b"] {
+            island.input(MONITOR, Input::Wheel(1.0), now);
+            assert_eq!(selected(&island, MONITOR), Some(timer(key)));
+        }
+        island.wheel = false;
+        island.input(MONITOR, Input::Wheel(1.0), now);
+        assert_eq!(selected(&island, MONITOR), Some(timer("b")));
+        island.withdraw(timer("b").id(), now);
+        assert_eq!(island.get(MONITOR).selected, None);
+    }
+
+    #[test]
+    fn stack_scroll_owns_the_wheel_only_while_there_is_a_choice() {
+        let now = Instant::now();
+        let mut island = focused_on(MONITOR, now);
+        island.post(media(), now);
+        assert_eq!(island.pointed(MONITOR), Some(media().id()));
+        island.post(timer("a"), now);
+        island.hover(MONITOR, true, true, now);
+        island.set_segment(MONITOR, Segment::Satellite);
+        assert_eq!(island.pointed(MONITOR), None);
+        island.input(MONITOR, Input::Wheel(1.0), now);
+        assert_eq!(island.deadline(), Some(now + HOVER_DELAY));
+        island.expire(now + HOVER_DELAY);
+        assert_eq!(segments(&island).0, Some(media().id().clone()));
+        island.withdraw(timer("a").id(), now + HOVER_DELAY);
+        assert_eq!(island.pointed(MONITOR), Some(media().id()));
+    }
+
+    #[test]
+    fn layout_changes_keep_clicks_and_peeks_on_the_visible_activity() {
+        let now = Instant::now();
+        let mut island = focused_on(MONITOR, now);
+        island.layout = "compact";
+        island.post(timer("a"), now);
+        island.post(timer("b"), now);
+        assert_eq!(island.presentation(MONITOR), Presentation::Compact);
+        assert_eq!(
+            island.presentations.under(MONITOR, Segment::Satellite),
+            Some(timer("a").id())
+        );
+        island.layout = "expanded";
+        island.sync(now);
+        for output in [MONITOR, OTHER] {
+            assert_eq!(island.presentation(output), Presentation::Peek);
+            assert_eq!(
+                island.get(output).content.target().activity,
+                Some(timer("a"))
+            );
+            assert!(!island.pinned(output));
+        }
+        island.input(MONITOR, Input::RightClick(Segment::Primary), now);
+        island.input(MONITOR, Input::Wheel(1.0), now);
+        assert_eq!(segments(&island).0, Some(timer("b").id().clone()));
+        island.layout = "auto";
+        island.withdraw(timer("b").id(), now);
+        assert_eq!(island.presentation(MONITOR), Presentation::Peek);
+        assert!(island.pinned(MONITOR));
+        assert_eq!(segments(&island).0, Some(timer("a").id().clone()));
+        island.withdraw(timer("a").id(), now);
+        assert_eq!(island.presentation(MONITOR), Presentation::Rest);
+        assert!(!island.pinned(MONITOR));
+    }
+
+    #[test]
+    fn stack_handoff_retargets_width_without_a_collapse_or_velocity_reset() {
+        let start = Instant::now();
+        let mut island = focused_on(MONITOR, start);
+        island.post(timer("a"), start);
+        island.post(timer("b"), start);
+        island.measure_compact(
+            HashMap::from([
+                (timer("a").id().clone(), 100),
+                (timer("b").id().clone(), 160),
+            ]),
+            start,
+        );
+        let before = island.heading(MONITOR, start).unwrap();
+        let at = start + ms(50);
+        let pose = island.shape(MONITOR, at);
+        let speed = island.velocity(MONITOR, at);
+        island.input(MONITOR, Input::Wheel(1.0), at);
+        assert_eq!(island.shape(MONITOR, at), pose);
+        assert_eq!(island.velocity(MONITOR, at), speed);
+        assert_eq!(
+            island.heading(MONITOR, at).unwrap().width,
+            before.width + 60.0
+        );
+        island.withdraw(timer("b").id(), at + ms(20));
+        assert_eq!(island.spring(MONITOR).unwrap().next_due(), None);
+        assert_eq!(island.presentation(MONITOR), Presentation::Compact);
+        island.post(timer("b"), at + ms(30));
+        island.retime(Timings {
+            motion: Mode::Reduced,
+            ..Timings::default()
+        });
+        island.input(MONITOR, Input::Wheel(1.0), at + ms(40));
+        assert_eq!(island.swap(MONITOR, at + ms(40)), 0.0);
+        assert_eq!(island.velocity(MONITOR, at + ms(40)), [0.0; 3]);
     }
 
     // the top Satellite leaves the dots for the trailing segment, and comes back as one
