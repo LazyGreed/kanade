@@ -1315,7 +1315,16 @@ impl Controller {
                 Ok(_) => Kept::Undone(self.revert(port)),
                 Err(why) => {
                     let reverted = self.revert_compositor(port);
-                    self.abandon_keep();
+                    if reverted.is_ok()
+                        && self
+                            .session
+                            .as_ref()
+                            .is_some_and(|s| !s.positions.is_empty())
+                    {
+                        self.confirm_keep();
+                    } else {
+                        self.abandon_keep();
+                    }
 
                     Kept::NotUndone(why, reverted)
                 }

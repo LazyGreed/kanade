@@ -521,9 +521,12 @@ pub(super) fn clock_due(port: &dyn Port) {
 
     ended_trial(result, "Reverted: no answer in time");
 
-    // the page shows what niri has again, as the worker's own tick does
     if over {
         Settings::write().outputs.resync(&output, &ALL_AXES);
+        // When the clock wins the race, tick no longer sees a trial to refresh.
+        if let Some(worker) = WORKER.locked().as_ref() {
+            let _ = worker.send(Job::Refresh);
+        }
     }
 
     show_trial();
