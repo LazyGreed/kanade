@@ -254,9 +254,21 @@ pub const PAGES: &[Page] = &[
                 ],
             },
             Section {
+                title: "Surface and effects",
+                rows: &[
+                    Row::Key("appearance.surface"),
+                    Row::Key("appearance.foreground"),
+                    Row::Key("appearance.gradient_end"),
+                    Row::Key("appearance.gradient_angle"),
+                    Row::Key("appearance.noise"),
+                    Row::Key("appearance.ambient"),
+                ],
+            },
+            Section {
                 title: "Desktop",
                 rows: &[
                     Row::Key("appearance.sync"),
+                    Row::Key("appearance.app_overrides"),
                     Row::Key("appearance.icon_theme"),
                     Row::Key("appearance.cursor_theme"),
                 ],
@@ -307,7 +319,11 @@ pub const PAGES: &[Page] = &[
             },
             Section {
                 title: "Size",
-                rows: &[Row::Key("island.width"), Row::Key("island.height")],
+                rows: &[
+                    Row::Key("island.layout"),
+                    Row::Key("island.width"),
+                    Row::Key("island.height"),
+                ],
             },
             Section {
                 title: "Presence",
@@ -622,6 +638,7 @@ pub const PAGES: &[Page] = &[
                 rows: &[
                     Row::Key("lock.backdrop"),
                     Row::Key("lock.clock_size"),
+                    Row::Key("lock.placement"),
                     Row::Key("lock.clock_layout"),
                     Row::Key("lock.widgets"),
                     Row::Key("lock.avatar"),

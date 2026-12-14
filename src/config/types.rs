@@ -127,6 +127,7 @@ pub struct Config {
     pub lock_backdrop: LockBackdrop,
     pub lock_media: LockMedia,
     pub lock_clock_size: u32,
+    pub lock_placement: &'static str,
     pub lock_clock_layout: &'static str,
     pub lock_widgets: &'static str,
     pub lock_avatar: bool,
@@ -161,6 +162,8 @@ pub struct Config {
     // `privacy.indicators`
     pub privacy_indicators: bool,
     pub clipboard_exclude: Option<String>,
+
+    pub island_layout: &'static str,
 
     // `island.wheel`
     pub island_wheel: bool,
@@ -279,6 +282,13 @@ pub struct Appearance {
     pub shape: Corners,
     pub accent: Accent,
     pub custom_accent: Option<String>,
+    pub surface: Option<String>,
+    pub foreground: Option<String>,
+    pub gradient_end: Option<String>,
+    pub gradient_angle: u32,
+    pub noise: u32,
+    pub ambient: u32,
+    pub app_overrides: String,
     pub high_contrast: bool,
     // Choices before automation, presets and higher contrast.
     pub(super) requested: Option<Requested>,
@@ -335,6 +345,13 @@ impl Default for Appearance {
             shape: Corners::default(),
             accent: Accent::default(),
             custom_accent: None,
+            surface: None,
+            foreground: None,
+            gradient_end: None,
+            gradient_angle: 0,
+            noise: 0,
+            ambient: 0,
+            app_overrides: String::new(),
             high_contrast: false,
             requested: None,
             finish: Finish::default(),
@@ -597,6 +614,11 @@ impl Transition {
         "contagion",
         "outline",
         "ripple",
+        "liquid",
+        "ink",
+        "pixelate",
+        "burn",
+        "depth",
     ];
 
     // those that grow or shrink a circle, from where the wallpaper was chosen; awww's "random" may
@@ -604,7 +626,17 @@ impl Transition {
     pub fn circle(self) -> bool {
         matches!(
             self.kind,
-            "grow" | "outer" | "random" | "contagion" | "outline" | "ripple"
+            "grow"
+                | "outer"
+                | "random"
+                | "contagion"
+                | "outline"
+                | "ripple"
+                | "liquid"
+                | "ink"
+                | "pixelate"
+                | "burn"
+                | "depth"
         )
     }
 }
@@ -676,6 +708,7 @@ impl Default for Config {
             lock_backdrop: LockBackdrop::default(),
             lock_media: LockMedia::default(),
             lock_clock_size: u32::from(kanade_lock::Preferences::default().clock_px),
+            lock_placement: "auto",
             lock_clock_layout: "classic",
             lock_widgets: "none",
             lock_avatar: true,
@@ -690,6 +723,7 @@ impl Default for Config {
             sddm_sync: false,
             privacy_indicators: true,
             clipboard_exclude: None,
+            island_layout: "auto",
             island_wheel: true,
             device_events: true,
             launcher_actions: true,

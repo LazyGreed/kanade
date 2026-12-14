@@ -205,7 +205,10 @@ pub fn reload() -> Outcome {
 
 fn sync_changed(old: &config::Appearance, new: &config::Appearance) -> bool {
     appearance::sync_changed(old, new)
-        || new.sync && (old.icon_theme != new.icon_theme || old.cursor_theme != new.cursor_theme)
+        || new.sync
+            && (old.surface != new.surface
+                || old.foreground != new.foreground
+                || old.app_overrides != new.app_overrides)
 }
 
 // Use the last accepted settings even if the file currently contains an error.
@@ -542,6 +545,23 @@ fn relevant(watches: &HashMap<WatchDescriptor, Vec<Want>>, event: &inotify::Even
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sync_tracks_colors_and_app_overrides_only_when_enabled() {
+        for change in [
+            |a: &mut config::Appearance| a.surface = Some("#012345".into()),
+            |a: &mut config::Appearance| a.foreground = Some("#ABCDEF".into()),
+            |a: &mut config::Appearance| a.app_overrides = "kitty=dark".into(),
+        ] {
+            let mut old = config::Appearance::default();
+            let mut next = old.clone();
+            change(&mut next);
+            assert!(!sync_changed(&old, &next));
+            old.sync = true;
+            next.sync = true;
+            assert!(sync_changed(&old, &next));
+        }
+    }
+
     #[test]
     fn sync_tracks_installed_theme_choices_only_when_enabled() {
         let mut old = config::Appearance::default();
