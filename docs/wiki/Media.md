@@ -2,6 +2,12 @@
 
 Run `kanade media open` and select a player. If the player supports seeking, drag the timeline or focus it and press Left or Right to move five seconds.
 
+## Album art and visualizer
+
+While a track plays, the cover in the Island and Media controls pulses with the bass. The meter follows the default PipeWire output, including sound from other apps. It uses the output monitor and never opens a microphone. If capture is unavailable, the cover and meter hold still.
+
+Search Settings for **Media visualizer**. Choose `bars` or `audio` for four frequency bands, `wave` for a wave, or `dots` for bass, mids and treble. Choose `off` or enable [reduced motion](Accessibility.md) to stop the pulse and meter capture.
+
 ## Synced lyrics
 
 Lyrics start off. Search [Settings](Settings.md) for **Synced lyrics** or add this to your [configuration](Configuration.md).

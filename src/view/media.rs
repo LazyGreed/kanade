@@ -1,7 +1,7 @@
 //! The Media forms, and the tiles, art and visualizer other forms borrow.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
 use kanade_runtime::{
@@ -27,11 +27,11 @@ use super::standing::{stacked, stacked_tile};
  * art, title, then whether it plays. The art is inset evenly top and bottom and further from the
  * body's round end, which would crowd its corner; the state mark keeps clear of the other end
  */
-pub(super) fn media_compact(change: Change, now: Instant) -> Rectangle {
+pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
     if upright() {
         return stacked(children![
             change.art(stacked_tile(), theme::radius::ART_COMPACT),
-            state(change.to.playing, accent(change.to), now),
+            state(change, accent(change.to)),
         ]);
     }
 
@@ -55,7 +55,7 @@ pub(super) fn media_compact(change: Change, now: Instant) -> Rectangle {
                     .size(theme::text::LABEL)
                     .weight(theme::text::SEMIBOLD)
                     .elide(),
-                state(change.to.playing, accent(change.to), now),
+                state(change, accent(change.to)),
             ])
             .width(Parent)
             .gap(9.0)
@@ -64,7 +64,7 @@ pub(super) fn media_compact(change: Change, now: Instant) -> Rectangle {
 }
 
 // the Compact with room for the artist under the title
-pub(super) fn media_peek(change: Change, now: Instant) -> Rectangle {
+pub(super) fn media_peek(change: Change, _now: Instant) -> Rectangle {
     let shape = shape(Presentation::Peek);
     let inset = 7.0;
     let lead = 12.0;
@@ -81,7 +81,7 @@ pub(super) fn media_peek(change: Change, now: Instant) -> Rectangle {
             Row::new(children![
                 change.art(shape.height - 2.0 * inset, theme::radius::ART_PEEK),
                 peek_lines(change),
-                state(change.to.playing, accent(change.to), now),
+                state(change, accent(change.to)),
             ])
             .width(Parent)
             .gap(12.0)
@@ -120,20 +120,27 @@ pub(crate) struct Change<'a> {
     from: Option<&'a Track>,
     to: &'a Track,
     rise: f32,
+    bars: Option<[u8; spectrum::BARS]>,
 }
 
 impl<'a> Change<'a> {
     pub(crate) fn of(to: &'a Track, dissolve: Option<&'a Dissolve<Track>>, now: Instant) -> Self {
+        let settings = config::get();
+        let bars = live(to.playing, settings.visualizer, settings.island.motion)
+            .then(|| spectrum::sample(now))
+            .flatten();
         match dissolve.filter(|dissolve| dissolve.target().in_place(to)) {
             Some(dissolve) => Self {
                 from: dissolve.from(now),
                 to,
                 rise: dissolve.rise(now),
+                bars,
             },
             None => Self {
                 from: None,
                 to,
                 rise: 1.0,
+                bars,
             },
         }
     }
@@ -144,7 +151,7 @@ impl<'a> Change<'a> {
             .width(side)
             .height(side)
             .opacity(self.rise)
-            .child(art(self.to, side, radius));
+            .child(cover(self.to, side, radius, zoom(self.bars)));
 
         let layers = match self.from {
             Some(from) => children![art(from, side, radius), to],
@@ -169,11 +176,23 @@ impl<'a> Change<'a> {
     }
 }
 
-/*
- * the cover over a quiet tile with a note, so the tile shows while it decodes, when it never
- * will, and for web art, all at the same size
- */
-pub(crate) fn art(track: &Track, side: f32, radius: f32) -> Stack {
+fn live(playing: bool, style: Visualizer, motion: Mode) -> bool {
+    playing && style != Visualizer::Off && motion != Mode::Reduced
+}
+
+// Bass drives the cover inside its fixed frame. The lower mids carry lighter percussion.
+fn zoom(bars: Option<[u8; spectrum::BARS]>) -> f32 {
+    let [bass, low_mid, ..] = bars.unwrap_or_default();
+    let strength = (0.8 * f32::from(bass) + 0.2 * f32::from(low_mid)) / f32::from(spectrum::PEAK);
+    1.0 + 0.07 * strength.min(1.0)
+}
+
+fn art(track: &Track, side: f32, radius: f32) -> Stack {
+    cover(track, side, radius, 1.0)
+}
+
+// Only the picture moves. Its placeholder and outline stay put while it decodes.
+fn cover(track: &Track, side: f32, radius: f32, zoom: f32) -> Stack {
     let roles = theme::island();
 
     tile_with(
@@ -182,6 +201,7 @@ pub(crate) fn art(track: &Track, side: f32, radius: f32) -> Stack {
         side,
         radius,
         &roles,
+        zoom,
     )
 }
 
@@ -201,6 +221,7 @@ pub(crate) fn tile(
         side,
         radius,
         roles,
+        1.0,
     )
 }
 
@@ -210,6 +231,7 @@ fn tile_with(
     side: f32,
     radius: f32,
     roles: &ThemeRoles,
+    zoom: f32,
 ) -> Stack {
     let tile = Rectangle::new()
         .width(side)
@@ -226,14 +248,22 @@ fn tile_with(
         // decoded at twice its size, crisp at scale 2, and the cache keeps no full-size covers
         let pixels = (side * 2.0) as u32;
 
-        layers.push(Box::new(
+        let image = Rectangle::new()
+            .width(side)
+            .height(side)
+            .fill(Image::cover(path).thumbnail(pixels, pixels));
+        let picture = if zoom > 1.0 {
             Rectangle::new()
                 .width(side)
                 .height(side)
                 .radius(radius)
                 .continuous()
-                .fill(Image::cover(path).thumbnail(pixels, pixels)),
-        ));
+                .clip()
+                .child(image.scale(zoom))
+        } else {
+            image.radius(radius).continuous()
+        };
+        layers.push(Box::new(picture));
     }
 
     // crisp 1px inner hairline so dark album art never merges invisibly into the Island surface
@@ -265,7 +295,11 @@ static DISC: LazyLock<Mutex<HashMap<String, (Instant, f32)>>> =
  * keeps its angle while paused, so pausing never snaps it back. Reduced motion holds it still
  */
 pub(crate) fn disc(track: &Track, output: &str, side: f32, now: Instant) -> Rectangle {
-    let angle = turn(track.playing, output, now);
+    let angle = if track.art.is_some() {
+        turn(track.playing, output, now)
+    } else {
+        0.0
+    };
 
     Rectangle::new()
         .width(side)
@@ -306,11 +340,6 @@ pub(crate) fn accent(track: &Track) -> Color {
 // how tall the visualizer's row is
 const TALL: f32 = 14.0;
 
-/*
- * `media.visualizer` selects bars, wave, or dots in the artwork accent. The captured spectrum drives
- * them when available; a stream that has not answered falls back to synthetic motion. Off draws
- * still bars; paused draws the pause mark.
- */
 pub(super) fn compact_state_width(playing: bool) -> f32 {
     if !playing {
         return 8.0;
@@ -337,97 +366,30 @@ fn bar_opacity(index: usize, total: usize) -> f32 {
     }
 }
 
-pub(crate) fn state(playing: bool, ink: Color, now: Instant) -> Row {
+pub(crate) fn state(change: Change, ink: Color) -> Row {
+    if !change.to.playing {
+        let paused = theme::island().on_surface_variant;
+        let bars = children![mark(3.0, 10.0, paused, 0.85), mark(3.0, 10.0, paused, 0.85)];
+        return Row::new(bars).height(TALL).gap(2.5).align(Center);
+    }
+
     let style = config::get().visualizer;
-    if !playing || style == Visualizer::Off {
-        if playing {
+    // Keep the chosen mark's dimensions while waiting for the first sample.
+    let bars = change.bars.unwrap_or([32, 80, 56, 24]);
+    match style {
+        Visualizer::Bars | Visualizer::Audio => audio_bars(bars, ink),
+        Visualizer::Wave => audio_wave(bars, ink),
+        Visualizer::Dots => audio_dots(bars, ink),
+        Visualizer::Off => {
             let color = theme::island().on_surface;
             let bars = children![
                 mark(3.0, 7.0, color, 0.82),
                 mark(3.0, 12.0, color, 1.0),
                 mark(3.0, 9.0, color, 0.82),
             ];
-            return Row::new(bars).height(TALL).gap(2.0).align(Center);
+            Row::new(bars).height(TALL).gap(2.0).align(Center)
         }
-
-        let paused = theme::island().on_surface_variant;
-        let bars = children![mark(3.0, 10.0, paused, 0.85), mark(3.0, 10.0, paused, 0.85)];
-        return Row::new(bars).height(TALL).gap(2.5).align(Center);
     }
-
-    spectrum::want();
-
-    if let Some(bars) = spectrum::bars() {
-        return match style {
-            Visualizer::Bars | Visualizer::Audio => audio_bars(bars, ink),
-            Visualizer::Wave => audio_wave(bars, ink),
-            Visualizer::Dots => audio_dots(bars, ink),
-            Visualizer::Off => unreachable!("handled above"),
-        };
-    }
-
-    let style = if style == Visualizer::Audio {
-        Visualizer::Bars
-    } else {
-        style
-    };
-
-    request_frame();
-
-    let time = now
-        .duration_since(*VISUALIZER_START.get_or_init(|| now))
-        .as_secs_f32();
-    let swing = |speed: f32, phase: f32| 0.5 + 0.5 * (time * speed + phase).sin();
-
-    let (marks, gap): (Vec<Box<dyn Widget>>, f32) = match style {
-        // each bar at its own pace, so they never move together
-        Visualizer::Bars => (
-            [
-                (7.1, 0.0, 5.3),
-                (9.3, 1.7, 4.1),
-                (6.2, 3.1, 6.7),
-                (8.4, 4.4, 3.9),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, (speed, phase, slow))| {
-                let height =
-                    3.5 + (TALL - 3.5) * swing(speed, phase) * (0.55 + 0.45 * swing(slow, phase));
-
-                Box::new(mark(3.0, height, ink, bar_opacity(index, 4))) as Box<dyn Widget>
-            })
-            .collect(),
-            2.0,
-        ),
-
-        // a sine running through thin bars
-        Visualizer::Wave => (
-            (0..7)
-                .map(|at| {
-                    let height = 3.0 + (TALL - 4.0) * swing(6.0, -0.9 * at as f32);
-
-                    Box::new(mark(2.0, height, ink, bar_opacity(at, 7))) as Box<dyn Widget>
-                })
-                .collect(),
-            1.5,
-        ),
-
-        // three dots swelling one after another
-        Visualizer::Dots => (
-            (0..3)
-                .map(|at| {
-                    let swell = swing(5.0, -1.2 * at as f32);
-                    let side = 4.0 + 2.0 * swell;
-
-                    Box::new(mark(side, side, ink, 0.35 + 0.65 * swell)) as Box<dyn Widget>
-                })
-                .collect(),
-            3.0,
-        ),
-        Visualizer::Audio | Visualizer::Off => unreachable!("drawn still or as bars above"),
-    };
-
-    Row::new(marks).height(TALL).gap(gap).align(Center)
 }
 
 // the 4 frequency bars the spectrum gave, each up to `TALL`
@@ -482,15 +444,18 @@ fn audio_dots(bars: [u8; spectrum::BARS], ink: Color) -> Row {
             let side = 4.0 + 2.0 * val;
             let opacity = 0.35 + 0.65 * val;
 
-            Box::new(mark(side, side, ink, opacity)) as Box<dyn Widget>
+            Box::new(
+                Rectangle::new()
+                    .width(6.0)
+                    .height(6.0)
+                    .align_child(Center, Center)
+                    .child(mark(side, side, ink, opacity)),
+            ) as Box<dyn Widget>
         })
         .collect();
 
     Row::new(marks).height(TALL).gap(3.0).align(Center)
 }
-
-// when the first moving visualizer drew, so its motion runs on from there
-static VISUALIZER_START: OnceLock<Instant> = OnceLock::new();
 
 // a rounded bar or dot of the visualizer
 pub(super) fn mark(width: f32, height: f32, ink: Color, opacity: f32) -> Rectangle {
@@ -505,7 +470,6 @@ pub(super) fn mark(width: f32, height: f32, ink: Color, opacity: f32) -> Rectang
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kanade_runtime::service::Service;
     use kanade_runtime::{Size, Widget};
     use std::time::Duration;
 
@@ -529,23 +493,56 @@ mod tests {
 
     #[test]
     fn state_paused_renders_pause_mark() {
-        let row = state(false, Color::rgb(255, 255, 255), Instant::now());
+        let track = Track::default();
+        let row = state(
+            Change::of(&track, None, Instant::now()),
+            Color::rgb(255, 255, 255),
+        );
         assert_eq!(Widget::height(&row), Size::Fixed(TALL));
     }
 
     #[test]
-    fn state_fallback_synthetic_when_the_spectrum_is_silent() {
-        spectrum::Spectrum::write().bars = None;
-        let row = state(true, Color::rgb(255, 255, 255), Instant::now());
-        assert_eq!(Widget::height(&row), Size::Fixed(TALL));
+    fn live_and_unavailable_audio_keep_the_same_meter_slot() {
+        let track = Track {
+            playing: true,
+            ..Track::default()
+        };
+        for bars in [None, Some([10, 40, 70, 100]), Some([0; 4])] {
+            let change = Change {
+                from: None,
+                to: &track,
+                rise: 1.0,
+                bars,
+            };
+            let row = state(change, Color::rgb(255, 255, 255));
+            assert_eq!(Widget::height(&row), Size::Fixed(TALL));
+        }
     }
 
     #[test]
-    fn state_audio_reactive_when_the_spectrum_provides_bars() {
-        spectrum::Spectrum::write().bars = Some([10, 40, 70, 100]);
-        let row = state(true, Color::rgb(255, 255, 255), Instant::now());
-        assert_eq!(Widget::height(&row), Size::Fixed(TALL));
-        spectrum::Spectrum::write().bars = None;
+    fn capture_requires_motion_and_a_playing_track() {
+        for style in [
+            Visualizer::Audio,
+            Visualizer::Bars,
+            Visualizer::Wave,
+            Visualizer::Dots,
+        ] {
+            assert!(live(true, style, Mode::Spring));
+            assert!(!live(false, style, Mode::Spring));
+            assert!(!live(true, style, Mode::Reduced));
+        }
+        assert!(!live(true, Visualizer::Off, Mode::Spring));
+    }
+
+    #[test]
+    fn cover_responds_to_low_bands_and_rests_at_native_size() {
+        assert_eq!(zoom(None), 1.0);
+        assert_eq!(zoom(Some([0; 4])), 1.0);
+        assert_eq!(zoom(Some([0, 0, 100, 100])), 1.0);
+        let beat = zoom(Some([100, 0, 0, 0]));
+        assert!(beat > zoom(Some([0, 100, 0, 0])));
+        assert!(beat < zoom(Some([100; 4])));
+        assert_eq!(zoom(Some([100; 4])), 1.07);
     }
 
     /*

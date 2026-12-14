@@ -275,11 +275,7 @@ fn header(
             left: 0.0,
         });
     let moving = match deck {
-        Some(deck) => moving.child(state(
-            deck.track.target().playing,
-            media_accent(deck, now),
-            now,
-        )),
+        Some(deck) => moving.child(state(track, media_accent(deck, now))),
         None => moving,
     };
 
