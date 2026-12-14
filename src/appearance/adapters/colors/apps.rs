@@ -100,8 +100,10 @@ fn luciole_colors(scheme: &Scheme, tone: Tone) -> io::Result<String> {
 }
 
 fn luciole_shape(path: &Path, theme: Option<(&Scheme, Tone)>) -> io::Result<()> {
-    let config = |scale: &str| format!("# {HEADER}\n[browser]\ncorner_radius_scale = {scale}\n");
-    // Users may extend this base file. Even a comment transfers ownership to them.
+    let config = |scale: &str| {
+        format!("# {HEADER} (generated scale {scale})\n[browser]\ncorner_radius_scale = {scale}\n")
+    };
+    // The original scale distinguishes a user edit from a generated preset.
     let current = read_regular(path)?;
     if let Some(text) = &current
         && !["0.0", "0.83", "1.0"]
