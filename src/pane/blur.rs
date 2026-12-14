@@ -25,6 +25,9 @@ use crate::umbriel_config::rules::{BlurRules, blur_rules};
 // to hold WCAG contrast (7:1 primary, 4.5:1 secondary) over opposing black and white backdrops
 pub const FILL: f32 = 0.75;
 
+// The pane shader reaches full opacity at the first pixel eligible for blur.
+pub(super) const INSET: f32 = 0.5;
+
 // whether the finish is translucent with what each compositor path offers: niri's protocol, or
 // Umbriel's own layer rule. Either is enough, and neither leaves the opaque tinted solid behind
 fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool {
@@ -247,7 +250,7 @@ fn spans(outline: &Outline, left: i32, right: i32, y: f32) -> Vec<(i32, i32)> {
     while x < right {
         let d = outline.distance(x as f32 + 0.5, y);
 
-        match (d <= -0.5, start) {
+        match (d <= -INSET, start) {
             (true, None) => start = Some(x),
             (false, Some(from)) => {
                 spans.push((from, x));

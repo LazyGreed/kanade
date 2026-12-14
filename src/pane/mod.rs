@@ -40,6 +40,7 @@ const LIT_ROW: usize = 5;
 const EDGE_ROW: usize = 6;
 const RIM_ROW: usize = 7;
 const OUTER_ROW: usize = 8;
+const GLASS_EDGE_ROW: usize = 9;
 
 // Keep outer separation whisper-subtle so glass panes read as a single clean 1 px rim.
 const OUTER_SEPARATION_SCALE: f32 = 0.15;
@@ -50,10 +51,9 @@ const OUTER_SEPARATION_SCALE: f32 = 0.15;
  * content over it keep their place mid-press or mid-drag
  */
 pub fn layer(pane: Pane) -> Rectangle {
-    let surface = theme::island().surface;
     let values = shader_values_for(
         &pane,
-        surface,
+        theme::island(),
         blur::translucent(),
         theme::pane_edge(),
         theme::pane_rim(),
@@ -69,13 +69,14 @@ pub fn layer(pane: Pane) -> Rectangle {
 
 fn shader_values_for(
     pane: &Pane,
-    surface: Color,
+    roles: theme::ThemeRoles,
     translucent: bool,
     edge: Color,
     rim: Color,
     outer: Color,
 ) -> Vec<[f32; 4]> {
-    let mut values = vec![[0.0; 4]; OUTER_ROW + 1];
+    let surface = roles.surface;
+    let mut values = vec![[0.0; 4]; GLASS_EDGE_ROW + 1];
     let glass_flag = if translucent { 1.0 } else { 0.0 };
 
     values[0] = [pane.radius, glass_flag, 0.0, 0.0];
@@ -107,6 +108,14 @@ fn shader_values_for(
 
     if translucent {
         fill[3] *= blur::FILL;
+        // Outside the blur region, approximate the glass over its wallpaper with the tinted accent.
+        let amount = if surface.green() > roles.on_surface.green() {
+            0.19
+        } else {
+            0.06
+        };
+        values[0][2] = blur::INSET;
+        values[GLASS_EDGE_ROW] = rgba(theme::mix(surface, roles.primary, amount));
     }
 
     let mut outer_rgba = rgba(outer);
@@ -154,7 +163,7 @@ mod tests {
     fn pane_uniform_rows_respect_wgsl_alignment_and_budget() {
         assert_eq!(size_of::<[f32; 4]>(), 16);
         assert_eq!(align_of::<[f32; 4]>(), 4);
-        const { assert!(OUTER_ROW < 16) };
+        const { assert!(GLASS_EDGE_ROW < 16) };
 
         let pane = Pane {
             width: 320.0,
@@ -162,20 +171,48 @@ mod tests {
             radius: 20.0,
             united: None,
         };
-        let surface = Color::rgb(28, 30, 38);
+        let roles = theme::tint::roles(theme::tint::NEUTRAL);
         let edge = Color::rgba(255, 255, 255, 118);
         let rim = Color::rgba(255, 255, 255, 52);
         let outer = Color::rgba(0, 0, 0, 108);
 
-        let solid = shader_values_for(&pane, surface, false, edge, rim, outer);
-        assert_eq!(solid.len(), OUTER_ROW + 1);
+        let solid = shader_values_for(&pane, roles, false, edge, rim, outer);
+        assert_eq!(solid.len(), GLASS_EDGE_ROW + 1);
         assert_eq!(solid[0], [20.0, 0.0, 0.0, 0.0]);
         assert!((solid[FILL_ROW][3] - 1.0).abs() < 1e-6);
         assert!((solid[OUTER_ROW][3] - (108.0 / 255.0) * OUTER_SEPARATION_SCALE).abs() < 1e-5);
 
-        let glass = shader_values_for(&pane, surface, true, edge, rim, outer);
-        assert_eq!(glass[0], [20.0, 1.0, 0.0, 0.0]);
+        let glass = shader_values_for(&pane, roles, true, edge, rim, outer);
+        assert_eq!(glass[0], [20.0, 1.0, blur::INSET, 0.0]);
         assert!((glass[FILL_ROW][3] - blur::FILL).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glass_edge_matches_the_tinted_interior_at_the_blur_cutoff() {
+        let pane = Pane {
+            width: 440.0,
+            height: 224.0,
+            radius: 32.0,
+            united: None,
+        };
+        let light = theme::ThemeRoles {
+            surface: Color::rgb(235, 242, 250),
+            primary: Color::rgb(10, 54, 85),
+            ..theme::tint::paper(theme::tint::NEUTRAL)
+        };
+        let glass =
+            |roles| shader_values_for(&pane, roles, true, Color::WHITE, Color::WHITE, Color::BLACK);
+        let values = glass(light);
+        assert_eq!(values[0][2], 0.5);
+        for (actual, expected) in values[GLASS_EDGE_ROW].iter().zip([193.0, 205.0, 219.0]) {
+            assert!((actual * 255.0 - expected).abs() < 3.0);
+        }
+
+        let dark = glass(theme::tint::roles(theme::tint::NEUTRAL));
+        for i in 0..3 {
+            let lift = dark[GLASS_EDGE_ROW][i] - dark[FILL_ROW][i];
+            assert!(lift > 0.0 && lift < 0.08);
+        }
     }
 
     #[test]
@@ -203,13 +240,13 @@ mod tests {
 
         let values = shader_values_for(
             &pane,
-            Color::rgb(20, 20, 24),
+            theme::tint::roles(theme::tint::NEUTRAL),
             true,
             Color::WHITE,
             Color::WHITE,
             Color::BLACK,
         );
-        assert_eq!(values[0], [20.0, 1.0, 0.0, 1.0]);
+        assert_eq!(values[0], [20.0, 1.0, blur::INSET, 1.0]);
         assert_eq!(values[BODY_ROW], [0.0, 0.0, 200.0, 40.0]);
         assert_eq!(values[BODY_ROW + 1], [180.0, 20.0, 60.0, 30.0]);
         assert_eq!(values[BODY_ROW + 2], [15.0, 12.0, 0.0, 0.0]);
