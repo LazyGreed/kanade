@@ -191,6 +191,7 @@ enum Pinning {
 pub struct Clipboard {
     entries: Vec<Entry>,
     next: u64,
+    applied_exclusions: Option<String>,
 }
 
 impl Service for Clipboard {
@@ -203,6 +204,13 @@ impl Service for Clipboard {
 
 impl Clipboard {
     pub fn entries(&self) -> &[Entry] {
+        // Config becomes visible before the reload watcher prunes history. Withhold
+        // the old rows from both search surfaces until the watcher has caught up.
+        let config = config::get();
+        if config.clipboard_exclude.is_some() && config.clipboard_exclude != self.applied_exclusions
+        {
+            return &[];
+        }
         &self.entries
     }
 
@@ -389,6 +397,7 @@ impl Clipboard {
 
     fn exclude(&mut self, rules: Option<&str>) {
         self.entries.retain(|entry| !entry.content.excluded(rules));
+        self.applied_exclusions = rules.map(str::to_owned);
     }
 
     // forgets the entry `id`, pinned or not, if it is still kept; says whether it was
@@ -512,6 +521,12 @@ fn held() -> MutexGuard<'static, Option<Child>> {
     HELD.locked()
 }
 
+fn apply_exclusions() {
+    if Clipboard::read().applied_exclusions != config::get().clipboard_exclude {
+        editing(|clipboard| clipboard.exclude(config::get().clipboard_exclude.as_deref()));
+    }
+}
+
 // starts its threads, each for good; restoring entries uses wl-copy
 pub fn follow() {
     let (restores, heard) = mpsc::channel();
@@ -525,11 +540,8 @@ pub fn follow() {
 
     // the stored pins, before the watcher records anything
     pins::load();
-    service::watch::<config::Reloads>(|| {
-        if config::get().clipboard_exclude.is_some() {
-            editing(|clipboard| clipboard.exclude(config::get().clipboard_exclude.as_deref()));
-        }
-    });
+    service::watch::<config::Reloads>(apply_exclusions);
+    apply_exclusions();
 
     // wl-copy dies with the thread that started it, so this one lives as long as Kanade
     supervise::spawn("clipboard-copy", move || copy(&heard));
@@ -863,6 +875,11 @@ fn record(content: Content) {
             if current.clipboard_exclude == config.clipboard_exclude
                 || !content.excluded(current.clipboard_exclude.as_deref())
             {
+                // Reloads can coalesce. A copy made under temporary rules invalidates
+                // the previous scan even if those rules change back before the watcher runs.
+                if clipboard.applied_exclusions != current.clipboard_exclude {
+                    clipboard.applied_exclusions = None;
+                }
                 clipboard.record(content);
             }
         });
@@ -944,7 +961,7 @@ mod tests {
         clipboard.record(text("PRIVATE copy"));
         clipboard.exclude(Some("Private"));
         assert_eq!(clipboard.pin_ids(), [2]);
-        assert_eq!(clipboard.entries().len(), 1);
+        assert_eq!(clipboard.entries.len(), 1);
         assert_eq!(clipboard.pin(3), Pinning::Unchanged);
         clipboard.record(text("new"));
         assert!(clipboard.has(4));

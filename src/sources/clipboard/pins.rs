@@ -525,8 +525,9 @@ fn save_now() {
 
     let Some(path) = file() else { return };
 
+    // The UI may be withholding all rows during reload. write() filters the actual pins.
     let pins: Vec<Content> = Clipboard::read()
-        .entries()
+        .entries
         .iter()
         .filter(|entry| entry.pinned)
         .map(|entry| entry.content.clone())
@@ -566,12 +567,28 @@ mod tests {
         let pins = [text("first"), text("private note"), text("last")];
         fs::write(&path, encode(&pins)).unwrap();
         let mut settings = config::get().as_ref().clone();
+        settings.clipboard_exclude = None;
+        config::install(settings.clone());
+        super::super::record_selection(None, b"private note".to_vec());
+        assert_eq!(Clipboard::read().entries().len(), 1);
         settings.clipboard_exclude = Some("other, PRIVATE".into());
         config::install(settings);
+        // The new config is live, but the reload watcher has not run yet.
+        assert!(Clipboard::read().entries().is_empty());
+        super::super::apply_exclusions();
         super::super::record_selection(None, b"private note".to_vec());
         assert!(Clipboard::read().entries().is_empty());
         super::super::record_selection(Some("text/plain".into()), b"first".to_vec());
         assert_eq!(Clipboard::read().entries().len(), 1);
+        let original = config::get();
+        let mut temporary = original.as_ref().clone();
+        temporary.clipboard_exclude = None;
+        config::install(temporary);
+        super::super::record_selection(None, b"private note".to_vec());
+        config::install(original.as_ref().clone());
+        assert!(Clipboard::read().entries().is_empty());
+        super::super::apply_exclusions();
+        assert_eq!(Clipboard::read().entries()[0].content, text("first"));
         let allowed = vec![text("first"), text("last")];
         assert_eq!(read(&path), (allowed.clone(), Store::Ready));
         write(&path, &pins).unwrap();
