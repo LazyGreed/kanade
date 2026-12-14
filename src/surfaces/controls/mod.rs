@@ -1046,8 +1046,8 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
 fn chevron(ring: bool, on: bool) -> Rectangle {
     let chevron = Rectangle::new()
         .width(MIXER)
-        .fill(theme::island().surface_container_high)
         .height(TARGET)
+        .fill(theme::island().surface_container_high)
         .radius(TARGET / 2.0)
         .align_child(Center, Center)
         .border_if(ring)
