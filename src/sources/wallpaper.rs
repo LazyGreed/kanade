@@ -1,4 +1,4 @@
-//! Wallpaper: Kanade selects, awww renders. `kanade wallpaper set
+//! Kanade animates wallpaper changes over the still image maintained by awww. `kanade wallpaper set
 //! <path>` and the Wallpapers Surface both ask `set`, which hands the image to `awww img`. A video
 //! cannot be drawn by awww: `serve` hands it a poster frame instead, cached under
 //! `$XDG_CACHE_HOME/kanade/wallpaper`, while the moving wallpaper draws the video itself.
@@ -671,6 +671,7 @@ fn show(
         wake::act_within(program, &args, limit)
     };
 
+    let transition = transition::resolve(transition);
     let effect = transition::effect(transition);
     let mut previous = HashMap::new();
     if matches!(output, Output::Named(_)) || effect {

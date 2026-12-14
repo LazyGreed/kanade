@@ -34,9 +34,11 @@ transition = "ripple"
 transition_duration = 900
 ```
 
-Choose `ripple`, `outline` or `contagion` to animate from the selected thumbnail. Command-line changes start in the center. The duration is in milliseconds. These effects work with `moving = false`. Reduced motion switches images immediately.
+Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or `depth`. With `random`, Kanade picks one of these eight effects per change and uses it on every targeted monitor. The classic `simple`, `fade`, `wipe`, `grow` and `outer` effects also play behind the open picker.
 
-Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` fades between them. Other `awww` effects use the target monitor’s refresh rate, or the fastest targeted rate for a shared change.
+Effects with an origin start at the selected thumbnail or at the center for command-line changes. The duration is in milliseconds. Transitions work with `moving = false`. Reduced motion switches images immediately.
+
+Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` runs the selected classic effect or fades for the other effects.
 
 ## Play a GIF, APNG or local video
 

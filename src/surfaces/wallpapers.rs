@@ -28,6 +28,7 @@ use crate::icon::Icon;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::lock;
+use crate::sources::wallpaper::transition::{self, View};
 use crate::sources::wallpaper::{self, From, Output, Unset};
 use crate::sources::wallpaper_moving;
 use crate::theme::space::{INSET, TARGET};
@@ -429,13 +430,38 @@ fn picking(monitor: &str, visit: u64) -> (Vec<PathBuf>, Vec<PathBuf>, Pick) {
     (found, current, pick)
 }
 
-// the picture the ring is on, none while it is on Shuffle or the query finds nothing
-fn focused(monitor: &str, visit: u64) -> Option<PathBuf> {
-    let (found, _, pick) = picking(monitor, visit);
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Browse(PathBuf),
+    Pending,
+    Shuffle,
+}
 
-    match pick.at() {
-        At::Tile(index) => found.get(index).cloned(),
-        At::Shuffle => None,
+impl Pick {
+    // Publish the ring and pending target together, before set() queues the job.
+    fn select(&mut self, press: &Press) {
+        match press {
+            Press::Set(path, index) => {
+                self.shuffle = false;
+                self.selected = Some(*index);
+                self.setting = Setting::Waiting(path.clone());
+            }
+            Press::Shuffle => self.shuffle = true,
+        }
+    }
+
+    fn target(&self, found: &[PathBuf]) -> Option<Target> {
+        match self.at() {
+            At::Shuffle => Some(Target::Shuffle),
+            At::Tile(index) => {
+                let path = found.get(index)?;
+                if matches!(&self.setting, Setting::Waiting(wanted) if wanted == path) {
+                    Some(Target::Pending)
+                } else {
+                    Some(Target::Browse(still_of(path)))
+                }
+            }
+        }
     }
 }
 
@@ -445,7 +471,7 @@ fn focused(monitor: &str, visit: u64) -> Option<PathBuf> {
  */
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Preview {
-    by: HashMap<String, (u64, PathBuf)>,
+    by: HashMap<String, (u64, Target)>,
 }
 
 impl Service for Preview {
@@ -542,9 +568,11 @@ fn sync_preview() {
             if expanded_on.as_deref() == Some(monitor.name.as_str())
                 && expanded_monitors.contains(&monitor.name)
                 && !view::covered(monitor, || false)
-                && let Some(path) = focused(&monitor.name, visit)
             {
-                next.insert(monitor.name.clone(), (visit, still_of(&path)));
+                let (found, _, pick) = picking(&monitor.name, visit);
+                if let Some(target) = pick.target(&found) {
+                    next.insert(monitor.name.clone(), (visit, target));
+                }
             }
         }
     }
@@ -585,11 +613,27 @@ pub fn reload() {
 pub fn preview(monitor: &Monitor) -> LayerWindow {
     let focused = Preview::read().by.get(&monitor.name).cloned();
     let focused = focused.filter(|_| !lock::holds());
-    let transition = focused
-        .as_ref()
-        .and_then(|(_, path)| wallpaper::transition::frame(&monitor.name, Some(path)));
     let previous = SHOWN.locked().get(&monitor.name).cloned();
-    let (next_shown, path) = resolve_preview(previous, focused, |path| Image::cover(path).state());
+    let (transition, wanted) = match focused {
+        Some((visit, Target::Browse(path))) => (
+            transition::frame(&monitor.name, View::Preview(&path)),
+            Some((visit, path)),
+        ),
+        Some((visit, Target::Pending)) => {
+            // A cached tile could otherwise replace the source before the setter finishes decoding.
+            let layer = transition::frame(&monitor.name, View::Pending);
+            let held = previous
+                .as_ref()
+                .filter(|p| p.visit == visit && layer.is_none())
+                .map(|p| (visit, p.path.clone()));
+            (layer, held)
+        }
+        Some((_, Target::Shuffle)) => (transition::frame(&monitor.name, View::Pending), None),
+        None => (None, None),
+    };
+    // Once the layer takes over, never reveal its old source again while the final cover loads.
+    let previous = previous.filter(|_| transition.is_none());
+    let (next_shown, path) = resolve_preview(previous, wanted, |path| Image::cover(path).state());
 
     {
         let mut shown = SHOWN.locked();
@@ -991,14 +1035,7 @@ fn run(monitor: &str, visit: u64, press: Press) {
             Press::Shuffle => at_shuffle(&monitor),
         };
 
-        // keep the ring and preview synced immediately on pointer tile clicks and Shuffle presses
-        match &press {
-            Press::Set(_, index) => {
-                pick.shuffle = false;
-                pick.selected = Some(*index);
-            }
-            Press::Shuffle => pick.shuffle = true,
-        }
+        pick.select(&press);
 
         let done: wallpaper::Done = Box::new(move |result: Result<(), Unset>| {
             settled(visit, set, result.map_err(|unset| unset.brief()))
@@ -1128,6 +1165,27 @@ mod tests {
             .step(Key::PageDown, count)
             .expect("PageDown is its own");
         assert_eq!(bottom.selected, Some(count - 1));
+    }
+
+    #[test]
+    fn pressing_holds_the_preview_until_settled_but_navigation_still_browses() {
+        let found = [PathBuf::from("a.png"), PathBuf::from("b.png")];
+        let mut click = Pick::begin(1);
+        click.select(&Press::Set(found[1].clone(), 1));
+        assert_eq!(click.target(&found), Some(Target::Pending));
+        let first = Pick::begin(1).bounded(&found, &[]);
+        let (right, _) = first.step(Key::Right, found.len()).unwrap();
+        assert_eq!(right.target(&found), Some(Target::Browse(found[1].clone())));
+        let (mut enter, pressed) = right.step(Key::Enter, found.len()).unwrap();
+        assert!(pressed);
+        enter.select(&enter.press(&found).unwrap());
+        assert_eq!(enter.target(&found), Some(Target::Pending));
+        let (left, _) = enter.step(Key::Left, found.len()).unwrap();
+        assert_eq!(left.target(&found), Some(Target::Browse(found[0].clone())));
+        click.setting = Setting::Idle;
+        assert_eq!(click.target(&found), Some(Target::Browse(found[1].clone())));
+        click.select(&Press::Shuffle);
+        assert_eq!(click.target(&found), Some(Target::Shuffle));
     }
 
     #[test]
