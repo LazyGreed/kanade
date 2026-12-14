@@ -23,7 +23,7 @@ jobs:
             pkg-config libclang-dev libwayland-dev libxkbcommon-dev \
             libfontconfig1-dev libfreetype6-dev fonts-dejavu-core fonts-noto-cjk \
             libpulse-dev libpipewire-0.3-dev libpam0g-dev libvulkan-dev \
-            mesa-vulkan-drivers sway grim dbus-daemon python3-pil
+            mesa-vulkan-drivers sway swaybg grim dbus-daemon python3-pil
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
