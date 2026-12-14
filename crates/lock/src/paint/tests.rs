@@ -27,6 +27,7 @@ fn scene(palette: Palette, otherwise: Color, scrim: Color) -> Scene {
             percent: 78,
             charging: false,
         }),
+        temperature: None,
         waiting: 3,
         media: Some(Media {
             playing: true,
@@ -134,6 +135,20 @@ fn paper() -> (Palette, Color) {
         on_action: surface,
     };
     (palette, surface)
+}
+
+#[test]
+fn narrow_corner_omits_widgets_that_would_clip() {
+    let (palette, surface) = paper();
+    let (_, faces) = crate::preview::embedded_faces().unwrap();
+    let mut sample = scene(palette, surface, surface);
+    sample.preferences.weather = true;
+    sample.temperature = Some("-17°".into());
+    for scale in [1.0, 1.5, 2.0] {
+        let mut frame = Pixmap::new((56.0 * scale) as u32, (48.0 * scale) as u32).unwrap();
+        corner(&mut frame, Some(&faces), &sample, 56.0, scale);
+        assert!(frame.data().iter().all(|&byte| byte == 0));
+    }
 }
 
 #[test]

@@ -83,6 +83,7 @@ impl Palette {
                 percent: 78,
                 charging: false,
             }),
+            temperature: preferences.weather.then(|| "21°".into()),
             waiting: 3,
             media,
             palette: self,
