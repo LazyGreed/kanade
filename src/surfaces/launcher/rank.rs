@@ -12,6 +12,7 @@ use super::commands;
 use super::commands::Rec;
 use super::destinations;
 use super::destinations::Destinations;
+use super::local::{Files, Scope};
 use super::provider::{self, Action, Answer, Fit, LauncherProvider};
 use super::quicklinks::{Quicklink, Quicklinks};
 use super::web;
@@ -346,6 +347,11 @@ fn rank(
         return Found::ranked(ranked);
     }
 
+    // Scoped queries stay local even if the module is off or nothing matches.
+    if let Some(scope) = Scope::parse(query) {
+        return Found::ranked(scope.answers());
+    }
+
     // read only when a ranking is made, never on the frames that reuse one
     let destinations = destinations();
     let titles = windows::titles();
@@ -363,6 +369,7 @@ fn rank(
                     &destinations,
                     &Quicklinks(quicklinks),
                     &commands(key.launcher_commands, recording),
+                    &Files,
                 ],
                 query,
             );

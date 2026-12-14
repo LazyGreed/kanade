@@ -56,6 +56,7 @@ pub mod choose;
 mod commands;
 mod destinations;
 pub mod detached;
+mod local;
 mod provider;
 pub mod quicklinks;
 mod rank;
@@ -271,7 +272,8 @@ impl Search {
 
         match action {
             Action::Copy(_) => Some(String::from("Not copied")),
-            Action::Browse(_) => Some(format!("Not opened: {why}")),
+            Action::Restore(_) => Some(String::from("Not restored")),
+            Action::Browse(_) | Action::File(_) => Some(format!("Not opened: {why}")),
             Action::Quicklink(_) => Some(format!("Not run: {why}")),
             Action::Open(_) => Some(format!("Not opened: {why}")),
             // `dispatch` worded it, as it knows whether the verb may have run
@@ -341,7 +343,7 @@ impl Search {
                     .to_digit(10)
                     .filter(|&digit| digit >= 1)
                     .map(|digit| digit as usize - 1)
-                    .filter(|&at| at <= last)?;
+                    .filter(|&at| at < layout.answers.len())?;
 
                 self.selected = at;
                 Some((self, Intent::At(at)))
@@ -806,6 +808,28 @@ pub fn fit() {
     super::ask(Surface::Launcher, fresh, Some((visit, open)));
 }
 
+fn follow_files() {
+    if !modules::on("files-surface") {
+        return;
+    }
+    let visit = {
+        let island = IslandService::read();
+        island.open_launcher_on().map(|_| island.visit())
+    };
+    if let Some(visit) = visit
+        && choose::of(visit).is_none()
+    {
+        sources::shelf::opened(visit);
+    }
+}
+
+fn local_changed() {
+    forget();
+    if IslandService::read().open_launcher_on().is_some() {
+        fit();
+    }
+}
+
 // at start: the body follows the apps and the search from now on
 pub fn start() {
     service::watch::<config::Reloads>(follow_style);
@@ -823,7 +847,9 @@ pub fn start() {
     service::watch::<Radios>(forget);
     service::watch::<Apps>(forget);
     service::watch::<windows::Held>(forget);
-    service::watch::<clipboard::Clipboard>(forget);
+    service::watch::<clipboard::Clipboard>(local_changed);
+    service::watch::<sources::shelf::Shelf>(local_changed);
+    service::watch::<IslandService>(follow_files);
     service::watch::<config::Reloads>(forget);
     service::watch::<IslandService>(choose::follow);
     service::watch::<IslandService>(ready::follow);
@@ -1004,6 +1030,8 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
             &format!("Nothing found for \u{201c}{query}\u{201d}"),
             &roles,
         ))
+    } else if let Some(scope) = local::Scope::parse(query) {
+        Box::new(state(scope.empty(), "", &roles))
     } else if !apps.found() && !commands_mode {
         // read once the Module starts, so only a Launcher opened at once waits
         Box::new(state("Finding apps", "", &roles))
@@ -1016,7 +1044,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
             if commands_mode {
                 "No matching commands"
             } else {
-                "No matching apps"
+                "No matching results"
             },
             &format!("Nothing found for \u{201c}{query}\u{201d}"),
             &roles,
@@ -1218,7 +1246,11 @@ fn field(
 }
 
 fn placeholder() -> &'static str {
-    "Search apps, settings, or calculate\u{2026}"
+    if modules::on("clipboard-surface") {
+        "Search or calculate · clip: for clipboard"
+    } else {
+        "Search apps, settings, or calculate\u{2026}"
+    }
 }
 
 // quiet macOS-style keyboard shortcut keycap pill (`↵`, `^K`, `Esc`, `^1`..`^9`)
@@ -1982,6 +2014,12 @@ fn pinned_to(visit: u64, id: String, pinned: bool) {
  * or a verb once it is done. One of those at a time
  */
 fn press(monitor: &str, visit: u64, action: Action, query: &str) {
+    if matches!(action, Action::File(_) | Action::Restore(_))
+        && (!showing(monitor, visit) || Search::read().query != query)
+    {
+        return;
+    }
+
     if let Action::Choose(index) = action {
         choose::chosen(visit, index);
         view::collapse(monitor);
@@ -2108,6 +2146,33 @@ fn press(monitor: &str, visit: u64, action: Action, query: &str) {
     };
 
     let started = match &action {
+        Action::File(path) => {
+            let path = path.clone();
+            thread::Builder::new()
+                .name("launcher-file".into())
+                .spawn(move || done(web::browse(&path)))
+                .map(drop)
+                .map_err(|error| error.to_string())
+        }
+        Action::Restore(id) => {
+            let entry = clipboard::Clipboard::read()
+                .entries()
+                .iter()
+                .find(|entry| entry.id == *id)
+                .cloned();
+            if let Some(entry) = entry {
+                clipboard::restore(&entry, move |ok| {
+                    done(if ok {
+                        Ok(())
+                    } else {
+                        Err("restore failed".into())
+                    })
+                });
+                Ok(())
+            } else {
+                Err("entry no longer available".into())
+            }
+        }
         Action::Copy(text) => copy(text.clone(), done),
         Action::Run(verb) => run(verb, done),
         Action::Browse(address) => browse(visit, address.clone(), done),
@@ -2670,6 +2735,21 @@ mod tests {
         let (next, _) = search.step(Key::Right, &one()).unwrap();
         search = next;
         assert_eq!(search.caret, 5);
+    }
+
+    #[test]
+    fn local_query_edits_reset_selection_and_empty_rows_cannot_activate() {
+        let rows = Layout::plain(2);
+        let search = Search::default().pasted("clip:no").unwrap();
+        let (search, intent) = search.step(Key::Shortcut('2'), &rows).unwrap();
+        assert_eq!(intent, Intent::At(1));
+        assert_eq!(search.selected, 1);
+        let (search, _) = search.step(Key::Character('t'), &rows).unwrap();
+        assert_eq!(search.selected, 0);
+        let empty = Layout::plain(0);
+        let (search, intent) = search.step(Key::Enter, &empty).unwrap();
+        assert_eq!(intent, Intent::Idle);
+        assert!(search.step(Key::Shortcut('1'), &empty).is_none());
     }
 
     #[test]
