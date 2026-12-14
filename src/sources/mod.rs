@@ -15,6 +15,7 @@ pub mod calendar;
 pub mod capture;
 pub mod charge_limit;
 pub mod clipboard;
+pub mod collections;
 pub mod compositor;
 pub mod ddc;
 pub mod desktop;
