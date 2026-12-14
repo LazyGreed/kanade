@@ -1,0 +1,119 @@
+use super::*;
+use std::os::unix::fs::MetadataExt;
+
+fn scheme() -> Scheme {
+    let dark = super::super::tests::sample_roles();
+    let mut light = dark.clone();
+    light.insert("surface".into(), "#abcdef".into());
+    light.insert("kanade_radius".into(), "0px".into());
+    Scheme {
+        wallpaper: PathBuf::new(),
+        dark,
+        light,
+    }
+}
+
+#[test]
+fn browser_defaults_to_selected_tone_and_scopes_overrides_to_chrome() {
+    let mut scheme = scheme();
+    scheme
+        .dark
+        .insert("kanade_radius".into(), "5px; color:red".into());
+    let css = browser(&scheme, Tone::Dark).unwrap();
+    assert!(generated(&css));
+    assert!(css.contains("chrome://browser/content/browser.xhtml"));
+    assert!(css.contains("kanade.follow-system-theme"));
+    assert!(!css.contains("{{") && !css.contains("color:red"));
+    let (selected, alternate) = css.split_once("prefers-color-scheme: light").unwrap();
+    assert!(selected.contains("--kanade-window: #123456"));
+    assert!(selected.contains("--kanade-radius: 10px"));
+    assert!(alternate.contains("--kanade-window: #abcdef"));
+    assert!(alternate.contains("--kanade-radius: 0px"));
+    assert!(
+        render(GTK, &scheme.dark)
+            .unwrap()
+            .contains("border-radius: 10px")
+    );
+}
+
+#[test]
+fn foot_uses_kitty_ansi_without_hex_prefixes() {
+    let scheme = scheme();
+    for tone in [Tone::Light, Tone::Dark] {
+        let foot = foot_colors(&scheme, tone).unwrap();
+        let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
+        let colors: BTreeMap<_, _> = foot
+            .split_once("[colors]\n")
+            .unwrap()
+            .1
+            .lines()
+            .map(|line| line.split_once('=').unwrap())
+            .collect();
+        assert_eq!(colors.len(), 20);
+        for value in colors.values() {
+            assert_eq!(value.len(), 6);
+            assert!(u32::from_str_radix(value, 16).is_ok());
+        }
+        for i in 0..16 {
+            let group = if i < 8 { "regular" } else { "bright" };
+            let hex = colors[format!("{group}{}", i % 8).as_str()];
+            assert!(kitty.contains(&format!("color{i} #{hex}\n")));
+        }
+    }
+}
+
+#[test]
+fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
+    let root = env::temp_dir().join(format!("kanade-apps-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let scheme = scheme();
+    let apply = |tone| sync(&root, Some((&scheme, tone)));
+    let browser = root.join("kanade/browser.css");
+    let colors = root.join("luciole/colors.toml");
+    let config = root.join("luciole/config.toml");
+    let foot = root.join("foot/colors.ini");
+    apply(Tone::Dark).unwrap();
+    assert!(browser.exists() && !colors.exists() && !foot.exists());
+    fs::create_dir(root.join("luciole")).unwrap();
+    fs::create_dir(root.join("foot")).unwrap();
+    fs::write(root.join("foot/foot.ini"), "include = colors.ini\n").unwrap();
+    fs::write(&foot, "foreign").unwrap();
+    assert!(apply(Tone::Light).is_err());
+    assert_eq!(fs::read_to_string(&foot).unwrap(), "foreign");
+    let palette = fs::read_to_string(&colors)
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(palette.len(), 3);
+    assert_eq!(palette["colors"], palette["light"]);
+    assert_eq!(palette["dark"].as_table().unwrap().len(), 28);
+    assert_eq!(palette["dark"]["surface"].as_str(), Some("#123456"));
+    assert_eq!(palette["light"]["surface"].as_str(), Some("#abcdef"));
+    assert!(fs::read_to_string(&config).unwrap().contains("scale = 0.0"));
+    fs::remove_file(&foot).unwrap();
+    apply(Tone::Dark).unwrap();
+    let inodes = || [&browser, &config, &colors, &foot].map(|path| path.metadata().unwrap().ino());
+    let before = inodes();
+    apply(Tone::Dark).unwrap();
+    assert_eq!(inodes(), before);
+    let base = fs::read_to_string(&config).unwrap();
+    let parsed = base.parse::<toml::Table>().unwrap();
+    assert_eq!(
+        parsed["browser"]["corner_radius_scale"].as_float(),
+        Some(0.83)
+    );
+    sync(&root, None).unwrap();
+    assert!(!config.exists() && !colors.exists() && !browser.exists() && !foot.exists());
+    for text in [format!("{base}# my change\n"), String::from("[browser]\n")] {
+        fs::write(&config, &text).unwrap();
+        apply(Tone::Light).unwrap();
+        sync(&root, None).unwrap();
+        assert_eq!(fs::read_to_string(&config).unwrap(), text);
+    }
+    fs::write(&browser, "user css").unwrap();
+    assert!(apply(Tone::Dark).is_err());
+    assert!(foot.exists() && colors.exists());
+    sync(&root, None).unwrap();
+    assert_eq!(fs::read_to_string(&browser).unwrap(), "user css");
+    fs::remove_dir_all(root).unwrap();
+}

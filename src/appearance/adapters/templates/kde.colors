@@ -79,7 +79,7 @@ ForegroundPositive=#27ae60
 ForegroundVisited={{tertiary}}
 
 [Colors:Selection]
-BackgroundAlternate={{primary_container}}
+BackgroundAlternate={{primary}}
 BackgroundNormal={{primary}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
