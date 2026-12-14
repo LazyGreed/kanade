@@ -26,6 +26,18 @@ Set `per_monitor = false` under `[wallpaper]` to make the picker and `shuffle` c
 
 Kanade uses `awww` for still images. If nothing changes, check `kanade doctor` and make sure `awww-daemon` is available. Kanade needs `setpriv` from util-linux to start the daemon itself.
 
+## Animate a change
+
+```toml
+[wallpaper]
+transition = "ripple"
+transition_duration = 900
+```
+
+Choose `ripple`, `outline` or `contagion` to animate from the selected thumbnail. Command-line changes start in the center. The duration is in milliseconds. These effects work with `moving = false`. Reduced motion switches images immediately.
+
+Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` fades between them. Other `awww` effects use the target monitor’s refresh rate, or the fastest targeted rate for a shared change.
+
 ## Play a GIF, APNG or local video
 
 ```toml
