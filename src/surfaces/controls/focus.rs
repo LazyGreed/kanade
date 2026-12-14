@@ -30,7 +30,7 @@ pub enum Subsurface {
     Bluetooth,
 
     // the sound devices and the apps playing or recording
-    Audio,
+    Audio { apps_only: bool },
 
     // Focus & Do Not Disturb detail drawer (DND, timed DND, Caffeine, Night Light)
     Focus,
@@ -62,6 +62,7 @@ pub enum At {
 
     // the chevron at the end of the speaker's level, which opens the Audio sub-surface
     Audio,
+    AppsOnly,
 
     Brightness,
     Profile(Profile),
@@ -175,7 +176,7 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             grid.push(header);
             grid.extend(rows);
             grid.extend([
-                vec![(At::Speaker, 0.45), (At::Audio, 0.97)],
+                vec![(At::Speaker, 0.40), (At::Audio, 0.91)],
                 vec![(At::Brightness, 0.5)],
                 Profile::ALL
                     .into_iter()
@@ -195,9 +196,8 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             grid.extend(rows);
             grid
         }
-        // no radio to switch
-        Some(Subsurface::Audio) => {
-            let mut grid = vec![vec![(At::Back, 0.0)]];
+        Some(Subsurface::Audio { .. }) => {
+            let mut grid = vec![vec![(At::Back, 0.0), (At::AppsOnly, 0.87)]];
 
             grid.extend(rows);
             grid
@@ -227,7 +227,12 @@ impl Focus {
     pub fn listing(&self) -> bool {
         matches!(
             self.sub,
-            Some(Subsurface::Wifi | Subsurface::Bluetooth | Subsurface::Audio | Subsurface::Focus)
+            Some(
+                Subsurface::Wifi
+                    | Subsurface::Bluetooth
+                    | Subsurface::Audio { .. }
+                    | Subsurface::Focus
+            )
         )
     }
 
@@ -325,7 +330,7 @@ impl Focus {
                 sub: None,
                 offset: 0.0,
             },
-            Some(Subsurface::Audio) => Focus {
+            Some(Subsurface::Audio { .. }) => Focus {
                 ring: self.ring.onto(At::Audio),
                 sub: None,
                 offset: 0.0,

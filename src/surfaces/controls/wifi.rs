@@ -37,7 +37,13 @@ pub fn networks(
     offset: f32,
     ring: Option<&At>,
 ) -> Column {
-    let list: Box<dyn Widget> = if radio != Radio::On {
+    let list: Box<dyn Widget> = if radio == Radio::Missing {
+        Box::new(list::ROOMY.state(
+            Icon::Wifi,
+            "Wi-Fi unavailable",
+            "Check the adapter and NetworkManager",
+        ))
+    } else if radio == Radio::Off {
         Box::new(list::ROOMY.state(Icon::Wifi, "Wi-Fi is off", "Turn it on to see networks"))
     } else if networks.list.is_empty() {
         Box::new(list::ROOMY.state(Icon::Wifi, "Looking for networks", ""))
@@ -56,6 +62,31 @@ pub fn networks(
     ])
     .width(WIDTH)
     .gap(GAP)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Disconnect,
+    Password,
+    Connect,
+}
+
+// The label, pointer and Enter must agree even when a saved password has failed.
+pub(super) fn action(network: &wifi::Network, join: &Join) -> Option<Action> {
+    if network.link == Link::Joined {
+        Some(Action::Disconnect)
+    } else if network.link == Link::Joining
+        || join.joining(&network.ssid)
+        || network.security == Security::Unsupported
+    {
+        None
+    } else if network.security.password()
+        && (network.profile.is_none() || join.failed(&network.ssid) == Some(Failure::WrongPassword))
+    {
+        Some(Action::Password)
+    } else {
+        Some(Action::Connect)
+    }
 }
 
 // what a network's row says under its name, and whether that is an error
@@ -85,13 +116,15 @@ fn status(network: &wifi::Network, join: &Join) -> Option<(&'static str, bool)> 
         None => {}
     }
 
-    if network.security == Security::Unsupported {
-        Some(("Not supported", false))
-    } else if network.profile.is_some() {
-        Some(("Saved", false))
-    } else {
-        None
-    }
+    let detail = match network.security {
+        Security::Unsupported => "Not supported",
+        _ if network.profile.is_some() => "Saved",
+        Security::Open => "Open network",
+        Security::Owe => "Enhanced Open",
+        Security::Psk => "Password required",
+        Security::Sae => "WPA3 · Password required",
+    };
+    Some((detail, false))
 }
 
 /*
@@ -154,8 +187,18 @@ fn row(network: &wifi::Network, join: &Join, ring: bool) -> Rectangle {
         )));
     }
 
-    let unsupported = network.security == Security::Unsupported;
-    let press = (!joined && !unsupported).then_some(at);
+    let unsupported = !joined && network.security == Security::Unsupported;
+    let press = match action(network, join) {
+        Some(action @ (Action::Password | Action::Connect)) => {
+            trailing.push(Box::new(list::label(if action == Action::Password {
+                "Join…"
+            } else {
+                "Connect"
+            })));
+            Some(at)
+        }
+        _ => None,
+    };
 
     let row = list::row(
         Box::new(signal),
@@ -167,7 +210,9 @@ fn row(network: &wifi::Network, join: &Join, ring: bool) -> Rectangle {
     )
     .identity(&network.ssid);
 
-    if unsupported {
+    if joined {
+        row.fill(roles.surface_container)
+    } else if unsupported {
         row.opacity(DISABLED)
     } else {
         row
@@ -200,7 +245,7 @@ pub fn password(ssid: &str, secret: &Secret, failure: Option<Failure>) -> Column
          * while the join still reads as one that needs a password
          */
         Some(Failure::NotSaved(_)) => ("Connected, not saved", true),
-        None => ("", false),
+        None => ("Use 8 to 63 characters or 64 hex digits", false),
     };
 
     let note = Text::new(note)
@@ -240,4 +285,32 @@ pub fn password(ssid: &str, secret: &Secret, failure: Option<Failure>) -> Column
     ])
     .width(WIDTH)
     .gap(GAP)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_network_retries_with_password_but_never_during_a_join() {
+        let mut network = wifi::Network {
+            ssid: "office".into(),
+            bars: 2,
+            security: Security::Psk,
+            link: Link::None,
+            profile: Some("saved".into()),
+            access_point: String::new(),
+        };
+        assert_eq!(action(&network, &Join::Idle), Some(Action::Connect));
+        let failed = Join::Failed(network.ssid.clone(), Failure::WrongPassword);
+        assert_eq!(action(&network, &failed), Some(Action::Password));
+        assert_eq!(action(&network, &Join::Joining(network.ssid.clone())), None);
+        network.link = Link::Joining;
+        assert_eq!(action(&network, &failed), None);
+        network.link = Link::None;
+        network.security = Security::Unsupported;
+        assert_eq!(action(&network, &Join::Idle), None);
+        network.link = Link::Joined;
+        assert_eq!(action(&network, &Join::Idle), Some(Action::Disconnect));
+    }
 }
