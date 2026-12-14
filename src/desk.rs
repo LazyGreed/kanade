@@ -452,9 +452,9 @@ fn grip(
         Some((Corner::BottomRight, _)) => (Cursor::ResizeTopLeft, 45.0, "resize"),
     };
     let bar = Rectangle::new()
-        .rotate(angle)
         .width(place::BAR)
         .height((handle.height * 0.6).max(place::BAR))
+        .rotate(angle)
         .radius(place::BAR / 2.0)
         .fill(theme::faded(theme::ON_SCENE, DISABLED));
 
