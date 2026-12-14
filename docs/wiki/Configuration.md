@@ -88,11 +88,12 @@ Screen time records app IDs by default. Enable `screen-time.titles` only if you 
 
 ## Appearance and layout
 
-See [Appearance](Appearance.md) for day and night profiles, opacity, spacing, corner radius and blur. Use [Presets](Presets.md) to share global preferences.
+See [Appearance](Appearance.md) for profiles and the [palette editor](Appearance.md#edit-the-palette). Use [Presets](Presets.md) to share global preferences.
 
+- Choose an [Island layout](Island.md#layout), adjust [Dock magnification](Dock.md#magnification) or hide [device messages](OSD.md#settings).
 - `shell.mode = "combined"` joins the Island and Dock at `shell.edge` and `shell.align`. Switching back to `separate` restores their independent positions. `bar.on` changes how the Island looks in its small forms.
 - Set `dock.pinned` to an ordered list of desktop file IDs. Drag pinned icons to reorder them. For an unmatched app, check `kanade status` and map its window app ID to the desktop file ID under `[windows.apps]`.
-- Arrange `controls.tiles` with the pencil in Controls. The layout must fit three rows. Wi-Fi and Bluetooth need at least half a row each. See [Desk](Desk.md) for desktop widgets and notes.
+- Arrange `controls.tiles` in [Quick Settings](Quick-Settings.md#arrange-tiles). The layout must fit three rows. Wi-Fi and Bluetooth need at least half a row each. See [Desk](Desk.md) for desktop widgets and notes.
 - `animation.speed` changes transition speed without changing hover delays or countdowns. `KANADE_REDUCED_MOTION=1` forces reduced motion and `0` turns it off. Otherwise `reduced_motion = true` or a desktop request enables it. See [Accessibility](Accessibility.md).
 
 ### Wallpaper and theme sync
@@ -103,7 +104,7 @@ Before enabling `appearance.sync`, finish any screen share or remote desktop ses
 
 Sync uses the global profile’s finish, accent and corner shape with the current global tone. Per-monitor overrides stay local to Kanade. Sync sets the desktop preference and GTK theme, writes app palettes and updates [niri](Niri.md#validate-changes) or [Umbriel](Umbriel.md#startup). Matugen’s own output templates are separate.
 
-See [App sync](Appearance.md#app-sync) for GTK and Qt requirements, terminal and browser setup, and how to undo changes.
+See [App sync](Appearance.md#app-sync) for setup and removal. With sync enabled, `appearance.app_overrides` lets you [choose a tone or disable an export for a supported app](App-Overrides.md).
 
 ## Data and privacy
 
@@ -196,6 +197,20 @@ blur_enabled = true
 accent = "finish"
 # Enter #RRGGBB for the Custom accent. Leave empty to use the finish, per output
 # custom_accent = "#485BFF"
+# Enter #RRGGBB or leave empty to follow the finish, per output
+# surface = "#20242A"
+# Enter #RRGGBB or leave empty for automatic text color, per output
+# foreground = "#F5F5F6"
+# Enter #RRGGBB to blend from the surface color or leave empty for a solid surface, per output
+# gradient_end = "#38405A"
+# Set the gradient direction in degrees, ° 0-359, per output
+gradient_angle = 0
+# Adjust the amount of grain on surfaces, % 0-100, per output
+noise = 0
+# Adjust the strength of ambient lighting, % 0-100, per output
+ambient = 0
+# Set kitty, foot, luciole, browser, niri or umbriel to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.
+# app_overrides = "kitty=dark,foot=light"
 # shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
@@ -220,6 +235,8 @@ speed = 100
 edge = "top"
 # where along its edge the Island sits
 align = "center"
+# Choose automatic, compact or expanded layout for the Island
+layout = "auto"
 # how wide the Surfaces with a list grow, as their content asks, px 520-800
 width = 520
 # how tall the Surfaces with a list grow, as their content asks, px 330-600
@@ -380,7 +397,7 @@ tiles = ["wifi", "bluetooth", "caffeine", "dnd", "night-light", "focus"]
 # collections = "~/Pictures/collections.toml"
 # on, a wallpaper picked in the shell (the Wallpapers Surface, `kanade wallpaper shuffle`) is set on that monitor alone; off, on every monitor. `kanade wallpaper set --output` names one either way
 per_monitor = true
-# contagion, outline and ripple animate in Kanade. For awww transitions, "simple" fades at its own pace, "fade" fades, "wipe" sweeps across, "grow" opens a circle and "outer" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and "random" lets awww pick one each time
+# contagion, outline, ripple, liquid, ink, pixelate, burn and depth animate in Kanade. For awww transitions, "simple" fades at its own pace, "fade" fades, "wipe" sweeps across, "grow" opens a circle and "outer" closes one, from the tile chosen on the Wallpapers Surface, else the middle, and "random" lets awww pick one each time
 transition = "simple"
 # on, a moving image or video picked as the wallpaper is drawn by Kanade, at the speed it was made at, and pauses while the session is locked, the compositor's overview is open or a fullscreen or maximized window covers its monitor; off, awww shows such a file as its first picture
 moving = false
@@ -467,6 +484,8 @@ night_light = false
 [lock]
 # what the lock screen shows behind the clock: the wallpaper awww shows on that output "blurred", sharp as "wallpaper", "dimmed", or "solid"; solid also stands in for a wallpaper that is not png, jpeg, webp, gif or svg
 backdrop = "blurred"
+# Position the lock screen content horizontally, per output
+placement = "auto"
 # Arrange the time on the lock screen, per output
 clock_layout = "classic"
 # Show battery status, weather or both while locked, per output
@@ -557,6 +576,9 @@ timeout = 10
 # appearance.radius = 0
 # appearance.blur_enabled = true
 # appearance.accent = "finish"
+# appearance.gradient_angle = 0
+# appearance.noise = 0
+# appearance.ambient = 0
 # appearance.scale = 100
 # bar.width = 100
 # rest.clock = true
@@ -572,6 +594,7 @@ timeout = 10
 # desk.agenda_titles = false
 # desk.media_titles = false
 # desk.notes = false
+# lock.placement = "auto"
 # lock.clock_layout = "classic"
 # lock.widgets = "none"
 # lock.clock_size = 112

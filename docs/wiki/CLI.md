@@ -22,7 +22,7 @@ kanade notifications dnd on until 17:30
 
 ## Surfaces
 
-Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For example, `kanade controls open` opens Controls and `kanade island collapse` closes the open Island. See [Keyboard](Keyboard.md) for shortcuts.
+Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For example, `kanade controls open` opens [Quick Settings](Quick-Settings.md) and `kanade island collapse` closes the open Island. See [Keyboard](Keyboard.md) for shortcuts.
 
 | Task | Names |
 |---|---|
@@ -32,6 +32,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 | Check your day | `calendar`, `weather`, `timer`, `screen-time` (off by default) |
 
 - `launcher open` and a toggle that opens the Launcher wait for keyboard focus before returning success. You can then type immediately. An unconfirmed opening times out after five seconds.
+- `files open` opens the [Files shelf](Files.md) for staging local files and browsing recents.
 - In the [Launcher](Launcher.md), type `files:` for recent files or `clip:invoice` to search clipboard history. Enter restores a clipboard match. Paste it in the destination app.
 - When you open an HTTP or HTTPS link, the Launcher calls `xdg-open` and tries to bring the default browser window forward. If Kanade cannot identify the browser or tell which window received the link, it leaves focus to the desktop.
 - Pair `peek down` with `peek up` on key press and release. This leaves an open Surface alone.
@@ -40,7 +41,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 
 ### Switch windows by workspace
 
-Run `kanade strip open` or `kanade minimap open` on niri or Umbriel. Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. On Umbriel, only the focused window can move. See [Workspace overview](Overview.md).
+Run `kanade strip open` or `kanade minimap open` on niri or Umbriel. Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. Use **Up** or **Down** in a workspace header to reorder workspaces. On Umbriel, you can move only the focused window or workspace. See [Workspace overview](Overview.md).
 
 ### Choose a line from stdin
 
@@ -102,7 +103,7 @@ Follow [Dictation](Dictation.md) to set up `dictate key` and `dictate consent` l
 | `caffeine on\|off\|toggle\|status` | Hold idle actions. Use `caffeine on 1h30m` for a time limit. Suspended time does not count. |
 | `focus on\|off\|toggle\|status` | Control the configured combination of Do Not Disturb, caffeine and night light. Turning Focus off preserves manual changes. |
 | `night-light on\|off\|toggle\|status` | Start or stop `wlsunset`. This choice persists across restarts. |
-| `session menu` | Open the Session Surface. |
+| `session menu` | Open the [power menu](Power.md). Closing it leaves a countdown running. |
 | `session suspend` | Request sleep immediately. Caffeine does not block it. |
 | `session reboot\|poweroff\|logout` | Start a 60-second countdown. Adding `--now` skips it. |
 | `session cancel` | Cancel the current countdown. |
@@ -122,7 +123,7 @@ Success means Kanade accepted the request. Check the Island for authentication p
 | `brightness set <percent>` | Set 1 to 100. `brightness up` and `down` step by five. `brightness status` shows the level. |
 | `volume set <percent>` | Set 0 to 100. `volume up [<step>]` and `down [<step>]` default to five points. |
 | `volume mute` or `volume mic-mute` | Toggle speaker or microphone mute. Append `on` or `off` for a specific state. `volume status` shows both. |
-| `osd volume\|brightness` | Show the current level after an external shortcut changes it. |
+| `osd volume\|brightness` | Show the current level on the [on-screen display](OSD.md) after an external shortcut changes it. |
 | `media play-pause\|next\|previous` | Control the playing or last selected player. Open [Media](Media.md) for seeking and lyrics. |
 
 `wallpaper set <path>` sets all monitors by default. `wallpaper shuffle` normally changes the focused monitor. Append `--output eDP-1` or `--output all` to select a target. `wallpaper status` shows current images and the palette source. See [Wallpapers](Wallpapers.md).
@@ -167,6 +168,12 @@ kanade config reset timings.hover
 Export global [appearance presets](Presets.md) with `kanade preset export "My desktop" desktop.toml`. Check a file with `kanade preset inspect desktop.toml` before applying it with `kanade preset import desktop.toml`. Store presets outside the config directory.
 
 `module list` shows dependencies and pending changes. `module enable <name>` and `module disable <name>` take effect after restart.
+
+## Community themes and widgets
+
+Use `kanade community inspect shared.toml` to check a local file before running `kanade community import shared.toml`. A theme writes Settings overrides. A widget appears temporarily on the Desk and needs a running shell with `live` and `desk` enabled.
+
+See [Community](Community.md) for `community download`, `community export theme` and `community export widget`. Keep downloads outside the config directory.
 
 ## Compositor config
 

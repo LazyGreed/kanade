@@ -12,11 +12,11 @@
   <a href="docs/wiki/Home.md">Wiki</a>
 </p>
 
-Each monitor has an Island where a status bar would go. Start a timer and the clock gives way to a countdown. Hover to reveal the pause button, or click the Island to open the timer. If you play music, the countdown can sit beside the track title.
+Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. Start a timer and the clock gives way to a countdown. Hover to reveal the pause button, or click the Island to open the timer. If you play music, the countdown can sit beside the track title.
 
-Kanade also runs the Dock, [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
+Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-Use the [CLI](docs/wiki/CLI.md) to share [appearance presets](docs/wiki/Presets.md) or [show progress](docs/wiki/Live-Activities.md) on the Island. [Plugins](docs/wiki/Plugins.md) can also publish desktop widgets.
+In 0.1.5, [edit the palette](docs/wiki/Appearance.md#edit-the-palette) in Settings and [share themes or temporary Desk widgets](docs/wiki/Community.md). Use the [CLI](docs/wiki/CLI.md) to [show progress](docs/wiki/Live-Activities.md) on the Island. [Plugins](docs/wiki/Plugins.md) can also publish desktop widgets.
 
 > [!WARNING]
 > Expect bugs and breaking changes.

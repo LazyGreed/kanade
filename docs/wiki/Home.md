@@ -7,14 +7,17 @@
 - Open [Settings](Settings.md) with `kanade settings open`. Look up defaults and find out which file wins in [Configuration](Configuration.md).
 - [Find a shortcut](Keyboard.md), [record a mouse gesture](Gestures.md) or [reduce motion and adjust contrast](Accessibility.md).
 - [Schedule day and night profiles](Appearance.md), [share a preset](Presets.md) or [sync icons and cursors](Icons.md).
+- [Edit the palette](Appearance.md#edit-the-palette), [set a tone per app](App-Overrides.md) or [import a community theme or widget](Community.md).
 - Check the [battery charge limit](CLI.md#charge-limit) before changing it.
 - [Set a wallpaper per monitor](Wallpapers.md), [rotate a collection](Collections.md) or [put a clock or a note on the desktop](Desk.md).
 - [Customize the lock screen](Lock.md) or [match the SDDM login screen to the lock screen](SDDM.md).
 
-## Use the Island
+## Use the desktop
 
+- [Cycle through Island activities](Island.md), [preview windows in the Dock](Dock.md) or [reorder workspaces](Overview.md).
+- [Adjust app volume in Quick Settings](Quick-Settings.md), [hide device messages](OSD.md) or [cancel a shutdown](Power.md).
 - [Search recent files in the Launcher](Launcher.md) or [exclude sensitive text from Clipboard history](Clipboard.md).
-- [Switch windows or move them between workspaces](Overview.md).
+- [Stage files for drag and drop](Files.md).
 - [Search notifications](Notifications.md) or [seek by lyric](Media.md).
 - [Add an event or subscribe to a calendar](Calendar.md). For a Google account, follow [Google Calendar](Google-Calendar.md).
 - [Record a window or redact a screenshot](Capture.md).
@@ -24,8 +27,8 @@
 
 Use the [CLI](CLI.md) to control the shell. To put a build on the Island, wrap the build command in a [Live Activity](Live-Activities.md). To run a command when a setting changes, use a [hook](Hooks.md). See [Plugins](Plugins.md) to publish a Desk widget or an Island activity.
 
-## Measure performance
+## Test the shell
 
-[Check idle CPU and redraw times](Performance.md).
+[Check idle CPU and redraw times](Performance.md) or [compare screenshots across builds](Visual-Testing.md).
 
 [Sample the running shell](../memory.md) at rest, with a panel open or after unlocking.
