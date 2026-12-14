@@ -17,9 +17,6 @@ static AFTER_FRAME: AtomicBool = AtomicBool::new(false);
 // set by that frame; the event loop trims once, not per frame
 static TRIM: AtomicBool = AtomicBool::new(false);
 
-// one redraw so a settled island still drops the visit before the trim
-static REDRAW: AtomicBool = AtomicBool::new(false);
-
 // windows drop glyph pictures from a visit when this moves, once, not on every frame
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -34,18 +31,13 @@ pub fn release_visit() {
     vello::low_level::vello_encoding::release_cold();
 
     AFTER_FRAME.store(true, Ordering::Release);
-    REDRAW.store(true, Ordering::Release);
 
-    changes::wake();
+    // Share one redraw with any service writes already pending for this visit.
+    changes::mark_all();
 }
 
 pub(crate) fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
-}
-
-// the wake asks every window for one frame, so a settled island still draws the drop
-pub(crate) fn take_redraw() -> bool {
-    REDRAW.swap(false, Ordering::AcqRel)
 }
 
 // called after a frame, once the visit's pictures and the view's tree are dropped
@@ -98,8 +90,11 @@ mod tests {
     #[test]
     fn a_visit_trims_once_after_its_frame() {
         let _turn = crate::graphics::image::TEST_TURN.locked();
+        let runtime = crate::service::Runtime::current();
+        runtime.changes.mark(std::any::TypeId::of::<u8>());
         release_visit();
-        assert!(take_redraw());
+        assert!(changes::take().is_none());
+        assert!(changes::take().is_some_and(|changed| changed.is_empty()));
 
         assert!(!trim_if_due());
 

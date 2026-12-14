@@ -14,11 +14,7 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
                 crate::memory::trim_caches();
             }
 
-            if crate::memory::take_redraw() {
-                state.request_frames();
-            }
-
-            state.follow_ui_scale();
+            let scale_changed = state.follow_ui_scale();
 
             state.open_requested();
 
@@ -26,7 +22,7 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
 
             state.follow_idle();
 
-            state.request_changed_frames();
+            state.request_changed_frames(scale_changed);
         })
         .expect("failed to insert wake ping");
 
