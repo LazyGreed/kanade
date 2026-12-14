@@ -1,0 +1,204 @@
+#!/usr/bin/env python3
+"""Capture Kanade surfaces in headless Sway or compare two capture directories."""
+
+import argparse
+from io import BytesIO
+from pathlib import Path
+import runpy
+import signal
+import subprocess as sp
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+from PIL import Image, ImageChops
+
+smoke = runpy.run_path(str(Path(__file__).with_name('smoke')))
+service = smoke['service']
+wait_for = smoke['wait_for']
+SURFACES = ('island', 'dock', 'controls', 'timer', 'notifications', 'settings')
+CASES = [(finish, tone, surface) for finish in smoke['PALETTE']
+         for tone in ('dark', 'light') for surface in SURFACES]
+
+
+def difference(before, after, tolerance):
+    if before.size != after.size:
+        raise ValueError(f'size changed from {before.size} to {after.size}')
+    red, green, blue = ImageChops.difference(before, after).split()
+    peak = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+    mask = peak.point(lambda value: 255 if value > tolerance else 0)
+    return mask, mask.histogram()[255] / (mask.width * mask.height)
+
+
+def compare(args):
+    failed = 0
+    for case in CASES:
+        name = '-'.join(case) + '.png'
+        try:
+            with (
+                Image.open(args.baseline / name, formats=['PNG']) as before,
+                Image.open(args.actual / name, formats=['PNG']) as after,
+            ):
+                mask, ratio = difference(before.convert('RGB'), after.convert('RGB'), args.tolerance)
+            if ratio > args.max_changed:
+                args.diffs.mkdir(parents=True, exist_ok=True)
+                path = args.diffs / ('diff-' + name)
+                mask.save(path)
+                raise ValueError(f'{ratio:.3%} changed, limit {args.max_changed:.3%}, mask {path}')
+            print(f'PASS {name} {ratio:.3%} changed')
+        except (OSError, ValueError) as error:
+            print(f'FAIL {name}: {error}', file=sys.stderr)
+            failed += 1
+    return int(bool(failed))
+
+
+def frame(env):
+    data = sp.check_output(['grim', '-t', 'ppm', '-'], env=env, timeout=10)
+    return Image.open(BytesIO(data)).convert('RGB')
+
+
+def settled(env, case, output):
+    previous = None
+    deadline = time.monotonic() + 12
+    problem = 'frames did not settle'
+    while time.monotonic() < deadline:
+        time.sleep(0.15)
+        image = frame(env)
+        try:
+            crop = smoke['compare'](image, *case)
+        except ValueError as error:
+            problem = str(error)
+            previous = None
+            continue
+        if previous is not None and difference(previous, crop, 9)[1] < 0.01:
+            crop.save(output)
+            print(f'PASS {output}', flush=True)
+            return
+        problem = 'frames did not settle'
+        previous = crop
+    image.save(output.with_suffix('.failed.png'))
+    raise RuntimeError(f'{output}: {problem}')
+
+
+def moving(samples):
+    # A cut or a single stale intermediate frame is not an animation.
+    distinct = []
+    for sample in samples:
+        if all(difference(other, sample, 12)[1] > 0.02 for other in distinct):
+            distinct.append(sample)
+            if len(distinct) >= 4:
+                return True
+    return False
+
+
+def check_picker(home, env, shell, cli, binary, output):
+    target = home / 'Pictures/Wallpapers/target.png'
+    source = home / 'source.png'
+    # The picker always selects the only file in its directory. Set a different
+    # background first so the preview and the underlying wallpaper diverge.
+    def preview():
+        return frame(env).crop((20, 100, 260, 600))
+
+    def visible(color):
+        image = preview()
+        return difference(Image.new('RGB', image.size, color), image, 10)[1] < 0.05
+
+    wait_for('initial wallpaper', lambda: visible('orange'), shell)
+    cli('wallpaper', 'set', source)
+    wait_for('source wallpaper', lambda: visible('navy'), shell)
+    cli('wallpaper', 'open')
+    wait_for('picker preview', lambda: visible('orange'), shell)
+    samples = []
+    with service([binary, 'wallpaper', 'set', target], env) as setter:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline:
+            samples.append(preview())
+            time.sleep(0.05)
+        if setter.wait(timeout=10):
+            raise RuntimeError(f'{binary} wallpaper set failed')
+    if not moving(samples) or not visible('orange'):
+        for index, sample in enumerate(samples):
+            sample.save(output / f'picker-{index:03}.png')
+        raise RuntimeError(f'picker transition static or incomplete, see {output}/picker-*.png')
+    print('PASS wallpaper picker motion')
+
+
+def capture(args):
+    binary = args.binary.resolve(strict=True)
+    args.output.mkdir(parents=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    with TemporaryDirectory(dir='/tmp', prefix='kanade-visual-') as directory:
+        home = Path(directory)
+        env = smoke['setup'](home, 'sway')
+        config = home / 'config/kanade/config.toml'
+        defaults = config.read_text()
+
+        def cli(*command, check=True):
+            return sp.run([binary, *command], env=env, timeout=10, check=check, stdout=sp.PIPE)
+
+        def ready(shell):
+            wait_for('Kanade status', lambda: cli('status', check=False).returncode == 0, shell)
+
+        with service(['dbus-daemon', '--nofork', f'--config-file={home}/bus.conf'], env) as bus:
+            wait_for('private bus', (home / 'bus').is_socket, bus)
+            with service(['sway', '-c', home / 'compositor.conf'], env) as wm:
+                env['WAYLAND_DISPLAY'] = wait_for('Wayland socket', lambda: next(
+                    (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
+                for finish in smoke['PALETTE']:
+                    for tone in ('dark', 'light'):
+                        appearance = f'[appearance]\nfinish = "{finish}"\ntone = "{tone}"\n'
+                        config.write_text(defaults + appearance)
+                        with service([binary], env) as shell:
+                            ready(shell)
+                            for surface in SURFACES:
+                                case = finish, tone, surface
+                                panel = surface not in ('island', 'dock')
+                                if panel:
+                                    cli(surface, 'open')
+                                settled(env, case, args.output / ('-'.join(case) + '.png'))
+                                if panel:
+                                    cli(surface, 'close')
+                if args.picker:
+                    env['KANADE_REDUCED_MOTION'] = '0'
+                    folder = home / 'Pictures/Wallpapers'
+                    folder.mkdir(parents=True, exist_ok=True)
+                    Image.new('RGB', (1280, 720), 'orange').save(folder / 'target.png')
+                    Image.new('RGB', (1280, 720), 'navy').save(home / 'source.png')
+                    config.write_text(defaults.replace('wallpaper = false', 'wallpaper = true') +
+                                      '[wallpaper]\ntransition = "outline"\ntransition_duration = 2000\n')
+                    with service([binary], env) as shell:
+                        ready(shell)
+                        check_picker(home, env, shell, cli, binary, args.output)
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    record = commands.add_parser('capture', help='write settled crops to a new directory')
+    record.add_argument('output', type=Path)
+    record.add_argument('--binary', type=Path, default=Path('target/debug/kanade'))
+    record.add_argument('--picker', action='store_true', help='also check wallpaper picker motion')
+    record.set_defaults(run=capture)
+    check = commands.add_parser('compare', help='check all expected crops against a baseline')
+    check.add_argument('baseline', type=Path)
+    check.add_argument('actual', type=Path)
+    check.add_argument('--diffs', type=Path, required=True)
+    check.add_argument('--tolerance', type=int, default=8, help='allowed per-channel delta (default 8)')
+    check.add_argument('--max-changed', type=float, default=0.01,
+                       help='allowed fraction of changed pixels per crop (default 0.01)')
+    check.set_defaults(run=compare)
+    args = parser.parse_args()
+    if args.run == compare:
+        if not 0 <= args.tolerance <= 255 or not 0 <= args.max_changed <= 1:
+            parser.error('expected tolerance in 0..255 and max-changed in 0..1')
+        if args.baseline.resolve() == args.actual.resolve():
+            parser.error('baseline and actual must be different directories')
+    try:
+        return args.run(args)
+    except (OSError, RuntimeError, sp.SubprocessError) as error:
+        sys.exit(f'FAIL {error}')
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Exercise scripts/visual without starting a compositor."""
+
+from pathlib import Path
+import runpy
+import subprocess as sp
+from tempfile import TemporaryDirectory
+import unittest
+
+from PIL import Image
+
+SCRIPT = Path(__file__).resolve().with_name('visual')
+visual = runpy.run_path(str(SCRIPT))
+
+
+class VisualTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        self.baseline = root / 'baseline'
+        self.actual = root / 'actual'
+        self.diffs = root / 'diffs'
+        for folder in (self.baseline, self.actual):
+            folder.mkdir()
+            for case in visual['CASES']:
+                Image.new('RGB', (10, 10)).save(folder / ('-'.join(case) + '.png'))
+
+    def compare(self, *options):
+        return sp.run([SCRIPT, 'compare', self.baseline, self.actual, '--diffs', self.diffs,
+                       *options], capture_output=True, text=True, timeout=10)
+
+    def test_thresholds_and_mask(self):
+        image = Image.new('RGB', (10, 10), (8, 0, 0))
+        image.putpixel((4, 5), (0, 0, 9))
+        image.save(self.actual / 'mono-dark-dock.png')
+        result = self.compare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('PASS'), 36)
+        result = self.compare('--max-changed', '0')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('mono-dark-dock.png: 1.000% changed', result.stderr)
+        with Image.open(self.diffs / 'diff-mono-dark-dock.png') as mask:
+            self.assertEqual(mask.getbbox(), (4, 5, 5, 6))
+        self.assertEqual(self.compare('--tolerance', '9', '--max-changed', '0').returncode, 0)
+
+    def test_invalid_inputs(self):
+        (self.actual / 'paper-light-controls.png').unlink()
+        Image.new('RGB', (20, 10)).save(self.baseline / 'mono-dark-island.png')
+        result = self.compare()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL paper-light-controls.png', result.stderr)
+        self.assertIn('FAIL mono-dark-island.png: size changed', result.stderr)
+        self.assertEqual(self.compare('--max-changed', 'nan').returncode, 2)
+
+    def test_motion(self):
+        frames = [Image.new('RGB', (10, 10), (level, 0, 0)) for level in (0, 60, 120, 180)]
+        moving = visual['moving']
+        self.assertFalse(moving([frames[0]] * 8))
+        self.assertFalse(moving(frames[:2] * 5))
+        self.assertTrue(moving(frames))
+
+
+if __name__ == '__main__':
+    unittest.main()
