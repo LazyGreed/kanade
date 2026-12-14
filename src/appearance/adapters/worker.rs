@@ -148,6 +148,44 @@ pub(super) fn follow(receiver: Receiver<Request>) {
 }
 
 #[test]
+fn interruption_preserves_disable_and_latest_snapshot_across_color_updates() {
+    let (sender, receiver) = mpsc::channel();
+    let mut a = Appearance::default();
+    a.sync = true;
+    let mut wanted = Some(snapshot(&a));
+    let mut latest = None;
+    let colors = |path: &str| Request::Colors(Box::new(Generation::fallback(path.into())));
+
+    sender.send(Request::Disable).unwrap();
+    sender.send(colors("fallback")).unwrap();
+    let first = take_pending(&receiver).unwrap();
+    assert_eq!(first, Request::Disable);
+    assert!(fold(first, &mut wanted, &mut latest));
+    assert!(!fold(
+        receiver.try_recv().unwrap(),
+        &mut wanted,
+        &mut latest
+    ));
+    assert_eq!(wanted, Some(Request::Disable));
+    assert_eq!(
+        latest.as_ref().unwrap().scheme.wallpaper,
+        Path::new("fallback")
+    );
+
+    sender.send(snapshot(&a)).unwrap();
+    sender.send(colors("old")).unwrap();
+    a.finish = crate::look::Finish::Paper;
+    sender.send(snapshot(&a)).unwrap();
+    sender.send(colors("new")).unwrap();
+    let first = take_pending(&receiver).unwrap();
+    for request in std::iter::once(first).chain(receiver.try_iter()) {
+        fold(request, &mut wanted, &mut latest);
+    }
+    assert_eq!(wanted, Some(snapshot(&a)));
+    assert_eq!(latest.unwrap().scheme.wallpaper, Path::new("new"));
+}
+
+#[test]
 fn appearance_snapshot_coalesces_independently_of_wallpaper_and_disable() {
     use crate::look::{Corners, Finish, Profile};
     let mut a = Appearance::default();
