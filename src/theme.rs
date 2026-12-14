@@ -997,6 +997,21 @@ pub fn channels(color: Color) -> [f32; 3] {
     [color.red(), color.green(), color.blue()].map(|channel| f32::from(channel) / 255.0)
 }
 
+pub(crate) const SWATCHES: &[(&str, &str)] = &[
+    ("Ink", "#171921"),
+    ("Slate", "#39465A"),
+    ("Mist", "#CCD6E4"),
+    ("Paper", "#FAF6ED"),
+    ("Amber", "#ECA743"),
+    ("Coral", "#DF625B"),
+    ("Rose", "#C95385"),
+    ("Iris", "#8865D4"),
+    ("Cobalt", "#485BFF"),
+    ("Sky", "#64BCF1"),
+    ("Jade", "#279983"),
+    ("Mint", "#99E4C3"),
+];
+
 /// Settings uses the active finish. Tone swatches keep their own preview palette.
 #[derive(Clone, Copy)]
 pub(crate) struct Palette {
