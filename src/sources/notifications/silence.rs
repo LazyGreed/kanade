@@ -178,7 +178,7 @@ fn quiet_shown() {
     }
 }
 
-fn silenced_without_rule(note: &Notification, rules: &[rules::Rule]) -> bool {
+pub(super) fn silenced_without_rule(note: &Notification, rules: &[rules::Rule]) -> bool {
     let fields = Fields {
         app: note.app_name(),
         desktop_entry: note.desktop_entry(),
