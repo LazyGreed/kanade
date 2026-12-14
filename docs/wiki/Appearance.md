@@ -14,6 +14,14 @@ Under **Shell**, set `opacity` to 50–100% and `radius` to 1–48 pixels, or us
 
 To save or share these choices, see [Presets](Presets.md).
 
+## Edit the palette
+
+In Settings, search for **palette**. Click a swatch or Tab to the strip and use the arrow keys. For an exact color, enter a value such as `#3264B2` and press Enter. Each change saves immediately. The sample shows the active shell colors, including contrast adjustments. Choose the **Custom** profile to see your own accent. Picking a custom color also sets the accent source to **Custom**.
+
+Set **Surface** and **Foreground** for the background and text. Add a gradient end color and adjust the angle from 0 to 359 degrees. For glass, choose the Blur finish, enable blur and adjust opacity. Noise adds grain. The sample uses a split background so you can see how much shows through.
+
+**Reset** returns one setting to the layer below. **Reset palette** beside the custom color clears the Settings overrides for the accent source, four colors and gradient angle together. **Undo** restores them in one step.
+
 ## Automatic tone
 
 **Tone and schedule** controls tone and profile independently. This example switches to light Notebook at 07:00 and dark Studio at 19:00 local time.
