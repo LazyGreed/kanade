@@ -123,6 +123,7 @@ pub(crate) struct Look<'a> {
     // none when they do not read: the lock screen still takes a password, with no text
     pub faces: Option<&'a Faces>,
     pub prepared: Option<&'a Pixmap>,
+    pub subject: Option<&'a tiny_skia::Mask>,
 
     // their picture, cut round at `avatar` across
     pub face: Option<&'a Pixmap>,
@@ -366,10 +367,13 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
                 ink: Color| {
         let Some(faces) = look.faces else { return };
         let font = font(faces).family(&faces.fallbacks, text);
-        let mut line = font.shape(text, size * scale, false);
-        if line.width > available {
-            line = font.shape(text, size * scale * available / line.width, false);
-        }
+        let line = font.shape(text, size * scale, false);
+        let line = if line.width > available {
+            let fitted = (size * available / line.width).max(BODY - 1.0);
+            font.fitted(text, fitted * scale, available)
+        } else {
+            line
+        };
         let x = middle * scale - line.width / 2.0;
         let ink = match (account_y, prepared, &scene.backdrop) {
             (Some(y), Some(_), Backdrop::Wallpaper { .. }) => {
@@ -394,9 +398,14 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         && let Some(faces) = look.faces
     {
         let layout = look.scene.preferences.clock_layout;
+        let room = if scene.media.is_some() && logical_height >= 500.0 {
+            clock_bottom.min(column.player - 42.0)
+        } else {
+            clock_bottom
+        };
         let size = f32::from(look.scene.preferences.clock_px)
             .clamp(64.0, TIME)
-            .min(clock_bottom - time_top - 10.0);
+            .min(room - time_top - 10.0);
         let compact = layout == ClockLayout::Compact;
         let date_top = if compact {
             column.date_top + size * 0.6 + 6.0
@@ -407,7 +416,11 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             &mut pixmap,
             |faces| &faces.medium,
             &look.scene.date,
-            if compact { BODY } else { DATE },
+            if compact {
+                BODY
+            } else {
+                (size * DATE / TIME).max(BODY)
+            },
             &|line| date_top + line.cap / scale,
             None,
             clock,
@@ -431,20 +444,39 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             }
             let x = middle * scale - width / 2.0;
             let baseline = top * scale + line.cap;
-            if look.effects.depth {
-                // Recede along the same outline so the front digits always stay legible.
-                for step in (1..=6).rev() {
-                    let offset = line.cap * step as f32 * 0.016;
-                    font.draw(
-                        pixmap,
-                        &line,
-                        (x + offset * 0.65, baseline + offset),
-                        palette.action,
-                        0.24,
-                    );
-                }
-            }
+            // Only the bottom fifth of the digits can pass behind a subject. Save the
+            // composed pixels first so animation and the scrim continue across the edge.
+            let behind = look
+                .subject
+                .filter(|mask| {
+                    look.effects.depth
+                        && prepared.is_some()
+                        && mask.width() == pixmap.width()
+                        && mask.height() == pixmap.height()
+                })
+                .and_then(|mask| {
+                    let rect =
+                        Rect::from_xywh(x, baseline - line.cap * 0.2, line.width, line.cap * 0.25)?
+                            .round_out()?;
+                    let rect = rect.intersect(&tiny_skia::IntRect::from_xywh(
+                        0,
+                        0,
+                        pixmap.width(),
+                        pixmap.height(),
+                    )?)?;
+                    Some((mask, rect, pixmap.clone_rect(rect)?))
+                });
             font.draw(pixmap, &line, (x, baseline), clock, 1.0);
+            if let Some((mask, rect, behind)) = behind {
+                pixmap.draw_pixmap(
+                    rect.x(),
+                    rect.y(),
+                    behind.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    Some(mask),
+                );
+            }
             if let Some(half) = half {
                 font.draw(
                     pixmap,
@@ -532,6 +564,12 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
 
     // the field, shaken aside after a password is refused
     draw_plate(&mut pixmap, look, field);
+    if scene.critical
+        && !scene.status.is_empty()
+        && let Some(shape) = rounded(field, scale)
+    {
+        rim(&mut pixmap, &shape, palette.critical, scale);
+    }
     typed(&mut pixmap, look, field);
 
     // what became of the last password
@@ -1043,12 +1081,12 @@ fn shadow(pixmap: &mut Pixmap, body: Body, scale: f32) {
 
 // how far the field is shaken aside `since` seconds after a password was refused
 pub(crate) fn shaken(since: f32) -> Option<f32> {
-    const LASTS: f32 = 0.5;
-    const TIMES: f32 = 3.5;
+    const LASTS: f32 = 0.36;
+    const TIMES: f32 = 2.0;
 
     (since < LASTS).then(|| {
         let left = 1.0 - since / LASTS;
-        SHAKE * (since / LASTS * TIMES * TAU).sin() * left * left
+        SHAKE * (since / LASTS * TIMES * TAU).sin() * left * left * (3.0 - 2.0 * left)
     })
 }
 
