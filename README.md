@@ -16,7 +16,13 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-In 0.1.5, [edit the palette](docs/wiki/Appearance.md#edit-the-palette) in Settings and [share themes or temporary Desk widgets](docs/wiki/Community.md). Use the [CLI](docs/wiki/CLI.md) to [show progress](docs/wiki/Live-Activities.md) on the Island. [Plugins](docs/wiki/Plugins.md) can also publish desktop widgets.
+## What’s new in 0.1.6
+
+- Zoom the [overview](docs/wiki/Overview.md), drag a column into place or drop a window on the close target where supported.
+- Swap tiles in [Quick Settings](docs/wiki/Quick-Settings.md) or choose a microphone for one recording app.
+- Try `files:qbr` in the [Launcher](docs/wiki/Launcher.md) to find a recent file named *Quarterly Budget Report.pdf*. Swipe a [notification](docs/wiki/Notifications.md) until **Dismiss** appears.
+
+To customize your desktop, [edit the palette](docs/wiki/Appearance.md#edit-the-palette), arrange [Desk widgets](docs/wiki/Desk.md), set the [lock screen clock](docs/wiki/Lock.md), preview [wallpapers](docs/wiki/Wallpapers.md) or bind [touchpad gestures](docs/wiki/Gestures.md).
 
 > [!WARNING]
 > Expect bugs and breaking changes.
