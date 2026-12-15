@@ -2133,8 +2133,8 @@ fn settings_drawings_keep_geometry_and_share_pixels() {
         .bitmap()
         .unwrap();
         assert_eq!((spring.width(), spring.height()), (192, height));
-        assert!(spring.pixels.chunks_exact(4).any(|p| p[0] > 0));
-        assert!(spring.pixels.chunks_exact(4).any(|p| p[2] > 0));
+        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
+        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[2] > 0));
     }
 }
 
