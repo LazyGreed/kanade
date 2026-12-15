@@ -86,8 +86,19 @@ def layers_ready(layers, extra):
                       and row[3] == 'yes') == outputs for name in ('kanade', 'kanade-dock'))
 
 
+def complete_lines(log):
+    # stderr can still be writing a frame record when we reach EOF.
+    while True:
+        position = log.tell()
+        line = log.readline()
+        if not line.endswith('\n'):
+            log.seek(position)
+            return
+        yield line
+
+
 def frames(log):
-    redraws, work, _ = perf['measurements'](log)
+    redraws, work, _ = perf['measurements'](complete_lines(log))
     return redraws, work
 
 
@@ -98,7 +109,7 @@ def transition(log):
     last = None
     lines = []
     while time.monotonic() < deadline:
-        batch = log.readlines()
+        batch = list(complete_lines(log))
         lines.extend(batch)
         if any(line.startswith('frame kanade ') for line in batch):
             last = time.monotonic()
