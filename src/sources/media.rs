@@ -134,6 +134,23 @@ impl Player {
         }
     }
 
+    fn peek_buttons(&self) -> [Option<Control>; 3] {
+        [
+            self.can_previous
+                .then(|| Control::Previous(self.owner.clone())),
+            if self.status == Status::Playing {
+                self.can_pause.then(|| Control::Pause(self.owner.clone()))
+            } else {
+                self.can_play.then(|| Control::Play(self.owner.clone()))
+            },
+            self.can_next.then(|| Control::Next(self.owner.clone())),
+        ]
+    }
+
+    fn accepts_peek(&self, target: &TrackTarget, control: &Control) -> bool {
+        self.target() == *target && self.peek_buttons().iter().flatten().any(|c| c == control)
+    }
+
     fn accepts_seek(&self, target: &TrackTarget) -> bool {
         self.can_seek && self.owner == target.owner && self.track_id == target.track_id
     }
@@ -312,6 +329,7 @@ enum Event {
 
     // pressed on the Media Surface
     Control(Control),
+    Peek(TrackTarget, Control),
 
     // `kanade media`, answered once the player has been asked
     Transport(Transport, Later),
@@ -882,6 +900,16 @@ fn follow_players(
                 bus.call(&name, PATH, PLAYER, method, &[]);
                 refresh(bus, players, &name);
             }
+            Ok(Event::Peek(target, control)) => {
+                if let Some(name) = players.active.clone()
+                    && let Some(player) = players.open.get(&name)
+                    && player.accepts_peek(&target, &control)
+                    && let Some((method, owner)) = watcher.take(control)
+                {
+                    bus.call(&owner, PATH, PLAYER, method, &[]);
+                    refresh(bus, players, &name);
+                }
+            }
             Ok(Event::Transport(transport, later)) => {
                 later.result(transport_call(bus, players, transport));
             }
@@ -938,8 +966,37 @@ fn follow_players(
     }
 }
 
-// what the Desk's buttons may ask: of the player `request` would ask, written when it changes
+// The expanded deck may follow a different player and stops updating when closed.
+#[derive(Default, PartialEq)]
+struct Peek(Option<(Track, TrackTarget, [Option<Control>; 3])>);
+
+impl Service for Peek {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+pub(crate) fn peek(track: &Track) -> Option<(TrackTarget, [Option<Control>; 3])> {
+    let peek = Peek::read();
+    let (shown, target, buttons) = peek.0.as_ref()?;
+    (shown == track).then(|| (target.clone(), buttons.clone()))
+}
+
+pub(crate) fn press(target: TrackTarget, control: Control) {
+    send(Event::Peek(target, control));
+}
+
 fn publish(players: &Players, chosen: Option<&Seen>) {
+    let peek = chosen.and_then(|seen| {
+        let player = players.open.get(&seen.key)?;
+        Some((seen.track.clone(), player.target(), player.peek_buttons()))
+    });
+    if Peek::read().0 != peek {
+        Peek::write().0 = peek;
+    }
+
     let keys = chosen.and_then(|seen| {
         let player = players.open.get(&seen.key)?;
 
@@ -1260,6 +1317,35 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn peek_only_accepts_current_owner_track_and_supported_action() {
+        let mut player = player(&[], &[]);
+        player.can_next = true;
+        player.can_play = true;
+        let target = player.target();
+        let play = Control::Play(target.owner.clone());
+        assert_eq!(
+            player.peek_buttons(),
+            [
+                None,
+                Some(play.clone()),
+                Some(Control::Next(target.owner.clone()))
+            ]
+        );
+        assert!(player.accepts_peek(&target, &play));
+        player.status = Status::Playing;
+        assert!(!player.accepts_peek(&target, &play));
+        assert_eq!(player.peek_buttons()[1], None);
+        player.can_pause = true;
+        let pause = Control::Pause(target.owner.clone());
+        assert!(player.accepts_peek(&target, &pause));
+        player.track_id = Some("/replacement".into());
+        assert!(!player.accepts_peek(&target, &pause));
+        player.track_id = None;
+        player.owner = ":1.3".into();
+        assert!(!player.accepts_peek(&target, &pause));
     }
 
     #[test]
