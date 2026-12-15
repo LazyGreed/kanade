@@ -57,6 +57,9 @@ pub(crate) fn take_trim() -> bool {
 }
 
 pub(crate) fn trim_caches() {
+    if let Some(hook) = RELEASE_HOOK.get() {
+        hook();
+    }
     crate::graphics::image::forget_unheld();
     crate::graphics::shape::forget_cold();
     crate::graphics::emoji::forget_cold();
@@ -65,9 +68,6 @@ pub(crate) fn trim_caches() {
         crate::widgets::scroll_area::offsets::forget_prefixed("settings ");
     }
     crate::graphics::release_pool();
-    if let Some(hook) = RELEASE_HOOK.get() {
-        hook();
-    }
     allocator::trim_heap();
 }
 
