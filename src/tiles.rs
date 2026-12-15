@@ -301,6 +301,17 @@ pub fn moved(list: &[Placed], at: usize, by: isize) -> Option<Vec<Placed>> {
     swapped(list, at, at.checked_add_signed(by)?)
 }
 
+// A drop moves the tile to the target index, preserving the order of its neighbours.
+pub fn reordered(list: &[Placed], from: usize, to: usize) -> Option<Vec<Placed>> {
+    if from == to || from >= list.len() || to >= list.len() {
+        return None;
+    }
+    let mut next = list.to_vec();
+    let tile = next.remove(from);
+    next.insert(to, tile);
+    fits(&next).then_some(next)
+}
+
 pub fn swapped(list: &[Placed], at: usize, to: usize) -> Option<Vec<Placed>> {
     if at == to || at >= list.len() || to >= list.len() {
         return None;
@@ -448,6 +459,17 @@ mod tests {
         let widths = widths(&row, 400.0, 8.0, 48.0);
 
         assert_eq!(widths.iter().sum::<f32>() + 16.0, 400.0);
+    }
+
+    #[test]
+    fn dropping_moves_one_tile_and_checks_final_packing() {
+        let draft = parse(&list(&["wifi", "bluetooth", "dnd:full", "focus:full"])).unwrap();
+        assert!(reordered(&draft, 0, 2).is_none());
+        assert!(reordered(&draft, 0, 4).is_none());
+        assert_eq!(
+            reordered(&draft, 3, 0).unwrap(),
+            [draft[3], draft[0], draft[1], draft[2]]
+        );
     }
 
     #[test]

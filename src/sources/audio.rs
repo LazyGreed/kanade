@@ -36,18 +36,6 @@ pub struct Mixer {
     pub streams: Vec<Stream>,
 }
 
-impl Mixer {
-    pub fn routes(&self, stream: &Stream) -> Option<&[Device]> {
-        let devices = if stream.plays {
-            &self.outputs
-        } else {
-            &self.inputs
-        };
-        // Keep a pinned device accessible even if the others disconnect.
-        (devices.len() > 1 || stream.target.is_some()).then_some(devices.as_slice())
-    }
-}
-
 impl Service for Mixer {
     fn new() -> Self {
         Mixer::default()
@@ -127,17 +115,6 @@ pub struct Stream {
 
     // the output or microphone it was moved to, none while following the default or the device is gone
     pub target: Option<Node>,
-}
-
-impl Stream {
-    // The last device cycles back to the system default.
-    pub fn next_route(&self, devices: &[Device]) -> Option<Node> {
-        let index = match self.target {
-            None => 0,
-            Some(node) => devices.iter().position(|device| device.node == node)? + 1,
-        };
-        devices.get(index).map(|device| device.node)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1312,7 +1289,8 @@ mod tests {
         assert_eq!(mixer.streams.len(), 1);
         let recorder = &mixer.streams[0];
         assert_eq!(recorder.app, "parec");
-        let inputs = mixer.routes(recorder).unwrap();
+        assert!(!recorder.plays);
+        let inputs = &mixer.inputs;
         assert_eq!(inputs.len(), 2);
         let studio = Node::of(89);
         assert!(inputs.iter().any(|device| device.node == studio));
@@ -1340,14 +1318,9 @@ mod tests {
             ),
         ]);
         let mixer = posts(std::slice::from_ref(&graph)).pop().unwrap();
-        let mut stream = mixer.streams[0].clone();
+        let stream = &mixer.streams[0];
         assert_eq!(stream.target, Some(Node::of(MICROPHONE)));
-        let devices = mixer.routes(&stream).unwrap();
-        assert_eq!(devices, mixer.inputs.as_slice());
-        stream.target = None;
         for expected in [Some(Node::of(MICROPHONE)), Some(Node::of(57)), None] {
-            stream.target = stream.next_route(devices);
-            assert_eq!(stream.target, expected);
             let (done, ran) = performed(&Ask::Route(stream.node, expected), &graph);
             assert!(done.is_ok());
             match expected {

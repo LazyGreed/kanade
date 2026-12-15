@@ -6,7 +6,8 @@
 use kanade_runtime::Key;
 use kanade_runtime::service::Service;
 
-use super::list;
+use super::{arrange, audio, list};
+use crate::sources::audio::Direction;
 use crate::sources::audio::Node;
 use crate::sources::power::Profile;
 use crate::sources::wifi::{self, Secret};
@@ -33,9 +34,7 @@ pub enum Subsurface {
     Bluetooth,
 
     // the sound devices and the apps playing or recording
-    Audio {
-        apps_only: bool,
-    },
+    Audio(audio::View),
 
     // Focus & Do Not Disturb detail drawer (DND, timed DND, Caffeine, Night Light)
     Focus,
@@ -45,6 +44,7 @@ pub enum Subsurface {
         draft: Vec<Placed>,
         chosen: usize,
         swapping: bool,
+        drag: Option<arrange::Drag>,
     },
 }
 
@@ -71,6 +71,7 @@ pub enum At {
 
     // the chevron at the end of the speaker's level, which opens the Audio sub-surface
     Audio,
+    Tab(Direction),
     AppsOnly,
 
     Brightness,
@@ -100,8 +101,9 @@ pub enum At {
     Input(Node),
     Stream(Node),
 
-    // the row under an app's level, pressed to cycle its output or microphone
+    // Stream and device both include their serial, so reconnects cannot steal focus.
     Route(Node),
+    Destination(Node, Option<Node>),
 
     // the Focus detail drawer rows
     FocusDnd,
@@ -206,8 +208,13 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             grid.extend(rows);
             grid
         }
-        Some(Subsurface::Audio { .. }) => {
-            let mut grid = vec![vec![(At::Back, 0.0), (At::AppsOnly, 0.87)]];
+        Some(Subsurface::Audio(_)) => {
+            let mut grid = vec![vec![
+                (At::Back, 0.03),
+                (At::Tab(Direction::Output), 0.24),
+                (At::Tab(Direction::Input), 0.56),
+                (At::AppsOnly, 0.87),
+            ]];
 
             grid.extend(rows);
             grid
@@ -239,10 +246,7 @@ impl Focus {
         matches!(
             self.sub,
             Some(
-                Subsurface::Wifi
-                    | Subsurface::Bluetooth
-                    | Subsurface::Audio { .. }
-                    | Subsurface::Focus
+                Subsurface::Wifi | Subsurface::Bluetooth | Subsurface::Audio(_) | Subsurface::Focus
             )
         )
     }
@@ -298,6 +302,12 @@ impl Focus {
         }
     }
 
+    pub fn audio_view(mut self, view: audio::View, at: At) -> Focus {
+        self.sub = Some(Subsurface::Audio(view));
+        self.ring = self.ring.onto(at);
+        self
+    }
+
     // into the arrangement of `draft`, its first tile chosen
     pub fn arrange(self, draft: Vec<Placed>) -> Focus {
         Focus {
@@ -306,6 +316,7 @@ impl Focus {
                 draft,
                 chosen: 0,
                 swapping: false,
+                drag: None,
             }),
             offset: 0.0,
         }
@@ -318,6 +329,7 @@ impl Focus {
                 draft,
                 chosen,
                 swapping: false,
+                drag: None,
             }),
             ..self
         }
@@ -328,6 +340,7 @@ impl Focus {
             draft,
             chosen,
             swapping,
+            ..
         }) = &mut self.sub
             && let Some(placed) = draft.get(*chosen)
         {
@@ -363,7 +376,12 @@ impl Focus {
                 sub: None,
                 offset: 0.0,
             },
-            Some(Subsurface::Audio { .. }) => Focus {
+            Some(Subsurface::Audio(view)) if view.picker.is_some() => {
+                let mut view = *view;
+                let node = view.picker.take().unwrap();
+                self.audio_view(view, At::Route(node))
+            }
+            Some(Subsurface::Audio(_)) => Focus {
                 ring: self.ring.onto(At::Audio),
                 sub: None,
                 offset: 0.0,
@@ -395,6 +413,18 @@ impl Focus {
     pub fn step(self, key: Key, grid: &[Vec<(At, f32)>]) -> Option<(Focus, Option<Act>)> {
         if let Some(Subsurface::Password { .. }) = self.sub {
             return self.typed(key);
+        }
+
+        if let Some(Subsurface::Arrange { drag: Some(_), .. }) = &self.sub {
+            let mut focus = self;
+            if key == Key::Escape
+                && let Some(Subsurface::Arrange {
+                    drag: Some(active), ..
+                }) = &mut focus.sub
+            {
+                active.cancelled = true;
+            }
+            return Some((focus, None));
         }
 
         if key == Key::Escape {
