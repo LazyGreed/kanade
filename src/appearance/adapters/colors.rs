@@ -396,7 +396,7 @@ fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let Some(text) = read_regular(&config)? else {
         return Ok(());
     };
-    let colors = render(KITTY, &terminal_roles(scheme, tone)?)?;
+    let colors = render(KITTY, &kitty_roles(scheme, tone)?)?;
     let mut changed = write_generated(&root.join("kanade.conf"), &colors)?;
     let updated = last_line(&text, KITTY_INCLUDE, true);
     if updated != text {
@@ -429,7 +429,15 @@ fn restore_kitty(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-// the scheme's roles and the ANSI colors' names for kitty's template. The six hues are Matugen's
+fn kitty_roles(scheme: &Scheme, tone: Tone) -> io::Result<BTreeMap<String, String>> {
+    let mut roles = terminal_roles(scheme, tone)?;
+    if tone == Tone::Light {
+        roles.insert("ansi_white".into(), "#5f6165".into());
+    }
+    Ok(roles)
+}
+
+// Shared ANSI roles for kitty and Foot. The six hues are Matugen's
 // custom colors, with a lighter tone as their bright ones on dark; black stays the darker gray and
 // white the lighter one in both modes, as terminal programs expect
 fn terminal_roles(scheme: &Scheme, tone: Tone) -> io::Result<BTreeMap<String, String>> {
@@ -854,7 +862,7 @@ mod tests {
             light: roles.clone(),
         };
         for tone in [Tone::Dark, Tone::Light] {
-            let rendered = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
+            let rendered = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
             assert!(generated(&rendered));
             assert!(!rendered.contains("{{"));
         }
