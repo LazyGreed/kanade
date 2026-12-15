@@ -2082,6 +2082,19 @@ pub const WALLPAPER: &[Setting] = &[
         },
     },
     Setting {
+        key: "wallpaper.density",
+        label: "Wallpaper gallery density",
+        help: "Thumbnail size in the wallpaper picker",
+        kind: Kind::Choice(
+            Choices::named(&["compact", "balanced", "large"]),
+            Field {
+                get: |config| config.wallpaper_density,
+                set: |config, name| config.wallpaper_density = name,
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
         key: "wallpaper.collections",
         label: "Wallpaper collections",
         help: "Local TOML file listing wallpaper collections",
@@ -2248,21 +2261,36 @@ pub const TIMER: &[Setting] = &[
     },
 ];
 
-pub const CALENDAR: &[Setting] = &[Setting {
-    key: "calendar.paths",
-    label: "Calendar files",
-    help: "iCalendar (.ics) files and directories of them, read recursively, else \
-           $XDG_DATA_HOME/calendars",
-    kind: Kind::Paths(Field {
-        get: |config| config.calendars.clone(),
-        set: |config, calendars| config.calendars = calendars,
-    }),
-    tail: Tail {
-        hint: Some("Calendar files and folders to read"),
-        example: Some("[\"~/.local/share/calendars\", \"~/Documents/holidays.ics\"]"),
-        ..Tail::DEFAULT
+pub const CALENDAR: &[Setting] = &[
+    Setting {
+        key: "calendar.week_start",
+        label: "First day of the week",
+        help: "Start each calendar row on Monday or Sunday",
+        kind: Kind::Choice(
+            Choices::named(&["monday", "sunday"]),
+            Field {
+                get: |config| config.week_start,
+                set: |config, name| config.week_start = name,
+            },
+        ),
+        tail: Tail::DEFAULT,
     },
-}];
+    Setting {
+        key: "calendar.paths",
+        label: "Calendar files",
+        help: "iCalendar (.ics) files and directories of them, read recursively, else \
+           $XDG_DATA_HOME/calendars",
+        kind: Kind::Paths(Field {
+            get: |config| config.calendars.clone(),
+            set: |config, calendars| config.calendars = calendars,
+        }),
+        tail: Tail {
+            hint: Some("Calendar files and folders to read"),
+            example: Some("[\"~/.local/share/calendars\", \"~/Documents/holidays.ics\"]"),
+            ..Tail::DEFAULT
+        },
+    },
+];
 
 // the longest lead `calendar.reminder` takes, a week
 pub const REMINDER: Range = Range {
@@ -2402,6 +2430,22 @@ pub const WEATHER: &[Setting] = &[
 ];
 
 pub const MEDIA: &[Setting] = &[
+    Setting {
+        key: "media.artwork_shape",
+        label: "Artwork shape",
+        help: "Album artwork in the full media player",
+        kind: Kind::Choice(
+            Choices::labeled(
+                &["theme", "square", "rounded", "circle"],
+                &[("theme", "Theme default")],
+            ),
+            Field {
+                get: |config| config.artwork_shape,
+                set: |config, name| config.artwork_shape = name,
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
     Setting {
         key: "media.visualizer",
         label: "Media visualizer",

@@ -350,7 +350,11 @@ pub const PAGES: &[Page] = &[
             },
             Section {
                 title: "Playing media",
-                rows: &[Row::Key("media.visualizer"), Row::Key("media.lyrics")],
+                rows: &[
+                    Row::Key("media.artwork_shape"),
+                    Row::Key("media.visualizer"),
+                    Row::Key("media.lyrics"),
+                ],
             },
             Section {
                 title: "Launcher",
@@ -557,6 +561,7 @@ pub const PAGES: &[Page] = &[
                 title: "Wallpaper",
                 rows: &[
                     Row::Key("wallpaper.directory"),
+                    Row::Key("wallpaper.density"),
                     Row::Key("wallpaper.collections"),
                     Row::Key("wallpaper.per_monitor"),
                     Row::Key("wallpaper.moving"),
@@ -570,6 +575,7 @@ pub const PAGES: &[Page] = &[
             Section {
                 title: "Calendar",
                 rows: &[
+                    Row::Key("calendar.week_start"),
                     Row::Key("calendar.paths"),
                     Row::Key("calendar.reminder"),
                     Row::Key("calendar.subscriptions"),

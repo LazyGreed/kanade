@@ -5,7 +5,7 @@
 //! today. Tab or Shift+Tab switches between the grid and the agenda, where Up and Down walk its
 //! events. `a` types a new event for the chosen day into a file of its own. `e` or an event's Edit
 //! changes one added here in place, keeping what its file holds. Hold `d` or Remove to delete it.
-//! Weeks start on Monday. It says when there are no calendars, when the
+//! Weeks start on Monday by default. It says when there are no calendars, when the
 //! day has no events, and while the month's events are expanded, which is off the draw thread.
 
 use std::mem;
@@ -601,11 +601,17 @@ fn publish(expanding: Wanted, month: Arc<Month>) -> Option<Arc<Month>> {
     Some(mem::replace(&mut expansion.month, month))
 }
 
-// the Monday on or before the first of `day`'s month, where its grid starts
 fn grid_start(day: NaiveDate) -> NaiveDate {
-    let first = day.with_day(1).unwrap_or(day);
+    month_start(day, crate::config::get().week_start)
+}
 
-    first - Days::new(u64::from(first.weekday().num_days_from_monday()))
+fn month_start(day: NaiveDate, week_start: &str) -> NaiveDate {
+    let first = day.with_day(1).unwrap_or(day);
+    let offset = match week_start {
+        "sunday" => first.weekday().num_days_from_sunday(),
+        _ => first.weekday().num_days_from_monday(),
+    };
+    first - Days::new(u64::from(offset))
 }
 
 // the view's own read of the visit, so this never reads IslandService again
@@ -719,6 +725,9 @@ fn grid(monitor: &str, day: NaiveDate, today: NaiveDate, month: &Month, browse: 
 
     let weekdays = Row::new(
         DAYS.iter()
+            .cycle()
+            .skip(month.start.weekday().num_days_from_monday() as usize)
+            .take(7)
             .map(|name| {
                 Box::new(
                     Rectangle::new()
@@ -1769,6 +1778,19 @@ mod tests {
 
     use super::*;
     use crate::sources::calendar::Added;
+
+    #[test]
+    fn week_start_aligns_the_grid_across_years() {
+        let day = NaiveDate::from_ymd_opt(2023, 1, 31).unwrap();
+        assert_eq!(
+            month_start(day, "sunday"),
+            NaiveDate::from_ymd_opt(2023, 1, 1).unwrap()
+        );
+        assert_eq!(
+            month_start(day, "monday"),
+            NaiveDate::from_ymd_opt(2022, 12, 26).unwrap()
+        );
+    }
 
     #[test]
     fn entering_the_agenda_keeps_the_scrolled_event_visible() {

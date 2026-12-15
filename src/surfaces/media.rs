@@ -368,7 +368,7 @@ fn header(
     };
 
     Row::new(children![
-        track.art(ART, theme::panel_radius(radius::ROW)),
+        track.art(ART, artwork_radius(crate::config::get().artwork_shape)),
         Stack::new(children![
             lines.width(available),
             moving,
@@ -861,6 +861,15 @@ fn media_action(accent: Color) -> (Color, Color) {
         } else {
             (roles.primary, roles.on_primary)
         }
+    }
+}
+
+fn artwork_radius(shape: &str) -> f32 {
+    match shape {
+        "square" => 0.0,
+        "rounded" => ART / 4.0,
+        "circle" => ART / 2.0,
+        _ => theme::panel_radius(radius::ROW),
     }
 }
 
@@ -1445,6 +1454,14 @@ mod tests {
         let (after, _) = step(focus, Key::Down, &grid(), 0).unwrap();
 
         assert_eq!(after.ring.on(&grid(), 0), Some(At::Play));
+    }
+
+    #[test]
+    fn artwork_shapes_fit_the_player_frame() {
+        assert_eq!(artwork_radius("theme"), theme::panel_radius(radius::ROW));
+        assert_eq!(artwork_radius("square"), 0.0);
+        assert_eq!(artwork_radius("rounded"), ART / 4.0);
+        assert_eq!(artwork_radius("circle"), ART / 2.0);
     }
 
     #[test]
