@@ -35,7 +35,8 @@ impl Reveal {
         }
         let elapsed = now.saturating_duration_since(start);
         let remaining = LENGTH.saturating_sub(elapsed).as_secs_f32() / LENGTH.as_secs_f32();
-        0.72 * remaining * remaining
+        // Ease both ends so the first frame and the return to the desktop settle gently.
+        0.72 * remaining * remaining * (3.0 - 2.0 * remaining)
     }
 }
 
@@ -94,7 +95,13 @@ mod tests {
         }
         reveal.observe(News::Unlocked(2), 2, true, now);
         let halfway = reveal.opacity(now + LENGTH / 2, Mode::Spring);
-        assert!(halfway > 0.0 && halfway < reveal.opacity(now, Mode::Spring));
+        assert!((halfway - 0.36).abs() < 0.001);
+        let mut previous = reveal.opacity(now, Mode::Spring);
+        for tick in 1..=12 {
+            let opacity = reveal.opacity(now + LENGTH * tick / 12, Mode::Spring);
+            assert!(opacity < previous && opacity >= 0.0);
+            previous = opacity;
+        }
         assert_eq!(reveal.opacity(now + LENGTH, Mode::Spring), 0.0);
         assert_eq!(reveal.opacity(now, Mode::Reduced), 0.0);
         reveal.observe(News::Locked(3), 3, false, now);

@@ -315,7 +315,7 @@ pub type Touch = Box<dyn FnMut(Input) + Send>;
 enum Ask {
     Lock(u64),
     Unlock,
-    Scene(String, Box<Scene>, Effects, Sample),
+    Scene(String, Box<Scene>, Effects, Sample, Option<Image>),
 
     // the monitors went off (true), or input lit them (false)
     Dark(bool),
@@ -402,11 +402,26 @@ impl Locker {
 
     /// The sampler runs on the lock thread only for a visible, playing media panel.
     pub fn scene_with_effects(&self, output: &str, scene: Scene, effects: Effects, sample: Sample) {
+        let mask = match &scene.backdrop {
+            Backdrop::Wallpaper { image, .. } if effects.depth => {
+                let mut path = image.path.clone();
+                path.as_mut_os_string().push(".depth.png");
+                std::fs::metadata(&path)
+                    .ok()
+                    .filter(|m| m.is_file())
+                    .map(|m| Image {
+                        path,
+                        modified: m.modified().ok(),
+                    })
+            }
+            _ => None,
+        };
         let _ = self.asks.send(Ask::Scene(
             output.to_owned(),
             Box::new(scene),
             effects,
             sample,
+            mask,
         ));
     }
 }
