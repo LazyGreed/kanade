@@ -31,7 +31,7 @@ pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
     if upright() {
         return stacked(children![
             change.art(stacked_tile(), theme::radius::ART_COMPACT),
-            state(change, accent(change.to)),
+            state(change, change.accent()),
         ]);
     }
 
@@ -55,7 +55,7 @@ pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
                     .size(theme::text::LABEL)
                     .weight(theme::text::SEMIBOLD)
                     .elide(),
-                state(change, accent(change.to)),
+                state(change, change.accent()),
             ])
             .width(Parent)
             .gap(9.0)
@@ -81,7 +81,7 @@ pub(super) fn media_peek(change: Change, _now: Instant) -> Rectangle {
             Row::new(children![
                 change.art(shape.height - 2.0 * inset, theme::radius::ART_PEEK),
                 peek_lines(change),
-                state(change, accent(change.to)),
+                state(change, change.accent()),
             ])
             .width(Parent)
             .gap(12.0)
@@ -166,6 +166,18 @@ impl<'a> Change<'a> {
         layers.push(Box::new(to));
 
         Stack::new(layers).width(side).height(side)
+    }
+
+    fn accent(self) -> Color {
+        let to = accent(self.to);
+        let Some(((base, _), overlays)) = self.from.split_first() else {
+            return to;
+        };
+        // Replay interrupted covers in paint order. Even readable endpoints can mix too dark.
+        let from = overlays.iter().fold(accent(base), |ink, (track, rise)| {
+            theme::mix(ink, accent(track), *rise)
+        });
+        playback::fit(Some(theme::mix(from, to, self.rise)))
     }
 
     // what one line shows and how strongly; a line both tracks share stays as it is
@@ -562,6 +574,31 @@ mod tests {
             assert!(end.from.is_empty());
             assert_eq!(end.text(|track| &track.title), ("C", 1.0));
         }
+    }
+
+    #[test]
+    fn accent_follows_the_cover_mix_across_a_skip_to_missing_art() {
+        let song = |art: &str, accent| Track {
+            art: Some(art.into()),
+            accent: Some(accent),
+            ..Track::default()
+        };
+        let a = song("A", (255, 100, 90));
+        let b = song("B", (50, 255, 120));
+        let start = Instant::now();
+        let response = Duration::from_millis(100);
+        let mut track = Dissolve::new(a.clone(), Mode::Reduced);
+        track.to(b.clone(), response, start);
+        let now = start + response / 2;
+        let before = Change::of(track.target(), Some(&track), now);
+        let ink = before.accent();
+        let mixed = theme::mix(accent(&a), accent(&b), before.rise);
+        assert_eq!(ink, playback::fit(Some(mixed)));
+
+        track.to(Track::default(), response, now);
+        assert_eq!(Change::of(track.target(), Some(&track), now).accent(), ink);
+        let end = Change::of(track.target(), Some(&track), now + response);
+        assert_eq!(end.accent(), playback::fit(None));
     }
 
     #[test]
