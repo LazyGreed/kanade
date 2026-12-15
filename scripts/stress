@@ -143,13 +143,13 @@ def active(run, log, binary):
     return perf['percentile'](gaps, 95)
 
 
-def idle(label, pid, log, seconds):
+def idle(label, pid, log, seconds, expected=None):
     time.sleep(1)
     frames(log, before=label)
     start, identity, ticks, _ = perf['sample'](pid)
     time.sleep(seconds)
     end, current, total, pages = perf['sample'](pid)
-    if identity != current or total < ticks:
+    if identity != current or total < ticks or (expected is not None and identity != expected):
         raise RuntimeError('renderer PID changed')
     redraws, work = frames(log)
     cpu = 100 * (total - ticks) / os.sysconf('SC_CLK_TCK') / (end - start)
@@ -157,7 +157,28 @@ def idle(label, pid, log, seconds):
     rate = redraws / (end - start)
     print(f'{label} idle_s={end-start:.3f} cpu_pct={cpu:.3f} rss_mib={rss:.3f} '
           f'redraws={redraws} redraws_s={rate:.3f} submitted={len(work)}', flush=True)
-    return cpu, rss, rate
+    return cpu, rss, rate, identity
+
+
+def stress_rounds(cycle, pid, identity, rounds, every):
+    # Compare two in-loop samples before active transitions or final idle.
+    start = rounds * 3 // 4
+    initial = None
+    for number in range(1, rounds + 1):
+        cycle()
+        if every is None or (number % every and number not in (start, rounds)):
+            continue
+        _, current, _, pages = perf['sample'](pid)
+        if current != identity:
+            raise RuntimeError('renderer PID changed')
+        rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
+        pairs = number * len(SURFACES)
+        print(f'checkpoint rounds={number} open_close_pairs={pairs} rss_mib={rss:.3f}', flush=True)
+        if number == start:
+            initial = rss
+        if number == rounds and initial is not None:
+            print(f'late_growth from_pairs={start * len(SURFACES)} to_pairs={pairs} '
+                  f'rss_mib={rss-initial:+.3f}', flush=True)
 
 
 def renderer(status, expected=None):
@@ -200,9 +221,8 @@ def exercise(args, env, shell, log, login, launched):
     print(f'renderer_pid={pid}', flush=True)
     layers(False)
     cycle()  # Warm renderer caches before measuring growth.
-    baseline = idle('baseline', pid, log, args.seconds)
-    for _ in range(args.rounds):
-        cycle()
+    base_cpu, base_rss, base_rate, identity = idle('baseline', pid, log, args.seconds)
+    stress_rounds(cycle, pid, identity, args.rounds, args.rss_every)
     time.sleep(1)
     redraws, work = frames(log)
     if not work:
@@ -211,10 +231,10 @@ def exercise(args, env, shell, log, login, launched):
     print(f'rounds={args.rounds} open_close_pairs={len(SURFACES)*args.rounds} '
           f'redraws={redraws} submitted={len(work)} p95_work_ms={p95:.3f}')
     gap_p95 = active(run, log, args.binary)
-    cpu, rss, rate = idle('final', pid, log, args.seconds)
-    growth = rss - baseline[1]
-    print(f'growth cpu_points={cpu-baseline[0]:+.3f} rss_mib={growth:+.3f} '
-          f'redraws_s={rate-baseline[2]:+.3f}')
+    cpu, rss, rate, _ = idle('final', pid, log, args.seconds, identity)
+    growth = rss - base_rss
+    print(f'growth cpu_points={cpu-base_cpu:+.3f} rss_mib={growth:+.3f} '
+          f'redraws_s={rate-base_rate:+.3f}')
     if login is not None:
         held = 'sleep: delay inhibitor held'
         wait_for(held, lambda: held in status(), shell)
@@ -235,6 +255,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('binary', nargs='?', type=Path, default=Path('target/debug/kanade'))
     parser.add_argument('--rounds', type=int, default=20)
+    parser.add_argument('--rss-every', type=int, metavar='N',
+                        help='sample RSS every N rounds and at 75%% and 100%% of the run')
     parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
     for name, unit in [('cpu', 'PERCENT'), ('rss', 'MIB'), ('growth', 'MIB'),
                        ('redraws', 'PER_SECOND'), ('p95', 'MS'), ('gap-p95', 'MS')]:
@@ -242,6 +264,8 @@ def main():
     args = parser.parse_args()
     if min(args.rounds, args.seconds) < 1:
         parser.error('rounds and seconds must be positive')
+    if args.rss_every is not None and args.rss_every < 1:
+        parser.error('RSS interval must be positive')
     args.binary = args.binary.resolve(strict=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with TemporaryDirectory(prefix='kanade-stress-') as directory:
