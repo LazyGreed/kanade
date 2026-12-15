@@ -3,6 +3,8 @@
 //! player opens, art loads, or a title runs long. A player that can seek has its timeline set by a
 //! press or a drag along it, or Left and Right with the ring on it.
 
+use std::cell::RefCell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -16,13 +18,15 @@ use kanade_runtime::{
 
 use super::grid::moved;
 use super::pad::Focus;
-use super::slider::Slider;
+use super::slider::{Slider, clamp_fraction, thumb_offset};
 use super::{Outline, store};
 use crate::icon::Icon;
 use crate::island::activity::Track;
 use crate::island::geometry;
+use crate::island::motion::{Mode, Spring};
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
+use crate::island::timings::Timings;
 use crate::modules;
 use crate::sources::lyrics::{self, View};
 use crate::sources::media::{self, Control};
@@ -94,6 +98,10 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
     let width = shape.width - 2.0 * INSET;
 
     let deck = playback.shown.as_ref();
+    let scope = deck
+        .filter(|_| open)
+        .map(|deck| feedback_scope(monitor, visit, deck));
+    FEEDBACK.with_borrow_mut(|feedback| feedback.begin(scope));
     let lyrics = deck.and_then(|d| lyrics_view(d, now));
     let (grid, chips) = grid(&playback, lyrics.as_ref());
     let ring = open
@@ -542,14 +550,59 @@ fn chip_width(width: f32, slots: usize) -> f32 {
     ((width - CHIP_GAP * (slots - 1.0)) / slots).min(CHIP_WIDTH)
 }
 
-/*
- * how far along, with the time played and the time left; times only once the player says them. One
- * that can seek has a thumb on the bar, and the whole block takes a press or a drag, `SIDE` being
- * the room for the ring around the track, whose ends are the bar's
- */
+// A drag follows the widget identity across redraws. A new track needs a new press.
+fn feedback_scope(monitor: &str, visit: u64, deck: &Deck) -> u64 {
+    let track = deck.track.target();
+    let mut hash = DefaultHasher::new();
+    (
+        monitor,
+        visit,
+        &deck.name,
+        &deck.target,
+        &track.title,
+        &track.artist,
+        deck.timeline.length,
+    )
+        .hash(&mut hash);
+    hash.finish()
+}
+
+#[derive(Default)]
+struct Feedback {
+    scope: Option<u64>,
+    preview: Option<f32>,
+    buttons: [ButtonMotion; 3],
+}
+
+impl Feedback {
+    fn begin(&mut self, scope: Option<u64>) {
+        if scope.is_none() || self.scope != scope {
+            *self = Self {
+                scope,
+                ..Self::default()
+            };
+        }
+    }
+}
+
+thread_local! {
+    static FEEDBACK: RefCell<Feedback> = RefCell::default();
+}
+
+fn seek_fraction(x: f32, inner: f32) -> f32 {
+    clamp_fraction((x - SIDE) / inner)
+}
+
+// The preview shares the drag coordinates. Only playback sets the fill and accessible level.
 fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: bool) -> Rectangle {
     let timeline = deck.map(|deck| deck.timeline);
-    let seek = deck.filter(|deck| deck.can_seek);
+    let seek = deck.filter(|deck| deck.can_seek && !deck.timeline.length.is_zero());
+    let (scope, preview) = FEEDBACK.with_borrow_mut(|feedback| {
+        if seek.is_none() {
+            feedback.preview = None;
+        }
+        (feedback.scope, feedback.preview)
+    });
     let inner = width - 2.0 * SIDE;
 
     let fraction = timeline.map_or(0.0, |timeline| timeline.fraction(now));
@@ -581,29 +634,29 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
             .child(bar(inner, fraction, accent)),
     ];
 
+    let thumb = |at, color| {
+        Rectangle::new()
+            .width(THUMB)
+            .height(THUMB)
+            .radius(THUMB / 2.0)
+            .fill(color)
+            .translate(thumb_offset(inner, at, THUMB), 0.0)
+    };
     if seek.is_some() {
-        let left = (inner * fraction - THUMB / 2.0).clamp(0.0, inner - THUMB);
+        track.push(Box::new(thumb(fraction, accent)));
+    }
 
+    let mut times = children![time(played)];
+    if let (Some(deck), Some(at)) = (seek, preview) {
+        let roles = theme::island();
         track.push(Box::new(
-            Rectangle::new()
-                .width(inner)
-                .height(THUMB)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-                    left,
-                })
-                .align_child(Start, Center)
-                .child(
-                    Rectangle::new()
-                        .width(THUMB)
-                        .height(THUMB)
-                        .radius(THUMB / 2.0)
-                        .fill(accent),
-                ),
+            thumb(at, roles.on_surface).border(1.5, roles.surface),
+        ));
+        times.push(Box::new(
+            time(clock(place(deck.timeline.length, at))).color(roles.on_surface),
         ));
     }
+    times.push(Box::new(time(left)));
 
     let block = Rectangle::new()
         .width(width)
@@ -625,7 +678,7 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
         .child(
             Column::new(children![
                 Stack::new(track).width(inner).height(THUMB),
-                Row::new(children![time(played), time(left)])
+                Row::new(times)
                     .width(inner)
                     .height(16.0)
                     .justify(SpaceBetween)
@@ -638,13 +691,25 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
         return block;
     };
 
-    let (name, length) = (deck.name.clone(), deck.timeline.length);
+    let (target, length) = (deck.target.clone(), deck.timeline.length);
 
-    block.cursor(Cursor::Pointer).on_drag(move |point| {
-        crate::view::claim();
-        hide();
-        media::seek(name.clone(), place(length, (point.x - SIDE) / inner));
-    })
+    block
+        .identity(("media-timeline", scope))
+        .cursor(Cursor::Pointer)
+        .on_hover(|inside| {
+            if !inside {
+                FEEDBACK.with_borrow_mut(|feedback| feedback.preview = None);
+            }
+        })
+        .on_move(move |point| {
+            FEEDBACK
+                .with_borrow_mut(|feedback| feedback.preview = Some(seek_fraction(point.x, inner)));
+        })
+        .on_drag(move |point| {
+            crate::view::claim();
+            hide();
+            media::seek(target.clone(), place(length, seek_fraction(point.x, inner)));
+        })
 }
 
 // where along a track `length` long a press at `fraction` of the bar is, the ends being its own
@@ -804,6 +869,41 @@ fn artwork_action(roles: theme::ThemeRoles, accent: Color, high_contrast: bool) 
     (fill, roles.surface)
 }
 
+#[derive(Default)]
+struct ButtonMotion {
+    hovered: bool,
+    held: bool,
+    scale: Option<Spring<1>>,
+}
+
+impl ButtonMotion {
+    fn sample(&mut self, ring: bool, timings: Timings, now: Instant) -> (f32, bool) {
+        if timings.motion == Mode::Reduced {
+            self.scale = None;
+            return (1.0, false);
+        }
+        let target = if self.held {
+            0.90
+        } else if self.hovered || ring {
+            1.12
+        } else {
+            1.0
+        };
+        let spring = self
+            .scale
+            .get_or_insert_with(|| Spring::new([1.0], timings.motion));
+        if spring.target() != [target] {
+            let response = if self.held {
+                timings.collapse
+            } else {
+                timings.expand
+            };
+            spring.to([target], response, now);
+        }
+        (spring.at(now)[0], !spring.settled(now))
+    }
+}
+
 // Fade disabled controls without putting the whole button on a separate canvas.
 fn button(
     glyph: Transport,
@@ -823,9 +923,32 @@ fn button(
         fade(theme::island().on_surface)
     };
 
+    let slot = match glyph {
+        Transport::Previous => 0,
+        Transport::Play | Transport::Pause => 1,
+        Transport::Next => 2,
+    };
+    let (scope, scale, moving) = FEEDBACK.with_borrow_mut(|feedback| {
+        let button = &mut feedback.buttons[slot];
+        if control.is_none() || feedback.scope.is_none() {
+            *button = ButtonMotion::default();
+            return (feedback.scope, 1.0, false);
+        }
+        let (scale, moving) = button.sample(
+            ring,
+            crate::config::get().animation_timings(),
+            kanade_runtime::clock::now(),
+        );
+        (feedback.scope, scale, moving)
+    });
+    if moving {
+        request_frame();
+    }
+
     let button = Rectangle::new()
         .width(side)
         .height(side)
+        .identity(("media-transport", scope, slot))
         .radius(theme::panel_radius(side / 2.0))
         .align_child(Center, Center)
         .semantics(|| {
@@ -838,7 +961,7 @@ fn button(
 
             Semantics::new(Role::Button, name).disabled(control.is_none())
         })
-        .child(glyph.draw(side * 0.5, tone));
+        .child(glyph.draw(side * 0.5, tone).scale(scale));
 
     let button = match fill {
         Some((fill, _)) => button.fill(fade(fill)),
@@ -847,9 +970,17 @@ fn button(
     .border_if(ring);
 
     match control {
-        Some(control) => button.cursor(Cursor::Pointer).on_click(pointed(move || {
-            media::control(control.clone());
-        })),
+        Some(control) => button
+            .cursor(Cursor::Pointer)
+            .on_hover(move |inside| {
+                FEEDBACK.with_borrow_mut(|feedback| feedback.buttons[slot].hovered = inside)
+            })
+            .on_hold(move |held| {
+                FEEDBACK.with_borrow_mut(|feedback| feedback.buttons[slot].held = held)
+            })
+            .on_click(pointed(move || {
+                media::control(control.clone());
+            })),
         None => button,
     }
 }
@@ -1192,6 +1323,68 @@ impl Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_uses_drag_coordinates_and_expires_on_track_change() {
+        use crate::island::fade::Dissolve;
+        use crate::sources::playback::{Timeline, Tint, TrackTarget};
+
+        let mut deck = Deck {
+            name: "mpv".into(),
+            target: TrackTarget {
+                owner: ":1.2".into(),
+                track_id: Some("/Track/0".into()),
+            },
+            track: Dissolve::new(Track::default(), Mode::Spring),
+            timeline: Timeline {
+                position: Duration::ZERO,
+                at: Instant::now(),
+                length: Duration::from_secs(120),
+                rate: 0.0,
+            },
+            lyric: None,
+            accent: Tint::new(None, Mode::Spring),
+            can_play: true,
+            can_pause: false,
+            can_previous: true,
+            can_next: true,
+            can_seek: true,
+        };
+        let scope = |deck: &Deck| Some(feedback_scope("monitor", 1, deck));
+        let mut feedback = Feedback::default();
+        feedback.begin(scope(&deck));
+        feedback.preview = Some(seek_fraction(SIDE + 50.0, 200.0));
+        deck.timeline.position = Duration::from_secs(72);
+        feedback.begin(scope(&deck));
+        assert_eq!(feedback.preview, Some(0.25));
+        assert_eq!(seek_fraction(0.0, 200.0), 0.0);
+        assert_eq!(seek_fraction(300.0, 200.0), 1.0);
+        deck.target.track_id = Some("/Track/1".into());
+        feedback.begin(scope(&deck));
+        assert_eq!(feedback.preview, None);
+        let before = scope(&deck);
+        deck.target.owner = ":1.3".into();
+        assert_ne!(scope(&deck), before);
+    }
+
+    #[test]
+    fn transport_reverses_in_place_and_stops_at_rest_or_reduced_motion() {
+        let mut button = ButtonMotion::default();
+        let mut timings = Timings::default();
+        let now = Instant::now();
+        let mid = now + Duration::from_millis(50);
+        assert_eq!(button.sample(false, timings, now), (1.0, false));
+        button.hovered = true;
+        assert_eq!(button.sample(false, timings, now), (1.0, true));
+        let (scale, moving) = button.sample(false, timings, mid);
+        assert!(moving && scale > 1.0);
+        button.held = true;
+        assert_eq!(button.sample(false, timings, mid), (scale, true));
+        let end = mid + Duration::from_secs(1);
+        assert_eq!(button.sample(false, timings, end), (0.90, false));
+        timings.motion = Mode::Reduced;
+        assert_eq!(button.sample(false, timings, end), (1.0, false));
+    }
 
     fn grid() -> Vec<Vec<(At, f32)>> {
         vec![
