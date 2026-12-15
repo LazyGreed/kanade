@@ -238,20 +238,7 @@ impl Notifications {
         })
     }
 
-    // a button was pressed, pass the key from notification.actions()
-    pub fn invoke(id: u32, key: &str) {
-        {
-            Self::write().run_action(id, key);
-        }
-        super::wake();
-    }
-
     // the notification itself was clicked: its default action, or a dismiss when it has none
-    pub fn click(id: u32) {
-        Self::write().run_click(id);
-        super::wake();
-    }
-
     fn run_click(&mut self, id: u32) {
         if self.list.iter().any(|n| n.id == id && n.has_default) {
             self.run_action(id, server::DEFAULT_ACTION);
@@ -265,14 +252,6 @@ impl Notifications {
      * then closed unless it is resident. The text is cut to `REPLY_LIMIT` characters, kept
      * nowhere and never logged. False when there is nothing to reply to, text empty or no field
      */
-    pub fn reply(id: u32, text: &str) -> bool {
-        let sent = Self::write().send_reply(id, text);
-        if sent {
-            super::wake();
-        }
-        sent
-    }
-
     fn send_reply(&mut self, id: u32, text: &str) -> bool {
         let text: String = text.trim().chars().take(server::REPLY_LIMIT).collect();
 

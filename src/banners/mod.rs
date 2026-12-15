@@ -56,6 +56,7 @@ const PILL_PADDING: f32 = 10.0;
 
 // the body wraps to at most this many lines, elided past them
 const BODY_LINES: usize = 2;
+const EXPANDED_LINES: usize = 8;
 
 /*
  * how far out of the Island a morphing Banner is when it has parted from the body and shows whole,
@@ -231,6 +232,10 @@ impl Banners {
                 .flat_map(|ids| ids.iter().copied())
                 .collect(),
         }
+    }
+
+    fn current(&self, key: (u32, u64)) -> bool {
+        self.stack.shown().any(|b| (b.id, b.version) == key)
     }
 
     pub fn contains(&self, id: u32) -> bool {
@@ -513,10 +518,17 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let heights: HashMap<u32, f32> = shown
-        .iter()
-        .map(|banner| (banner.id, measured(banner)))
-        .collect();
+    let heights: HashMap<u32, f32> = {
+        let motions = MOTIONS.locked();
+        let motion = motions.get(&monitor.name);
+        shown
+            .iter()
+            .map(|banner| {
+                let expanded = motion.is_some_and(|motion| motion.expanded(banner));
+                (banner.id, measured(banner, expanded).height)
+            })
+            .collect()
+    };
 
     /*
      * those that would hang past the column's end wait in the stack: past the Island's body as far
@@ -574,7 +586,8 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
          * oldest first, so a new one comes out over the others, and one gone is let go from among
          * them rather than from the start, as fewer of the others' targets move
          */
-        placed.sort_by_key(|placed| placed.banner.id);
+        placed.reverse();
+        placed.sort_by_key(|placed| !placed.leaving);
 
         (placed, moving)
     };
@@ -627,10 +640,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
             );
             let body = shift.of(stand.body(pose));
             let (x, base) = lane.from(body, hang);
-            let card_height = heights
-                .get(&placed.banner.id)
-                .copied()
-                .unwrap_or_else(|| measured(&placed.banner));
+            let card_height = placed.height;
             let card = Rect {
                 x,
                 y: if hang.edge == Edge::Bottom {
@@ -652,7 +662,13 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
                 (width, height),
                 placed.out,
             );
-            apply_depth(look, depth, hang)
+            let mut look = apply_depth(look, depth, hang);
+            look.at.x += placed.slide;
+            let opacity = (1.0 - (placed.slide / WIDTH).powi(2)).clamp(0.0, 1.0);
+            look.seen *= opacity;
+            look.shadow *= opacity;
+            look.whole &= opacity > 0.5;
+            look
         };
 
         let arrived: HashMap<u32, Instant> = {
@@ -663,10 +679,6 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
 
         let shadows = pane::banner_shadows();
         for placed in &placed {
-            let card_height = heights
-                .get(&placed.banner.id)
-                .copied()
-                .unwrap_or_else(|| measured(&placed.banner));
             let depth = stack::stack_depth_interpolated(placed.depth);
             let card_width = (WIDTH * depth.scale).round();
             let now_look = look(placed, now);
@@ -696,10 +708,9 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
                         .opacity(now_look.shadow)
                         .child(Layers::new(shadow)),
                     drawn(
-                        &placed.banner,
+                        placed,
                         &now_look,
                         card_width,
-                        card_height,
                         reply_field(panes[&placed.banner.id]),
                         &age,
                         hovered,
@@ -728,13 +739,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
 
             let extent = placed
                 .iter()
-                .map(|placed| {
-                    placed.slot
-                        + heights
-                            .get(&placed.banner.id)
-                            .copied()
-                            .unwrap_or_else(|| measured(&placed.banner))
-                })
+                .map(|placed| placed.slot + placed.height)
                 .fold(0.0, f32::max);
             let at = if hang.edge == Edge::Bottom {
                 (base - extent - GAP - more).max(0.0)
@@ -856,13 +861,20 @@ impl Panes {
  * how tall a Banner lays out, kept while it shows as it was, so a frame lays out none of the text
  * again
  */
-fn measured(banner: &Banner) -> f32 {
+#[derive(Clone, Copy)]
+struct Layout {
+    height: f32,
+    body: f32,
+    expandable: bool,
+}
+
+fn measured(banner: &Banner, expanded: bool) -> Layout {
     thread_local! {
-        static MEASURED: RefCell<HashMap<u32, (Banner, f32)>> = RefCell::new(HashMap::new());
+        static MEASURED: RefCell<HashMap<(u32, bool), (Banner, Layout)>> = RefCell::new(HashMap::new());
     }
 
     MEASURED.with_borrow_mut(|measured| {
-        if let Some((known, height)) = measured.get(&banner.id)
+        if let Some((known, height)) = measured.get(&(banner.id, expanded))
             && known == banner
         {
             return *height;
@@ -873,8 +885,8 @@ fn measured(banner: &Banner) -> f32 {
             measured.clear();
         }
 
-        let height = card_height(banner);
-        measured.insert(banner.id, (banner.clone(), height));
+        let height = layout(banner, expanded);
+        measured.insert((banner.id, expanded), (banner.clone(), height));
 
         height
     })
@@ -1238,21 +1250,15 @@ fn mix(from: f32, to: f32, amount: f32) -> f32 {
 // applies macOS stacked-card depth: progressive scale-down, peek toward the Island, and opacity dimming
 fn apply_depth(look: Look, depth: stack::StackDepth, hang: Hang) -> Look {
     let width = (look.at.width * depth.scale).max(0.0);
-    let height = (look.at.height * depth.scale).max(0.0);
+    // Content keeps its natural height so the reply and action targets stay inside the pane.
+    let height = look.at.height;
     let dx = (look.at.width - width) / 2.0;
-    let dy = (look.at.height - height) / 2.0;
 
     let (x, y) = match hang.edge {
         Edge::Top => (look.at.x + dx, look.at.y - depth.peek_offset),
-        Edge::Bottom => (
-            look.at.x + dx,
-            look.at.y + (look.at.height - height) + depth.peek_offset,
-        ),
-        Edge::Left => (look.at.x - depth.peek_offset, look.at.y + dy),
-        Edge::Right => (
-            look.at.x + (look.at.width - width) + depth.peek_offset,
-            look.at.y + dy,
-        ),
+        Edge::Bottom => (look.at.x + dx, look.at.y + depth.peek_offset),
+        Edge::Left => (look.at.x - depth.peek_offset, look.at.y),
+        Edge::Right => (look.at.x + 2.0 * dx + depth.peek_offset, look.at.y),
     };
 
     Look {
@@ -1291,12 +1297,10 @@ fn relative_age(arrived: Option<Instant>, now: Instant) -> String {
 /*
  * the card as `look` says, clipped to where it is
  */
-#[allow(clippy::too_many_arguments)]
 fn drawn(
-    banner: &Banner,
+    placed: &motion::Placed,
     look: &Look,
     card_width: f32,
-    height: f32,
     field: &'static str,
     age: &str,
     hovered: bool,
@@ -1311,7 +1315,11 @@ fn drawn(
             radius: look.radius,
             united: None,
         })),
-        Box::new(card(banner, card_width, height, field, age, hovered, roles).opacity(look.says)),
+        Box::new(
+            card(placed, card_width, field, age, hovered, roles)
+                .opacity(look.says)
+                .inert(placed.leaving || placed.out < TAKES),
+        ),
     ];
 
     Rectangle::new()
@@ -1337,12 +1345,35 @@ fn hover(inside: bool) {
     }
 }
 
-fn close(id: u32) {
-    let now = Instant::now();
-
-    if Banners::read().contains(id) {
-        Banners::write().close(id, now);
+fn close(key: (u32, u64)) {
+    let mut banners = Banners::write();
+    if banners.current(key) {
+        banners.close(key.0, Instant::now());
     }
+}
+
+// Updating motion from a pointer event wakes subscribed banner windows.
+fn interact(mut update: impl FnMut(&mut Motion)) {
+    let _wake = Banners::write();
+    for motion in MOTIONS.locked().values_mut() {
+        update(motion);
+    }
+}
+
+fn finish_drag(key: (u32, u64), released: bool) -> bool {
+    let config = config::get();
+    let now = Instant::now();
+    if !Banners::read().current(key) {
+        return true;
+    }
+    let mut outcome = None;
+    interact(|motion| {
+        outcome = motion.finish(key, released, &config, now).or(outcome);
+    });
+    if outcome == Some(true) {
+        close(key);
+    }
+    outcome.is_some()
 }
 
 // the Banners waiting behind the ones shown, as a frosted pill; it takes no pointer
@@ -1375,14 +1406,16 @@ fn more_count(queued: usize, roles: &ThemeRoles) -> Rectangle {
 // what a Banner says: the sender's picture, who sent it + timestamp, the summary, the body and a
 // hover dismiss pill, then the actions
 fn card(
-    banner: &Banner,
+    placed: &motion::Placed,
     card_width: f32,
-    height: f32,
     field: &'static str,
     age: &str,
     hovered: bool,
     roles: &ThemeRoles,
 ) -> Rectangle {
+    let banner = &placed.banner;
+    let key = (banner.id, banner.version);
+    let layout = measured(banner, placed.expanded);
     let words = words_in(card_width);
 
     let sender = Text::new(&banner.toast.app)
@@ -1424,13 +1457,41 @@ fn card(
     let mut lines: Vec<Box<dyn Widget>> = vec![Box::new(header), Box::new(summary(banner, roles))];
 
     if !banner.toast.body.is_empty() {
-        lines.push(Box::new(body(banner, roles)));
+        lines.push(Box::new(
+            Rectangle::new()
+                .width(body_width())
+                .height(layout.body)
+                .align_child(Start, Start)
+                .child(body(banner, roles, placed.expanded)),
+        ));
+    }
+    if layout.expandable {
+        let (label, name) = if placed.expanded {
+            ("Show less", "collapse")
+        } else {
+            ("Show more", "expand")
+        };
+        lines.push(Box::new(
+            Rectangle::new()
+                .width(words)
+                .height(TARGET)
+                .align_child(Start, Center)
+                .cursor(Cursor::Pointer)
+                .semantics(|| Semantics::new(Role::Button, name))
+                .on_click(on_left(move || interact(|motion| motion.toggle(key))))
+                .child(
+                    Text::new(label)
+                        .size(theme::text::LABEL_SMALL)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(roles.primary),
+                ),
+        ));
     }
 
     let top = Row::new(children![
         view::toast_tile(&banner.toast, TILE, radius::TILE, roles),
         Column::new(lines).width(words).gap(1.0),
-        dismiss(banner.id, hovered, roles),
+        dismiss(key, hovered, roles),
     ])
     .gap(TILE_GAP)
     .align(Start);
@@ -1443,7 +1504,7 @@ fn card(
 
     if let Some(placeholder) = &banner.reply {
         parts.push(Box::new(reply(
-            banner.id,
+            key,
             placeholder,
             field,
             words + TARGET,
@@ -1451,24 +1512,28 @@ fn card(
         )));
     }
 
-    let id = banner.id;
     let default = banner.default;
 
     Rectangle::new()
         .width(card_width)
-        .height(height)
+        .height(placed.height)
         .padding(INSET)
         .align_child(Start, Start)
-        .identity(id)
+        .identity(key)
+        .on_click_drag(
+            || {},
+            move |dx, dy| interact(|motion| motion.drag(key, dx, dy)),
+            move |released| finish_drag(key, released),
+        )
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Item, "banner").content(banner.toast.summary.as_str()))
         .on_click(on_left(move || {
             // the daemon runs the default action; without one the click only puts the Banner away
             if default {
-                Notifications::click(id);
+                Notifications::click_version(key.0, key.1);
             }
 
-            close(id);
+            close(key);
         }))
         .child(Column::new(parts).gap(GAP))
 }
@@ -1481,23 +1546,14 @@ fn summary(banner: &Banner, roles: &ThemeRoles) -> Text {
         .elide()
 }
 
-fn body(banner: &Banner, roles: &ThemeRoles) -> Text {
-    let text = || {
-        Text::new(&banner.toast.body)
-            .size(theme::text::LABEL)
-            .color(roles.on_surface_variant)
-            .weight(theme::text::MEDIUM)
-            .elide()
-    };
-
-    // a wrapped Text is as tall as its most lines, so one that fits a line never wraps
-    let wrapped = text().wrap().max_lines(BODY_LINES);
-
-    if wrapped.height_in(words()) > tall(&text()) {
-        wrapped
-    } else {
-        text()
-    }
+fn body(banner: &Banner, roles: &ThemeRoles, expanded: bool) -> Text {
+    Text::new(&banner.toast.body)
+        .size(theme::text::LABEL)
+        .color(roles.on_surface_variant)
+        .weight(theme::text::MEDIUM)
+        .elide()
+        .wrap()
+        .max_lines(if expanded { EXPANDED_LINES } else { BODY_LINES })
 }
 
 // what the text column takes, between the picture and the close, in a card `card_width` wide
@@ -1505,12 +1561,12 @@ fn words_in(card_width: f32) -> f32 {
     (card_width - 2.0 * INSET - TILE - TARGET - 2.0 * TILE_GAP).max(80.0)
 }
 
-// what the text column takes at full width
-fn words() -> f32 {
-    words_in(WIDTH)
+// Keep wrapping stable as the card narrows toward the back of the stack.
+fn body_width() -> f32 {
+    words_in((WIDTH * stack::stack_depth(MOST - 1).scale).round())
 }
 
-fn card_height(banner: &Banner) -> f32 {
+fn layout(banner: &Banner, expanded: bool) -> Layout {
     let roles = theme::island();
 
     // the sender line is as tall whether it says Critical or not
@@ -1520,8 +1576,19 @@ fn card_height(banner: &Banner) -> f32 {
 
     let mut text = tall(&sender) + 1.0 + tall(&summary(banner, &roles));
 
-    if !banner.toast.body.is_empty() {
-        text += 1.0 + tall(&body(banner, &roles));
+    let full = if banner.toast.body.is_empty() {
+        0.0
+    } else {
+        body(banner, &roles, true).height_in(body_width())
+    };
+    let compact = tall(&body(banner, &roles, false));
+    let expandable = full > compact;
+    let body = if expanded { full } else { full.min(compact) };
+    if body > 0.0 {
+        text += 1.0 + body;
+    }
+    if expandable {
+        text += 1.0 + TARGET;
     }
 
     let actions = if banner.actions.is_empty() {
@@ -1536,14 +1603,18 @@ fn card_height(banner: &Banner) -> f32 {
         0.0
     };
 
-    2.0 * INSET + text.max(TILE) + actions + reply
+    Layout {
+        height: 2.0 * INSET + text.max(TILE) + actions + reply,
+        body,
+        expandable,
+    }
 }
 
 // how tall a Text lays out in the text column
 fn tall(text: &Text) -> f32 {
     match text.height() {
         Size::Fixed(height) => height,
-        _ => text.height_in(words()),
+        _ => text.height_in(body_width()),
     }
 }
 
@@ -1563,14 +1634,14 @@ fn tallest() -> f32 {
     };
     banner.toast.body = "Ag ".repeat(400);
 
-    card_height(&banner)
+    layout(&banner, true).height
 }
 
 // a pill per action, as wide as fits, under the text
 fn actions(banner: &Banner, width: f32, roles: &ThemeRoles) -> Row {
     let count = banner.actions.len() as f32;
     let each = ((width - 6.0 * (count - 1.0)) / count).min(ACTION_WIDTH);
-    let id = banner.id;
+    let version = (banner.id, banner.version);
 
     let pills = banner
         .actions
@@ -1595,8 +1666,8 @@ fn actions(banner: &Banner, width: f32, roles: &ThemeRoles) -> Row {
                     .semantics(|| Semantics::new(Role::Button, "action").content(label.as_str()))
                     .on_click(on_left(move || {
                         // the daemon closes the notification unless its sender keeps it
-                        Notifications::invoke(id, &key);
-                        close(id);
+                        Notifications::invoke_version(version.0, version.1, &key);
+                        close(version);
                     }))
                     .child(label_in(label, each - 2.0 * PILL_PADDING, roles)),
             ) as Box<dyn Widget>
@@ -1615,7 +1686,13 @@ fn actions(banner: &Banner, width: f32, roles: &ThemeRoles) -> Row {
  * the reply field under the text: a click on it, or on the pill around it, gives it the keyboard,
  * and Enter sends. Sending closes the Banner; what is typed is held while it is not empty
  */
-fn reply(id: u32, placeholder: &str, field: &'static str, width: f32, roles: &ThemeRoles) -> Row {
+fn reply(
+    key: (u32, u64),
+    placeholder: &str,
+    field: &'static str,
+    width: f32,
+    roles: &ThemeRoles,
+) -> Row {
     let placeholder = if placeholder.is_empty() {
         "Reply"
     } else {
@@ -1627,8 +1704,8 @@ fn reply(id: u32, placeholder: &str, field: &'static str, width: f32, roles: &Th
         .size(theme::text::LABEL_SMALL)
         .color(roles.on_surface)
         .placeholder(placeholder)
-        .on_change(move |text| draft(id, !text.is_empty()))
-        .on_submit(move |text| send(id, field, &text));
+        .on_change(move |text| draft(key.0, !text.is_empty()))
+        .on_submit(move |text| send(key, field, &text));
 
     Row::new(children![
         Rectangle::new().width(TILE).height(TARGET),
@@ -1653,15 +1730,15 @@ fn reply(id: u32, placeholder: &str, field: &'static str, width: f32, roles: &Th
 }
 
 // the reply typed on a Banner goes to the sender, and the Banner is done
-fn send(id: u32, field: &'static str, text: &str) {
-    if Notifications::reply(id, text) {
+fn send(key: (u32, u64), field: &'static str, text: &str) {
+    if Notifications::reply_version(key.0, key.1, text) {
         TextInput::set_text(field, "");
         TextInput::blur_if_focused(field);
-        close(id);
+        close(key);
     } else {
         TextInput::set_text(field, "");
         TextInput::blur_if_focused(field);
-        draft(id, false);
+        draft(key.0, false);
     }
 }
 
@@ -1692,7 +1769,7 @@ fn label_in(label: &str, width: f32, roles: &ThemeRoles) -> Text {
 }
 
 // a frosted hover dismiss pill; subtle at rest, elevated on hover
-fn dismiss(id: u32, hovered: bool, roles: &ThemeRoles) -> Rectangle {
+fn dismiss(key: (u32, u64), hovered: bool, roles: &ThemeRoles) -> Rectangle {
     let pill = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
@@ -1700,7 +1777,7 @@ fn dismiss(id: u32, hovered: bool, roles: &ThemeRoles) -> Rectangle {
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "dismiss"))
-        .on_click(on_left(move || close(id)));
+        .on_click(on_left(move || close(key)));
 
     if hovered {
         pill.fill(roles.surface_container_high)
@@ -1741,6 +1818,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_truncated_bodies_offer_expansion_and_measurement_tracks_each_state() {
+        let mut banner = reply_banner(9);
+        banner.toast.body = "Short message".into();
+        let short = super::measured(&banner, false);
+        assert!(!short.expandable);
+        banner.toast.body = "A line of text. ".repeat(100);
+        let compact = super::measured(&banner, false);
+        let full = super::measured(&banner, true);
+        assert!(compact.expandable && full.expandable);
+        assert!(compact.height > short.height && full.height > compact.height);
+        assert!(((full.height - compact.height) - (full.body - compact.body)).abs() < 0.001);
+        assert_eq!(super::measured(&banner, false).height, compact.height);
+        banner.toast.body.clear();
+        assert!(!super::measured(&banner, true).expandable);
+    }
+
     // the runtime keeps a field's text under its name, matched to the focused reply slot
     #[test]
     fn reply_keyboard_uses_the_focused_reply_identity() {
@@ -1751,6 +1845,9 @@ mod tests {
             out: 1.0,
             slot: 0.0,
             depth: 0.0,
+            height: 80.0,
+            slide: 0.0,
+            expanded: false,
             leaving: false,
         }];
         let field = reply_field(0);

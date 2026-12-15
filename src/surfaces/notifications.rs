@@ -22,6 +22,7 @@ use kanade_runtime::{
 
 use crate::icon::Icon;
 use crate::island::activity::Toast;
+use crate::island::motion::{Mode, Spring};
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::sources::live;
@@ -1307,6 +1308,7 @@ struct Swipe {
     dy: f32,
     moved: bool,
     suppress: Option<Source>,
+    returning: Option<(Source, Spring<1>)>,
 }
 
 impl Service for Swipe {
@@ -1345,14 +1347,34 @@ impl Swipe {
         }
     }
 
-    fn finish(&mut self, source: Source, released: bool) -> bool {
+    fn returning(&self, source: Source, now: Instant, mode: Mode) -> Option<f32> {
+        let (owner, spring) = self.returning?;
+        (owner == source && mode == Mode::Spring && !spring.settled(now)).then(|| spring.at(now)[0])
+    }
+
+    fn finish(
+        &mut self,
+        source: Source,
+        released: bool,
+        config: &crate::config::Config,
+        now: Instant,
+    ) -> bool {
         if self.source != Some(source) {
             return false;
+        }
+        let shift = self.shift(source);
+        let dismiss = released && self.ready();
+        let timings = config.animation_timings();
+        if !dismiss && shift != 0.0 && timings.motion == Mode::Spring {
+            let mut spring = Spring::new([shift], timings.motion);
+            spring.damp(timings.damping);
+            spring.to([0.0], timings.surface_change, now);
+            self.returning = Some((source, spring));
         }
         self.source = None;
         // The runtime dispatches a same-target click immediately after drag end.
         self.suppress = self.moved.then_some(source);
-        released && self.ready()
+        dismiss
     }
 }
 
@@ -1362,8 +1384,21 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
         id: card.id,
         version: card.version,
     };
-    let shift = Swipe::read().shift(source);
-    let ready = shift.abs() >= SWIPE_DISTANCE;
+    let (shift, ready) = {
+        let swipe = Swipe::read();
+        let active = swipe.shift(source);
+        let shift = if let Some(shift) = swipe.returning(
+            source,
+            Instant::now(),
+            crate::config::get().animation_timings().motion,
+        ) {
+            kanade_runtime::request_frame();
+            shift
+        } else {
+            active
+        };
+        (shift, active.abs() >= SWIPE_DISTANCE)
+    };
     let monitor = monitor.to_owned();
     let press = card.press(Part::Body);
     let width = TILE + TILE_GAP + words;
@@ -1392,7 +1427,7 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
         .identity(source)
         .on_drag(move |point| Swipe::write().motion(source, point))
         .on_drag_end(move |released| {
-            if Swipe::write().finish(source, released) {
+            if Swipe::write().finish(source, released, &crate::config::get(), Instant::now()) {
                 Notifications::dismiss_version(source.id, source.version);
             }
         })
@@ -2577,6 +2612,8 @@ mod tests {
             version: 4,
         };
         let mut swipe = Swipe::default();
+        let config = crate::config::Config::default();
+        let now = std::time::Instant::now();
         for (x, y, released, ready, suppress) in [
             (70.0, 4.0, true, true, true),
             (-64.0, 0.0, true, true, true),
@@ -2600,9 +2637,26 @@ mod tests {
                 }),
                 0.0
             );
-            assert_eq!(swipe.finish(source, released), released && ready);
+            assert_eq!(
+                swipe.finish(source, released, &config, now),
+                released && ready
+            );
             assert_eq!(swipe.suppress == Some(source), suppress);
             assert_eq!(swipe.shift(source), 0.0);
+            let returning = !(released && ready) && shift != 0.0;
+            assert_eq!(
+                swipe.returning(source, now, super::Mode::Spring),
+                returning.then_some(shift)
+            );
+            assert_eq!(swipe.returning(source, now, super::Mode::Reduced), None);
+            assert_eq!(
+                swipe.returning(
+                    source,
+                    now + std::time::Duration::from_secs(2),
+                    super::Mode::Spring
+                ),
+                None
+            );
         }
         swipe.motion(source, Point::default());
         swipe.motion(source, Point { x: 100.0, y: 0.0 });
@@ -2611,10 +2665,12 @@ mod tests {
                 version: 5,
                 ..source
             },
-            true
+            true,
+            &config,
+            now
         ));
         swipe.motion(source, Point::default());
-        assert!(!swipe.finish(source, true));
+        assert!(!swipe.finish(source, true, &config, now));
         assert!(swipe.suppress.is_some());
     }
 
