@@ -779,7 +779,7 @@ pub fn follow() {
 
         for name in names(bus) {
             if let Some(owner) = owner(bus, &name) {
-                players.open.insert(name.clone(), read(bus, &name, &owner));
+                players.open.insert(name, read(bus, &owner));
             }
         }
 
@@ -819,7 +819,7 @@ fn follow_players(
                 let mut open = BTreeMap::new();
                 for name in names(bus) {
                     if let Some(owner) = owner(bus, &name) {
-                        open.insert(name.clone(), read(bus, &name, &owner));
+                        open.insert(name, read(bus, &owner));
                     }
                 }
                 players.open = open;
@@ -845,7 +845,7 @@ fn follow_players(
                 name,
                 owner: Some(owner),
             }) => {
-                let player = read(bus, &name, &owner);
+                let player = read(bus, &owner);
                 players.open.insert(name, player);
             }
             Ok(Event::Changed { owner }) => {
@@ -1115,27 +1115,30 @@ fn owner(bus: Bus, name: &str) -> Option<String> {
     Some(owner.text().to_owned()).filter(|owner| !owner.is_empty())
 }
 
-fn read(bus: Bus, name: &str, owner: &str) -> Player {
-    let identity = get_all(bus, name, ROOT);
+fn read(bus: Bus, owner: &str) -> Player {
+    let identity = get_all(bus, owner, ROOT);
 
     Player::of(
         owner,
         identity.get("Identity").text(),
-        &get_all(bus, name, PLAYER),
+        &get_all(bus, owner, PLAYER),
         Instant::now(),
     )
 }
 
 // an open player read again, keeping who it is
 fn refresh(bus: Bus, players: &mut Players, name: &str) {
-    let Some(player) = players.open.get(name) else {
+    refresh_with(players, name, |owner| get_all(bus, owner, PLAYER));
+}
+
+fn refresh_with(players: &mut Players, name: &str, fetch: impl FnOnce(&str) -> Value) {
+    let Some(player) = players.open.get_mut(name) else {
         return;
     };
 
-    let properties = get_all(bus, name, PLAYER);
-    let player = Player::of(&player.owner, &player.identity, &properties, Instant::now());
-
-    players.open.insert(name.to_owned(), player);
+    // The well-known name may already belong to a replacement while its signal is queued.
+    let properties = fetch(&player.owner);
+    *player = Player::of(&player.owner, &player.identity, &properties, Instant::now());
 }
 
 /*
@@ -1245,6 +1248,35 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn refresh_keeps_track_and_art_with_the_observed_owner_until_replacement_is_processed() {
+        let name = "org.mpris.MediaPlayer2.mpv";
+        let mut players = Players::default();
+        players.open.insert(name.into(), player(&[], &[]));
+
+        refresh_with(&mut players, name, |destination| {
+            let track = match destination {
+                ":1.2" => "/original",
+                ":1.3" => "/replacement",
+                other if other == name => "/replacement",
+                _ => panic!("unexpected destination {destination}"),
+            };
+            let metadata = BTreeMap::from([
+                ("mpris:trackid".into(), Value::Text(track.into())),
+                (
+                    "mpris:artUrl".into(),
+                    Value::Text(format!("file://{track}.png")),
+                ),
+            ]);
+            Value::Map(BTreeMap::from([("Metadata".into(), Value::Map(metadata))]))
+        });
+
+        let refreshed = &players.open[name];
+        assert_eq!(refreshed.owner, ":1.2");
+        assert_eq!(refreshed.track_id.as_deref(), Some("/original"));
+        assert_eq!(refreshed.art_url, "file:///original.png");
     }
 
     #[test]
