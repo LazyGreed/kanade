@@ -55,6 +55,7 @@ pub struct Quads {
 
     // every quad's numbers one after another, as quads.wgsl reads them
     waiting: Vec<f32>,
+    pub(super) group_bounds: Option<super::bounds::GroupBounds>,
     runs: Vec<Run>,
 
     // letters left for the batch after, put off by an atlas full of texels still being drawn
