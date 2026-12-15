@@ -4,7 +4,7 @@ Put pictures in `~/Pictures/Wallpapers` before you open the picker. Kanade skips
 
 If the folder is missing or empty on first use, Kanade downloads the Favorites collection from `ItsTerm1n4l/Wallpapers` on GitHub. Emptying it after a successful download won’t trigger another one.
 
-Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them at full resolution behind the grid. Kanade hides the preview while locked, in the overview or over a fullscreen window. To try the transition without changing the wallpaper, highlight a different picture and click **Preview** or press Ctrl+P. This requires a current wallpaper and enabled transitions. Reduced motion disables transition previews. Press Enter on a picture to set it. The picker stays open so you can try another.
+Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them at full resolution behind the grid. Kanade hides the preview while locked, in the overview or over a fullscreen window. To try the transition without changing the wallpaper, highlight a different picture and click **Preview** or press Ctrl+P. This requires a current wallpaper and enabled transitions. Press Ctrl+P again to replay the effect. Moving to another picture cancels the preview. Reduced motion disables transition previews. Press Enter on a picture to set it. The picker stays open so you can try another.
 
 ## Choose a monitor
 
@@ -34,11 +34,13 @@ transition = "ripple"
 transition_duration = 900
 ```
 
-Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or `depth`. With `random`, Kanade picks one of these eight effects per change and uses it on every targeted monitor. Kanade also renders the classic `simple`, `fade`, `wipe`, `grow` and `outer` effects behind the open picker. Select a classic effect by name to use it.
+Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or `depth`. With `random`, each targeted monitor picks one of these eight effects independently. Two monitors may pick the same effect. Kanade also renders the classic `simple`, `fade`, `wipe`, `grow` and `outer` effects behind the open picker. Select a classic effect by name to use it.
 
 Effects with an origin, including `grow` and `outer`, use the center of the selected thumbnail or Shuffle button. Command-line changes use the center of each monitor. The duration is in milliseconds. Transitions work with `moving = false`. Reduced motion switches images immediately.
 
-Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` runs the selected classic effect or fades for the other effects.
+Kanade scales both pictures to cover each monitor and starts the effects together. Select the previous picture during a change to run the effect backwards from its current position. You can also choose a third picture before the effect finishes.
+
+If one monitor has no usable previous picture, it switches immediately while the others animate. If Kanade cannot prepare any transition, for example because the pictures exceed the decode budget, `awww` runs the selected classic effect or fades for the other effects.
 
 ## Add desktop effects
 
@@ -57,7 +59,7 @@ The shift and glow follow the pointer inside the picker and the active workspace
 moving = true
 ```
 
-Install `ffmpeg` and `ffprobe` for video. Choose a local file such as an MP4 or WebM. Kanade plays it at up to 60 frames per second and ignores rotation metadata. If a phone video appears sideways, rotate the frames before setting it.
+Install `ffmpeg` and `ffprobe` for video. Choose a local file such as an MP4 or WebM. Set a different file on each monitor with `--output`. Changing one monitor leaves playback on the others running. Kanade plays it at up to 60 frames per second and ignores rotation metadata. If a phone video appears sideways, rotate the frames before setting it.
 
 Check the first frame before choosing a video. Kanade uses it for `awww`, the palette, [hooks](Hooks.md), the lock screen and [SDDM](SDDM.md). The preview may stay blank until Kanade extracts that frame. The private cache under `$XDG_CACHE_HOME/kanade/wallpaper` holds up to 32 posters and 256 MiB.
 

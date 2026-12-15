@@ -35,7 +35,7 @@ use super::{wake, wallpaper_moving};
 use crate::backoff::Backoff;
 use crate::hooks::{self, Event};
 use crate::later::{LATER, Later};
-use crate::{appearance, config, modules, supervise};
+use crate::{appearance, config, supervise};
 
 #[path = "wallpaper_seed.rs"]
 mod seed;
@@ -57,6 +57,10 @@ fn choose_initial() {
         return;
     };
     if appearance_path(&shown(&said), None).is_some() {
+        // Startup's first lookup can finish before awww restores its cache.
+        if Shown::read().by.is_empty() {
+            look_for_appearance();
+        }
         return;
     }
 
@@ -616,17 +620,10 @@ pub fn serve() {
             );
         }
 
-        {
-            let mut wallpaper = WALLPAPER.locked();
-
-            if shown.is_ok() {
-                wallpaper.current = Some(path.clone());
-            }
-
-            // the lock screen shows the new one from its first frame
-            if shown.is_ok() && modules::on("lock") {
-                look();
-            }
+        if shown.is_ok() {
+            WALLPAPER.locked().current = Some(path.clone());
+            // Picker and desktop effects also need the new source when lock is disabled.
+            look();
         }
 
         // awww's still is what shows until a moving file's first shot, and again if it cannot be
@@ -671,8 +668,9 @@ fn show(
         wake::act_within(program, &args, limit)
     };
 
-    let transition = transition::resolve(transition);
-    let effect = transition::effect(transition);
+    let (transition, monitors) = transition::plan(output, transition);
+    let effect =
+        transition::effect(transition) || monitors.iter().any(|(_, t)| transition::effect(*t));
     let mut previous = HashMap::new();
     if matches!(output, Output::Named(_)) || effect {
         let args: Vec<&str> = before.iter().copied().chain(["query"]).collect();
@@ -686,7 +684,7 @@ fn show(
         }
     }
 
-    let prepared = effect && ticket.prepare(output, &previous, path, transition, from);
+    let prepared = effect && ticket.prepare(output, &previous, path, monitors, from);
     let transition = transition::backend(transition, prepared);
     let fps = if transition.kind == "none" {
         None

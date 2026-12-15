@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use std::sync::{Arc, LazyLock, Weak, mpsc};
+use std::sync::{Arc, LazyLock, OnceLock, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use kanade_runtime::{
@@ -56,6 +56,17 @@ impl Layer {
         } else {
             (self.position + elapsed).min(self.transition.duration)
         }
+    }
+
+    // A third selection can reuse the backend's current image, including after a reversal.
+    fn destination(&self, old: &Path) -> Option<Arc<Bitmap>> {
+        (self.path == old && self.start.is_some()).then(|| {
+            if self.backwards {
+                self.old.clone()
+            } else {
+                self.new.clone()
+            }
+        })
     }
 
     fn cancel(&mut self, now: Instant) -> bool {
@@ -157,16 +168,46 @@ fn targets(output: &Output, name: &str) -> bool {
     }
 }
 
-// The backend applies one transition to every targeted monitor.
-fn previous_images<'a>(
-    names: impl Iterator<Item = String>,
+fn configured(name: &str) -> Transition {
+    let cfg = config::on(name);
+    let mut transition = cfg.transition;
+    if cfg.island.motion == Mode::Reduced {
+        transition.kind = "none";
+    }
+    transition
+}
+
+pub(super) fn plan(
     output: &Output,
+    default: Transition,
+) -> (Transition, Vec<(String, Transition)>) {
+    let monitors: Vec<_> = Monitors::read()
+        .all()
+        .iter()
+        .filter(|m| targets(output, &m.name))
+        .map(|m| (m.name.clone(), configured(&m.name)))
+        .collect();
+    // awww accepts only one effect, so never animate an output that opted out.
+    let fallback = match output {
+        Output::Named(name) => configured(name),
+        Output::All if monitors.iter().any(|(_, t)| !animate(*t, false)) => Transition {
+            kind: "none",
+            ..default
+        },
+        Output::All => default,
+    };
+    (resolve(fallback), monitors)
+}
+
+fn sources<'a>(
+    monitors: Vec<(String, Transition)>,
     previous: &'a HashMap<String, PathBuf>,
-) -> Option<Vec<(String, &'a PathBuf)>> {
-    names
-        .filter(|name| targets(output, name))
-        .map(|name| previous.get(&name).map(|old| (name, old)))
-        .collect()
+    path: &'a Path,
+) -> impl Iterator<Item = (String, Transition, &'a PathBuf)> {
+    monitors.into_iter().filter_map(move |(name, transition)| {
+        let old = previous.get(&name)?;
+        (old != path && animate(transition, false)).then_some((name, transition, old))
+    })
 }
 
 impl Scenes {
@@ -241,24 +282,14 @@ impl Ticket {
         output: &Output,
         previous: &HashMap<String, PathBuf>,
         path: &Path,
-        transition: Transition,
+        monitors: Vec<(String, Transition)>,
         from: Option<From>,
     ) -> bool {
-        let Some(monitors) = previous_images(
-            Monitors::read().all().iter().map(|m| m.name.clone()),
-            output,
-            previous,
-        ) else {
-            return false;
-        };
         let mut pictures = HashMap::new();
         let mut remaining = PIXEL_BYTES;
         let mut layers = HashMap::new();
         let (ready, mapped) = mpsc::sync_channel(monitors.len());
-        for (name, old) in monitors {
-            if old == path {
-                continue;
-            }
+        'monitor: for (name, transition, old) in sources(monitors, previous, path) {
             if let Some(layer) = Scenes::read()
                 .layers
                 .get(&name)
@@ -267,7 +298,11 @@ impl Ticket {
                 layers.insert(name, layer);
                 continue;
             }
-            let live = super::wallpaper_moving::current_shot(&name);
+            let live = Scenes::read()
+                .layers
+                .get(&name)
+                .and_then(|layer| layer.destination(old))
+                .or_else(|| wallpaper_moving::current_shot(&name));
             for file in [old.as_path(), path] {
                 if file == old && live.is_some() {
                     continue;
@@ -279,7 +314,10 @@ impl Ticket {
                     return false;
                 }
                 let Some(image) = picture(file, &mut remaining) else {
-                    return false;
+                    if file == path {
+                        return false;
+                    }
+                    continue 'monitor;
                 };
                 pictures.insert(file, image);
             }
@@ -293,7 +331,7 @@ impl Ticket {
                     path: path.to_owned(),
                     position: Duration::ZERO,
                     backwards: false,
-                    transition,
+                    transition: resolve(transition),
                     origin: origin(from),
                     ready: ready.clone(),
                     mapped: AtomicU8::new(0),
@@ -316,6 +354,7 @@ impl Ticket {
             for layer in layers.values_mut() {
                 layer.hold(now);
             }
+            scenes.layers.retain(|name, _| !targets(output, name));
             scenes.layers.extend(layers);
         }
         CHANGED.nudge();
@@ -363,7 +402,9 @@ pub(crate) enum View<'a> {
 pub(crate) fn frame(name: &str, view: View<'_>) -> Option<Image> {
     let scenes = Scenes::read();
     let layer = scenes.layers.get(name)?;
-    if matches!(view, View::Preview(path) if path != layer.path) || reduced() {
+    if matches!(view, View::Preview(path) if path != layer.path)
+        || config::on(name).island.motion == Mode::Reduced
+    {
         return None;
     }
     let now = clock::now();
@@ -403,10 +444,20 @@ struct Trial {
 }
 
 struct TrialFrame {
-    start: Instant,
+    start: OnceLock<Instant>,
     target: PathBuf,
     old: Arc<Bitmap>,
     new: Arc<Bitmap>,
+}
+
+impl TrialFrame {
+    fn elapsed(&self, now: Instant) -> Duration {
+        let start = self.start.get_or_init(|| {
+            TRIAL_CHANGED.nudge();
+            now
+        });
+        now.saturating_duration_since(*start)
+    }
 }
 
 struct TrialRequest {
@@ -432,10 +483,11 @@ impl TrialRequest {
         let target = trial_path(&self.target)?;
         let mut remaining = PIXEL_BYTES;
         Some(TrialFrame {
-            old: picture(&source, &mut remaining)?,
+            old: wallpaper_moving::current_shot(&self.name)
+                .or_else(|| picture(&source, &mut remaining))?,
             new: picture(&target, &mut remaining)?,
             target,
-            start: Instant::now(),
+            start: OnceLock::new(),
         })
     }
 }
@@ -469,25 +521,39 @@ impl Service for Trial {
             };
             trial.frame = Some(frame);
             drop(trial);
-            // The picker may be covered before it receives another frame.
-            if TRIAL_CHANGED
-                .receiver()
-                .recv_timeout(request.transition.duration)
-                .is_ok()
-            {
-                continue;
-            }
-            let mut trial = Self::write();
-            if trial.current(&request) {
-                *trial = Self::default();
-            } else {
+            // A covered picker may never draw. Bound that wait separately from playback.
+            let unseen_deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let mut trial = Self::write();
+                if !trial.current(&request) {
+                    trial.quiet();
+                    break;
+                }
+                let until = trial
+                    .frame
+                    .as_ref()
+                    .and_then(|frame| frame.start.get())
+                    .map_or(unseen_deadline, |start| {
+                        *start + request.transition.duration
+                    });
+                let wait = until.saturating_duration_since(Instant::now());
+                if wait.is_zero() {
+                    trial.clear();
+                    break;
+                }
                 trial.quiet();
+                drop(trial);
+                let _ = TRIAL_CHANGED.receiver().recv_timeout(wait);
             }
         }
     }
 }
 
 impl Trial {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     fn current(&self, request: &Arc<TrialRequest>) -> bool {
         self.request
             .as_ref()
@@ -495,12 +561,12 @@ impl Trial {
     }
 }
 
-pub(crate) fn can_preview() -> bool {
-    effect(config::get().transition)
+pub(crate) fn can_preview(name: &str) -> bool {
+    effect(configured(name))
 }
 
 pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, from: Option<From>) {
-    let transition = config::get().transition;
+    let transition = configured(name);
     if source == target || !effect(transition) {
         return;
     }
@@ -524,7 +590,7 @@ pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, from: Option
 pub(crate) fn cancel_preview() {
     if Trial::read().request.is_some() {
         let mut trial = Trial::write();
-        *trial = Trial::default();
+        trial.clear();
         TRIAL_CHANGED.nudge();
     }
 }
@@ -545,10 +611,13 @@ pub(crate) fn preview_frame(name: &str, path: &Path) -> Option<Image> {
     let trial = Trial::read();
     let request = trial.request.as_ref()?;
     let frame = trial.frame.as_ref()?;
-    if request.name != name || frame.target != path || reduced() {
+    if request.name != name
+        || frame.target != path
+        || config::on(name).island.motion == Mode::Reduced
+    {
         return None;
     }
-    let elapsed = clock::now().saturating_duration_since(frame.start);
+    let elapsed = frame.elapsed(clock::now());
     if elapsed >= request.transition.duration {
         return None;
     }
@@ -577,7 +646,7 @@ const EFFECTS: &[&str] = &[
     "depth",
 ];
 
-// Resolve once per request, before preparing any monitor. Reversals retain the original shader.
+// Resolve once per output. Reversals retain the original shader.
 pub(super) fn resolve(mut transition: Transition) -> Transition {
     if transition.kind == "random" {
         transition.kind = EFFECTS[RandomState::new().hash_one(()) as usize % EFFECTS.len()];
@@ -643,6 +712,27 @@ mod tests {
         assert_eq!(trial_path(Path::new("/dev/null")), None);
         let still = Path::new(file!());
         assert_eq!(trial_path(still).as_deref(), Some(still));
+    }
+
+    #[test]
+    fn preview_starts_on_first_draw_and_releases_both_images_on_cancel() {
+        let frame = TrialFrame {
+            start: OnceLock::new(),
+            target: "a".into(),
+            old: Arc::new(Bitmap::empty()),
+            new: Arc::new(Bitmap::empty()),
+        };
+        let old = Arc::downgrade(&frame.old);
+        let new = Arc::downgrade(&frame.new);
+        let first = Instant::now() + Duration::from_secs(1);
+        assert_eq!(frame.elapsed(first), Duration::ZERO);
+        assert_eq!(frame.elapsed(first + MAP_WAIT), MAP_WAIT);
+        let mut trial = Trial {
+            frame: Some(frame),
+            ..Trial::default()
+        };
+        trial.clear();
+        assert!(old.upgrade().is_none() && new.upgrade().is_none());
     }
 
     #[test]
@@ -747,6 +837,12 @@ mod tests {
         scenes.layers.insert("a".into(), reverse);
         scenes.finish(&second, true, now + ms(500));
         assert_eq!(scenes.layers["a"].expires, now + ms(900));
+        let active = &scenes.layers["a"];
+        assert!(Arc::ptr_eq(
+            &active.destination(Path::new("ocean")).unwrap(),
+            &active.old
+        ));
+        assert!(active.destination(Path::new("sunset")).is_none());
         let mut forward = scenes.layers["a"]
             .retrace(Path::new("ocean"), Path::new("sunset"), &third, &ready)
             .unwrap();
@@ -781,19 +877,29 @@ mod tests {
     }
 
     #[test]
-    fn mixed_image_and_solid_targets_fall_back_to_one_backend_fade() {
-        let previous = HashMap::from([("a".to_owned(), PathBuf::from("old.png"))]);
-        let images = |output: &Output| {
-            previous_images(["a", "b"].into_iter().map(str::to_owned), output, &previous)
-        };
+    fn missing_sources_and_disabled_effects_do_not_suppress_other_outputs() {
+        let previous = HashMap::from([
+            ("a".to_owned(), PathBuf::from("old.png")),
+            ("b".to_owned(), PathBuf::from("still.png")),
+        ]);
         let effect = Transition {
-            kind: "ripple",
+            kind: "outline",
             ..Transition::default()
         };
-        let all = images(&Output::All);
-        assert!(all.is_none());
-        assert_eq!(select_backend(effect, all.is_some(), false).kind, "fade");
-        assert!(images(&Output::Named("a".into())).is_some());
+        let monitors = vec![
+            ("a".into(), effect),
+            (
+                "b".into(),
+                Transition {
+                    kind: "none",
+                    ..effect
+                },
+            ),
+            ("c".into(), effect),
+        ];
+        let layers: Vec<_> = sources(monitors, &previous, Path::new("new.png")).collect();
+        assert_eq!(layers, vec![(String::from("a"), effect, &previous["a"])]);
+        assert_eq!(select_backend(effect, false, false).kind, "fade");
     }
 
     #[test]
