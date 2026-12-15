@@ -482,11 +482,10 @@ pub const DISABLED: f32 = 0.35;
 /*
  * the shell's dot matrix, seven rows of round dots as the Desk's clock draws a time: the numerals
  * a Surface reads out, and the signs around them (a decimal point, a percent, an exponent). A
- * glyph it has not got is none, so a caller keeps its text rather than cutting it; the Desk's clock
- * still keeps a matrix of its own, to move onto this one.
+ * missing glyph leaves the caller on its text fallback. The Desk supplies its own clock alphabet.
  */
 pub mod dots {
-    use kanade_runtime::{Canvas, Circle, Shape};
+    use kanade_runtime::{Dots, Widget};
 
     use super::Color;
 
@@ -600,6 +599,13 @@ pub mod dots {
      * column of air between glyphs. None when a character is not in the matrix
      */
     pub fn draw(text: &str) -> Option<(Vec<(usize, usize)>, usize)> {
+        draw_with(text, glyph)
+    }
+
+    fn draw_with(
+        text: &str,
+        glyph: fn(char) -> Option<([u8; ROWS], usize)>,
+    ) -> Option<(Vec<(usize, usize)>, usize)> {
         let mut dots = Vec::new();
         let mut columns = 0;
 
@@ -624,37 +630,55 @@ pub mod dots {
      * `text` drawn in dots `pitch` apart and `radius` round in `ink`, none when a character is not
      * in the matrix or nothing draws (a space alone)
      */
-    pub fn text(text: &str, pitch: f32, radius: f32, ink: Color) -> Option<Canvas> {
-        let (dots, columns) = draw(text)?;
+    pub fn text(text: &str, pitch: f32, radius: f32, ink: Color) -> Option<impl Widget + use<>> {
+        // Keep dots round and the seven-row baseline fixed. Scale only horizontal air.
+        let gap = (pitch - 2.0 * radius).max(0.0);
+        let advance = pitch + (super::space::scaled(gap) - gap);
+        matrix(draw(text)?, pitch, advance, radius, ink)
+    }
 
+    pub(crate) fn fixed(
+        text: &str,
+        glyph: fn(char) -> Option<([u8; ROWS], usize)>,
+        pitch: f32,
+        radius: f32,
+        ink: Color,
+    ) -> Option<impl Widget + use<>> {
+        matrix(draw_with(text, glyph)?, pitch, pitch, radius, ink)
+    }
+
+    fn matrix(
+        (dots, columns): (Vec<(usize, usize)>, usize),
+        pitch: f32,
+        advance: f32,
+        radius: f32,
+        ink: Color,
+    ) -> Option<impl Widget + use<>> {
         if dots.is_empty() {
             return None;
         }
 
-        // Keep dots round and the seven-row baseline fixed. Scale only horizontal air.
-        let gap = (pitch - 2.0 * radius).max(0.0);
-        let advance = pitch + (super::space::scaled(gap) - gap);
-        let shapes: Vec<Box<dyn Shape>> = dots
+        let offsets = dots
             .into_iter()
             .map(|(column, row)| {
-                Box::new(
-                    Circle::new()
-                        .center(
-                            column as f32 * advance + advance / 2.0,
-                            row as f32 * pitch + pitch / 2.0,
-                        )
-                        .radius(radius)
-                        .fill(ink),
-                ) as Box<dyn Shape>
+                (
+                    dot_start(column, advance, radius),
+                    dot_start(row, pitch, radius),
+                )
             })
             .collect();
 
-        Some(
-            Canvas::new()
-                .width(columns as f32 * advance)
-                .height(ROWS as f32 * pitch)
-                .shapes(shapes),
-        )
+        Some(Dots::new(
+            columns as f32 * advance,
+            ROWS as f32 * pitch,
+            offsets,
+            radius,
+            ink,
+        ))
+    }
+
+    fn dot_start(index: usize, step: f32, radius: f32) -> f32 {
+        index as f32 * step + step / 2.0 - radius
     }
 
     #[cfg(test)]
@@ -692,8 +716,16 @@ pub mod dots {
             assert!(glyph('Z').is_none());
             assert!(draw("8 Z").is_none());
             assert!(text("Z", 2.0, 1.0, Color::WHITE).is_none());
-            // nothing to draw is no canvas, rather than a canvas with nothing on it
+            // A space alone leaves the caller on its text fallback.
             assert!(text(" ", 2.0, 1.0, Color::WHITE).is_none());
+        }
+
+        #[test]
+        fn dots_stay_centered_in_their_cells() {
+            assert_eq!(dot_start(0, 2.5, 1.0), 0.25);
+            assert_eq!(dot_start(16, 2.5, 1.0), 40.25);
+            assert_eq!(dot_start(6, 2.5, 1.0), 15.25);
+            assert!((dot_start(1, 3.5, 1.4) - 3.85).abs() < 0.001);
         }
 
         // a digit is its lit dots, no more: 0 is a ring of 19
@@ -1155,6 +1187,10 @@ mod tests {
         assert_eq!(space::scaled(space::INSET), 24.0);
         let digits = dots::text("1", 3.0, 1.0, Color::WHITE).unwrap();
         assert!(matches!(digits.width(), Size::Fixed(w) if (w - 16.0).abs() < 0.001));
+        assert!(matches!(digits.height(), Size::Fixed(h) if (h - 21.0).abs() < 0.001));
+        let fixed = dots::fixed("1", dots::glyph, 3.0, 1.0, Color::WHITE).unwrap();
+        assert!(matches!(fixed.width(), Size::Fixed(15.0)));
+        assert!(matches!(fixed.height(), Size::Fixed(21.0)));
         assert_eq!(crate::pane::body_fill().alpha(), 166);
         assert!(!blur_enabled());
         config.appearance.blur_enabled = true;
