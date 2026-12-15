@@ -50,6 +50,14 @@ const OUTER_SEPARATION_SCALE: f32 = 0.15;
  * content over it keep their place mid-press or mid-drag
  */
 pub fn layer(pane: Pane) -> Rectangle {
+    pane_layer(pane, false)
+}
+
+pub(crate) fn tray_layer(pane: Pane) -> Rectangle {
+    pane_layer(pane, true)
+}
+
+fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
     let roles = theme::island();
     let mut values = shader_values_for(
         &pane,
@@ -59,6 +67,9 @@ pub fn layer(pane: Pane) -> Rectangle {
         theme::pane_rim(),
         theme::pane_outer_border(),
     );
+    if tray {
+        values[BODY_ROW + 2][2] = 1.0;
+    }
     values[FILL_ROW][3] *= theme::pane_opacity();
     if let Some(effects) = theme::pane_effects(roles, values[FILL_ROW][3]) {
         values[FILL_ROW][3] = effects.opacity;
@@ -231,6 +242,12 @@ mod tests {
             assert_eq!(values[LIT_ROW], [0.0; 4]);
             assert_eq!(values[EDGE_ROW], [0.0; 4]);
         }
+    }
+
+    #[test]
+    fn transparent_glass_guards_against_zero_alpha_inside_the_blur_boundary() {
+        let source = include_str!("../pane.wgsl");
+        assert!(source.contains("seal / max(alpha, 1e-6)"));
     }
 
     #[test]
