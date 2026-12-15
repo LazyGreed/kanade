@@ -188,7 +188,9 @@ pub(super) fn disable(requests: &Receiver<Request>) -> Helper<()> {
             return Helper::Superseded(newer);
         }
 
-        let saved = state.desktop.get(&key).expect("key came from state");
+        let Some(saved) = state.desktop.get(&key) else {
+            continue;
+        };
         let current = match read_setting(&key, requests) {
             Helper::Done(Ok(value)) => value,
             Helper::Done(Err(error)) => {
@@ -308,8 +310,9 @@ pub(super) fn set_desktop(
     command.args(["set", INTERFACE_SCHEMA, key, value]);
     match run(command, HELPER_TIMEOUT, requests) {
         Helper::Done(Ok(_)) => {
-            let saved = state.desktop.get_mut(key).expect("setting was saved");
-            commit_saved_update(saved, value);
+            if let Some(saved) = state.desktop.get_mut(key) {
+                commit_saved_update(saved, value);
+            }
             match save_state(state) {
                 Ok(()) => Helper::Done(Ok(())),
                 Err(error) => Helper::Done(Err(error)),
@@ -374,14 +377,10 @@ pub(super) fn parse_gsettings_string(output: &[u8]) -> Option<String> {
 }
 
 pub(super) fn observe_saved_value(saved: &mut SavedValue, current: Option<String>) {
-    if saved
-        .pending
-        .as_deref()
-        .is_some_and(|pending| current.as_deref() == Some(pending))
+    if let Some(pending) = saved.pending.take()
+        && current.as_deref() == Some(pending.as_str())
     {
-        saved.applied = saved.pending.take().expect("pending value matched");
-    } else {
-        saved.pending = None;
+        saved.applied = pending;
     }
     if current.as_deref() != Some(saved.applied.as_str()) && current != saved.before {
         saved.before = current;
@@ -631,16 +630,16 @@ pub(super) fn apply_gtk_config_with_save(
     if updated != original {
         atomic_write(path, updated.as_bytes())?;
     }
-    let saved = which.slot(state).as_mut().expect("GTK state was saved");
-    if let (Some(target), Some(theme)) = (paired.as_deref(), saved.theme.as_mut()) {
-        commit_saved_update(theme, target);
+    if let Some(saved) = which.slot(state).as_mut() {
+        if let (Some(target), Some(theme)) = (paired.as_deref(), saved.theme.as_mut()) {
+            commit_saved_update(theme, target);
+        }
+        commit_saved_update(&mut saved.prefer_dark, dark);
+        if let Some(font_name) = saved.font_name.as_mut() {
+            commit_saved_update(font_name, FONT_NAME);
+        }
+        icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
     }
-    commit_saved_update(&mut saved.prefer_dark, dark);
-    commit_saved_update(
-        saved.font_name.as_mut().expect("GTK font was saved"),
-        FONT_NAME,
-    );
-    icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
     save(state).map_err(io::Error::other)
 }
 

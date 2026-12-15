@@ -46,7 +46,18 @@ pub(super) fn configure(surface: &Surface, adapter: &Adapter) -> SurfaceConfigur
                 TextureFormat::Bgra8Unorm | TextureFormat::Rgba8Unorm
             )
         })
-        .expect("failed to find a surface format without srgb conversion");
+        .or_else(|| {
+            capabilities
+                .formats
+                .iter()
+                .copied()
+                .find(|format| !format.is_srgb())
+        })
+        .or_else(|| capabilities.formats.first().copied())
+        .unwrap_or_else(|| {
+            eprintln!("kanade: surface reported no texture formats, falling back to Bgra8Unorm");
+            TextureFormat::Bgra8Unorm
+        });
 
     // premultiplied lets the compositor show the desktop through transparent pixels
     let alpha_mode = if capabilities
@@ -55,7 +66,11 @@ pub(super) fn configure(surface: &Surface, adapter: &Adapter) -> SurfaceConfigur
     {
         CompositeAlphaMode::PreMultiplied
     } else {
-        capabilities.alpha_modes[0]
+        capabilities
+            .alpha_modes
+            .first()
+            .copied()
+            .unwrap_or(CompositeAlphaMode::Auto)
     };
 
     // the runtime waits for frame callbacks itself, so presenting should not wait again

@@ -184,17 +184,19 @@ fn reconcile(asleep: bool, pending: usize, preparing: Option<bool>) -> Option<bo
 pub(super) fn sleep_rule() -> MatchRule<'static> {
     // `sender(LOGIND)` ensures `Bus` tracks `org.freedesktop.login1` ownership synchronously before
     // delivering any `PrepareForSleep` signal or `Reconnected` event.
-    MatchRule::builder()
+    match MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(LOGIND)
-        .expect("valid logind bus name")
-        .path(PATH)
-        .expect("valid logind path")
-        .interface(MANAGER)
-        .expect("valid logind manager interface")
-        .member("PrepareForSleep")
-        .expect("valid member")
-        .build()
+        .and_then(|builder| builder.path(PATH))
+        .and_then(|builder| builder.interface(MANAGER))
+        .and_then(|builder| builder.member("PrepareForSleep"))
+    {
+        Ok(builder) => builder.build(),
+        Err(error) => {
+            eprintln!("kanade: sleep failed to build PrepareForSleep match rule: {error}");
+            MatchRule::builder().msg_type(Type::Signal).build()
+        }
+    }
 }
 
 pub fn spawn() {
@@ -257,30 +259,35 @@ fn follow() {
         }
     });
 
-    let owner_rule = MatchRule::builder()
+    let _owner_guard = match MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(DBUS_NAME)
-        .expect("valid DBus bus name")
-        .path(DBUS_PATH)
-        .expect("valid DBus path")
-        .interface(DBUS_NAME)
-        .expect("valid DBus interface")
-        .member("NameOwnerChanged")
-        .expect("valid member")
-        .add_arg(LOGIND)
-        .expect("valid arg0")
-        .build();
-    let owner_tell = tell.clone();
-    let _owner_guard = Bus::system().watch_signals(owner_rule, false, move |event| {
-        if let SignalEvent::Signal(signal) = event
-            && let [Value::Text(name), Value::Text(_old), Value::Text(new)] = signal.arguments()
-            && name == LOGIND
-            && !new.is_empty()
-        {
-            return owner_tell.send(Event::LogindRestarted).is_ok();
+        .and_then(|builder| builder.path(DBUS_PATH))
+        .and_then(|builder| builder.interface(DBUS_NAME))
+        .and_then(|builder| builder.member("NameOwnerChanged"))
+        .and_then(|builder| builder.add_arg(LOGIND))
+    {
+        Ok(builder) => {
+            let owner_tell = tell.clone();
+            Some(
+                Bus::system().watch_signals(builder.build(), false, move |event| {
+                    if let SignalEvent::Signal(signal) = event
+                        && let [Value::Text(name), Value::Text(_old), Value::Text(new)] =
+                            signal.arguments()
+                        && name == LOGIND
+                        && !new.is_empty()
+                    {
+                        return owner_tell.send(Event::LogindRestarted).is_ok();
+                    }
+                    true
+                }),
+            )
         }
-        true
-    });
+        Err(error) => {
+            eprintln!("kanade: sleep failed to build NameOwnerChanged match rule: {error}");
+            None
+        }
+    };
 
     let mut check = Retry::now(Instant::now());
     check.backoff = Backoff::new(FIRST, Duration::from_secs(10));

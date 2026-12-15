@@ -12,6 +12,7 @@ use std::any::{self, Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::marker::PhantomData;
 use std::ops::{Deref, DerefMut};
 use std::panic;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
@@ -61,22 +62,30 @@ pub trait Service: Send + Sync + Sized + 'static {
         let guard = find::<Self>().writing();
 
         Write {
-            guard: Some(guard),
-            quiet: false,
-            parts: Vec::new(),
+            guard,
+            notify: WriteNotify {
+                quiet: false,
+                parts: Vec::new(),
+                _service: PhantomData,
+            },
         }
     }
 }
 
 pub struct Write<S: 'static> {
-    // let go of before what watches the Service runs, so that may read it
-    guard: Option<RwLockWriteGuard<'static, S>>,
+    // dropped before `notify`, so what watches the Service may read it without deadlocking
+    guard: RwLockWriteGuard<'static, S>,
+    notify: WriteNotify<S>,
+}
 
+struct WriteNotify<S: 'static> {
     // the write changed nothing a window shows
     quiet: bool,
 
     // the parts it changed, as far as it says: it draws only the windows that read those
     parts: Vec<changes::Scope>,
+
+    _service: PhantomData<fn() -> S>,
 }
 
 impl<S: 'static> Write<S> {
@@ -84,14 +93,14 @@ impl<S: 'static> Write<S> {
     /// `read_part`. A write that names parts, and only those, draws the
     /// windows that read them and the ones that read the whole Service.
     pub fn part(&mut self, key: &impl Hash) {
-        self.parts.push(changes::scope::<S>(key));
+        self.notify.parts.push(changes::scope::<S>(key));
     }
 }
 
 impl<S> Write<S> {
     /// This write changed nothing a window shows, so it redraws nothing.
     pub fn quiet(&mut self) {
-        self.quiet = true;
+        self.notify.quiet = true;
     }
 }
 
@@ -99,20 +108,18 @@ impl<S> Deref for Write<S> {
     type Target = S;
 
     fn deref(&self) -> &S {
-        self.guard.as_ref().expect("written after the write ended")
+        &self.guard
     }
 }
 
 impl<S> DerefMut for Write<S> {
     fn deref_mut(&mut self) -> &mut S {
-        self.guard.as_mut().expect("written after the write ended")
+        &mut self.guard
     }
 }
 
-impl<S: 'static> Drop for Write<S> {
+impl<S: 'static> Drop for WriteNotify<S> {
     fn drop(&mut self) {
-        drop(self.guard.take());
-
         if self.quiet {
             return;
         }
@@ -326,8 +333,13 @@ pub fn on_panic(report: Report) {
 fn find<S: Service>() -> &'static RwLock<S> {
     let id = TypeId::of::<S>();
 
-    if let Some(service) = SERVICES.locked().get(&id) {
-        return service.downcast_ref().expect("failed to find service");
+    let existing = SERVICES
+        .locked()
+        .get(&id)
+        .copied()
+        .and_then(|service| service.downcast_ref::<RwLock<S>>());
+    if let Some(service) = existing {
+        return service;
     }
 
     // made outside the lock, as a Service's new may read another Service
@@ -336,8 +348,12 @@ fn find<S: Service>() -> &'static RwLock<S> {
     let mut services = SERVICES.locked();
 
     // another thread made it meanwhile: theirs is the one, listening already
-    if let Some(service) = services.get(&id) {
-        return service.downcast_ref().expect("failed to find service");
+    if let Some(service) = services
+        .get(&id)
+        .copied()
+        .and_then(|service| service.downcast_ref::<RwLock<S>>())
+    {
+        return service;
     }
 
     // Services stay until the program exits, so leaking gives a reference valid forever
@@ -348,11 +364,13 @@ fn find<S: Service>() -> &'static RwLock<S> {
     drop(services);
 
     // stored first, so the thread's own reads and writes find this same Service
-    if S::LISTENS {
-        thread::Builder::new()
+    if S::LISTENS
+        && let Err(error) = thread::Builder::new()
             .name(String::from("service-listen"))
             .spawn(keep_listening::<S>)
-            .expect("failed to start service listener");
+    {
+        let name = any::type_name::<S>();
+        eprintln!("kanade: failed to start service listener for {name}: {error}");
     }
 
     service

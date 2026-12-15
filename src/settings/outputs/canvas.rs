@@ -70,7 +70,7 @@ impl BoundingBox {
     /// Computes the bounding box of the given rectangles.
     /// If empty, returns a zero bounding box at origin.
     pub fn of(rects: &[Rect]) -> Self {
-        if rects.is_empty() {
+        let Some((first, rest)) = rects.split_first() else {
             return Self {
                 min_x: 0,
                 min_y: 0,
@@ -79,12 +79,18 @@ impl BoundingBox {
                 width: 0,
                 height: 0,
             };
-        }
+        };
 
-        let min_x = rects.iter().map(|r| r.x).min().unwrap();
-        let min_y = rects.iter().map(|r| r.y).min().unwrap();
-        let max_x = rects.iter().map(|r| r.right()).max().unwrap();
-        let max_y = rects.iter().map(|r| r.bottom()).max().unwrap();
+        let mut min_x = first.x;
+        let mut min_y = first.y;
+        let mut max_x = first.right();
+        let mut max_y = first.bottom();
+        for r in rest {
+            min_x = min_x.min(r.x);
+            min_y = min_y.min(r.y);
+            max_x = max_x.max(r.right());
+            max_y = max_y.max(r.bottom());
+        }
         let width = (max_x - min_x).max(0) as u32;
         let height = (max_y - min_y).max(0) as u32;
 
