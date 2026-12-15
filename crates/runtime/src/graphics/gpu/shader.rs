@@ -55,7 +55,7 @@ impl Shader {
             Err(error) => {
                 eprintln!("kanade: failed to read shader {}: {error}", path.display());
 
-                return Self::blank(device);
+                return Self::wgsl(device, EMPTY);
             }
         };
 
@@ -63,38 +63,30 @@ impl Shader {
 
         let is_glsl = matches!(extension, Some("glsl" | "frag"));
 
-        let fragment = if is_glsl {
+        if is_glsl {
             let shader = format!("{GLSL_INPUTS}{source}");
 
-            module(
+            let fragment = module(
                 device,
                 ShaderSource::Glsl {
                     shader: Cow::Owned(shader),
                     stage: ShaderStage::Fragment,
                     defines: Default::default(),
                 },
-            )
+            );
+            let vertex = module(device, ShaderSource::Wgsl(Cow::Borrowed(VERTEX)));
+            Self::built(device, &vertex, &fragment)
         } else {
-            // the vertex half is added so wgsl sees the same Placement and Corner types
-            let shader = format!("{VERTEX}{WGSL_INPUTS}{source}");
-
-            module(device, ShaderSource::Wgsl(Cow::Owned(shader)))
-        };
-
-        Self::built(device, fragment)
+            Self::wgsl(device, &source)
+        }
     }
 
-    // a shader that draws nothing, for a file that could not be read
-    fn blank(device: &Device) -> Self {
-        Self::built(
-            device,
-            module(device, ShaderSource::Wgsl(Cow::Borrowed(EMPTY))),
-        )
+    fn wgsl(device: &Device, source: &str) -> Self {
+        let combined = module(device, ShaderSource::Wgsl(Cow::Owned(wgsl_source(source))));
+        Self::built(device, &combined, &combined)
     }
 
-    fn built(device: &Device, fragment: ShaderModule) -> Self {
-        let vertex = module(device, ShaderSource::Wgsl(Cow::Borrowed(VERTEX)));
-
+    fn built(device: &Device, vertex: &ShaderModule, fragment: &ShaderModule) -> Self {
         let inputs = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -105,10 +97,14 @@ impl Shader {
             ],
         });
 
-        let pipeline = pipeline(device, &inputs, &vertex, &fragment);
+        let pipeline = pipeline(device, &inputs, vertex, fragment);
 
         Self { pipeline, inputs }
     }
+}
+
+fn wgsl_source(fragment: &str) -> String {
+    format!("{VERTEX}{WGSL_INPUTS}{fragment}")
 }
 
 fn module(device: &Device, source: ShaderSource) -> ShaderModule {
@@ -170,5 +166,34 @@ fn uniform(binding: u32, visibility: ShaderStages) -> BindGroupLayoutEntry {
             min_binding_size: None,
         },
         count: None,
+    }
+}
+
+#[test]
+fn custom_wgsl_and_fallback_supply_both_pipeline_stages() {
+    use vello::wgpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+
+    let fragment = "@fragment fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+        return vec4<f32>(uv * size, time, values[0].x);
+    }";
+    for source in [fragment, EMPTY] {
+        let module = wgsl::parse_str(&wgsl_source(source)).unwrap();
+        Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap();
+        for (name, stage) in [
+            ("vertex", ShaderStage::Vertex),
+            ("main", ShaderStage::Fragment),
+        ] {
+            assert!(
+                module
+                    .entry_points
+                    .iter()
+                    .any(|entry| entry.name == name && entry.stage == stage)
+            );
+        }
     }
 }
