@@ -73,11 +73,6 @@ impl OutputHandler for WaylandState {
             self.close(surface);
         }
 
-        // Only per-monitor layers are bound to an output. Close trims normal windows separately.
-        if !gone.is_empty() {
-            crate::memory::release_visit();
-        }
-
         self.publish(Some(&output));
         self.publish_toplevels();
     }

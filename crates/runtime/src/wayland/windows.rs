@@ -231,16 +231,17 @@ impl WaylandState {
     }
 
     pub fn close(&mut self, surface: &WlSurface) {
-        let normal = self.windows.iter().any(|window| {
-            window.role.wl_surface() == surface && matches!(window.role, Role::Normal { .. })
-        });
-
         // a window that is gone takes the keyboard with it, whether or not the compositor says so
         self.forget_focus(surface);
 
+        // The compositor can close the layer before reporting the output gone.
+        let mut normal = false;
+        let mut output_bound = false;
         let mut open = OPEN.locked();
         for window in &self.windows {
             if window.role.wl_surface() == surface {
+                normal |= matches!(window.role, Role::Normal { .. });
+                output_bound |= window.output.is_some();
                 open.retain(|&name| !window.view.shows(name));
             }
         }
@@ -260,6 +261,8 @@ impl WaylandState {
             crate::graphics::drain();
             crate::graphics::release_pool();
             crate::allocator::trim_heap();
+        }
+        if normal || output_bound {
             crate::memory::release_visit();
         }
     }
