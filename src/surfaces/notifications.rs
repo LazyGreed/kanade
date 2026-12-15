@@ -46,11 +46,18 @@ const CONTROL_GAP: f32 = 8.0;
 const MOON: f32 = 16.0;
 const TRACK: f32 = 30.0;
 const DND_EXTRA: f32 = MOON + TRACK + 2.0 * CONTROL_GAP;
-const GAP: f32 = 10.0;
+
+fn section_gap() -> f32 {
+    theme::space::scaled(theme::space::GAP)
+}
+
+fn card_gap() -> f32 {
+    theme::space::scaled(8.0)
+}
 
 // what the cards scroll in, as tall as the largest body (`island.height`) leaves
 fn room() -> f32 {
-    view::largest().height - 2.0 * INSET - HEADER - FOOTER - 2.0 * GAP
+    view::largest().height - 2.0 * INSET - HEADER - FOOTER - 2.0 * section_gap()
 }
 
 // what a state, as no notifications, takes of the list
@@ -61,7 +68,6 @@ const CARD: f32 = 74.0;
 // what a stack shows of the notifications behind its newest, and the head of an open stack
 const STACK: f32 = 10.0;
 const HEAD: f32 = 36.0;
-const CARD_GAP: f32 = 8.0;
 const PILL_PADDING: f32 = 10.0;
 const CARD_INSET: f32 = 12.0;
 
@@ -452,7 +458,7 @@ fn most(cards: &[Shape]) -> f32 {
 fn content(cards: &[Shape]) -> f32 {
     let heights: f32 = cards.iter().map(Shape::height).sum();
 
-    heights + CARD_GAP * cards.len().saturating_sub(1) as f32
+    heights + card_gap() * cards.len().saturating_sub(1) as f32
 }
 
 // how tall the cards ask the body to be, or a state for none; the island caps it
@@ -463,7 +469,7 @@ fn asks(cards: &[Shape]) -> f32 {
         content(cards)
     };
 
-    2.0 * INSET + HEADER + list + FOOTER + 2.0 * GAP
+    2.0 * INSET + HEADER + list + FOOTER + 2.0 * section_gap()
 }
 
 // the list as tall as its cards, scrolling once they reach past the room
@@ -522,10 +528,7 @@ pub fn start() {
 
 // the top of the card in `row`
 fn top(cards: &[Shape], row: usize) -> f32 {
-    cards[..row]
-        .iter()
-        .map(|card| card.height() + CARD_GAP)
-        .sum()
+    cards[..row].iter().map(Shape::height).sum::<f32>() + card_gap() * row as f32
 }
 
 // the least scroll from `offset` that shows the card in `row` whole; the footer needs none
@@ -916,7 +919,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
                 )),
             ])
             .width(width())
-            .gap(GAP),
+            .gap(section_gap()),
         )
 }
 
@@ -1145,7 +1148,7 @@ fn list(
             .collect(),
     )
     .width(width())
-    .gap(CARD_GAP);
+    .gap(card_gap());
 
     let most = most(shapes);
     let visual = super::smooth_scroll::visual(
@@ -2600,6 +2603,40 @@ mod tests {
             actions: vec![("pay".into(), "Pay".into())],
             reply: None,
             received: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn spacing_keeps_keyboard_reveal_aligned_with_the_scroll_limits() {
+        use super::{Entry, Focus, Ring, asks, listed, most, room, top};
+
+        let rows: Vec<_> = (1..=16).map(|id| Entry::Card(message(id, false))).collect();
+        let cards: Vec<_> = rows.iter().map(Entry::shape).collect();
+        for (spacing, section, gap) in [(80, 8.0, 6.4), (100, 10.0, 8.0), (120, 12.0, 9.6)] {
+            let mut config = crate::config::Config::default();
+            config.appearance.spacing = spacing;
+            let _output = super::theme::Output::for_test(config);
+            let height = cards[0].height();
+            let fixed = 2.0 * super::INSET + super::HEADER + super::FOOTER + 2.0 * section;
+            assert_eq!(asks(&[]), fixed + super::STATE);
+            assert_eq!(listed(&cards[..2]), 2.0 * height + gap);
+            assert_eq!(listed(&cards), super::view::largest().height - fixed);
+            assert_eq!(top(&cards, 15), 15.0 * height + 15.0 * gap);
+            assert_eq!(most(&cards), asks(&cards) - super::view::largest().height);
+
+            let mut focus = Focus {
+                ring: Ring::start(1, true).onto(At::on(Place { row: 0, column: 0 }, &cards)),
+                ..Focus::default()
+            };
+            for _ in 1..cards.len() {
+                focus = focus.step(Key::Down, &rows, &cards).unwrap().0;
+            }
+            assert_eq!(focus.offset, most(&cards));
+            assert_eq!(focus.offset + room(), top(&cards, 15) + height);
+            for _ in 1..cards.len() {
+                focus = focus.step(Key::Up, &rows, &cards).unwrap().0;
+            }
+            assert_eq!(focus.offset, 0.0);
         }
     }
 
