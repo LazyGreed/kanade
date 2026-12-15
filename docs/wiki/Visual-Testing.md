@@ -26,7 +26,7 @@ scripts/visual capture "$run/current" --audit --binary target/debug/kanade
 scripts/visual compare "$run/base" "$run/current" --audit --diffs "$run/diffs"
 ```
 
-This adds 70 full-screen Mono images to the 36 standard crops. Each tone covers the desktop, all 18 [command-opened panels](CLI.md#surfaces) including the session menu, the detached Launcher and all 15 Settings pages visible on Sway. The private configuration enables screen time, session, weather and wallpaper. Weather has no location and the wallpaper folder starts empty. Window controls and the workspace overview show their Sway fallback states.
+This adds 72 full-screen Mono images to the 36 standard crops. The audit uses `wtype` to provide a virtual keyboard for panels that request focus under headless Sway. It uses `busctl` to send a fixed notification on the private bus and checks for its card in `kanade-banners`. Each tone covers the desktop, the banner, all 18 [command-opened panels](CLI.md#surfaces) including the session menu, the detached Launcher and all 15 Settings pages visible on Sway. The private configuration enables screen time, session, weather and wallpaper. Weather has no location and the wallpaper folder starts empty. Window controls and the workspace overview show their Sway fallback states.
 
 The capture checks the UI tree and waits for the image to settle. If the selected Settings tab is outside the visible sidebar, the check relies on the page changing. Inspect `audit-dark-*.png` and `audit-light-*.png` for clipping, contrast and missing content. Pixel thresholds apply to the whole image, so small changes can pass. Clock digits, calendar dates and Health diagnostics can vary.
 

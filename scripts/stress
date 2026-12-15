@@ -91,6 +91,26 @@ def frames(log):
     return redraws, work
 
 
+def transition(log):
+    # At 60 Hz six quiet refresh periods mark the end of the redraw burst.
+    # Keep skipped redraws so the analyzer can accumulate submission gaps.
+    deadline = time.monotonic() + 5
+    last = None
+    lines = []
+    while time.monotonic() < deadline:
+        batch = log.readlines()
+        lines.extend(batch)
+        if any(line.startswith('frame kanade ') for line in batch):
+            last = time.monotonic()
+        elif last is not None and time.monotonic() - last >= 0.1:
+            break
+        time.sleep(0.01)
+    else:
+        if last is not None:
+            raise RuntimeError('Island redraws did not settle')
+    return perf['measurements'](lines, 'kanade')
+
+
 def active(run, log, binary):
     work, gaps = [], []
     # One output, one namespace, and a new sample for each transition. Never
@@ -99,8 +119,7 @@ def active(run, log, binary):
         for action in ('open', 'close'):
             frames(log)
             run(binary, surface, action)
-            time.sleep(1)
-            _, submitted, intervals = perf['measurements'](log, 'kanade')
+            _, submitted, intervals = transition(log)
             if not intervals:
                 raise RuntimeError(f'no Island submission gaps for {surface} {action}')
             work.extend(submitted)

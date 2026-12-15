@@ -59,17 +59,30 @@ class StressTest(unittest.TestCase):
         log = StringIO()
         output = StringIO()
 
+        now = last = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - last >= 0.4:
+                position = log.tell()
+                log.seek(0, 2)
+                log.write('frame kanade 1x1 gap 400 submitted true work_ns 9000000\n')
+                log.seek(position)
+
         def run(binary, surface, action):
+            nonlocal last
+            last = now
             position = log.tell()
             log.write('frame kanade 1x1 gap 800.0 submitted true work_ns 5000\n'
                       'frame dock 1x1 gap 0.0 submitted true work_ns 9000000\n'
                       'frame kanade 1x1 gap 7.0 submitted true work_ns 6000\n')
             log.seek(position)
 
-        with patch('time.sleep'), redirect_stdout(output):
+        with patch('time.sleep', sleep), patch('time.monotonic', lambda: now), redirect_stdout(output):
             self.assertEqual(stress['active'](run, log, 'kanade'), 7.0)
             with self.assertRaisesRegex(RuntimeError, 'no Island submission gaps'):
-                stress['active'](lambda *args: None, log, 'kanade')
+                stress['active'](lambda *args: None, StringIO(), 'kanade')
         self.assertIn('submitted=12 ', output.getvalue())
         self.assertIn('gaps=6 ', output.getvalue())
 
