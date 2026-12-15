@@ -94,6 +94,8 @@ pub struct Wanted {
     album: String,
     length: Duration,
     key: String,
+    player: String,
+    pub(super) target: String,
 }
 
 impl Wanted {
@@ -114,8 +116,17 @@ impl Wanted {
             artist: artist.trim().to_owned(),
             album: album.trim().to_owned(),
             length,
+            target: key.clone(),
             key,
+            player: String::new(),
         }
+    }
+
+    // A seek belongs to one MPRIS instance and track. Cache and retry keys stay independent.
+    pub(super) fn bind(mut self, player: &str, owner: &str, id: &str) -> Self {
+        self.player = player.to_owned();
+        self.target = hash(&[player, owner, id, &self.key], self.length);
+        self
     }
 
     // LRCLIB can be asked for this much, and the cache names the answer by it, not by the file
@@ -151,9 +162,9 @@ fn hash(parts: &[&str], length: Duration) -> String {
         .collect()
 }
 
-// the lyrics found, for the track whose key this is
+// Match late results to the player and track that requested them.
 struct Loaded {
-    key: String,
+    target: String,
     mode: LyricsSource,
     lines: Arc<[Line]>,
 }
@@ -171,7 +182,7 @@ impl Current {
     fn lines(&self, wanted: &Wanted) -> Option<&[Line]> {
         self.0
             .as_ref()
-            .filter(|loaded| loaded.key == wanted.key && loaded.mode == wanted.mode)
+            .filter(|loaded| loaded.target == wanted.target && loaded.mode == wanted.mode)
             .map(|loaded| loaded.lines.as_ref())
     }
 }
@@ -182,17 +193,26 @@ pub enum View {
     Lines {
         rows: Vec<Line>,
         active: Option<usize>,
+        end: Option<Duration>,
+        target: String,
     },
 }
 
-pub fn view(title: &str, artist: &str, length: Duration, position: Duration) -> Option<View> {
+pub fn view(
+    player: &str,
+    title: &str,
+    artist: &str,
+    length: Duration,
+    position: Duration,
+) -> Option<View> {
     let mode = config::get().lyrics;
     if mode == LyricsSource::Off {
         return None;
     }
     let asked = ASKED.locked();
     let Some((wanted, playing)) = asked.as_ref().filter(|(wanted, _)| {
-        wanted.mode == mode
+        wanted.player == player
+            && wanted.mode == mode
             && wanted.length == length
             && wanted.artist == artist.trim()
             && (wanted.title.is_empty() || wanted.title == title.trim())
@@ -201,12 +221,13 @@ pub fn view(title: &str, artist: &str, length: Duration, position: Duration) -> 
     };
     Some(context(
         Current::read().lines(wanted),
+        &wanted.target,
         position,
         !playing && mode == LyricsSource::Lrclib,
     ))
 }
 
-fn context(lines: Option<&[Line]>, position: Duration, paused: bool) -> View {
+fn context(lines: Option<&[Line]>, target: &str, position: Duration, paused: bool) -> View {
     let Some(lines) = lines else {
         return View::Status(if paused {
             "Play to look up lyrics"
@@ -241,7 +262,13 @@ fn context(lines: Option<&[Line]>, position: Duration, paused: bool) -> View {
     if rows.is_empty() {
         View::Status("Synced lyrics unavailable")
     } else {
-        View::Lines { rows, active }
+        // A blank timestamp ends the current line even though it has no visible row.
+        View::Lines {
+            rows,
+            active,
+            end: lines.get(passed).map(|line| line.at),
+            target: target.to_owned(),
+        }
     }
 }
 
@@ -858,7 +885,7 @@ impl Worker {
                 self.retry = Some(until);
                 Current::write().0 = Some(Loaded {
                     mode: wanted.mode,
-                    key: wanted.key.clone(),
+                    target: wanted.target,
                     lines: Arc::from([]),
                 });
                 self.penalty = Some((wanted.key, until));
@@ -900,9 +927,10 @@ impl Worker {
         self.resolved = true;
         *OUTCOME.locked() = outcome;
 
+        let wanted = self.current.as_ref().expect("shown track");
         Current::write().0 = Some(Loaded {
-            mode: self.current.as_ref().expect("shown track").mode,
-            key,
+            mode: wanted.mode,
+            target: wanted.target.clone(),
             lines: lines.into(),
         });
         media::lyrics_ready();
@@ -1086,7 +1114,8 @@ mod tests {
             let View::Lines {
                 rows,
                 active: selected,
-            } = context(Some(&lines), Duration::from_millis(ms), false)
+                ..
+            } = context(Some(&lines), "track", Duration::from_millis(ms), false)
             else {
                 panic!("expected lyrics")
             };
@@ -1104,8 +1133,35 @@ mod tests {
     }
 
     #[test]
+    fn another_player_can_share_the_disk_cache_but_not_a_late_result() {
+        let song = wanted(LyricsSource::Local, "file:///song.flac");
+        let first = song.clone().bind("one", ":1.2", "/track");
+        let second = song.bind("two", ":1.3", "/track");
+        let current = Current(Some(Loaded {
+            target: first.target.clone(),
+            mode: first.mode,
+            lines: parse("[00:01]one").into(),
+        }));
+        assert_eq!(first.cache_name(), second.cache_name());
+        assert!(current.lines(&first).is_some());
+        assert!(current.lines(&second).is_none());
+    }
+
+    #[test]
+    fn blank_stamps_end_progress_before_the_next_visible_line() {
+        let lines = parse("[00:01]one\n[00:03]\n[00:05]two");
+        let View::Lines { end, rows, .. } =
+            context(Some(&lines), "track", Duration::from_secs(2), false)
+        else {
+            panic!("expected lyrics")
+        };
+        assert_eq!(end, Some(Duration::from_secs(3)));
+        assert_eq!(rows[1].at, Duration::from_secs(5));
+    }
+
+    #[test]
     fn lyrics_unavailable_is_distinct_from_loading_and_paused() {
-        let state = |lines, paused| context(lines, Duration::ZERO, paused);
+        let state = |lines, paused| context(lines, "track", Duration::ZERO, paused);
         let blank = parse("[00:01] ");
         assert_eq!(state(None, false), View::Status("Loading lyrics…"));
         assert_eq!(state(None, true), View::Status("Play to look up lyrics"));
