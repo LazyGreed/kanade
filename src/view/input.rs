@@ -126,6 +126,9 @@ pub(crate) fn pin() {
 pub fn key(monitor: &str, key: Key) {
     // a key held to confirm ends with the next key, which may start another
     surfaces::confirm::release();
+    if key == Key::Escape && IslandService::read().pulling(monitor) {
+        IslandService::write().end_pull(monitor, false, Instant::now());
+    }
 
     // a Surface whose Module is off never opens, so its keys read nothing. Controls, the
     // Tray and the Calendar go first, as Escape in a sub-surface or the agenda goes back a

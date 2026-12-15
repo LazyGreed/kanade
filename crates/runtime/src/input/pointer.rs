@@ -13,6 +13,13 @@ use super::target::{DragEndHandler, HoldHandler, HoverHandler};
 type Id = (u64, u32);
 type Dragged = (Id, Option<DragEndHandler>);
 
+struct ClickDrag {
+    id: Id,
+    x: f32,
+    y: f32,
+    handlers: super::ClickDrag,
+}
+
 struct FilePress {
     serial: u32,
     x: f32,
@@ -38,6 +45,7 @@ pub struct Pointer {
     pressed: Option<Id>,
     file_press: Option<FilePress>,
     dragged: Option<Dragged>,
+    click_drag: Option<ClickDrag>,
 
     // the target a press is held on, with the handler it was told by, which a redraw may not have
     held: Option<(Id, HoldHandler)>,
@@ -86,6 +94,15 @@ impl Pointer {
                 .is_none_or(|index| self.targets[index].handlers.hold.is_none())
         }) {
             self.stop_hold();
+        }
+
+        if let Some(capture) = &self.click_drag
+            && (self.pressed != Some(capture.id)
+                || self
+                    .pressed_index()
+                    .is_none_or(|i| self.targets[i].handlers.click_drag.is_none()))
+        {
+            self.stop_drag(false);
         }
 
         // End an invalidated drag using its captured completion handler, while still pressed.
@@ -336,6 +353,19 @@ impl Pointer {
     // drag
 
     pub fn start_drag(&mut self) -> bool {
+        if let Some(index) = self.pressed_index()
+            && self.pressed_at(self.x, self.y) == Some(index)
+            && let Some(handlers) = self.targets[index].handlers.click_drag.clone()
+        {
+            (handlers.start)();
+            self.click_drag = Some(ClickDrag {
+                id: self.ids[index],
+                x: self.x,
+                y: self.y,
+                handlers,
+            });
+            return true;
+        }
         self.dragged = self
             .find_topmost(|target| target.handlers.drag.is_some())
             .map(|index| {
@@ -351,6 +381,13 @@ impl Pointer {
     // the drag is over: `released` when the button came up over the window, false when the pointer
     // left it or the target went away, so the button is still down
     pub fn stop_drag(&mut self, released: bool) -> bool {
+        if let Some(capture) = self.click_drag.take() {
+            let consumed = (capture.handlers.end)(released);
+            if (!released || consumed) && self.pressed == Some(capture.id) {
+                self.pressed = None;
+            }
+            return true;
+        }
         let Some((id, captured_end)) = self.dragged.take() else {
             return false;
         };
@@ -369,6 +406,10 @@ impl Pointer {
 
     // keeps reporting to the target pressed on, even after the pointer leaves it
     pub fn drag(&self) -> bool {
+        if let Some(capture) = &self.click_drag {
+            (capture.handlers.motion)(self.x - capture.x, self.y - capture.y);
+            return true;
+        }
         let Some((id, _)) = self.dragged else {
             return false;
         };
@@ -472,6 +513,56 @@ mod tests {
     use super::*;
     use crate::graphics::Area;
     use crate::input::target::Handlers;
+
+    #[test]
+    fn click_drag_preserves_taps_and_child_clicks_and_can_consume_a_reversal() {
+        use std::cell::Cell;
+        let delta = Rc::new(Cell::new(0.0));
+        let moved = delta.clone();
+        let consumed = Rc::new(Cell::new(false));
+        let drag = consumed.clone();
+        let end = consumed.clone();
+        let click = Handlers {
+            click: Some(Rc::new(|_| {})),
+            ..Handlers::default()
+        };
+        let body = Handlers {
+            click_drag: Some(super::super::ClickDrag {
+                start: Rc::new(|| {}),
+                motion: Rc::new(move |_, y| {
+                    moved.set(y);
+                    drag.set(true);
+                }),
+                end: Rc::new(move |_| end.get()),
+            }),
+            ..click.clone()
+        };
+        let mut pointer = Pointer::default();
+        let area = Area::new(0., 0., 50., 30.);
+        pointer.set_targets(vec![
+            Target::new(area, body.clone()),
+            Target::new(area, click),
+        ]);
+        pointer.move_to(10., 10.);
+        pointer.press();
+        assert!(!pointer.start_drag());
+        assert!(pointer.release(Button::Left));
+        pointer.set_targets(vec![Target::new(area, body.clone())]);
+        pointer.press();
+        assert!(pointer.start_drag());
+        pointer.stop_drag(true);
+        assert!(pointer.release(Button::Left));
+        pointer.press();
+        assert!(pointer.start_drag());
+        pointer.set_targets(vec![Target::new(Area::new(0., 5., 50., 40.), body)]);
+        pointer.move_to(10., 82.);
+        assert!(pointer.drag());
+        assert_eq!(delta.get(), 72.0);
+        pointer.move_to(10., 10.);
+        pointer.drag();
+        pointer.stop_drag(true);
+        assert!(!pointer.release(Button::Left));
+    }
 
     #[test]
     fn a_delayed_drop_cannot_switch_targets() {

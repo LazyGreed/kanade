@@ -33,6 +33,7 @@ pub(super) fn follow(
     }
 
     if motion == Mode::Reduced {
+        island.stretch = None;
         island.swap = None;
     }
     if let Some(track) = &mut island.track {
@@ -113,7 +114,8 @@ pub(super) fn follow(
         .outgoing(phase)
         .and(island.compact_from)
         .unwrap_or_else(|| sizes.compact_width(island.content.target(), holds));
-    if island.content.to(content, phase) {
+    let slide = surface_slide(from, presentation);
+    if island.content.to(content, phase, slide) {
         island.compact_from = island.content.outgoing(0.0).map(|_| outgoing_width);
         if island.inside && island.under.is_none() && !matches!(from, Presentation::Expanded(_)) {
             island.under = Some(Shape::from(spring.target()));
@@ -214,6 +216,53 @@ pub(super) fn response(from: Presentation, to: Presentation, timings: Timings) -
         _ if rank(to) < rank(from) => timings.collapse,
         _ => timings.expand,
     }
+}
+
+// Keep navigation direction stable even when variants are rearranged or modules disabled.
+fn surface_slide(from: Presentation, to: Presentation) -> f32 {
+    let order = |surface| match surface {
+        Surface::Media => 0,
+        Surface::Notifications => 1,
+        Surface::Controls => 2,
+        Surface::Launcher => 3,
+        Surface::Tray => 4,
+        Surface::Clipboard => 5,
+        Surface::Calendar => 6,
+        Surface::Weather => 7,
+        Surface::Session => 8,
+        Surface::Wallpapers => 9,
+        Surface::Keys => 10,
+        Surface::Timer => 11,
+        Surface::Capture => 12,
+        Surface::Window => 13,
+        Surface::Welcome => 14,
+        Surface::Strip => 15,
+        Surface::Emoji => 16,
+        Surface::ScreenTime => 17,
+        Surface::Files => 18,
+        Surface::Auth => 19,
+    };
+    match (from, to) {
+        (Presentation::Expanded(a), Presentation::Expanded(b)) if a != b => {
+            if order(a) < order(b) {
+                20.0
+            } else {
+                -20.0
+            }
+        }
+        _ => 0.0,
+    }
+}
+
+#[test]
+fn only_distinct_expanded_surfaces_slide_in_navigation_order() {
+    let media = Presentation::Expanded(Surface::Media);
+    let controls = Presentation::Expanded(Surface::Controls);
+    assert_eq!(surface_slide(media, controls), 20.0);
+    assert_eq!(surface_slide(controls, media), -20.0);
+    assert_eq!(surface_slide(controls, controls), 0.0);
+    assert_eq!(surface_slide(Presentation::Rest, controls), 0.0);
+    assert_eq!(surface_slide(media, Presentation::Compact), 0.0);
 }
 
 pub(super) fn rank(presentation: Presentation) -> u8 {

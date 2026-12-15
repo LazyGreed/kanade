@@ -523,7 +523,10 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
                     .opacity(opacity)
                     .on_hover(move |inside| hover(&hovered, inside, false))
                     .on_click(move |_| input::dismiss(&clicked))
-                    .child(menu.inert(!live)),
+                    .child(
+                        menu.translate(island.surface_offset(&monitor.name, now), 0.0)
+                            .inert(!live),
+                    ),
             );
         return if open { window } else { window.click_through() };
     }
@@ -540,6 +543,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let idle = island.presentation(&monitor.name) == Presentation::Rest
         && frame.satellites.is_empty()
         && !island.inside(&monitor.name)
+        && !island.pulling(&monitor.name)
         && !island.pinned(&monitor.name)
         && !island.overview()
         && !banners::showing(&monitor.name)
@@ -863,7 +867,10 @@ fn form_holder(
     let room = cluster
         .filter(|_| cluster::beside(island.presentation(&monitor.name)))
         .map_or(0.0, Cluster::room);
-    let holder = Rectangle::new().width(body.width).height(body.height);
+    let holder = Rectangle::new()
+        .width(body.width)
+        .height(body.height)
+        .translate(island.surface_offset(&monitor.name, now), 0.0);
     let mut holder = if room > 0.0 && !hang.sideways() {
         holder.align_child(Start, Start)
     } else {
@@ -1094,7 +1101,16 @@ fn hover_target(
     let target = if expanded {
         target
     } else {
-        target.on_move(move |point| tracked(area.x + point.x, area.y + point.y))
+        let start = monitor.to_owned();
+        let motion = start.clone();
+        let end = start.clone();
+        target
+            .on_move(move |point| tracked(area.x + point.x, area.y + point.y))
+            .on_click_drag(
+                move || IslandService::write().begin_pull(&start),
+                move |dx, dy| IslandService::write().pull(&motion, dx, dy),
+                move |released| IslandService::write().end_pull(&end, released, Instant::now()),
+            )
     };
 
     (target, track)

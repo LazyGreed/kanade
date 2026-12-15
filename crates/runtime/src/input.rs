@@ -7,7 +7,9 @@ pub(crate) mod released;
 mod target;
 
 pub use pointer::Pointer;
-pub use target::{Handlers, KeyHandler, LostHandler, ReadyHandler, Target, anchor, clip, nest};
+pub use target::{
+    ClickDrag, Handlers, KeyHandler, LostHandler, ReadyHandler, Target, anchor, clip, nest,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Button {
