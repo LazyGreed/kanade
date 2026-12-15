@@ -17,14 +17,15 @@ pub mod notes;
 pub mod place;
 mod ring;
 
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Button, Canvas, Center, Circle, Color, Column, Cursor, End, Horizontal, InputArea, Key,
-    Keyboard, Layer, LayerWindow, Monitor, Rectangle, Row, Shape, Size, Stack, Start, Text,
-    Vertical, Widget, WindowSize, Zone, children,
+    Bitmap, Button, Center, Color, Column, Cursor, End, Horizontal, Image, InputArea, Key,
+    Keyboard, Layer, LayerWindow, Monitor, Rectangle, Row, Size, Stack, Start, Text, Vertical,
+    Widget, WindowSize, Zone, children,
 };
 
 use self::notes::Notes;
@@ -482,6 +483,40 @@ fn content_box(rect: Rect, corner: Corner) -> Rect {
     }
 }
 
+// Bake the tilt into the pixels so the renderer can use an axis-aligned image quad.
+fn resize_mark(corner: Corner, length: f32) -> Arc<Bitmap> {
+    static RISING: OnceLock<Arc<Bitmap>> = OnceLock::new();
+    static FALLING: OnceLock<Arc<Bitmap>> = OnceLock::new();
+    let rising = matches!(corner, Corner::TopLeft | Corner::BottomRight);
+    let draw = || {
+        let scale = 2.0;
+        let side = (place::HANDLE * scale) as u32;
+        let radius = place::BAR * scale / 2.0;
+        let end = length * scale / 2.0 - radius;
+        let ink = theme::faded(theme::ON_SCENE, DISABLED);
+        let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                let x = x as f32 + 0.5 - side as f32 / 2.0;
+                let y = y as f32 + 0.5 - side as f32 / 2.0;
+                let y = if rising { -y } else { y };
+                let along = (x + y).abs() * std::f32::consts::FRAC_1_SQRT_2;
+                let across = (x - y) * std::f32::consts::FRAC_1_SQRT_2;
+                let distance = across.hypot((along - end).max(0.0));
+                let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
+                let alpha = (coverage * f32::from(ink.alpha())).round() as u8;
+                pixels.extend_from_slice(&[ink.red(), ink.green(), ink.blue(), alpha]);
+            }
+        }
+        Arc::new(Bitmap::from_rgba(side, side, pixels))
+    };
+    if length != place::HANDLE * 0.6 {
+        return draw();
+    }
+    let cache = if rising { &RISING } else { &FALLING };
+    Arc::clone(cache.get_or_init(draw))
+}
+
 /*
  * a face's handle: the bar at its inner edge, faded so the faces stay as calm as they have always
  * been. A press on it takes hold of the face's box, and the pointer moves the box; a press on the
@@ -501,19 +536,27 @@ fn grip(
     let let_go = name.clone();
     let screen = monitor.clone();
     let toggle = name.clone();
-    let (cursor, angle, action) = match resize {
-        None => (Cursor::Grab, 0.0, "move"),
-        Some((Corner::TopLeft, _)) => (Cursor::ResizeBottomRight, 45.0, "resize"),
-        Some((Corner::TopRight, _)) => (Cursor::ResizeBottomLeft, -45.0, "resize"),
-        Some((Corner::BottomLeft, _)) => (Cursor::ResizeTopRight, -45.0, "resize"),
-        Some((Corner::BottomRight, _)) => (Cursor::ResizeTopLeft, 45.0, "resize"),
+    let length = (handle.height * 0.6).max(place::BAR);
+    let (cursor, action, bar) = if let Some((corner, _)) = resize {
+        let cursor = match corner {
+            Corner::TopLeft => Cursor::ResizeBottomRight,
+            Corner::TopRight => Cursor::ResizeBottomLeft,
+            Corner::BottomLeft => Cursor::ResizeTopRight,
+            Corner::BottomRight => Cursor::ResizeTopLeft,
+        };
+        let mark = Rectangle::new()
+            .width(place::HANDLE)
+            .height(place::HANDLE)
+            .fill(Image::bitmap(resize_mark(corner, length)));
+        (cursor, "resize", mark)
+    } else {
+        let bar = Rectangle::new()
+            .width(place::BAR)
+            .height(length)
+            .radius(place::BAR / 2.0)
+            .fill(theme::faded(theme::ON_SCENE, DISABLED));
+        (Cursor::Grab, "move", bar)
     };
-    let bar = Rectangle::new()
-        .width(place::BAR)
-        .height((handle.height * 0.6).max(place::BAR))
-        .rotate(angle)
-        .radius(place::BAR / 2.0)
-        .fill(theme::faded(theme::ON_SCENE, DISABLED));
 
     Rectangle::new()
         .width(handle.width)
@@ -1062,110 +1105,13 @@ fn clock_face(corner: Corner, config: &config::Config) -> impl Widget + use<> {
 }
 
 // the time as dots, none when a glyph is not in the matrix
-fn dot_time(text: &str) -> Option<Canvas> {
-    let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
-    let mut x = 0.0;
-
-    for letter in text.chars() {
-        let (rows, columns) = glyph(letter)?;
-
-        for (row, bits) in rows.iter().enumerate() {
-            for column in 0..columns {
-                if bits & (1 << (columns - 1 - column)) == 0 {
-                    continue;
-                }
-
-                shapes.push(Box::new(
-                    Circle::new()
-                        .center(
-                            x + column as f32 * DOT_PITCH + DOT_PITCH / 2.0,
-                            row as f32 * DOT_PITCH + DOT_PITCH / 2.0,
-                        )
-                        .radius(DOT_RADIUS)
-                        .fill(theme::ON_SCENE),
-                ));
-            }
-        }
-
-        x += (columns as f32 + 1.0) * DOT_PITCH;
-    }
-
-    if shapes.is_empty() {
-        return None;
-    }
-
-    Some(
-        Canvas::new()
-            .width(x - DOT_PITCH)
-            .height(DOT_HEIGHT)
-            .shapes(shapes),
-    )
+fn dot_time(text: &str) -> Option<impl Widget + use<>> {
+    theme::dots::fixed(text, glyph, DOT_PITCH, DOT_RADIUS, theme::ON_SCENE)
 }
 
-// one glyph of the matrix: its seven rows, a bit a dot from the left, and how many columns it has
-fn glyph(letter: char) -> Option<([u8; 7], usize)> {
+fn glyph(letter: char) -> Option<([u8; theme::dots::ROWS], usize)> {
     let (rows, columns) = match letter {
-        '0' => (
-            [
-                0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '1' => (
-            [
-                0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-            ],
-            5,
-        ),
-        '2' => (
-            [
-                0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-            ],
-            5,
-        ),
-        '3' => (
-            [
-                0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '4' => (
-            [
-                0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-            ],
-            5,
-        ),
-        '5' => (
-            [
-                0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '6' => (
-            [
-                0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '7' => (
-            [
-                0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-            ],
-            5,
-        ),
-        '8' => (
-            [
-                0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '9' => (
-            [
-                0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-            ],
-            5,
-        ),
-        ':' => ([0b0, 0b0, 0b1, 0b0, 0b1, 0b0, 0b0], 1),
+        '0'..='9' | ':' | ' ' => return theme::dots::glyph(letter),
         'A' => (
             [
                 0b00100, 0b01010, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001,
@@ -1184,7 +1130,6 @@ fn glyph(letter: char) -> Option<([u8; 7], usize)> {
             ],
             5,
         ),
-        ' ' => ([0; 7], 2),
         _ => return None,
     };
 
@@ -1194,6 +1139,29 @@ fn glyph(letter: char) -> Option<([u8; 7], usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_marks_share_each_diagonal_and_keep_the_handle_center() {
+        let length = place::HANDLE * 0.6;
+        let rising = resize_mark(Corner::TopLeft, length);
+        let falling = resize_mark(Corner::TopRight, length);
+        for (mark, opposite, direction) in [
+            (&rising, Corner::BottomRight, -1),
+            (&falling, Corner::BottomLeft, 1),
+        ] {
+            assert!(Arc::ptr_eq(mark, &resize_mark(opposite, length)));
+            assert_eq!((mark.width(), mark.height()), (48, 48));
+            let alpha = |x: i32, y: i32| mark.pixels[((y * 48 + x) * 4 + 3) as usize];
+            assert_eq!(
+                alpha(24, 24),
+                theme::faded(theme::ON_SCENE, DISABLED).alpha()
+            );
+            assert_eq!(alpha(31, 24 - direction * 7), 0);
+            assert!(alpha(31, 24 + direction * 7) > 0);
+            assert_eq!(alpha(31, 24 + direction * 7), alpha(16, 23 - direction * 7));
+            assert_eq!(alpha(35, 24 + direction * 11), 0);
+        }
+    }
 
     #[test]
     fn grip_strip_and_scaled_media_controls_leave_the_rest_click_through() {
@@ -1258,6 +1226,17 @@ mod tests {
         }
 
         assert!(dot_time("10:05 Z").is_none());
+        assert!(dot_time("10.05").is_none());
+        assert!(dot_time(" ").is_none());
+    }
+
+    #[test]
+    fn clock_keeps_fixed_cells_and_one_column_between_glyphs() {
+        for (time, columns) in [("1:05 AM", 34), ("12:59 PM", 40)] {
+            let dots = dot_time(time).unwrap();
+            assert!(matches!(dots.width(), Size::Fixed(w) if w == columns as f32 * DOT_PITCH));
+            assert!(matches!(dots.height(), Size::Fixed(DOT_HEIGHT)));
+        }
     }
 
     // the track's title while the media Module is off: the line stands without the buttons' row,
