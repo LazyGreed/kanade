@@ -409,6 +409,13 @@ impl Body {
     }
 
     pub fn to(&mut self, target: [f32; 3], response: Duration, now: Instant) {
+        self.resize(target, response, now);
+        self.phase = Spring::new([0.0], self.mode);
+        self.phase.to([1.0], response, now);
+    }
+
+    // Measurement changes can arrive every frame. Keep the content clock running.
+    pub(super) fn resize(&mut self, target: [f32; 3], response: Duration, now: Instant) {
         self.tick(now);
         self.settle = None;
         // Width makes room first; height reveals the content; corners finish the silhouette.
@@ -420,8 +427,6 @@ impl Body {
             };
             axis.aim([target], response.mul_f32(pace), self.mode, now);
         }
-        self.phase = Spring::new([0.0], self.mode);
-        self.phase.to([1.0], response, now);
     }
 
     // One content phase, two geometry aims. The settle is prepared at its exact deadline,
@@ -477,12 +482,18 @@ impl Body {
     }
 
     pub fn progress(&self, now: Instant) -> f32 {
-        self.phase.progress_in(self.mode, now)
+        // At one response the critical phase has reached 95%, past the last
+        // fade stop. Only moving geometry should request frames after that.
+        if self.phase.elapsed(now) >= self.phase.response.as_secs_f32() {
+            1.0
+        } else {
+            self.phase.progress_in(self.mode, now)
+        }
     }
 
     pub fn settled(&self, now: Instant) -> bool {
         self.next_due().is_none_or(|due| due <= now)
-            && self.phase.settled_in(self.mode, now)
+            && self.progress(now) >= 1.0
             && self
                 .axes(now)
                 .iter()
@@ -566,6 +577,35 @@ mod tests {
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn a_content_only_change_stops_asking_for_frames_at_the_response() {
+        for mode in [Mode::Spring, Mode::Reduced] {
+            let now = Instant::now();
+            let target = [220.0, 38.0, 19.0];
+            let mut body = Body::new(target, mode);
+            body.to(target, ms(120), now);
+            assert!(!body.settled(now + ms(50)));
+            assert!(body.settled(now + ms(120)));
+            assert_eq!(body.progress(now + ms(120)), 1.0);
+        }
+    }
+
+    #[test]
+    fn repeated_measurements_keep_the_original_content_clock() {
+        for mode in [Mode::Spring, Mode::Reduced] {
+            let start = Instant::now();
+            let mut body = Body::new([100.0, 30.0, 12.0], mode);
+            body.to([220.0, 60.0, 18.0], ms(100), start);
+            let reference = body.clone();
+            for step in 1..=12 {
+                let at = start + ms(step * 10);
+                body.resize([220.0 + step as f32, 60.0, 18.0], ms(100), at);
+                assert_eq!(body.progress(at), reference.progress(at));
+            }
+            assert!(body.settled(start + ms(1000)));
+        }
     }
 
     // a leg turned around, or aimed elsewhere, at any point of its way starts from where it is, as fast as it moves

@@ -4,6 +4,10 @@ Scroll over the Island to cycle through ongoing activities and media on that mon
 
 A critical alert can interrupt the selection. When it clears, the Island returns to your choice if that activity is still running. If the selected activity ends, the next one takes its place. An open Surface keeps its own scrolling behavior.
 
+While a critical alert is active, lower-priority activities cannot automatically open a Surface over it. You can still open a Surface yourself.
+
+Compact media keeps the same width when you pause, resume, or change tracks. In a split Island, this keeps the boundary between the two click targets in place. Long titles are shortened to fit.
+
 ## Layout
 
 Set `layout` in the `[island]` section of your [configuration](Configuration.md).
