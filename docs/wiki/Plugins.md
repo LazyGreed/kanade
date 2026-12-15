@@ -1,6 +1,43 @@
 # Plugins
 
-A plugin is a program you run yourself. It sends plain data through `kanade activity plugin v1`. Kanade never loads the program or executes commands from its messages. Review any script before running it with your account’s permissions.
+Use `kanade plugin run` to run a local shell script once in a sandbox and publish one passive Desk widget. Importing a community file never starts a producer. Programs you run directly can also send data through `kanade activity plugin v1`.
+
+## Try a sandboxed producer
+
+From the repository root, inspect the [reading example](../../examples/plugins/focus.sh), then run it with Kanade open and the `live` and `desk` modules enabled.
+
+~~~sh
+kanade plugin inspect examples/plugins/focus.sh
+kanade plugin run examples/plugins/focus.sh
+~~~
+
+`inspect` prints the ID prefix, byte count and escaped source without executing it. Each command reads the file anew. `run` takes a regular UTF-8 file up to 16 KiB. The final path component cannot be a symlink. Keep secrets out of the source, which is passed as a shell argument and may be visible to other local processes.
+
+Use shell builtins and arithmetic. Write exactly one UTF-8 JSON object or TOML document to stdout, then exit successfully. The example prints JSON. Its TOML equivalent is
+
+~~~toml
+version = 1
+[widget]
+id = "reading"
+seconds = 30
+text = "Reading"
+value = "18 of 30 pages"
+percent = 60
+~~~
+
+Only `value` and `percent` are optional. Use 1–32 ASCII letters, digits, periods, underscores or hyphens for `id`. Supply whole numbers for `seconds` (1–3600) and `percent` (0–100). Keep `text` nonempty and within 48 characters, and `value` within 24. Control characters, unknown fields and actions are rejected.
+
+Kanade prefixes the ID with `local.` and a hash of the source, then sends only a v1 `widget show` request. Identical scripts share a prefix. The command prints the full ID on success. The Desk expires the widget automatically. Wait for expiry before reusing the same ID or remove it with the v1 command below.
+
+### Sandbox requirements and failures
+
+The runner supports x86-64 Linux with `/usr/bin/prlimit`, `/usr/bin/bwrap`, unprivileged user namespaces, seccomp and a compatible dynamically linked `/bin/sh`. It mounts the shell, loader and selected libraries read-only. The producer receives no host environment, home, display, session sockets, network access or external utilities. The syscall filter blocks creating sockets and child processes. Extra inherited descriptors that could survive exec cause the runner to refuse startup.
+
+Limits are 1 CPU second, 3 seconds elapsed, 128 MiB of address space, 32 file descriptors and 8 KiB of stdout. Producer stderr is discarded. A setup error, failed exit, timeout or invalid output publishes nothing. If the example fails before publication, check both tools and support for Bubblewrap’s `--disable-userns` and `--as-pid-1` options. There is no unsandboxed fallback.
+
+## Run a trusted external client
+
+The following command runs with your account’s permissions outside the sandbox. Review the script first.
 
 With Kanade running and the `live` and `desk` modules enabled, try the ten-second [countdown](../../examples/plugins/countdown.sh) from the repository root.
 
