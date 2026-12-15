@@ -8,7 +8,9 @@ impl IslandService {
      * first. An AutoExpand one arriving opens its own Surface, as `auto_expand`
      */
     pub fn post(&mut self, activity: Activity, now: Instant) {
-        let global = activity.scope() == Scope::Global;
+        let scope = activity.scope();
+        let global = scope == Scope::Global;
+        let priority = activity.priority();
         let id = activity.id().clone();
         let kind = activity.kind();
 
@@ -23,10 +25,27 @@ impl IslandService {
 
         self.change(|arbiter| arbiter.post(activity, now));
 
-        // DND may have dropped it, and what never arrived interrupts nothing
-        let live = self.arbiter.contains(&id);
-        let arrives = arrives && live;
-        let expands = expands.filter(|_| live);
+        // Output-only notices are satellites. DND may have dropped a toast entirely.
+        if (!arrives && expands.is_none()) || scope == Scope::Output || !self.arbiter.contains(&id)
+        {
+            self.sync(now);
+            return;
+        }
+
+        // Check beneath transient feedback so a volume key cannot mask the alert.
+        if priority < Priority::Critical
+            && let Some(monitor) = self
+                .focused_output
+                .as_deref()
+                .or_else(|| self.expanded_on())
+            && self
+                .stack(monitor, now, true)
+                .primary
+                .is_some_and(|a| a.priority() == Priority::Critical)
+        {
+            self.sync(now);
+            return;
+        }
 
         // the islands go back first, so it preempts what it would have without the AutoExpand
         if arrives {
@@ -795,6 +814,7 @@ impl IslandService {
             }
             if island.departure_at.take_if(|at| *at <= now).is_some() {
                 island.compact_from = None;
+                island.content.rebase(1.0);
             }
         }
         let due: Vec<(String, Input)> = self

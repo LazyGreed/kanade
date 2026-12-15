@@ -117,8 +117,14 @@ impl<T: InPlace> Crossfade<T> {
      * keeps its opacity, so a body re-aimed mid-leg or settled shows no fade again
      */
     pub fn rebase(&mut self, progress: f32) {
+        if progress >= 1.0 {
+            self.from = None;
+            self.start = 1.0;
+            self.arrival = 1.0;
+            return;
+        }
         let [from, to] = self.shown(progress);
-        let into = fade_in(progress);
+        let into = self.enter(progress);
         let arrival = self.arrival + (1.0 - self.arrival) * into;
 
         self.from = from;
@@ -126,18 +132,28 @@ impl<T: InPlace> Crossfade<T> {
         self.arrival = arrival;
     }
 
+    // A reversal has nothing left to clear. Resume from the displayed opacity
+    // immediately, including when the new request lands in the empty handoff.
+    fn enter(&self, progress: f32) -> f32 {
+        if self.from.is_none() {
+            1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
+        } else {
+            fade_in(progress)
+        }
+    }
+
     // what shows at `progress` of the current leg, and how strongly; never both at once
     pub fn shown(&self, progress: f32) -> [Option<(T, f32)>; 2] {
         let out = fade_out(progress);
-        let into = fade_in(progress);
+        let into = self.enter(progress);
 
-        let from = self
-            .from
-            .clone()
-            .map(|(content, opacity)| (content, opacity * out));
-        let to = (self.to.clone(), self.start + (1.0 - self.start) * into);
-
-        [from, Some(to)].map(|shown| shown.filter(|&(_, opacity)| opacity > 0.0))
+        let from = self.from.as_ref().and_then(|(content, opacity)| {
+            let opacity = opacity * out;
+            (opacity > 0.0).then(|| (content.clone(), opacity))
+        });
+        let opacity = self.start + (1.0 - self.start) * into;
+        let to = (opacity > 0.0).then(|| (self.to.clone(), opacity));
+        [from, to]
     }
 
     // The view applies this same arrival to every section, including while it fades out.
@@ -145,7 +161,7 @@ impl<T: InPlace> Crossfade<T> {
         if self.from.is_some() && progress < OUT_END {
             self.from_arrival
         } else {
-            let into = fade_in(progress);
+            let into = self.enter(progress);
             self.arrival + (1.0 - self.arrival) * into
         }
     }
@@ -164,12 +180,13 @@ impl<T: InPlace + Default> Default for Crossfade<T> {
  */
 #[derive(Debug, Clone, PartialEq)]
 pub struct Dissolve<T> {
-    // what shows beneath, until the new one covers it
-    from: Option<T>,
+    // Frozen bottom-to-top cover opacities at the last interruption.
+    from: Vec<(T, f32)>,
 
     to: T,
 
-    // 0 to 1, how far `to` has risen
+    // The blend at reversal, then progress along the remaining distance.
+    start: f32,
     rise: Spring<1>,
 }
 
@@ -177,8 +194,9 @@ impl<T: InPlace> Dissolve<T> {
     // settled on `content`
     pub fn new(content: T, mode: Mode) -> Self {
         Self {
-            from: None,
+            from: Vec::new(),
             to: content,
+            start: 1.0,
             rise: Spring::new([1.0], mode),
         }
     }
@@ -189,16 +207,12 @@ impl<T: InPlace> Dissolve<T> {
 
     pub(super) fn set_mode(&mut self, mode: Mode) {
         if self.rise.mode() != mode {
-            self.from = None;
+            self.from.clear();
             self.rise = Spring::new([1.0], mode);
         }
     }
 
-    /*
-     * a new rise toward `next`: content changed in place is swapped where it stands. A change of mind before the rise is halfway keeps its old one
-     * beneath and its rise, so the old one still fades as it did; past halfway, the one mostly
-     * showing goes beneath and the rise starts over
-     */
+    // Only a two-cover reversal can exchange the layers and complement the rise.
     pub fn to(&mut self, next: T, response: Duration, now: Instant) {
         if self.to.in_place(&next) {
             self.to = next;
@@ -207,23 +221,52 @@ impl<T: InPlace> Dissolve<T> {
 
         let previous = std::mem::replace(&mut self.to, next);
 
-        if self.from(now).is_some() && self.rise(now) < 0.5 {
-            return;
+        let rise = self.rise(now);
+        self.start = 0.0;
+        if rise >= 1.0 {
+            self.from.clear();
+        } else if self.from.len() == 1 && self.from(now).is_some_and(|old| old.in_place(&self.to)) {
+            self.from.clear();
+            self.start = 1.0 - rise;
+            if self.start == 1.0 {
+                self.rise.arrive();
+                return;
+            }
         }
-
-        self.from = Some(previous);
+        if self.from.is_empty() {
+            self.from.push((previous, 1.0));
+        } else if rise > 0.0 {
+            self.from.push((previous, rise));
+            // During sustained skips, drop the least visible overlay and keep the opaque base.
+            if self.from.len() > 16 {
+                let mut remaining = 1.0;
+                let mut weakest = (1, 1.0);
+                for (index, &(_, alpha)) in self.from.iter().enumerate().skip(1).rev() {
+                    let weight = remaining * alpha;
+                    if weight < weakest.1 {
+                        weakest = (index, weight);
+                    }
+                    remaining *= 1.0 - alpha;
+                }
+                self.from.remove(weakest.0);
+            }
+        }
         self.rise = Spring::new([0.0], self.rise.mode());
         self.rise.to([1.0], response, now);
     }
 
     // what still shows beneath at `now`, none once the new one covers it
     pub fn from(&self, now: Instant) -> Option<&T> {
-        self.from.as_ref().filter(|_| !self.rise.settled(now))
+        self.layers(now).last().map(|(content, _)| content)
+    }
+
+    pub fn layers(&self, now: Instant) -> &[(T, f32)] {
+        if self.settled(now) { &[] } else { &self.from }
     }
 
     // how strongly the new one shows over it, 0 to 1
     pub fn rise(&self, now: Instant) -> f32 {
-        self.rise.progress(now)
+        self.start + (1.0 - self.start) * self.rise.progress(now)
     }
 
     pub fn settled(&self, now: Instant) -> bool {
@@ -231,13 +274,11 @@ impl<T: InPlace> Dissolve<T> {
     }
 }
 
-/*
- * one thing that changes where it stands, like a title, swapped through nothing: the old dissolves
- * ahead of the apex (`OUT_END`), and the new enters cleanly at `IN_START`
- */
-pub fn swap<T>(from: Option<T>, to: T, rise: f32) -> (T, f32) {
+// Symmetric text opacity keeps a title at the same strength when the covers reverse.
+pub fn swap<T: PartialEq>(from: Option<(T, f32)>, to: T, rise: f32) -> (T, f32) {
     match from {
-        Some(from) if rise < OUT_END => (from, fade_out(rise)),
+        Some((from, opacity)) if from == to => (to, opacity + (1.0 - opacity) * rise),
+        Some((from, opacity)) if rise < 0.5 => (from, opacity * fade_in(1.0 - rise)),
         Some(_) => (to, fade_in(rise)),
         None => (to, 1.0),
     }
@@ -288,6 +329,57 @@ mod tests {
                     "{next} at {progress}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_reversal_or_an_empty_handoff_recovers_immediately() {
+        for progress in [0.2, 0.44] {
+            let mut fade = Crossfade::new(1);
+            fade.to(2, 0.0);
+            let before = showing(&fade, progress);
+            fade.to(1, progress);
+            assert_eq!(showing(&fade, 0.0), before);
+            assert!(showing(&fade, 0.1) > before);
+        }
+    }
+
+    #[test]
+    fn reversing_a_track_keeps_cover_and_title_opacity() {
+        let start = Instant::now();
+        let response = Duration::from_millis(100);
+        for mode in [Mode::Spring, Mode::Reduced] {
+            for elapsed in [0, 15, 65] {
+                let mut track = Dissolve::new(1u8, mode);
+                track.to(2, response, start);
+                let now = start + Duration::from_millis(elapsed);
+                let before = track.rise(now);
+                let line = swap(track.layers(now).last().copied(), *track.target(), before);
+                track.to(1, response, now);
+                assert!((track.rise(now) + before - 1.0).abs() < 1e-6);
+                let after = swap(
+                    track.layers(now).last().copied(),
+                    *track.target(),
+                    track.rise(now),
+                );
+                assert_eq!(line.0, after.0);
+                assert!((line.1 - after.1).abs() < 1e-6);
+                assert_eq!(track.settled(now), elapsed == 0);
+                assert!(track.settled(now + response * 3));
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_quick_skips_keep_the_dominant_base_and_bound_the_stack() {
+        let start = Instant::now();
+        let response = Duration::from_millis(100);
+        let mut track = Dissolve::new(0u8, Mode::Reduced);
+        for next in 1..=32 {
+            let now = start + Duration::from_millis(u64::from(next));
+            track.to(next, response, now);
+            assert_eq!(track.layers(now).first(), Some(&(0, 1.0)));
+            assert!(track.layers(now).len() <= 16);
         }
     }
 

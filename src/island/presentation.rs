@@ -205,6 +205,8 @@ impl Content {
 impl InPlace for Content {
     fn in_place(&self, next: &Content) -> bool {
         let moved = |shown: &Option<Activity>, next: &Option<Activity>| match (shown, next) {
+            // A stationary segment must not make its neighbor fade on a track or level update.
+            (Some(shown), Some(next)) if shown == next => true,
             (Some(shown), Some(next)) => {
                 shown.id() == next.id()
                     && match (shown.detail(), next.detail()) {
@@ -1695,6 +1697,27 @@ mod tests {
 
         let compact = Content::new(Compact, Some(media.clone()), None, None);
         assert!(!shown.in_place(&compact) && !compact.in_place(&shown));
+    }
+
+    #[test]
+    fn either_media_segment_can_pause_without_fading_its_neighbor() {
+        use super::super::activity::Track;
+        let split = |playing, primary| {
+            let media = activity(Kind::Media).with_detail(Detail::Media(Track {
+                playing,
+                ..Track::default()
+            }));
+            let timer = activity(Kind::Timer);
+            let (first, second) = if primary {
+                (media, timer)
+            } else {
+                (timer, media)
+            };
+            Content::new(Split, Some(first), Some(second), None)
+        };
+        for primary in [true, false] {
+            assert!(split(true, primary).in_place(&split(false, primary)));
+        }
     }
 
     #[test]

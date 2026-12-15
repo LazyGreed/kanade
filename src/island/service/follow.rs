@@ -173,7 +173,7 @@ pub(super) fn follow(
 
 /*
  * a body headed for a size no longer asked for heads for the new one from where it stands, its
- * content as it shows: re-aiming starts a new leg, which must not fade the content again. It
+ * content still following its original fade and cleanup deadline. It
  * shrinks under the pointer while holding the previous bounds in `under` so a still pointer is
  * never left outside the input region
  */
@@ -197,12 +197,7 @@ pub(super) fn reaim(
         }
 
         spring.configure(timings.damping, timings.motion);
-        island.content.rebase(spring.progress(now));
-        if island.content.outgoing(0.0).is_none() {
-            island.compact_from = None;
-        }
-        spring.to(target, duration, now);
-        island.departure_at = island.content.outgoing(0.0).map(|_| now + duration);
+        spring.resize(target, duration, now);
         nudge();
     }
 }
