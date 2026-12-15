@@ -13,12 +13,18 @@ Press the round icon to turn a radio on or off. Press the name beside it to open
 
 Drag a slider, scroll over its row, or use Left and Right with the row focused. Press the speaker icon to mute or unmute. A display without a controllable backlight shows **N/A**.
 
-Open **Mixer** beside Volume. Choose **Apps only** to hide device controls and show playback and recording streams. From the keyboard, press Home, Tab, then Enter to toggle the filter. In the mixer, scrolling moves the list. Use Left and Right to adjust the selected level and Enter to toggle mute.
+Open **Mixer** beside Volume. **Playback** lists outputs and playing apps. **Recording** lists microphones and recording apps. Select a device to make it the system default. **Apps only** hides device controls for the current tab. Each tab remembers its filter while the mixer is open.
 
-Select **Change mic** under a recording stream or **Change output** under a playback stream. Each press cycles that stream through the available devices and back to **System default**. The row appears when there are multiple devices of that kind or the stream already has a custom route. Turn off **Apps only** to change the system default output or microphone.
+Use Home to reach Back, then Tab to move through Playback, Recording and Apps only. Press Enter to activate a control. Scroll to see more rows. On a level, Left and Right adjust volume and Enter toggles mute.
+
+Each app’s streams appear together. Select **Output** or **Mic** below a stream and choose a device to pin that stream to it. Choose **System default** to follow future default changes. Escape closes the picker without changing the route.
 
 ## Arrange tiles
 
-Use the pencil in the header to move, resize or hide tiles. To exchange two tiles, select the first, choose **Swap**, then select the second. You can use the arrow keys and Enter throughout. Dimmed tiles would make the layout invalid. **Swap** appears only when at least one exchange is possible.
+Select the pencil in the header. Drag a tile onto another tile to move it to that position. Drag the handle at its right edge right or down to grow it, left or up to shrink it. The header previews the new size. Release to apply the change to the draft. Escape during a drag cancels just that move or resize.
 
-**Cancel**, Escape or selecting the first tile again cancels the pending swap and keeps earlier edits. Back in the editor, **Done** saves the layout to `controls.tiles`. Escape discards the draft. See [Configuration](Configuration.md) for layout limits.
+You can also select a tile with the keyboard and use the toolbar to move, resize or hide it. Select a hidden tile to restore it. Wi-Fi and Bluetooth need at least half a row. Changes that would require a fourth row are unavailable.
+
+To exchange positions, select a tile, choose **Swap**, then select another tile. Dimmed targets cannot accept the swap. **Cancel**, Escape or selecting the first tile again cancels the pending swap and keeps earlier edits.
+
+**Save** writes the draft to `controls.tiles`. **Cancel** or Escape in the editor discards the draft. See [Configuration](Configuration.md) for layout limits.
