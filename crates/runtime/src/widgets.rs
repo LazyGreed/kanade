@@ -1,5 +1,6 @@
 mod canvas;
 mod column;
+mod dots;
 mod layout;
 mod rectangle;
 mod reveal;
@@ -17,6 +18,7 @@ use crate::input::Target;
 
 pub use canvas::Canvas;
 pub use column::Column;
+pub use dots::Dots;
 pub use layout::{Direction, Layout};
 pub use rectangle::Rectangle;
 pub use reveal::Reveal;

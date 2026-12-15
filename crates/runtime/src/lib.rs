@@ -72,7 +72,7 @@ pub use style::{Fill, Image, Mask, Radius, Shadow};
 pub use unpoisoned::{MutexExt, RwLockExt};
 pub use wayland::data_control::on_selection as on_clipboard;
 pub use widgets::{
-    Arc, Canvas, Circle, Column, Line, Path, Rectangle, Reveal, Rise, Row, ScrollArea, Shape,
+    Arc, Canvas, Circle, Column, Dots, Line, Path, Rectangle, Reveal, Rise, Row, ScrollArea, Shape,
     Stack, Text, TextInput, TextLine, Widget, single_line,
 };
 

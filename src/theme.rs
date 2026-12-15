@@ -485,7 +485,7 @@ pub const DISABLED: f32 = 0.35;
  * missing glyph leaves the caller on its text fallback. The Desk supplies its own clock alphabet.
  */
 pub mod dots {
-    use kanade_runtime::{Rectangle, Stack, Widget};
+    use kanade_runtime::{Dots, Widget};
 
     use super::Color;
 
@@ -658,29 +658,23 @@ pub mod dots {
             return None;
         }
 
-        // Rounded squares use the quad renderer without tracing a path for each dot.
-        let diameter = 2.0 * radius;
-        let children = dots
+        let offsets = dots
             .into_iter()
             .map(|(column, row)| {
-                let x = dot_start(column, advance, radius);
-                let y = dot_start(row, pitch, radius);
-                Box::new(
-                    Rectangle::new()
-                        .width(diameter)
-                        .height(diameter)
-                        .radius(radius)
-                        .fill(ink)
-                        .translate(x, y),
-                ) as Box<dyn Widget>
+                (
+                    dot_start(column, advance, radius),
+                    dot_start(row, pitch, radius),
+                )
             })
             .collect();
 
-        Some(
-            Stack::new(children)
-                .width(columns as f32 * advance)
-                .height(ROWS as f32 * pitch),
-        )
+        Some(Dots::new(
+            columns as f32 * advance,
+            ROWS as f32 * pitch,
+            offsets,
+            radius,
+            ink,
+        ))
     }
 
     fn dot_start(index: usize, step: f32, radius: f32) -> f32 {
