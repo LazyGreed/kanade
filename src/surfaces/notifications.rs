@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -46,11 +47,18 @@ const CONTROL_GAP: f32 = 8.0;
 const MOON: f32 = 16.0;
 const TRACK: f32 = 30.0;
 const DND_EXTRA: f32 = MOON + TRACK + 2.0 * CONTROL_GAP;
-const GAP: f32 = 10.0;
+
+fn section_gap() -> f32 {
+    theme::space::scaled(theme::space::GAP)
+}
+
+fn card_gap() -> f32 {
+    theme::space::scaled(8.0)
+}
 
 // what the cards scroll in, as tall as the largest body (`island.height`) leaves
 fn room() -> f32 {
-    view::largest().height - 2.0 * INSET - HEADER - FOOTER - 2.0 * GAP
+    view::largest().height - 2.0 * INSET - HEADER - FOOTER - 2.0 * section_gap()
 }
 
 // what a state, as no notifications, takes of the list
@@ -61,7 +69,6 @@ const CARD: f32 = 74.0;
 // what a stack shows of the notifications behind its newest, and the head of an open stack
 const STACK: f32 = 10.0;
 const HEAD: f32 = 36.0;
-const CARD_GAP: f32 = 8.0;
 const PILL_PADDING: f32 = 10.0;
 const CARD_INSET: f32 = 12.0;
 
@@ -452,7 +459,7 @@ fn most(cards: &[Shape]) -> f32 {
 fn content(cards: &[Shape]) -> f32 {
     let heights: f32 = cards.iter().map(Shape::height).sum();
 
-    heights + CARD_GAP * cards.len().saturating_sub(1) as f32
+    heights + card_gap() * cards.len().saturating_sub(1) as f32
 }
 
 // how tall the cards ask the body to be, or a state for none; the island caps it
@@ -463,7 +470,7 @@ fn asks(cards: &[Shape]) -> f32 {
         content(cards)
     };
 
-    2.0 * INSET + HEADER + list + FOOTER + 2.0 * GAP
+    2.0 * INSET + HEADER + list + FOOTER + 2.0 * section_gap()
 }
 
 // the list as tall as its cards, scrolling once they reach past the room
@@ -478,7 +485,13 @@ fn listed(cards: &[Shape]) -> f32 {
  */
 pub fn fit() {
     let _ordered = super::fitting();
-    let visit = IslandService::read().visit();
+    let (visit, _output) = {
+        let island = IslandService::read();
+        (
+            island.visit(),
+            island.expanded_on().map(theme::Output::enter),
+        )
+    };
     let focus = Focus::read().of(visit, false);
 
     /*
@@ -517,15 +530,26 @@ pub fn start() {
     service::watch::<Notifications>(fit);
     service::watch::<Daemon>(fit);
     service::watch::<Focus>(fit);
+    service::watch::<crate::config::Reloads>(fit);
+    service::watch::<IslandService>(fit_on_open);
     fit();
+}
+
+// The cached height can predate the choice of output. Refit once per opening.
+fn fit_on_open() {
+    static VISIT: AtomicU64 = AtomicU64::new(0);
+    let island = IslandService::read();
+    if island.surface() == Some(Surface::Notifications)
+        && VISIT.swap(island.visit(), Ordering::Relaxed) != island.visit()
+    {
+        drop(island);
+        fit();
+    }
 }
 
 // the top of the card in `row`
 fn top(cards: &[Shape], row: usize) -> f32 {
-    cards[..row]
-        .iter()
-        .map(|card| card.height() + CARD_GAP)
-        .sum()
+    cards[..row].iter().map(Shape::height).sum::<f32>() + card_gap() * row as f32
 }
 
 // the least scroll from `offset` that shows the card in `row` whole; the footer needs none
@@ -822,6 +846,11 @@ fn rows_of(cards: &[Card], open: &[u64]) -> Vec<Entry> {
 
 // newest first
 fn cards() -> Vec<Card> {
+    #[cfg(test)]
+    if let Some(history) = tests::HISTORY.get() {
+        return history.clone();
+    }
+
     let notifications = Notifications::read();
 
     let mut cards: Vec<Card> = notifications
@@ -916,7 +945,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
                 )),
             ])
             .width(width())
-            .gap(GAP),
+            .gap(section_gap()),
         )
 }
 
@@ -1145,7 +1174,7 @@ fn list(
             .collect(),
     )
     .width(width())
-    .gap(CARD_GAP);
+    .gap(card_gap());
 
     let most = most(shapes);
     let visual = super::smooth_scroll::visual(
@@ -2086,6 +2115,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
         TextInput::blur();
     }
 
+    let _output = theme::Output::enter(monitor);
     let Some((focus, press)) = focus.step(key, &cards, &shapes) else {
         return false;
     };
@@ -2273,6 +2303,7 @@ fn run(monitor: &str, press: Press) {
 
 // down scrolls further down the list
 fn wheel(monitor: &str, lines: f32) {
+    let _output = theme::Output::enter(monitor);
     let mut focus = focus(monitor);
 
     let shapes: Vec<Shape> = rows(&focus).iter().map(Entry::shape).collect();
@@ -2600,6 +2631,117 @@ mod tests {
             actions: vec![("pay".into(), "Pay".into())],
             reply: None,
             received: SystemTime::UNIX_EPOCH,
+        }
+    }
+
+    pub(super) static HISTORY: std::sync::OnceLock<Vec<super::Card>> = std::sync::OnceLock::new();
+
+    #[test]
+    fn output_spacing_follows_open_reload_and_input() {
+        use super::{Daemon, Focus, IslandService, Surface, key, wheel};
+        use crate::config;
+        use kanade_runtime::service::{self, Service};
+        use std::time::Instant;
+
+        // Isolate the installed config and notification history from other tests.
+        const CHILD: &str = "KANADE_TEST_NOTIFICATION_SPACING";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "surfaces::notifications::tests::output_spacing_follows_open_reload_and_input",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let configure = |spacing| {
+            let mut cfg = config::Config::default();
+            let table = format!("[output.panel.appearance]\nspacing={spacing}")
+                .parse()
+                .unwrap();
+            assert!(config::apply_table(&mut cfg, &table).is_empty());
+            config::install(cfg);
+            config::announce();
+            service::derive();
+        };
+        configure(80);
+        crate::modules::resolve_fixture(&config::get());
+        HISTORY.get_or_init(|| {
+            (1..=16)
+                .map(|id| {
+                    let mut card = message(id, id <= 2);
+                    card.app = format!("Mail {id}");
+                    card
+                })
+                .collect()
+        });
+        super::start();
+        service::derive();
+        IslandService::write().open("panel", Surface::Notifications, Instant::now());
+        service::derive();
+        let height = || {
+            IslandService::read()
+                .shape("panel", Instant::now() + Duration::from_secs(5))
+                .height
+        };
+        assert_eq!(height(), super::asks(&[]) - 4.0);
+
+        *Daemon::write() = Daemon::Running;
+        assert!(key("panel", Key::Shortcut('k')));
+        service::derive();
+        let shapes = super::shapes(&super::cards(), &[]);
+        let short = super::asks(&shapes[..2]);
+        assert_eq!(height(), short - 6.0);
+        configure(120);
+        assert_eq!(height(), short + 6.0);
+
+        assert!(key("panel", Key::Shortcut('k')));
+        service::derive();
+        let global = super::most(&shapes);
+        wheel("panel", 1000.0);
+        assert_eq!(Focus::read().offset, global + 28.0);
+        wheel("panel", -1000.0);
+        for _ in 0..16 {
+            assert!(key("panel", Key::Down));
+        }
+        assert_eq!(Focus::read().offset, global + 28.0);
+    }
+
+    #[test]
+    fn spacing_keeps_keyboard_reveal_aligned_with_the_scroll_limits() {
+        use super::{Entry, Focus, Ring, asks, listed, most, room, top};
+
+        let rows: Vec<_> = (1..=16).map(|id| Entry::Card(message(id, false))).collect();
+        let cards: Vec<_> = rows.iter().map(Entry::shape).collect();
+        for (spacing, section, gap) in [(80, 8.0, 6.4), (100, 10.0, 8.0), (120, 12.0, 9.6)] {
+            let mut config = crate::config::Config::default();
+            config.appearance.spacing = spacing;
+            let _output = super::theme::Output::for_test(config);
+            let height = cards[0].height();
+            let fixed = 2.0 * super::INSET + super::HEADER + super::FOOTER + 2.0 * section;
+            assert_eq!(asks(&[]), fixed + super::STATE);
+            assert_eq!(listed(&cards[..2]), 2.0 * height + gap);
+            assert_eq!(listed(&cards), super::view::largest().height - fixed);
+            assert_eq!(top(&cards, 15), 15.0 * height + 15.0 * gap);
+            assert_eq!(most(&cards), asks(&cards) - super::view::largest().height);
+
+            let mut focus = Focus {
+                ring: Ring::start(1, true).onto(At::on(Place { row: 0, column: 0 }, &cards)),
+                ..Focus::default()
+            };
+            for _ in 1..cards.len() {
+                focus = focus.step(Key::Down, &rows, &cards).unwrap().0;
+            }
+            assert_eq!(focus.offset, most(&cards));
+            assert_eq!(focus.offset + room(), top(&cards, 15) + height);
+            for _ in 1..cards.len() {
+                focus = focus.step(Key::Up, &rows, &cards).unwrap().0;
+            }
+            assert_eq!(focus.offset, 0.0);
         }
     }
 
