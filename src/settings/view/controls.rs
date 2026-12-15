@@ -30,8 +30,8 @@ use crate::theme::{self, Palette};
 use crate::tiles::{self, Placed};
 
 use super::{
-    MatchScore, content, modules_view, niri_page, outputs_page, place_page, row_stop_id,
-    umbriel_page,
+    MatchReason, MatchScore, content, modules_view, niri_page, outputs_page, place_page,
+    row_stop_id, umbriel_page,
 };
 
 pub(crate) const ENTRY: f32 = 40.0;
@@ -167,7 +167,7 @@ pub(crate) fn section_view(
 ) -> Column {
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
 
-    if matches!(rows.first(), Some(Line::Key("lock.backdrop"))) {
+    if rows.iter().any(|row| lock_preview_row(row)) {
         items.push(lock_preview(&settings.read, roles));
     }
     if !title.is_empty() && rows.len() > 1 {
@@ -201,6 +201,32 @@ pub(crate) fn section_view(
     Column::new(items).width(content()).gap(scaled(HEADING))
 }
 
+#[test]
+fn lock_search_preview_tracks_visual_controls_only() {
+    assert!(lock_preview_row(&Line::Key("lock.clock_size")));
+    assert!(lock_preview_row(&Line::Key("lock.avatar")));
+    assert!(!lock_preview_row(&Line::Key("lock.pam_service")));
+    assert!(!lock_preview_row(&Line::Key("lock.grace")));
+}
+
+fn lock_preview_row(row: &Line) -> bool {
+    matches!(
+        row,
+        Line::Key(
+            "lock.backdrop"
+                | "lock.clock_size"
+                | "lock.placement"
+                | "lock.clock_layout"
+                | "lock.widgets"
+                | "lock.avatar"
+                | "lock.depth"
+                | "lock.animated"
+                | "lock.spectrum"
+                | "lock.media"
+        )
+    )
+}
+
 fn custom_finish_row(row: &Line) -> bool {
     matches!(
         row,
@@ -226,6 +252,9 @@ pub(crate) fn section_view_matched(
     items.push(found_heading(page, title, first_stop, settings, roles));
 
     let mut rows_view: Vec<Box<dyn Widget>> = Vec::new();
+    if rows.iter().any(|(row, _)| lock_preview_row(row)) {
+        items.push(lock_preview(&settings.read, roles));
+    }
     if rows.iter().any(|(row, _)| custom_finish_row(row)) {
         items.push(custom_finish());
     }
@@ -384,9 +413,14 @@ pub(crate) fn row_view_detailed(
     roles: &Palette,
 ) -> Box<dyn Widget> {
     let (direct_nav, hint) = match match_info {
-        Some((page_name, _score)) => {
+        Some((page_name, score)) => {
             let nav = row_stop_id(row).map(|stop_id| (page_name, stop_id));
-            (nav, None)
+            let hint = match score.reason {
+                Some(MatchReason::Alias(alias)) => Some(format!("Matches “{alias}”")),
+                Some(MatchReason::Key(key)) if !settings.inspect => Some(key),
+                _ => None,
+            };
+            (nav, hint)
         }
         None => (None, None),
     };
@@ -724,6 +758,34 @@ pub(crate) fn value_text(value: &Value) -> String {
     }
 }
 
+fn reset_link(
+    key: &str,
+    caption: &str,
+    settings: &Settings,
+    roles: &Palette,
+) -> Option<Box<dyn Widget>> {
+    let path = path(key, None);
+    let displayed = crate::settings::file::at(&settings.file, &path)?.clone();
+    let id = format!("reset {key}");
+    let reload_login = path.first().is_some_and(|k| k == "sddm");
+    Some(link(
+        id.clone(),
+        "reset",
+        caption,
+        settings,
+        roles,
+        move || {
+            crate::settings::reset_override(path.clone(), displayed.clone());
+            if reload_login {
+                login::load();
+            }
+            if ring::is_at(&id) && !Settings::read().set_here(&path) {
+                ring::previous();
+            }
+        },
+    ))
+}
+
 pub(crate) fn label(
     settings: &Settings,
     shown: &[&'static Setting],
@@ -740,20 +802,17 @@ pub(crate) fn label(
         marks.push(Box::new(restart(roles)));
     }
 
-    let paths: Vec<Vec<String>> = shown
-        .iter()
-        .map(|setting| path(setting.key, None))
-        .filter(|path| settings.set_here(path))
-        .collect();
-    if !paths.is_empty() {
-        marks.push(link(
-            format!("reset {}", shown[0].key),
-            "reset",
-            "Reset",
-            settings,
-            roles,
-            move || change_all(paths.iter().map(|path| (path.clone(), None)).collect()),
-        ));
+    for setting in shown {
+        let caption = if shown.len() == 1 {
+            "Reset"
+        } else if setting.key.ends_with(".edge") {
+            "Reset edge"
+        } else {
+            "Reset alignment"
+        };
+        if let Some(reset) = reset_link(setting.key, caption, settings, roles) {
+            marks.push(reset);
+        }
     }
 
     let detail = shown
@@ -840,7 +899,8 @@ pub(crate) fn labeled(
     let title_widget: Box<dyn Widget> = if let Some((page, stop_id)) = label.direct_nav {
         let target_stop = stop_id.clone();
         let press = move || turn_to_setting(page, &target_stop);
-        let id = format!("jump to {page} {stop_id}");
+        let id = format!("jump to {page} {}", label.node);
+        let keyboard = move || turn_to_setting(page, &stop_id);
         let hovered = settings.is_hovered(&id);
         let hover_id = id.clone();
 
@@ -861,7 +921,7 @@ pub(crate) fn labeled(
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
             .on_hover(move |inside| hover(hover_id.clone(), inside))
-            .semantics(move || Semantics::new(Role::Button, "jump to setting"))
+            .semantics(|| Semantics::new(Role::Button, "jump to setting").label(&label.title))
             .on_click(left(press))
             .child(title_row);
 
@@ -869,7 +929,12 @@ pub(crate) fn labeled(
             btn = btn.fill(hover_wash(roles));
         }
 
-        Box::new(btn)
+        outlined(
+            btn,
+            ring::register(Stop::new(id).press(keyboard)),
+            None,
+            roles,
+        )
     } else {
         let room = fixed(Widget::width(&title_text)).ceil().min(text_width);
         Box::new(wrapped(title_text, room))
@@ -877,12 +942,13 @@ pub(crate) fn labeled(
 
     let mut title_items: Vec<Box<dyn Widget>> = vec![title_widget];
     if let Some(hint) = label.hint {
-        title_items.push(Box::new(
+        title_items.push(Box::new(wrapped(
             Text::new(hint)
                 .size(theme::text::LABEL_SMALL)
                 .color(roles.graphite)
                 .weight(theme::text::MEDIUM),
-        ));
+            text_width,
+        )));
     }
     title_items.extend(label.marks);
 
@@ -1737,13 +1803,21 @@ pub(crate) fn switch(
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
     let hovered = settings.is_hovered(&id);
-    pressed(
+    let track = pressed(
         switch_track(on, hovered, roles),
-        id,
+        id.clone(),
         press,
         TARGET / 2.0,
         roles,
-    )
+    );
+    if let Some(key) = id
+        .strip_prefix("switch ")
+        .filter(|key| key.starts_with("modules."))
+        && let Some(reset) = reset_link(key, "Reset", settings, roles)
+    {
+        return Box::new(Row::new(vec![track, reset]).gap(8.0).align(Center));
+    }
+    track
 }
 
 pub(crate) fn switch_track(on: bool, hovered: bool, roles: &Palette) -> Rectangle {
@@ -2245,7 +2319,17 @@ pub(crate) fn link(
         Rectangle::new()
             .width(width)
             .height(24.0)
-            .semantics(|| Semantics::new(Role::Button, node))
+            .semantics(|| {
+                let semantics = Semantics::new(Role::Button, node);
+                if node == "reset"
+                    && let Some(key) = id.strip_prefix("reset ")
+                    && (key.starts_with("modules.") || setting(key).is_some())
+                {
+                    semantics.label(&id)
+                } else {
+                    semantics
+                }
+            })
             .align_child(Center, Center)
             .child(text),
         id,

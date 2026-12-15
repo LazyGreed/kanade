@@ -286,7 +286,7 @@ pub(crate) fn score_row(
         && section_title.to_lowercase().contains(&query))
         || (!page_title.is_empty() && page_title.to_lowercase().contains(&query));
 
-    let alias_match = aliases.into_iter().find(|alias| {
+    let alias_match = aliases.iter().copied().find(|alias| {
         let a = alias.to_lowercase();
         a.contains(&query)
     });
@@ -295,7 +295,7 @@ pub(crate) fn score_row(
         .iter()
         .any(|desc| desc.to_lowercase().contains(&query));
 
-    let key_match = config_keys.into_iter().find(|key| {
+    let key_match = config_keys.iter().find(|key| {
         let k = key.to_lowercase();
         k.contains(&query)
     });
@@ -333,6 +333,35 @@ pub(crate) fn score_row(
             score: SCORE_CONFIG_KEY,
             reason: Some(MatchReason::Key(key.to_string())),
         };
+    }
+
+    // Allow words in any order across a row's label, page and key. A module
+    // must satisfy all terms itself, since its layout row covers many switches.
+    if query.split_whitespace().nth(1).is_some() {
+        let matches = if matches!(row, Line::Key(MODULES)) {
+            modules::ALL
+                .iter()
+                .any(|module| module_matches(module, &query))
+        } else {
+            let fields = labels
+                .iter()
+                .chain(&config_keys)
+                .chain(&descriptions)
+                .map(String::as_str)
+                .chain(aliases)
+                .chain([section_title, page_title])
+                .map(str::to_lowercase)
+                .collect::<Vec<_>>();
+            query
+                .split_whitespace()
+                .all(|word| fields.iter().any(|field| field.contains(word)))
+        };
+        if matches {
+            return MatchScore {
+                score: SCORE_DESCRIPTION,
+                reason: config_keys.first().cloned().map(MatchReason::Key),
+            };
+        }
     }
 
     match row {
@@ -390,7 +419,14 @@ pub(crate) fn row_stop_id(row: &Line) -> Option<String> {
                 | Kind::Text(..)
                 | Kind::Node(..)
                 | Kind::PamService(..)
-                | Kind::Location(..) => Some(format!("field settings {key}")),
+                | Kind::Location(..)
+                | Kind::DesktopIds(..)
+                | Kind::Words(..)
+                | Kind::Paths(..)
+                | Kind::Urls(..)
+                | Kind::AppIds(..)
+                | Kind::Rules(..)
+                | Kind::Tiles(..) => Some(format!("field settings {key}")),
                 _ => None,
             }
         }
@@ -727,6 +763,13 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
         items.push(empty_state(settings.query.trim(), settings, roles));
     }
 
+    // Keep the same spacing when focus moves from search into the results.
+    let start = space(1.0);
+    let marker: Box<dyn Widget> = match ring::search_arrival() {
+        Some(token) => Box::new(kanade_runtime::Reveal::new(start, token)),
+        None => Box::new(start),
+    };
+    items.insert(0, marker);
     items.push(Box::new(space(PAD)));
 
     super::body_column(items)
@@ -738,6 +781,12 @@ pub(crate) fn matches_for(row: &Line, query: &str, comp: Compositor) -> bool {
 }
 
 pub(crate) fn module_matches(module: &Module, query: &str) -> bool {
+    query
+        .split_whitespace()
+        .all(|word| module_word(module, word))
+}
+
+fn module_word(module: &Module, query: &str) -> bool {
     MODULE_ALIASES.iter().any(|alias| alias.contains(query))
         || module.name.contains(query)
         || module_label(module).to_lowercase().contains(query)
@@ -751,6 +800,25 @@ pub(crate) fn module_matches(module: &Module, query: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn words_can_span_fields_but_must_match_the_same_row() {
+        let row = Line::Key("appearance.tone");
+        assert!(matches_for(&row, "tone   dark", Compositor::None));
+        assert!(!matches_for(
+            &row,
+            "tone definitely_missing",
+            Compositor::None
+        ));
+        let settings = Settings {
+            query: "tone dark".into(),
+            ..Default::default()
+        };
+        ring::begin();
+        let _ = results(&settings, &Palette::for_tone(crate::look::Tone::Dark));
+        assert!(ring::has_stop("choice appearance.tone"));
+        assert!(ring::has_stop("jump to appearance appearance.tone"));
+    }
+
     #[test]
     fn ranked_results_follow_visible_layout_and_virtual_rows() {
         let settings = Settings::default();

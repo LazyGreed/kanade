@@ -104,6 +104,10 @@ pub fn window() -> Window {
 
 // Esc puts the monitors back while a change waits for Keep, then goes to the ring as any key
 fn key(key: Key) {
+    if key == Key::Shortcut('z') && !ring::editing() && can_undo_settings(&Settings::read()) {
+        super::undo();
+        return;
+    }
     if key == Key::Escape && Settings::read().outputs.trial.is_some() {
         outputs::revert();
     } else if key == Key::Escape && Settings::read().previewing_theme() {
@@ -694,6 +698,65 @@ mod compositor_tests {
 
         let actions = outputs_page::actions(&settings, &roles);
         assert_eq!(actions.len(), 2);
+    }
+
+    #[test]
+    fn reset_stops_are_per_override_including_positions_and_modules() {
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        let settings = Settings {
+            file: "[island]\nedge = 'top'\nalign = 'right'\n[modules]\naudio = false"
+                .parse()
+                .unwrap(),
+            config: "[island]\nautohide = true".parse().unwrap(),
+            ..Default::default()
+        };
+        ring::begin();
+        let _ = row_view(
+            &Line::Position {
+                edge: "island.edge",
+                align: "island.align",
+            },
+            &settings,
+            &roles,
+        );
+        let _ = row_view(&Line::Key("island.autohide"), &settings, &roles);
+        let _ = modules_view(&settings, Some("audio"), &roles);
+        for key in ["island.edge", "island.align", "modules.audio"] {
+            assert!(ring::has_stop(&format!("reset {key}")), "{key}");
+        }
+        assert!(!ring::has_stop("reset island.autohide"));
+    }
+
+    #[test]
+    fn settings_undo_respects_staged_edits_and_theme_preview() {
+        let mut settings = Settings {
+            page: "appearance",
+            ..Default::default()
+        };
+        assert!(!can_undo_settings(&settings));
+        settings.history.push(vec![crate::settings::file::Replaced {
+            path: crate::settings::path("island.autohide", None),
+            was: None,
+            now: Some(toml::Value::Boolean(true)),
+        }]);
+        assert!(can_undo_settings(&settings));
+        settings.theme_pack = Some(crate::settings::theme_pack::Draft {
+            name: "test".into(),
+            appearance: toml::Table::new(),
+        });
+        assert!(!can_undo_settings(&settings));
+        settings.theme_pack = None;
+        settings.page = niri::PAGE;
+        assert!(!can_undo_settings(&settings));
+        settings.query = "gaps".into();
+        assert!(can_undo_settings(&settings));
+        settings
+            .niri
+            .stage("layout.gaps", vec![("layout.gaps", Some("24".into()))]);
+        assert!(!can_undo_settings(&settings));
+        settings.refused = Some("Not saved".into());
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        assert_eq!(footer_status(&settings, &roles).0, "Not saved");
     }
 
     #[test]

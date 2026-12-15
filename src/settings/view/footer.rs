@@ -30,6 +30,11 @@ pub(crate) fn footer_status(settings: &Settings, roles: &Palette) -> (String, Co
     if in_trial {
         outputs_page::status(settings, roles)
             .unwrap_or_else(|| (String::from("Keep display changes?"), roles.cobalt))
+    } else if !on_niri
+        && !on_umbriel
+        && let Some(refused) = &settings.refused
+    {
+        (refused.clone(), roles.warning)
     } else if show_niri_staged {
         niri_page::status(settings, roles)
     } else if show_umbriel_staged {
@@ -44,8 +49,6 @@ pub(crate) fn footer_status(settings: &Settings, roles: &Palette) -> (String, Co
         niri_page::status(settings, roles)
     } else if on_umbriel {
         umbriel_page::status(settings, roles)
-    } else if let Some(refused) = &settings.refused {
-        (refused.clone(), roles.warning)
     } else if settings.unreadable.is_some()
         || settings.error.is_some()
         || !settings.skipped.is_empty()
@@ -68,6 +71,17 @@ pub(crate) fn footer_status(settings: &Settings, roles: &Palette) -> (String, Co
     } else {
         (String::new(), roles.graphite)
     }
+}
+
+pub(super) fn can_undo_settings(settings: &Settings) -> bool {
+    !settings.history.is_empty()
+        && settings.outputs.trial.is_none()
+        && !settings.previewing_theme()
+        && if settings.searching() {
+            !settings.niri.has_staged() && !settings.umbriel.has_staged()
+        } else {
+            !matches!(settings.page, niri::PAGE | umbriel::PAGE)
+        }
 }
 
 // what the footer's actions are: compositor staged actions or undo, restart when pending, and technical details
@@ -136,13 +150,14 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &Palette) -> Vec<Box<dy
         } else if on_umbriel {
             (settings.umbriel.undoable, umbriel::undo)
         } else {
-            (!settings.history.is_empty(), undo)
+            (can_undo_settings(settings), undo)
         };
 
         if undoable {
             let hovered = settings.is_hovered("undo");
+            let shortcut = can_undo_settings(settings);
             let undo_button = Rectangle::new()
-                .width(80.0)
+                .width(if shortcut { 130.0 } else { 80.0 })
                 .height(FIELD)
                 .align_child(Center, Center)
                 .cursor(Cursor::Pointer)
@@ -152,7 +167,7 @@ pub(crate) fn footer_actions(settings: &Settings, roles: &Palette) -> Vec<Box<dy
                 .child(
                     Row::new(children![
                         Icon::Undo.on(13.0, roles.ink),
-                        Text::new("Undo")
+                        Text::new(if shortcut { "Undo  Ctrl+Z" } else { "Undo" })
                             .size(theme::text::LABEL)
                             .color(roles.ink)
                             .weight(theme::text::SEMIBOLD),

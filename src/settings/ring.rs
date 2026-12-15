@@ -119,6 +119,20 @@ pub fn is_at(id: &str) -> bool {
 
 pub fn set_at(id: &str) {
     AT.set(Some(id.to_string()));
+    ARRIVALS.set(ARRIVALS.get() + 1);
+}
+
+pub(super) fn search_arrival() -> Option<u64> {
+    is_at("search").then(|| ARRIVALS.get())
+}
+
+pub(super) fn editing() -> bool {
+    STOPS.with_borrow(|stops| {
+        stops.iter().any(|stop| {
+            stop.input
+                .is_some_and(|id| TextInput::is_focused(id) || is_at(&stop.id))
+        })
+    })
 }
 
 #[cfg(test)]
@@ -194,6 +208,10 @@ pub fn key(key: Key) {
         Key::Shortcut('f') | Key::Character('/') => focus_search(),
         _ => {}
     }
+}
+
+pub(super) fn previous() {
+    travel(-1);
 }
 
 // the ring to the next or previous stop, round the ends
@@ -316,6 +334,22 @@ mod tests {
         assert!(is_at("open modules "));
         key(Key::Down);
         assert!(is_at("search"));
+        reset();
+    }
+
+    #[test]
+    fn search_edits_request_a_fresh_reveal_and_protect_text_input() {
+        begin();
+        reset();
+        register(Stop::new("search").input(super::super::SEARCH));
+        set_at("search");
+        let first = search_arrival().unwrap();
+        assert!(editing());
+        set_at("search");
+        assert_ne!(search_arrival(), Some(first));
+        focus_stop("pages");
+        assert!(!editing());
+        assert_eq!(search_arrival(), None);
         reset();
     }
 
