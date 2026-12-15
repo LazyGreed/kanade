@@ -206,6 +206,32 @@ struct Session {
 }
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
 
+impl Session {
+    fn confirms(
+        &self,
+        stream: u64,
+        raw: u64,
+        id: u64,
+        source: u64,
+        destination: Option<(u64, u64)>,
+    ) -> bool {
+        self.stream == stream
+            && self.handles.windows.get(&raw) == Some(&id)
+            && self
+                .handles
+                .workspaces
+                .values()
+                .any(|handle| *handle == source)
+            && destination
+                .is_none_or(|(raw, target)| self.handles.workspaces.get(&raw) == Some(&target))
+            && self
+                .seen
+                .windows
+                .iter()
+                .any(|w| w.id == id && w.workspace_id == Some(source))
+    }
+}
+
 pub(crate) fn follow(backend: &Backend) {
     let mut backoff = Backoff::new(Duration::from_millis(250), Duration::from_secs(15));
     loop {
@@ -226,9 +252,14 @@ fn listen(backend: &Backend) -> io::Result<()> {
     }
     let mut events = BufReader::new(events);
     let stream = fresh();
-    let mut handles = Handles::default();
     loop {
         let mut seen = backend.snapshot(peer)?;
+        let mut handles = SESSION
+            .locked()
+            .as_ref()
+            .filter(|s| s.stream == stream)
+            .map(|s| s.handles.clone())
+            .unwrap_or_default();
         handles.bind(&mut seen);
         complete(&mut seen);
         if !SESSION
@@ -239,7 +270,7 @@ fn listen(backend: &Backend) -> io::Result<()> {
             *SESSION.locked() = Some(Session {
                 stream,
                 peer,
-                handles: handles.clone(),
+                handles,
                 seen: seen.clone(),
             });
             *Niri::write() = Niri {
@@ -251,7 +282,7 @@ fn listen(backend: &Backend) -> io::Result<()> {
         }
         match backend {
             Backend::Sway(_) => sway::event(&mut events)?,
-            Backend::Hyprland(_) => hyprland::event(&mut events, &mut handles)?,
+            Backend::Hyprland(_) => hyprland::event(&mut events, &SESSION)?,
         }
     }
 }
@@ -347,15 +378,16 @@ pub(crate) fn dispatch(
         .find(|w| handles.windows.get(&w.id) == Some(&id))
         .ok_or_else(stale)?
         .id;
-    let destination = match action {
-        Action::Move(target) => Some(
-            now.workspaces
+    let (destination, target) = match action {
+        Action::Move(target) => {
+            let ws = now
+                .workspaces
                 .iter()
                 .find(|ws| handles.workspaces.get(&ws.id) == Some(&target) && target != source)
-                .ok_or_else(stale)?
-                .clone(),
-        ),
-        _ => None,
+                .ok_or_else(stale)?;
+            (Some(ws.clone()), Some((ws.id, target)))
+        }
+        _ => (None, None),
     };
     handles.bind(&mut now);
     if !now
@@ -368,15 +400,10 @@ pub(crate) fn dispatch(
     let socket = backend.socket(peer)?;
     if crate::lock::holds()
         || !current()
-        || !SESSION.locked().as_ref().is_some_and(|s| {
-            s.stream == stream
-                && s.handles.windows.get(&raw) == Some(&id)
-                && destination.as_ref().is_none_or(|ws|matches!(action,Action::Move(target) if s.handles.workspaces.get(&ws.id)==Some(&target)))
-                && s.seen
-                    .windows
-                    .iter()
-                    .any(|w| w.id == id && w.workspace_id == Some(source))
-        })
+        || !SESSION
+            .locked()
+            .as_ref()
+            .is_some_and(|s| s.confirms(stream, raw, id, source, target))
     {
         return Err(stale());
     }

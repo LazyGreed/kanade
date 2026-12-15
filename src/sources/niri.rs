@@ -846,6 +846,34 @@ pub fn move_window_to_workspace(window_id: u64, workspace_id: u64) -> io::Result
     act(&move_request(window_id, workspace_id))
 }
 
+pub(crate) fn move_dragged(
+    stream: u64,
+    id: u64,
+    workspace: u64,
+    target: u64,
+    current: impl Fn() -> bool,
+) -> io::Result<Acted> {
+    if !current() {
+        return Err(stale_drop());
+    }
+    if ipc::selected() {
+        return ipc::dispatch(
+            id,
+            ipc::Action::Move(target),
+            Some((stream, workspace)),
+            current,
+        );
+    }
+    move_window_to_workspace(id, target)
+}
+
+#[test]
+fn expired_strip_visit_cancels_workspace_move_before_connecting() {
+    assert!(
+        matches!(move_dragged(7, 731, 901, 902, || false), Err(err) if err.to_string() == stale_drop().to_string())
+    );
+}
+
 fn move_request(window_id: u64, workspace_id: u64) -> String {
     format!(
         r#"{{"Action":{{"MoveWindowToWorkspace":{{"window_id":{window_id},"reference":{{"Id":{workspace_id}}},"focus":false}}}}}}"#

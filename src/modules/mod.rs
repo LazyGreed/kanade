@@ -13,6 +13,7 @@ use kanade_runtime::App;
 
 use crate::cli::Verb;
 use crate::island::presentation::Surface;
+use crate::sources::compositor::{self, Compositor};
 use crate::sources::{accessibility, niri, osd, umbriel, wallpaper};
 use crate::{appearance, config, reload, settings, supervise};
 
@@ -402,12 +403,13 @@ pub fn start(mut app: App) -> App {
     );
 
     // after every Module has taken the window and screenshot events it hears, so none is missed
-    match crate::sources::compositor::Compositor::current() {
-        crate::sources::compositor::Compositor::Niri => supervise::spawn("niri", niri::follow),
-        crate::sources::compositor::Compositor::Umbriel => {
-            supervise::spawn("umbriel", umbriel::follow)
+    match Compositor::current() {
+        Compositor::Niri => supervise::spawn("niri", niri::follow),
+        Compositor::Umbriel => supervise::spawn("umbriel", umbriel::follow),
+        Compositor::None if compositor::workspace_backend().is_some() => {
+            supervise::spawn("workspaces", compositor::follow_workspaces)
         }
-        crate::sources::compositor::Compositor::None => {}
+        Compositor::None => {}
     }
     // followed for the whole run, whatever `appearance.accessibility` says: the switch only
     // decides whether `config::read_applied` uses its answer, so turning it on or off applies at

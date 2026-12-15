@@ -1280,7 +1280,6 @@ fn recording_result(
     }
 }
 
-// the compositor a Module follows: Umbriel's socket, else niri's version
 fn compositor_found() -> Found {
     match compositor::active() {
         compositor::Compositor::Umbriel => match umbriel_source::socket_path() {
@@ -1288,7 +1287,12 @@ fn compositor_found() -> Found {
             None => Found::Absent(String::from("umbriel: socket not found")),
         },
         compositor::Compositor::Niri => niri_found(niri_version()),
-        compositor::Compositor::None => Found::Absent(String::from("niri: NIRI_SOCKET is not set")),
+        compositor::Compositor::None => match compositor::workspace_backend() {
+            Some(name) => Found::Present(format!("{name}: workspace IPC only")),
+            None => Found::Absent(String::from(
+                "No reachable Umbriel, niri (NIRI_SOCKET), Sway or Hyprland socket",
+            )),
+        },
     }
 }
 
@@ -1445,6 +1449,8 @@ mod tests {
                     .env("NIRI_SOCKET", &niri)
                     .env("UMBRIEL_SOCKET", &umbriel)
                     .env("XDG_RUNTIME_DIR", &dir)
+                    .env("SWAYSOCK", dir.join("sway.sock"))
+                    .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
                     .env("KANADE_TEST_DOCTOR", expected)
                     .status()
                     .unwrap()
@@ -1452,6 +1458,8 @@ mod tests {
             );
         };
         check("none");
+        let _sway = UnixListener::bind(dir.join("sway.sock")).unwrap();
+        check("sway");
         let umbriel_listener = UnixListener::bind(&umbriel).unwrap();
         let niri_listener = UnixListener::bind(&niri).unwrap();
         // both sockets answer; Umbriel is preferred over niri
@@ -1481,6 +1489,9 @@ mod tests {
             }
             compositor::Compositor::Niri => {
                 assert!(matches!(found, Found::Absent(ref text) if text.starts_with("niri:")));
+            }
+            compositor::Compositor::None if expected == "sway" => {
+                assert!(matches!(found, Found::Present(ref text) if text.starts_with("sway:")));
             }
             compositor::Compositor::None => {
                 assert!(matches!(found, Found::Absent(ref text) if text.contains("NIRI_SOCKET")));

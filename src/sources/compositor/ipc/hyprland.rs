@@ -20,7 +20,7 @@ fn address(text: &str) -> Option<u64> {
         .ok()
         .filter(|id| *id != 0)
 }
-pub(super) fn event(reader: &mut impl BufRead, handles: &mut Handles) -> io::Result<()> {
+pub(super) fn event(reader: &mut impl BufRead, session: &Mutex<Option<Session>>) -> io::Result<()> {
     let mut line = String::new();
     loop {
         line.clear();
@@ -34,12 +34,24 @@ pub(super) fn event(reader: &mut impl BufRead, handles: &mut Handles) -> io::Res
         match kind {
             "closewindow" => {
                 if let Some(id) = address(data) {
-                    handles.windows.remove(&id);
+                    session
+                        .locked()
+                        .as_mut()
+                        .ok_or_else(stale)?
+                        .handles
+                        .windows
+                        .remove(&id);
                 }
             }
             "destroyworkspacev2" => {
                 if let Some(id) = data.split(',').next().and_then(|id| id.parse::<i64>().ok()) {
-                    handles.workspaces.remove(&(id as u64));
+                    session
+                        .locked()
+                        .as_mut()
+                        .ok_or_else(stale)?
+                        .handles
+                        .workspaces
+                        .remove(&(id as u64));
                 }
             }
             "activelayout" | "submap" | "screencast" | "openlayer" | "closelayer" => continue,
@@ -182,9 +194,50 @@ mod tests {
         let mut next = raw.clone();
         handles.bind(&mut next);
         assert_eq!(first, next);
-        event(&mut &b"closewindow>>abc\n"[..], &mut handles).unwrap();
+        let target = fresh();
+        handles.workspaces.insert(9, target);
+        let (socket, _other) = UnixStream::pair().unwrap();
+        let session = Mutex::new(Some(Session {
+            stream: 42,
+            peer: socket_peercred(&socket).unwrap(),
+            handles,
+            seen: first.clone(),
+        }));
+        let id = first.windows[0].id;
+        let source = first.workspaces[0].id;
+        let can_close = || {
+            session
+                .locked()
+                .as_ref()
+                .unwrap()
+                .confirms(42, 0xabc, id, source, None)
+        };
+        let can_move = |stream, workspace| {
+            session.locked().as_ref().unwrap().confirms(
+                stream,
+                0xabc,
+                id,
+                workspace,
+                Some((9, target)),
+            )
+        };
+        assert!(can_move(42, source));
+        assert!(!can_move(43, source));
+        assert!(!can_move(42, target));
+        event(&mut &b"destroyworkspacev2>>9,9\n"[..], &session).unwrap();
+        assert!(!can_move(42, source));
+        assert!(can_close());
+        event(&mut &b"closewindow>>abc\n"[..], &session).unwrap();
+        // The old snapshot is still visible while the listener refreshes.
+        assert!(!can_close());
         let mut next = raw;
-        handles.bind(&mut next);
+        session
+            .locked()
+            .as_ref()
+            .unwrap()
+            .handles
+            .clone()
+            .bind(&mut next);
         assert_ne!(first.windows[0].id, next.windows[0].id);
         assert_eq!(first.workspaces, next.workspaces);
     }
