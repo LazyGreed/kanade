@@ -169,17 +169,27 @@ impl Gpu {
         self.quads.group_bounds =
             (clipped_to.is_none() && opacity.is_finite()).then(GroupBounds::new);
         self.run_clipped(commands, &own, clips);
-        let scissor = self
-            .quads
-            .group_bounds
-            .take()
-            .and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()));
-
-        if let Some((area, radius, transform)) = clipped_to
-            && let Some(path) = area.trace(radius)
-        {
-            self.trim(&own, &path, transform);
-        }
+        let bounds = self.quads.group_bounds.take();
+        let scissor = if let Some((area, radius, transform)) = clipped_to {
+            let rect = clip_scissor(area, radius, transform, canvas.width(), canvas.height());
+            if let Some([_, _, 0, _] | [_, _, _, 0]) = rect {
+                self.give_back(own);
+                return;
+            }
+            if rect.is_none()
+                && let Some(path) = area.trace(radius)
+            {
+                if crate::timing::enabled() {
+                    eprintln!(
+                        "gpu clip trim area {area:?} radius {radius:?} transform {transform:?}"
+                    );
+                }
+                self.trim(&own, &path, transform);
+            }
+            rect
+        } else {
+            bounds.and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()))
+        };
 
         self.composite.run_scissored(
             &self.device,
@@ -516,6 +526,34 @@ fn device_area(area: Area, transform: Transform) -> Area {
     )
 }
 
+// Unlike group bounds, these edges define coverage. Padding would leak clipped pixels.
+fn clip_scissor(
+    area: Area,
+    radius: Corners,
+    transform: Transform,
+    width: u32,
+    height: u32,
+) -> Option<[u32; 4]> {
+    if radius.to_array() != [0.0; 4]
+        || !straight(transform)
+        || area.width <= 0.0
+        || area.height <= 0.0
+    {
+        return None;
+    }
+
+    // Match trim's f64 affine applied to the f32 endpoints from Area::trace.
+    let edge = |value: f32, scale: f32, offset: f32, limit: u32| {
+        let pixel = f64::from(value) * f64::from(scale) + f64::from(offset);
+        (pixel.fract() == 0.0).then(|| (pixel as u32).min(limit))
+    };
+    let x = edge(area.x, transform.sx, transform.tx, width)?;
+    let y = edge(area.y, transform.sy, transform.ty, height)?;
+    let right = edge(area.x + area.width, transform.sx, transform.tx, width)?;
+    let bottom = edge(area.y + area.height, transform.sy, transform.ty, height)?;
+    Some([x, y, right - x, bottom - y])
+}
+
 fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip> {
     let scale = transform.even_scale()?;
 
@@ -529,6 +567,61 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
 mod tests {
     use super::*;
     use crate::graphics::{BezierPath, Color, PathBuilder};
+
+    #[test]
+    fn clip_scissor_uses_exact_device_edges_without_padding() {
+        let area = Area::new(1.5, 2.0, 10.0, 6.0);
+        let transform = Transform::from_row(2.0, 0.0, 0.0, 3.0, 4.0, -1.0);
+        assert_eq!(
+            clip_scissor(area, Corners::default(), transform, 80, 60),
+            Some([7, 5, 20, 18])
+        );
+    }
+
+    #[test]
+    fn clip_scissor_clamps_partial_and_fully_offscreen_rectangles() {
+        let scissor = |x| {
+            clip_scissor(
+                Area::new(x, 4.0, 20.0, 20.0),
+                Corners::default(),
+                Transform::IDENTITY,
+                30,
+                16,
+            )
+        };
+        assert_eq!(scissor(-5.0), Some([0, 4, 15, 12]));
+        assert_eq!(scissor(40.0), Some([30, 4, 0, 12]));
+    }
+
+    #[test]
+    fn clip_scissor_preserves_trim_for_unsupported_edges() {
+        let area = Area::new(1.0, 2.0, 10.0, 6.0);
+        let square = Corners::default();
+        for transform in [
+            Transform::from_translate(0.5, 0.0),
+            Transform::from_rotate(45.0),
+            Transform::from_scale(-1.0, 1.0),
+            Transform::from_translate(f32::NAN, 0.0),
+        ] {
+            assert_eq!(clip_scissor(area, square, transform, 80, 60), None);
+        }
+        let fractional = Area {
+            height: 6.25,
+            ..area
+        };
+        assert_eq!(
+            clip_scissor(fractional, square, Transform::IDENTITY, 80, 60),
+            None
+        );
+        let rounded = Corners {
+            bottom_left: 1.0,
+            ..square
+        };
+        assert_eq!(
+            clip_scissor(area, rounded, Transform::IDENTITY, 80, 60),
+            None
+        );
+    }
 
     fn rectangle(transform: Transform) -> Command {
         Command::Rectangle {
