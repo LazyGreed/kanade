@@ -65,6 +65,20 @@ pub fn run_guarded(
     keep(program, args, stop, spawn_guarded, || Ok(()), follow)
 }
 
+fn transient_spawn(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+            | io::ErrorKind::OutOfMemory
+            | io::ErrorKind::ExecutableFileBusy
+            | io::ErrorKind::ResourceBusy
+    ) || error.raw_os_error().is_some_and(|code| {
+        code == rustix::io::Errno::MFILE.raw_os_error()
+            || code == rustix::io::Errno::NFILE.raw_os_error()
+    })
+}
+
 fn keep(
     program: &str,
     args: &[&str],
@@ -92,6 +106,15 @@ fn keep(
 
             let mut child = match spawn(program, args) {
                 Ok(child) => child,
+                Err(error) if transient_spawn(&error) => {
+                    drop(running);
+                    let pause = backoff.failed();
+                    eprintln!("kanade: cannot start {command} ({error}), retrying in {pause:?}");
+                    if stop.pause(pause) {
+                        return None;
+                    }
+                    continue;
+                }
                 Err(error) => return Some(error),
             };
 
@@ -738,6 +761,14 @@ fn follow(output: impl BufRead, announces: fn(&str) -> bool, send: &Sender<Messa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_spawn_failures_allow_the_monitor_to_reconnect() {
+        assert!(transient_spawn(&io::ErrorKind::WouldBlock.into()));
+        assert!(transient_spawn(&rustix::io::Errno::MFILE.into()));
+        assert!(!transient_spawn(&io::ErrorKind::NotFound.into()));
+        assert!(!transient_spawn(&io::ErrorKind::PermissionDenied.into()));
+    }
 
     // the text of a dictation reaches the program on stdin, and is in no error when it fails
     #[test]
