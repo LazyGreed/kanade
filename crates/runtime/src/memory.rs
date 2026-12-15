@@ -1,5 +1,7 @@
+use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::allocator;
 use crate::changes;
@@ -49,8 +51,65 @@ pub(crate) fn trim_caches() {
         crate::widgets::text_input::fields::forget_prefixed("settings ");
         crate::widgets::scroll_area::offsets::forget_prefixed("settings ");
     }
-    crate::graphics::release_pool();
+    crate::graphics::Gpu::poll_device();
     allocator::trim_heap();
+}
+
+const POOL_IDLE: Duration = Duration::from_secs(3);
+
+pub(crate) type PoolTimer = Box<dyn FnMut(Option<Instant>)>;
+
+// The two Vello renderers share a lifetime on the UI thread. Only a visit trim
+// arms eviction. Subsequent draws move that one deadline until rendering stops.
+#[derive(Default)]
+struct PoolIdle {
+    deadline: Option<Instant>,
+    timer: Option<PoolTimer>,
+}
+
+impl PoolIdle {
+    fn used(&mut self, now: Instant) {
+        self.deadline = Some(now + POOL_IDLE);
+        if let Some(update) = &mut self.timer {
+            update(self.deadline);
+        }
+    }
+
+    fn arm(&mut self, schedule: impl FnOnce(Instant) -> PoolTimer) {
+        if self.timer.is_none()
+            && let Some(deadline) = self.deadline
+        {
+            self.timer = Some(schedule(deadline));
+        }
+    }
+
+    fn released(&mut self) {
+        self.deadline = None;
+        if let Some(mut cancel) = self.timer.take() {
+            cancel(None);
+        }
+    }
+}
+
+thread_local! {
+    static POOL: RefCell<PoolIdle> = RefCell::default();
+}
+
+pub(crate) fn pool_used() {
+    POOL.with_borrow_mut(|pool| pool.used(Instant::now()));
+}
+
+pub(crate) fn pool_released() {
+    POOL.with_borrow_mut(PoolIdle::released);
+}
+
+pub(crate) fn defer_pool_release(schedule: impl FnOnce(Instant) -> PoolTimer) {
+    POOL.with_borrow_mut(|pool| pool.arm(schedule));
+}
+
+// The loop removes the expired source itself. Only explicit teardown cancels it.
+pub(crate) fn pool_timeout() {
+    POOL.with_borrow_mut(|pool| pool.timer = None);
 }
 
 #[cfg(test)]
@@ -62,6 +121,50 @@ pub(crate) fn trim_if_due() -> bool {
     trim_caches();
 
     true
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn reopening_and_continuous_use_move_one_deadline() {
+        let mut pool = PoolIdle::default();
+        pool.arm(|_| panic!("no renderer to evict"));
+        let start = Instant::now();
+        pool.used(start);
+        let updates = Rc::new(RefCell::new(Vec::new()));
+        pool.arm(|deadline| {
+            assert_eq!(deadline, start + Duration::from_secs(3));
+            let updates = Rc::clone(&updates);
+            Box::new(move |next| updates.borrow_mut().push(next))
+        });
+        for second in 1..=10 {
+            let now = start + Duration::from_secs(second);
+            pool.used(now);
+            assert_eq!(updates.borrow()[second as usize - 1], Some(now + POOL_IDLE));
+            pool.arm(|_| panic!("duplicate timer"));
+        }
+        pool.released();
+        pool.released();
+        assert_eq!(updates.borrow().len(), 11);
+        assert_eq!(updates.borrow().last(), Some(&None));
+        pool.arm(|_| panic!("explicit teardown left a deadline"));
+    }
+
+    #[test]
+    fn expiration_disarms_until_another_visit_trim() {
+        pool_used();
+        defer_pool_release(|_| Box::new(|_| panic!("expired timer was updated")));
+        pool_timeout();
+        pool_released();
+        pool_used();
+        POOL.with_borrow(|pool| assert!(pool.timer.is_none()));
+        defer_pool_release(|_| Box::new(|next| assert!(next.is_none())));
+        POOL.with_borrow(|pool| assert!(pool.timer.is_some()));
+        pool_released();
+    }
 }
 
 #[cfg(test)]
