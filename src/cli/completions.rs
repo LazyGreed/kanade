@@ -235,6 +235,11 @@ mod tests {
         };
 
         // alternatives, a word followed by a placeholder, and a word with words of its own
+        for word in ["export", "inspect", "migrate", "import"] {
+            assert!(completes(&["config"], word));
+        }
+        assert!(completes(&["plugin"], "inspect"));
+        assert!(completes(&["plugin"], "run"));
         assert!(completes(&["wifi"], "toggle"));
         assert!(completes(&["timer"], "pomodoro"));
         assert!(completes(&["google-calendar"], "sign-in"));
