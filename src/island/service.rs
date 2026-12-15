@@ -2139,6 +2139,33 @@ mod tests {
         assert!(!island.track(MONITOR).unwrap().target().playing);
     }
 
+    #[test]
+    fn playback_changes_keep_the_split_target_and_do_not_start_a_body_fade() {
+        let start = Instant::now();
+        let mut island = focused_on(MONITOR, start);
+        let song = |playing| {
+            media().with_detail(Detail::Media(Track {
+                title: "Song".into(),
+                playing,
+                ..Track::default()
+            }))
+        };
+        island.post(timer("a"), start);
+        island.post(song(true), start);
+        island.input(MONITOR, Input::Wheel(1.0), start);
+        let widths = |width| HashMap::from([(media().id().clone(), width)]);
+        island.measure_compact(widths(140), start);
+        let at = start + ms(1000);
+        assert_eq!(segments(&island).0.as_ref(), Some(media().id()));
+        assert_eq!(island.presentation(MONITOR), Presentation::Split);
+        let width = island.compact_width(MONITOR, None);
+        island.post(song(false), at);
+        assert!(!island.measure_compact(widths(125), at));
+        assert_eq!(island.compact_width(MONITOR, None), width);
+        assert_eq!(presentations(&island, at), [(Presentation::Split, 1.0)]);
+        assert!(island.settled(MONITOR, at));
+    }
+
     // a Satellite coming out keeps the island asking for frames until it is in place
     #[test]
     fn a_satellite_coming_out_is_not_settled() {
@@ -3037,6 +3064,36 @@ mod tests {
 
     fn auto(key: &str) -> Activity {
         arriving(key, Priority::Passive, Lifetime::Persistent)
+    }
+
+    #[test]
+    fn satellite_only_notices_never_take_an_open_surface() {
+        let now = Instant::now();
+        let mut island = focused_on(MONITOR, now);
+        island.open(MONITOR, Surface::Media, now);
+        island.post(battery().on_output(OTHER), now);
+        island.post(auto("7").on_output(MONITOR), now);
+        assert_eq!(island.surface(), Some(Surface::Media));
+        assert!(!island.auto());
+    }
+
+    #[test]
+    fn lower_priority_auto_expand_cannot_cover_a_critical_alert_under_feedback() {
+        let start = Instant::now();
+        let mut island = focused_on(MONITOR, start);
+        island.post(battery(), start);
+        island.post(
+            fixture::shown(Id::new(Kind::Volume, "speaker"), Priority::Feedback, OSD),
+            start,
+        );
+        island.post(auto("7"), start);
+        assert!(!island.auto());
+        island.expire(start + OSD);
+        assert_eq!(shown(&island, MONITOR, start + OSD), Some(battery()));
+        assert!(!island.expanded(MONITOR));
+        island.withdraw(battery().id(), start + OSD);
+        island.post(auto("8"), start + OSD);
+        assert!(island.auto());
     }
 
     #[test]

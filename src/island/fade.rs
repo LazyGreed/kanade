@@ -117,8 +117,14 @@ impl<T: InPlace> Crossfade<T> {
      * keeps its opacity, so a body re-aimed mid-leg or settled shows no fade again
      */
     pub fn rebase(&mut self, progress: f32) {
+        if progress >= 1.0 {
+            self.from = None;
+            self.start = 1.0;
+            self.arrival = 1.0;
+            return;
+        }
         let [from, to] = self.shown(progress);
-        let into = fade_in(progress);
+        let into = self.enter(progress);
         let arrival = self.arrival + (1.0 - self.arrival) * into;
 
         self.from = from;
@@ -126,18 +132,28 @@ impl<T: InPlace> Crossfade<T> {
         self.arrival = arrival;
     }
 
+    // A reversal has nothing left to clear. Resume from the displayed opacity
+    // immediately, including when the new request lands in the empty handoff.
+    fn enter(&self, progress: f32) -> f32 {
+        if self.from.is_none() {
+            1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
+        } else {
+            fade_in(progress)
+        }
+    }
+
     // what shows at `progress` of the current leg, and how strongly; never both at once
     pub fn shown(&self, progress: f32) -> [Option<(T, f32)>; 2] {
         let out = fade_out(progress);
-        let into = fade_in(progress);
+        let into = self.enter(progress);
 
-        let from = self
-            .from
-            .clone()
-            .map(|(content, opacity)| (content, opacity * out));
-        let to = (self.to.clone(), self.start + (1.0 - self.start) * into);
-
-        [from, Some(to)].map(|shown| shown.filter(|&(_, opacity)| opacity > 0.0))
+        let from = self.from.as_ref().and_then(|(content, opacity)| {
+            let opacity = opacity * out;
+            (opacity > 0.0).then(|| (content.clone(), opacity))
+        });
+        let opacity = self.start + (1.0 - self.start) * into;
+        let to = (opacity > 0.0).then(|| (self.to.clone(), opacity));
+        [from, to]
     }
 
     // The view applies this same arrival to every section, including while it fades out.
@@ -145,7 +161,7 @@ impl<T: InPlace> Crossfade<T> {
         if self.from.is_some() && progress < OUT_END {
             self.from_arrival
         } else {
-            let into = fade_in(progress);
+            let into = self.enter(progress);
             self.arrival + (1.0 - self.arrival) * into
         }
     }
@@ -169,7 +185,8 @@ pub struct Dissolve<T> {
 
     to: T,
 
-    // 0 to 1, how far `to` has risen
+    // The blend at reversal, then progress along the remaining distance.
+    start: f32,
     rise: Spring<1>,
 }
 
@@ -179,6 +196,7 @@ impl<T: InPlace> Dissolve<T> {
         Self {
             from: None,
             to: content,
+            start: 1.0,
             rise: Spring::new([1.0], mode),
         }
     }
@@ -207,10 +225,17 @@ impl<T: InPlace> Dissolve<T> {
 
         let previous = std::mem::replace(&mut self.to, next);
 
-        if self.from(now).is_some() && self.rise(now) < 0.5 {
+        let reversing = self.from(now).is_some_and(|old| old.in_place(&self.to));
+        if !reversing && self.from(now).is_some() && self.rise(now) < 0.5 {
             return;
         }
 
+        self.start = if reversing { 1.0 - self.rise(now) } else { 0.0 };
+        if self.start == 1.0 {
+            self.from = None;
+            self.rise.arrive();
+            return;
+        }
         self.from = Some(previous);
         self.rise = Spring::new([0.0], self.rise.mode());
         self.rise.to([1.0], response, now);
@@ -223,7 +248,7 @@ impl<T: InPlace> Dissolve<T> {
 
     // how strongly the new one shows over it, 0 to 1
     pub fn rise(&self, now: Instant) -> f32 {
-        self.rise.progress(now)
+        self.start + (1.0 - self.start) * self.rise.progress(now)
     }
 
     pub fn settled(&self, now: Instant) -> bool {
@@ -231,13 +256,10 @@ impl<T: InPlace> Dissolve<T> {
     }
 }
 
-/*
- * one thing that changes where it stands, like a title, swapped through nothing: the old dissolves
- * ahead of the apex (`OUT_END`), and the new enters cleanly at `IN_START`
- */
+// Symmetric text opacity keeps a title at the same strength when the covers reverse.
 pub fn swap<T>(from: Option<T>, to: T, rise: f32) -> (T, f32) {
     match from {
-        Some(from) if rise < OUT_END => (from, fade_out(rise)),
+        Some(from) if rise < 0.5 => (from, fade_in(1.0 - rise)),
         Some(_) => (to, fade_in(rise)),
         None => (to, 1.0),
     }
@@ -287,6 +309,40 @@ mod tests {
                     (showing(&fade, 0.0) - before).abs() < 1e-6,
                     "{next} at {progress}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_reversal_or_an_empty_handoff_recovers_immediately() {
+        for progress in [0.2, 0.44] {
+            let mut fade = Crossfade::new(1);
+            fade.to(2, 0.0);
+            let before = showing(&fade, progress);
+            fade.to(1, progress);
+            assert_eq!(showing(&fade, 0.0), before);
+            assert!(showing(&fade, 0.1) > before);
+        }
+    }
+
+    #[test]
+    fn reversing_a_track_keeps_cover_and_title_opacity() {
+        let start = Instant::now();
+        let response = Duration::from_millis(100);
+        for mode in [Mode::Spring, Mode::Reduced] {
+            for elapsed in [0, 15, 65] {
+                let mut track = Dissolve::new(1u8, mode);
+                track.to(2, response, start);
+                let now = start + Duration::from_millis(elapsed);
+                let before = track.rise(now);
+                let line = swap(track.from(now).copied(), *track.target(), before);
+                track.to(1, response, now);
+                assert!((track.rise(now) + before - 1.0).abs() < 1e-6);
+                let after = swap(track.from(now).copied(), *track.target(), track.rise(now));
+                assert_eq!(line.0, after.0);
+                assert!((line.1 - after.1).abs() < 1e-6);
+                assert_eq!(track.settled(now), elapsed == 0);
+                assert!(track.settled(now + response * 3));
             }
         }
     }

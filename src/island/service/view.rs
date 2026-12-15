@@ -114,7 +114,10 @@ impl IslandService {
         changed
     }
 
-    pub fn measure_compact(&mut self, widths: HashMap<Id, u16>, now: Instant) -> bool {
+    pub fn measure_compact(&mut self, mut widths: HashMap<Id, u16>, now: Instant) -> bool {
+        // Use the full compact slot for media. Title, transport state and privacy
+        // indicators share that space without moving the Split hit boundary.
+        widths.retain(|id, _| id.kind() != Kind::Media);
         if self.sizes.compact == widths {
             return false;
         }
