@@ -22,9 +22,9 @@ use std::time::Instant;
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Button, Canvas, Center, Circle, Color, Column, Cursor, End, Horizontal, InputArea, Key,
-    Keyboard, Layer, LayerWindow, Monitor, Rectangle, Row, Shape, Size, Stack, Start, Text,
-    Vertical, Widget, WindowSize, Zone, children,
+    Button, Center, Color, Column, Cursor, End, Horizontal, InputArea, Key, Keyboard, Layer,
+    LayerWindow, Monitor, Rectangle, Row, Size, Stack, Start, Text, Vertical, Widget, WindowSize,
+    Zone, children,
 };
 
 use self::notes::Notes;
@@ -1062,110 +1062,13 @@ fn clock_face(corner: Corner, config: &config::Config) -> impl Widget + use<> {
 }
 
 // the time as dots, none when a glyph is not in the matrix
-fn dot_time(text: &str) -> Option<Canvas> {
-    let mut shapes: Vec<Box<dyn Shape>> = Vec::new();
-    let mut x = 0.0;
-
-    for letter in text.chars() {
-        let (rows, columns) = glyph(letter)?;
-
-        for (row, bits) in rows.iter().enumerate() {
-            for column in 0..columns {
-                if bits & (1 << (columns - 1 - column)) == 0 {
-                    continue;
-                }
-
-                shapes.push(Box::new(
-                    Circle::new()
-                        .center(
-                            x + column as f32 * DOT_PITCH + DOT_PITCH / 2.0,
-                            row as f32 * DOT_PITCH + DOT_PITCH / 2.0,
-                        )
-                        .radius(DOT_RADIUS)
-                        .fill(theme::ON_SCENE),
-                ));
-            }
-        }
-
-        x += (columns as f32 + 1.0) * DOT_PITCH;
-    }
-
-    if shapes.is_empty() {
-        return None;
-    }
-
-    Some(
-        Canvas::new()
-            .width(x - DOT_PITCH)
-            .height(DOT_HEIGHT)
-            .shapes(shapes),
-    )
+fn dot_time(text: &str) -> Option<impl Widget + use<>> {
+    theme::dots::fixed(text, glyph, DOT_PITCH, DOT_RADIUS, theme::ON_SCENE)
 }
 
-// one glyph of the matrix: its seven rows, a bit a dot from the left, and how many columns it has
-fn glyph(letter: char) -> Option<([u8; 7], usize)> {
+fn glyph(letter: char) -> Option<([u8; theme::dots::ROWS], usize)> {
     let (rows, columns) = match letter {
-        '0' => (
-            [
-                0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '1' => (
-            [
-                0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-            ],
-            5,
-        ),
-        '2' => (
-            [
-                0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-            ],
-            5,
-        ),
-        '3' => (
-            [
-                0b11111, 0b00010, 0b00100, 0b00010, 0b00001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '4' => (
-            [
-                0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-            ],
-            5,
-        ),
-        '5' => (
-            [
-                0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '6' => (
-            [
-                0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '7' => (
-            [
-                0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-            ],
-            5,
-        ),
-        '8' => (
-            [
-                0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-            ],
-            5,
-        ),
-        '9' => (
-            [
-                0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-            ],
-            5,
-        ),
-        ':' => ([0b0, 0b0, 0b1, 0b0, 0b1, 0b0, 0b0], 1),
+        '0'..='9' | ':' | ' ' => return theme::dots::glyph(letter),
         'A' => (
             [
                 0b00100, 0b01010, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001,
@@ -1184,7 +1087,6 @@ fn glyph(letter: char) -> Option<([u8; 7], usize)> {
             ],
             5,
         ),
-        ' ' => ([0; 7], 2),
         _ => return None,
     };
 
@@ -1258,6 +1160,17 @@ mod tests {
         }
 
         assert!(dot_time("10:05 Z").is_none());
+        assert!(dot_time("10.05").is_none());
+        assert!(dot_time(" ").is_none());
+    }
+
+    #[test]
+    fn clock_keeps_fixed_cells_and_one_column_between_glyphs() {
+        for (time, columns) in [("1:05 AM", 34), ("12:59 PM", 40)] {
+            let dots = dot_time(time).unwrap();
+            assert!(matches!(dots.width(), Size::Fixed(w) if w == columns as f32 * DOT_PITCH));
+            assert!(matches!(dots.height(), Size::Fixed(DOT_HEIGHT)));
+        }
     }
 
     // the track's title while the media Module is off: the line stands without the buttons' row,
