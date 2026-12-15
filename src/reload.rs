@@ -19,7 +19,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
-use kanade_runtime::{MutexExt, service::Service};
+use kanade_runtime::{
+    Monitors, MutexExt, Toplevels,
+    service::{self, Service},
+};
+
+use crate::config::context::{self, Rules, Snapshot};
+use crate::look::Profile;
+use crate::sources::{
+    battery::BatteryLevel,
+    fullscreen::{self, Fullscreen},
+    niri::Niri,
+    privacy::Privacy,
+    umbriel::Umbriel,
+};
 
 use crate::atomic::{self, Mode};
 use crate::config::{self, Config, Place};
@@ -39,6 +52,8 @@ static SAID_LAST_GOOD: AtomicBool = AtomicBool::new(false);
 
 // what the reloads came to, for `status`
 struct State {
+    rules: Option<Rules>,
+    overlay: Overlay,
     // the configs that applied, the one read at start the first
     generation: u64,
 
@@ -60,6 +75,8 @@ struct State {
 
 // held for a whole reload, so the watch and an IPC reload never interleave
 static STATE: Mutex<State> = Mutex::new(State {
+    rules: None,
+    overlay: Overlay(None),
     generation: 1,
     error: None,
     pending: Vec::new(),
@@ -77,17 +94,142 @@ pub enum Outcome {
     Invalid(Vec<String>),
 }
 
+// Keep the accepted manual/scheduled appearance separate from transient shell-only changes.
+struct Overlay(Option<(Profile, config::Appearance)>);
+
+impl Overlay {
+    fn base<'a>(&'a self, current: &'a config::Appearance) -> &'a config::Appearance {
+        self.0.as_ref().map_or(current, |(_, base)| base)
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        self.0.as_ref().map(|(profile, _)| *profile)
+    }
+
+    fn refresh(&mut self, next: &mut Config, seconds: i64) -> bool {
+        let profile = self.profile();
+        if let Some((_, base)) = &self.0 {
+            next.appearance = base.clone();
+        }
+        let changed = next.refresh_tone(seconds);
+        self.0 = None;
+        self.apply(&mut next.appearance, profile);
+        changed
+    }
+
+    fn apply(&mut self, current: &mut config::Appearance, profile: Option<Profile>) {
+        if let Some((_, base)) = self.0.take() {
+            *current = base;
+        }
+        if let Some(profile) = profile {
+            let next = current.with_context(profile);
+            self.0 = Some((profile, std::mem::replace(current, next)));
+        }
+    }
+}
+
+static CONTEXTS: AtomicBool = AtomicBool::new(false);
+
+impl State {
+    fn set_rules(&mut self, rules: Rules) {
+        self.rules = rules.enabled().then_some(rules);
+        CONTEXTS.store(self.rules.is_some(), Ordering::Release);
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        let rules = self.rules.as_ref()?;
+        let mut now = Snapshot::default();
+        if modules::on("battery") {
+            now.battery = BatteryLevel::read().draining_percent();
+        }
+        now.casting = modules::on("privacy") && Privacy::read().casting();
+        let (app, output) = focus();
+        now.app = app;
+        if let Some(name) = output {
+            now.fullscreen = Monitors::read()
+                .all()
+                .iter()
+                .any(|monitor| monitor.name == name && fullscreen::covers(monitor));
+        }
+        rules.select(&now)
+    }
+}
+
+// Read the app and output from one snapshot. Only the selected backend runs its stream.
+fn focus() -> (Option<String>, Option<String>) {
+    {
+        let umbriel = Umbriel::read();
+        if umbriel.connected {
+            let seen = &umbriel.seen;
+            return (
+                seen.focused_window.as_ref().and_then(|w| w.app_id.clone()),
+                seen.focused_output.clone(),
+            );
+        }
+    }
+    let niri = Niri::read();
+    if !niri.is_connected() {
+        return (None, None);
+    }
+    let seen = &niri.seen;
+    (
+        seen.focused_window.as_ref().and_then(|w| w.app_id.clone()),
+        seen.focused_output.clone(),
+    )
+}
+
+fn context_changed() {
+    if !CONTEXTS.load(Ordering::Acquire) {
+        return;
+    }
+    kanade_runtime::worker::run_latest("context-profile", || {
+        let mut state = STATE.locked();
+        let profile = state.profile();
+        if profile == state.overlay.profile() {
+            return;
+        }
+        let running = config::get();
+        let mut next = (*running).clone();
+        state.overlay.apply(&mut next.appearance, profile);
+        if next.appearance != running.appearance {
+            config::install(next);
+            view::resize(&mut IslandService::write());
+            config::announce();
+        }
+    });
+}
+
 // the watch's thread; one that cannot watch says so, and `config reload` still reloads
 pub fn spawn() {
     // the config read at start is the last good one until a reload applies another
-    let applied = config::applied();
-    STATE.locked().last_good = applied;
+    let mut applied = config::applied();
+    let mut problems = Vec::new();
+    let rules = Rules::read(&mut problems, &mut applied);
+    {
+        let mut state = STATE.locked();
+        state.last_good = applied;
+        if !problems.is_empty() {
+            let error = problems.join("\n");
+            eprintln!("kanade: {error}");
+            state.error = Some(error);
+        }
+        state.set_rules(rules);
+    }
+    service::watch::<BatteryLevel>(context_changed);
+    service::watch::<Privacy>(context_changed);
+    service::watch::<Monitors>(context_changed);
+    service::watch::<Toplevels>(context_changed);
+    service::watch::<Fullscreen>(context_changed);
+    service::watch::<Niri>(context_changed);
+    service::watch::<Umbriel>(context_changed);
+    context_changed();
 
     // at start, handed to the worker as every other write of it is
     keep_last_good();
 
     supervise::spawn("config", || {
-        let places = config::places();
+        let mut places = config::places();
+        places.extend(context::path().map(Place::File));
 
         if let Err(error) = watch(&places, || drop(reload())) {
             let why = format!("config changes are not followed, reload by hand: {error}");
@@ -105,7 +247,8 @@ pub fn spawn() {
  */
 pub fn reload() -> Outcome {
     let mut state = STATE.locked();
-    let (read, problems, applied) = config::read_applied();
+    let (read, mut problems, mut applied) = config::read_applied();
+    let rules = Rules::read(&mut problems, &mut applied);
     let running = config::get();
 
     let outcome = judge(&running, &read, problems);
@@ -113,7 +256,13 @@ pub fn reload() -> Outcome {
 
     match &outcome {
         Outcome::Valid(pending) => {
-            let next = config::restarted(&running, read);
+            let mut next = config::restarted(&running, read);
+            let old_base = state.overlay.base(&running.appearance);
+            let sync = sync_changed(old_base, &next.appearance).then(|| next.clone());
+            state.set_rules(rules);
+            let profile = state.profile();
+            state.overlay = Overlay(None);
+            state.overlay.apply(&mut next.appearance, profile);
 
             if next != *running {
                 let scales = config::ui_scales(&next);
@@ -135,10 +284,6 @@ pub fn reload() -> Outcome {
                     kanade_runtime::set_ui_scales(scale, outputs);
                 }
 
-                if sync_changed(&running.appearance, &next.appearance) {
-                    appearance::sync(&next);
-                }
-
                 // Geometry and timings reach the Island together before the next frame.
                 {
                     // Read under the write, so an output changing meanwhile cannot land first.
@@ -151,6 +296,9 @@ pub fn reload() -> Outcome {
                 config::announce();
             }
 
+            if let Some(base) = sync {
+                appearance::sync(&base);
+            }
             modules::reread();
 
             state.generation += 1;
@@ -213,23 +361,31 @@ fn sync_changed(old: &config::Appearance, new: &config::Appearance) -> bool {
 
 // Use the last accepted settings even if the file currently contains an error.
 pub(crate) fn refresh_tone() {
-    let state = STATE.locked();
+    let mut state = STATE.locked();
     let running = config::get();
     if !running.appearance.automatic() {
         return;
     }
     let mut next = (*running).clone();
-    if !next.refresh_tone(crate::clock::unix_seconds()) {
+    if !state
+        .overlay
+        .refresh(&mut next, crate::clock::unix_seconds())
+    {
         return;
     }
     let tone = next.appearance.tone;
+    let sync = next.appearance.sync.then(|| {
+        let mut base = next.clone();
+        base.appearance = state.overlay.base(&next.appearance).clone();
+        base
+    });
     config::install(next);
     if tone != running.appearance.tone {
         appearance::tone_changed(tone);
         hooks::fire_with(Event::Tone, tone.name());
     }
-    if running.appearance.sync {
-        appearance::sync(&config::get());
+    if let Some(base) = sync {
+        appearance::sync(&base);
     }
     view::resize(&mut IslandService::write());
     config::announce();
@@ -314,7 +470,8 @@ fn keep_at(path: &Path, files: &[PathBuf]) -> io::Result<()> {
 
 // what a reload would come to, changing nothing
 pub fn validate() -> Outcome {
-    let (read, problems) = config::read();
+    let (read, mut problems) = config::read();
+    Rules::read(&mut problems, &mut Vec::new());
 
     judge(&config::get(), &read, problems)
 }
@@ -546,6 +703,32 @@ fn relevant(watches: &HashMap<WatchDescriptor, Vec<Want>>, event: &inotify::Even
 #[cfg(test)]
 mod tests {
     #[test]
+    fn context_switches_restore_the_current_schedule_and_keep_contrast() {
+        use crate::look::{Finish, ToneMode};
+        let mut cfg = Config::default();
+        cfg.appearance.high_contrast = true;
+        cfg.appearance.profile_mode = ToneMode::Sun;
+        cfg.location = Some(config::Location::new(0., 0.).unwrap());
+        cfg.refresh_tone(43_200);
+        assert_eq!(cfg.appearance.profile, Profile::Notebook);
+        let mut overlay = Overlay(None);
+        overlay.apply(&mut cfg.appearance, Some(Profile::Glass));
+        assert_eq!(cfg.appearance.finish, Finish::Mono);
+        overlay.apply(&mut cfg.appearance, Some(Profile::Custom));
+        assert_eq!(cfg.appearance.profile, Profile::Custom);
+        overlay.apply(&mut cfg.appearance, None);
+        assert_eq!(cfg.appearance.profile, Profile::Notebook);
+        let mut night = cfg.clone();
+        night.refresh_tone(86_400);
+        overlay.apply(&mut cfg.appearance, Some(Profile::Notebook));
+        assert!(overlay.refresh(&mut cfg, 86_400));
+        assert_eq!(cfg.appearance.profile, Profile::Notebook);
+        overlay.apply(&mut cfg.appearance, None);
+        assert_eq!(cfg.appearance, night.appearance);
+        assert_eq!(cfg.appearance.profile, Profile::Studio);
+    }
+
+    #[test]
     fn sync_tracks_colors_and_app_overrides_only_when_enabled() {
         for change in [
             |a: &mut config::Appearance| a.surface = Some("#012345".into()),
@@ -688,6 +871,8 @@ mod tests {
             error: None,
             pending: Vec::new(),
             noticed: None,
+            rules: None,
+            overlay: Overlay(None),
             last_good: vec![PathBuf::from("/home/a/.config/kanade/config.toml")],
         };
 
@@ -734,6 +919,8 @@ mod tests {
             error: None,
             pending: Vec::new(),
             noticed: None,
+            rules: None,
+            overlay: Overlay(None),
             last_good: Vec::new(),
         };
 

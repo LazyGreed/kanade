@@ -436,7 +436,11 @@ mod tests {
     #[test]
     fn the_charger_shows_when_it_goes_in_or_out_and_not_while_it_is_unknown() {
         let mut seen = Charger::default();
-        let level = |percent, charging| BatteryLevel { percent, charging };
+        let level = |percent, charging| BatteryLevel {
+            percent,
+            charging,
+            draining: !charging,
+        };
 
         assert_eq!(seen.step(level(Some(50), false)), None);
 
