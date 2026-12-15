@@ -35,3 +35,36 @@ Version 1 also accepts `font`, `icon_theme` and `cursor_theme`. Use installed na
 The `preset` commands work offline. See [Community](Community.md) to download a shared preset or publish a Desk widget. Unset optional preferences are omitted on export. Import leaves omitted keys, per-output overrides, accessibility preferences and automatic tone schedules alone. Those local choices can affect the result.
 
 Use a name of 1–80 characters on one line and a local UTF-8 TOML file up to 16 KiB. `inspect` checks it without writing. An unknown key, unsupported version or invalid value rejects the whole preset. Import writes all changes together to the Settings file. The running shell watches that file and reloads it. Restart Kanade for font changes and reopen existing windows for scale changes.
+
+## Temporary profiles
+
+Create `$XDG_CONFIG_HOME/kanade/automation/contexts.toml` (normally `~/.config/kanade/automation/contexts.toml`). Include only the sections you want. Replace the example app IDs with the exact, case-sensitive IDs your compositor reports.
+
+```toml
+[presentation]
+profile = "studio"
+fullscreen_apps = ["libreoffice-impress"]
+
+[gaming]
+profile = "glass"
+apps = ["steam_app_12345"]
+
+[work]
+profile = "notebook"
+apps = ["dev.zed.Zed", "foot"]
+
+[battery]
+profile = "studio"
+at_or_below = 30
+```
+
+The first match in this priority order wins, regardless of file order.
+
+1. **Presentation** applies while the privacy module reports an open screen cast, including paused casts and recordings. Optionally list presentation apps that also trigger it when focused and fullscreen.
+2. **Gaming** requires a listed app in focus and fullscreen on the focused output.
+3. **Work** requires a listed app in focus, including windowed apps.
+4. **Battery** requires the battery module to report a percentage and no charger. Omit `at_or_below` to match any percentage, or set it to 0–100 inclusive.
+
+Each section needs a `profile` of `studio`, `notebook`, `glass` or `custom`. The last uses your configured finish, corners and accent. Tone schedules and high contrast still apply. When a match ends, Kanade uses the next match or restores your current manual or scheduled profile. These changes affect the shell only and leave Settings and desktop appearance sync alone.
+
+Kanade watches this UTF-8 file (up to 16 KiB). Run `kanade config validate` without a filename to check all files in the running shell. Invalid values, unknown fields and commands reject the file at startup or keep the previous configuration on reload. Delete the file to disable automation.
