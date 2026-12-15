@@ -21,7 +21,9 @@ KANADE_FRAMES=1 kanade 2>frames.log
 scripts/perf frames frames.log
 ```
 
-The script reports p50, p95 and p99 for submitted frames across all windows. `work_misses` counts redraws whose CPU work through submission exceeded one refresh period at 60, 120 or 144 Hz. GPU completion and compositor presentation are unknown, so these counts cannot tell you how many frames the display dropped.
+The first line gives p50, p95 and p99 CPU time from redraw start through submission. The second gives gaps between the starts of redraws that submitted, including time spent on intervening skipped redraws. The renderer logs each interval to 0.1 ms. The analyzer drops the first interval per namespace and resets on zero. A log without usable intervals reports gaps as unavailable.
+
+Use `--window kanade` for the Island on one output. Multiple outputs can share a namespace. A whole-session log includes startup and idle pauses, so use a single interaction or the stress script's active sample to judge pacing. At 60, 120 and 144 Hz, `work_misses` and `gap_misses` count samples longer than one refresh period. These are comparisons against budgets. They cannot establish the display refresh rate, GPU completion time or dropped frames.
 
 The [runtime diagnostics](../../crates/runtime/src/diagnostics.rs) keep only the last 512 successful redraws. Their GPU estimate counts retained image textures, spare textures and the glyph atlas. It excludes padding, driver allocations, Vello and in-flight work.
 
@@ -33,12 +35,16 @@ Run [scripts/stress](../../scripts/stress) from the repository root with a built
 scripts/stress target/debug/kanade --rounds 20 --seconds 5
 ```
 
-After a warm-up round, the script samples idle behavior before and after the requested rounds. Each round adds an output, removes it while Quick Settings is open and cycles through Timer, Notifications, Calendar and Settings. A renderer restart or missing Island or Dock layer fails the check.
+The cold sample measures process launch to the first poll that sees a submission in the renderer log. Polling every 100 ms makes this an upper bound. It includes process setup and leaves OS caches intact. The accompanying maximum CPU time covers all submissions already logged at that poll.
+
+After a warm-up round, the script samples idle behavior before and after stress. Each round adds an output, removes it while Quick Settings is open and cycles through Timer, Notifications, Calendar and Settings. A renderer restart or missing Island or Dock layer fails the check.
 
 `--seconds` sets each idle interval. Optional limits apply to final idle CPU (`--max-cpu`, percent of one core), final RSS (`--max-rss`, MiB), RSS change since baseline (`--max-growth`, MiB) and final idle redraw attempts per second (`--max-redraws`). Attempts include redraws without a submission. `--max-p95` limits the 95th percentile of submitted frame work during the rounds in milliseconds.
+
+After the rounds, the script measures six one-second interactions on one output with motion enabled. Quick Settings, Calendar and Notifications each open and close. Each command starts a separate sample so the first gap after a pause is excluded. Missing submission intervals fail the run. Use `--max-gap-p95` to bound the pooled active p95 gap in milliseconds. The final idle sample follows these transitions and a one-second settling period. Its RSS is a renderer snapshot at the end of the interval.
 
 With dbus-python and PyGObject, the script also simulates logind sleep and wake on a private bus and checks that Kanade reacquires its sleep inhibitor. A **SKIP** means that check did not run. Run [scripts/stress-test](../../scripts/stress-test) to test the measurements and failure handling without a compositor.
 
 ## Check a budget
 
-For idle checks add `--max-cpu` in percent or `--max-rss` in MiB. For frames add `--hz 120 --max-misses 2` to allow two overruns at 120 Hz. With `--hz` alone the allowance is zero. Exit 1 means a budget was exceeded, exit 2 means invalid arguments or unavailable measurements.
+For idle checks add `--max-cpu` in percent or `--max-rss` in MiB. For frames add `--hz 120 --max-misses 2` to allow two overruns at 120 Hz. With `--hz` alone the CPU allowance is zero. Add `--max-gap-misses 2` to allow up to two long gaps separately. This check requires measured intervals. Exit 1 means a budget was exceeded, exit 2 means invalid arguments or unavailable measurements.
