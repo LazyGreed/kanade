@@ -383,7 +383,7 @@ media_titles = false
 notes = false
 
 [desk.place]
-# face = where it stands on the output, its top left corner in px from the output's top left: clock, weather, agenda, media or notes; a face given no place stands in the corner desk.clock_corner says, and dragging a face's handle sets this, per output
+# set x and y in pixels from the output’s top left, optionally with width and height, for clock, weather, agenda, media or notes. Drag the bar to move a face or the diagonal grip to resize it, per output
 # clock = { x = 40, y = 40 }
 
 [controls]
@@ -401,6 +401,12 @@ per_monitor = true
 transition = "simple"
 # on, a moving image or video picked as the wallpaper is drawn by Kanade, at the speed it was made at, and pauses while the session is locked, the compositor's overview is open or a fullscreen or maximized window covers its monitor; off, awww shows such a file as its first picture
 moving = false
+# shift the wallpaper to give the desktop a sense of depth
+parallax = false
+# shade the wallpaper with a color gradient
+gradient = false
+# add a soft glow to the wallpaper
+glow = false
 # how long a transition other than "simple" takes, ms 1-60000
 transition_duration = 1000
 
@@ -494,6 +500,12 @@ widgets = "none"
 clock_size = 112
 # show the account picture or initial above the lock screen password field, per output
 avatar = true
+# layer the clock with the lock screen background
+depth = false
+# allow motion in the lock screen background
+animated = false
+# show an audio spectrum on the lock screen
+spectrum = false
 # what anyone can see and use while locked: "controls" for playback buttons, "details" to also show title, artist, artwork and progress with seeking, or "off" to hide the player
 media = "controls"
 # the PAM service that checks the password, a file of that name in /etc/pam.d; unset uses login. Letters, digits, dots, dashes and underscores. Only the first hidden prompt gets the password; an echoed or later one fails the check, and PAM's own messages show under the field. A name with no file refuses every lock

@@ -4,7 +4,7 @@ Put pictures in `~/Pictures/Wallpapers` before you open the picker. Kanade skips
 
 If the folder is missing or empty on first use, Kanade downloads the Favorites collection from `ItsTerm1n4l/Wallpapers` on GitHub. Emptying it after a successful download won’t trigger another one.
 
-Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them at full resolution behind the grid. Kanade hides the preview while locked, in the overview or over a fullscreen window. Press Enter to set one. The picker stays open so you can try another.
+Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them at full resolution behind the grid. Kanade hides the preview while locked, in the overview or over a fullscreen window. To try the transition without changing the wallpaper, highlight a different picture and click **Preview** or press Ctrl+P. This requires a current wallpaper and enabled transitions. Reduced motion disables transition previews. Press Enter on a picture to set it. The picker stays open so you can try another.
 
 ## Choose a monitor
 
@@ -39,6 +39,16 @@ Choose `contagion`, `outline`, `ripple`, `liquid`, `ink`, `pixelate`, `burn` or 
 Effects with an origin, including `grow` and `outer`, use the center of the selected thumbnail or Shuffle button. Command-line changes use the center of each monitor. The duration is in milliseconds. Transitions work with `moving = false`. Reduced motion switches images immediately.
 
 Kanade scales both pictures to cover each monitor and starts all targeted monitors together. If the previous picture is unavailable or the images exceed the decode budget, `awww` runs the selected classic effect or fades for the other effects.
+
+## Add desktop effects
+
+These options under `[wallpaper]` work with still pictures and moving backgrounds. Enable them separately or together.
+
+- `parallax = true` crops the edges slightly so the picture can shift.
+- `glow = true` adds a soft spot of light.
+- `gradient = true` rotates a tint across the picture using the shell colors.
+
+The shift and glow follow the pointer inside the picker and the active workspace when the picker closes. [Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) disables all three effects.
 
 ## Play a GIF, APNG or local video
 

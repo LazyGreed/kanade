@@ -24,4 +24,14 @@ Choose `none`, `battery`, `weather` or `both` for `widgets`. The notification co
 
 Weather shows only the temperature in `weather.units`. The Weather module must be enabled and have a fresh forecast for `weather.location`. The lock screen reads the in-memory forecast without requesting an update. The settings preview uses sample readings.
 
+## Clock and background effects
+
+These switches under `[lock]` are off by default.
+
+- `depth = true` adds a raised edge to the clock digits.
+- `animated = true` moves a band of accent color across the backdrop. The wallpaper itself stays still.
+- `spectrum = true` shows audio levels while the visible player is playing. The bars reflect the default PipeWire output. Setting `media = "off"` hides the player and bars.
+
+[Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) keeps clock depth but disables the moving color and spectrum. Settings shows a still sample of the effects.
+
 After the compositor confirms the unlock, a tint fades away over 240 milliseconds. Reduced motion skips the fade.
