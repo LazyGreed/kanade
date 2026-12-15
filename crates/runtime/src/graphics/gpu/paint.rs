@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use vello::Scene;
 use vello::kurbo::Affine;
 use vello::peniko::{Fill, Mix};
@@ -41,7 +43,22 @@ impl Batch {
 impl Gpu {
     // draws each command over what the commands before it left on the canvas
     pub(super) fn run(&mut self, commands: Vec<Command>, canvas: &Texture) {
+        if !crate::timing::enabled() {
+            return self.run_clipped(commands, canvas, Clips::default());
+        }
+
+        let mut counts = Routes::default();
+        counts.count(&commands, false);
         self.run_clipped(commands, canvas, Clips::default());
+        eprintln!(
+            "gpu quads {} canvas {} own_canvas {} vello_batches {} vello {:?} nested {:?}",
+            counts.quads,
+            counts.canvas,
+            counts.own_canvas,
+            self.painting,
+            counts.vello,
+            counts.nested
+        );
     }
 
     fn run_clipped(&mut self, commands: Vec<Command>, canvas: &Texture, clips: Clips) {
@@ -392,6 +409,65 @@ fn route(command: &Command) -> Route {
     }
 }
 
+// Only walk the command tree a second time when frame tracing is enabled.
+#[derive(Default)]
+struct Routes {
+    quads: usize,
+    canvas: usize,
+    own_canvas: usize,
+    vello: BTreeMap<&'static str, usize>,
+    nested: BTreeMap<&'static str, usize>,
+}
+
+impl Routes {
+    fn count(&mut self, commands: &[Command], in_vello: bool) {
+        for command in commands {
+            // Vello clips take their entire subtree through Gpu::add, bypassing route.
+            let destination = if in_vello {
+                Route::Vello
+            } else {
+                route(command)
+            };
+            match destination {
+                Route::Quads => self.quads += 1,
+                Route::Canvas => self.canvas += 1,
+                Route::OwnCanvas => self.own_canvas += 1,
+                Route::QuadClip(_) => {}
+                Route::Vello => {
+                    let kinds = if in_vello {
+                        &mut self.nested
+                    } else {
+                        &mut self.vello
+                    };
+                    *kinds.entry(command_name(command)).or_default() += 1;
+                }
+            }
+            if let Command::Group { commands, .. } | Command::Clip { commands, .. } = command {
+                self.count(commands, matches!(destination, Route::Vello));
+            }
+        }
+    }
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Rectangle { .. } => "Rectangle",
+        Command::Border { .. } => "Border",
+        Command::Glyph { .. } => "Glyph",
+        Command::Fill { .. } => "Fill",
+        Command::Gradient { .. } => "Gradient",
+        Command::Stroke { .. } => "Stroke",
+        Command::Image { .. } => "Image",
+        Command::Shadow { .. } => "Shadow",
+        Command::InnerShadow { .. } => "InnerShadow",
+        Command::Group { .. } => "Group",
+        Command::Clip { .. } => "Clip",
+        Command::Transition { .. } => "Transition",
+        Command::Cut { .. } => "Cut",
+        Command::Shader { .. } => "Shader",
+    }
+}
+
 // Keep GPU-only commands out of Vello even under rotated clips.
 fn needs_own_canvas(commands: &[Command]) -> bool {
     commands.iter().any(|command| match command {
@@ -433,6 +509,65 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
 mod tests {
     use super::*;
     use crate::graphics::{BezierPath, Color, PathBuilder};
+
+    fn rectangle(transform: Transform) -> Command {
+        Command::Rectangle {
+            area: Area::new(0.0, 0.0, 20.0, 20.0),
+            radius: Corners::from(0.0),
+            transform,
+            color: Color::WHITE,
+        }
+    }
+
+    fn clip(transform: Transform, commands: Vec<Command>) -> Command {
+        Command::Clip {
+            area: Area::new(0.0, 0.0, 20.0, 20.0),
+            radius: Corners::from(0.0),
+            transform,
+            commands,
+        }
+    }
+
+    #[test]
+    fn trace_routes_children_of_groups_and_quad_clips_individually() {
+        let mut counts = Routes::default();
+        let commands = [Command::Group {
+            opacity: 0.5,
+            commands: vec![clip(
+                Transform::IDENTITY,
+                vec![
+                    rectangle(Transform::IDENTITY),
+                    rectangle(Transform::from_rotate(45.0)),
+                    rectangle(Transform::from_scale(1.0, 2.0)),
+                ],
+            )],
+        }];
+        counts.count(&commands, false);
+        assert_eq!(counts.own_canvas, 1);
+        assert_eq!(counts.quads, 1);
+        assert_eq!(counts.vello, BTreeMap::from([("Rectangle", 2)]));
+        assert!(counts.nested.is_empty());
+    }
+
+    #[test]
+    fn trace_separates_rotated_clip_from_forced_vello_descendants() {
+        let mut counts = Routes::default();
+        let commands = [clip(
+            Transform::from_rotate(45.0),
+            vec![Command::Group {
+                opacity: 0.5,
+                commands: vec![rectangle(Transform::IDENTITY)],
+            }],
+        )];
+        counts.count(&commands, false);
+        assert_eq!(counts.quads, 0);
+        assert_eq!(counts.own_canvas, 0);
+        assert_eq!(counts.vello, BTreeMap::from([("Clip", 1)]));
+        assert_eq!(
+            counts.nested,
+            BTreeMap::from([("Group", 1), ("Rectangle", 1)])
+        );
+    }
 
     fn dot(batch: &mut Batch, x: f32, clips: &[BezierPath]) {
         let mut path = PathBuilder::new();
