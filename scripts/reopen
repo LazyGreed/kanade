@@ -19,6 +19,7 @@ import time
 stress = runpy.run_path(str(Path(__file__).with_name('stress')))
 smoke = stress['smoke']
 perf = stress['perf']
+complete_lines = stress['complete_lines']
 service = smoke['service']
 wait_for = smoke['wait_for']
 
@@ -70,17 +71,6 @@ def steps(rounds):
         yield f'calendar-{i}', 'calendar', 'open'
         yield f'switch-{i}', 'controls', 'open'
         yield f'close-{i}', 'controls', 'close'
-
-
-def complete_lines(log):
-    # stderr can still be writing a frame record when we reach EOF.
-    while True:
-        position = log.tell()
-        line = log.readline()
-        if not line.endswith('\n'):
-            log.seek(position)
-            return
-        yield line
 
 
 def observe(log, start, barrier):
