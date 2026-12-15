@@ -703,14 +703,43 @@ fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
     }
 }
 
+fn finish_preview_radius(finish: Finish, a: &Appearance) -> f32 {
+    let half_height = if finish == Finish::Paper { 18.0 } else { 15.0 };
+    theme::corner(a, finish, half_height).min(half_height)
+}
+
+#[test]
+fn display_preview_corners_follow_shape_overrides_and_reset() {
+    let mut config = Config::default();
+    let table = "[appearance]\nshape='rounded'\n[output.external.appearance]\nshape='square'"
+        .parse()
+        .unwrap();
+    assert!(crate::config::apply_table(&mut config, &table).is_empty());
+    let external = config.on("external");
+    for (finish, rounded) in [
+        (Finish::Mono, 15.0),
+        (Finish::Blur, 15.0),
+        (Finish::Paper, 18.0),
+    ] {
+        assert_eq!(finish_preview_radius(finish, &external.appearance), 0.0);
+        assert_eq!(finish_preview_radius(finish, &config.appearance), rounded);
+    }
+    config.outputs.remove("external");
+    let reset = config.on("external");
+    assert_eq!(finish_preview_radius(Finish::Mono, &reset.appearance), 15.0);
+}
+
 pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
     let finish = Finish::named(option);
     let shell = finish_preview_roles(finish, a);
+    let radius = finish_preview_radius(finish, a);
     if finish == Finish::Paper {
         return Box::new(
             Stack::new(children![
                 block(0.0, 0.0, 116.0, 54.0, shell.surface_container),
-                block(9.0, 9.0, 98.0, 36.0, shell.surface).border(1.0, shell.outline),
+                block(9.0, 9.0, 98.0, 36.0, shell.surface)
+                    .radius(radius)
+                    .border(1.0, shell.outline),
                 block(17.0, 17.0, 15.0, 15.0, shell.on_surface),
                 block(22.0, 21.0, 2.0, 7.0, shell.surface),
                 block(26.0, 21.0, 2.0, 7.0, shell.surface),
@@ -733,7 +762,7 @@ pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
         block(56.0, 0.0, 60.0, 54.0, desktop.card()),
         block(86.0, 0.0, 30.0, 54.0, desktop.edge()),
         block(9.0, 12.0, 98.0, 30.0, surface)
-            .radius(15.0)
+            .radius(radius)
             .border(if widget { 0.0 } else { 1.0 }, shell.outline),
         block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(if widget { 7.0 } else { 3.0 }),
         block(37.0, 22.0, 32.0, 4.0, shell.on_surface),
