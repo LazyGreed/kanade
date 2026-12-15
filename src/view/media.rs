@@ -80,7 +80,7 @@ fn peek_slots(room: f32) -> std::ops::Range<usize> {
 }
 
 fn peek_button(
-    target: playback::TrackTarget,
+    target: media::PeekTarget,
     control: Option<Control>,
     icon: Icon,
     name: &'static str,
