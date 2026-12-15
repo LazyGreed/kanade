@@ -17,11 +17,11 @@
 #[cfg(test)]
 use std::sync::Arc;
 
-#[cfg(test)]
-use kanade_runtime::MutexExt;
+use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
 
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
@@ -167,6 +167,8 @@ pub struct Search {
 
     // in the answers the query finds
     selected: usize,
+    // A background refresh can insert a file above the row the user chose.
+    selected_action: Option<Action>,
 
     // how far the rows scrolled, in pixels
     offset: f32,
@@ -175,6 +177,7 @@ pub struct Search {
 
     // the actions `Ctrl+K` opened over the selected answer, none while the list shows
     panel: Option<Panel>,
+    panel_generation: u64,
 
     // where the panel's ring is, and how far its rows scrolled
     chosen: usize,
@@ -213,6 +216,51 @@ enum Intent {
     Panel,
     Paste,
     Copy,
+}
+
+// Keep the last highlight outside Search so drawing never triggers a service update.
+static DISPLAYED: Mutex<Option<Highlight>> = Mutex::new(None);
+
+enum Highlight {
+    List(ListHighlight),
+    Panel {
+        visit: u64,
+        query: String,
+        generation: u64,
+        offers: Vec<Option<Act>>,
+    },
+}
+
+struct ListHighlight {
+    visit: u64,
+    query: String,
+    action: Action,
+    numbered: Vec<Action>,
+}
+
+impl Highlight {
+    fn shown(search: &Search, found: &Found) -> Option<Self> {
+        if let Some(panel) = &search.panel {
+            return Some(Self::Panel {
+                visit: search.visit,
+                query: search.query.clone(),
+                generation: search.panel_generation,
+                offers: panel.offers.iter().map(|offer| offer.act.clone()).collect(),
+            });
+        }
+        let row = found.get(search.selected)?;
+        Some(Self::List(ListHighlight {
+            visit: search.visit,
+            query: search.query.clone(),
+            action: row.action.clone(),
+            numbered: found
+                .answers
+                .iter()
+                .take(9)
+                .map(|row| row.action.clone())
+                .collect(),
+        }))
+    }
 }
 
 impl Service for Search {
@@ -434,13 +482,13 @@ impl Search {
                     Intent::Selected
                 },
             )),
-            Key::Up => {
+            Key::Up | Key::BackTab => {
                 self.anchor = None;
                 self.selected = self.selected.saturating_sub(1);
                 self.offset = layout.reveal(self.offset, self.selected);
                 Some((self, Intent::Idle))
             }
-            Key::Down => {
+            Key::Down | Key::Tab => {
                 self.anchor = None;
                 self.selected = (self.selected + 1).min(last);
                 self.offset = layout.reveal(self.offset, self.selected);
@@ -490,12 +538,12 @@ impl Search {
                 copy.then_some((self, Intent::Copy))
             }
             Key::Enter | Key::Space => Some((self, Intent::Offer)),
-            Key::Up => {
+            Key::Up | Key::BackTab => {
                 self.chosen = self.chosen.saturating_sub(1);
                 self.panel_offset = self.reveal_offer(self.chosen);
                 Some((self, Intent::Idle))
             }
-            Key::Down => {
+            Key::Down | Key::Tab => {
                 self.chosen = (self.chosen + 1).min(last);
                 self.panel_offset = self.reveal_offer(self.chosen);
                 Some((self, Intent::Idle))
@@ -529,12 +577,20 @@ impl Search {
 
         self.delete_selection();
 
+        self.selected_action = None;
         self.query.insert_str(self.caret, &line);
         self.caret += line.len();
         self.selected = 0;
         self.offset = 0.0;
 
         Some(self)
+    }
+
+    fn open_panel(&mut self, panel: Panel) {
+        self.panel_generation = self.panel_generation.wrapping_add(1);
+        self.panel = Some(panel);
+        self.chosen = 0;
+        self.panel_offset = 0.0;
     }
 
     // the actions closed, the selection where it was
@@ -601,6 +657,85 @@ impl Search {
         self.selected = self.selected.clamp(first, last);
 
         self
+    }
+
+    fn displayed_offer(
+        &self,
+        displayed: Option<&Highlight>,
+        generation: u64,
+        index: usize,
+    ) -> Option<&Act> {
+        let Highlight::Panel {
+            visit,
+            query,
+            generation: shown,
+            offers,
+        } = displayed?
+        else {
+            return None;
+        };
+        if *visit != self.visit
+            || *query != self.query
+            || *shown != generation
+            || generation != self.panel_generation
+        {
+            return None;
+        }
+        let act = self.panel.as_ref()?.offers.get(index)?.act.as_ref()?;
+        (offers.get(index)?.as_ref()? == act).then_some(act)
+    }
+
+    fn guarded_intent(
+        &self,
+        intent: Intent,
+        found: &Found,
+        displayed: Option<&Highlight>,
+    ) -> Intent {
+        if intent == Intent::Offer {
+            return if self
+                .displayed_offer(displayed, self.panel_generation, self.chosen)
+                .is_some()
+            {
+                intent
+            } else {
+                Intent::Idle
+            };
+        }
+        let shown = match displayed {
+            Some(Highlight::List(row)) if row.visit == self.visit && row.query == self.query => {
+                Some(row)
+            }
+            _ => None,
+        };
+        let expected = match intent {
+            Intent::At(at) => shown.and_then(|shown| shown.numbered.get(at)),
+            Intent::Selected | Intent::Panel => self
+                .selected_action
+                .as_ref()
+                .or_else(|| shown.map(|shown| &shown.action)),
+            _ => return intent,
+        };
+        if found
+            .get(self.selected)
+            .is_some_and(|row| Some(&row.action) == expected)
+        {
+            intent
+        } else {
+            Intent::Idle
+        }
+    }
+
+    fn follow_selection(mut self, found: &Found, layout: &Layout) -> Self {
+        if let Some(action) = &self.selected_action
+            && !found
+                .get(self.selected)
+                .is_some_and(|row| row.action == *action)
+            && let Some(at) = found.answers.iter().position(|row| row.action == *action)
+        {
+            self.selected = at;
+            self.offset = layout.reveal(self.offset, at);
+        }
+        self.bounded(layout)
     }
 
     // what the view draws; a query no longer finding as many leaves the selection on the last one
@@ -820,6 +955,7 @@ fn follow_files() {
         && choose::of(visit).is_none()
     {
         sources::shelf::opened(visit);
+        local::opened(visit);
     }
 }
 
@@ -849,6 +985,7 @@ pub fn start() {
     service::watch::<windows::Held>(forget);
     service::watch::<clipboard::Clipboard>(local_changed);
     service::watch::<sources::shelf::Shelf>(local_changed);
+    service::watch::<local::LocalFiles>(local_changed);
     service::watch::<IslandService>(follow_files);
     service::watch::<config::Reloads>(forget);
     service::watch::<IslandService>(choose::follow);
@@ -1014,11 +1151,11 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
     let search = Search::read().of(visit);
     let (found, layout) =
         found_with_layout(visit, apps.list(), &search.query, recording, apps.found());
-    let search = search.bounded(&layout);
+    let search = search.follow_selection(&found, &layout);
     let choosing = choose::of(visit);
 
     let query = search.query.trim();
-    let commands_mode = query.starts_with('?') && config::get().launcher_commands;
+    let commands_mode = query.starts_with('?');
 
     let list: Box<dyn Widget> = if let Some(panel) = &search.panel {
         Box::new(panel_view(monitor, &search, panel, &roles))
@@ -1032,6 +1169,8 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
         ))
     } else if let Some(scope) = local::Scope::parse(query) {
         Box::new(state(scope.empty(), "", &roles))
+    } else if commands_mode && !config::get().launcher_commands {
+        Box::new(state("Commands disabled", "", &roles))
     } else if !apps.found() && !commands_mode {
         // read once the Module starts, so only a Launcher opened at once waits
         Box::new(state("Finding apps", "", &roles))
@@ -1051,6 +1190,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
         ))
     };
 
+    *DISPLAYED.locked() = Highlight::shown(&search, &found);
     let hint = if search.panel.is_some() {
         Some("Esc")
     } else if !found.is_empty() {
@@ -1249,12 +1389,12 @@ fn field(
 }
 
 fn palette_hint() -> String {
-    let mut hint = String::from("Apps");
+    let mut hint = String::from("apps: · = math");
     if modules::on("files-surface") {
-        hint.push_str(", recent files");
+        hint.push_str(" · files:");
     }
     if modules::on("settings") {
-        hint.push_str(", settings");
+        hint.push_str(" · settings:");
     }
     if config::get().launcher_commands {
         hint.push_str(" · ? actions");
@@ -1350,7 +1490,7 @@ fn panel_view(monitor: &str, search: &Search, panel: &Panel, roles: &ThemeRoles)
         if top + OFFER > search.panel_offset {
             let chosen = at == search.chosen;
             shown.push(Box::new(
-                offer_row(monitor, search.visit, at, offer, chosen, roles)
+                offer_row(monitor, search, at, offer, chosen, roles)
                     .translate(0.0, top - search.panel_offset),
             ));
         }
@@ -1415,7 +1555,7 @@ fn panel_view(monitor: &str, search: &Search, panel: &Panel, roles: &ThemeRoles)
  */
 fn offer_row(
     monitor: &str,
-    visit: u64,
+    search: &Search,
     index: usize,
     offer: &Offer,
     chosen: bool,
@@ -1473,12 +1613,13 @@ fn offer_row(
         row
     };
 
-    let Some(act) = &offer.act else {
+    if offer.act.is_none() {
         return row.opacity(theme::DISABLED);
-    };
+    }
 
     let monitor = monitor.to_owned();
-    let act = act.clone();
+    let visit = search.visit;
+    let generation = search.panel_generation;
 
     row.identity(("launcher-action", &offer.label))
         .cursor(Cursor::Pointer)
@@ -1488,7 +1629,7 @@ fn offer_row(
                 .selected(chosen)
         })
         .on_click(super::on_left(move || {
-            act_on(&monitor, visit, act.clone());
+            act_on(&monitor, visit, generation, index);
         }))
 }
 
@@ -1647,7 +1788,12 @@ fn row(
     row_items.push(mark(&answer.mark, selected, roles));
     row_items.push(Box::new(Column::new(lines).width(Parent).gap(1.0)));
     if selected {
-        row_items.push(Box::new(keycap("\u{21b5}", roles, true)));
+        let label = if answer.action.needs_review() {
+            "Review"
+        } else {
+            "\u{21b5}"
+        };
+        row_items.push(Box::new(keycap(label, roles, true)));
     }
 
     let row = Rectangle::new()
@@ -1676,7 +1822,7 @@ fn row(
     };
 
     let monitor = monitor.to_owned();
-    let action = answer.action.clone();
+    let clicked = answer.clone();
     let query = query.to_owned();
 
     row.identity(&answer.action)
@@ -1686,7 +1832,7 @@ fn row(
                 .selected(selected)
         })
         .on_click(super::on_left(move || {
-            press(&monitor, visit, action.clone(), &query);
+            activate(&monitor, visit, &clicked, &query);
         }))
 }
 
@@ -1785,9 +1931,21 @@ fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     let apps = Apps::read();
     let (found, layout) = found_with_layout(visit, apps.list(), &search.query, rec, apps.found());
 
-    let Some((mut search, intent)) = search.bounded(&layout).step(key, &layout) else {
+    let search = search.follow_selection(&found, &layout);
+    let navigating =
+        search.panel.is_none() && matches!(key, Key::Up | Key::Down | Key::Tab | Key::BackTab);
+    let Some((mut search, requested)) = search.step(key, &layout) else {
         return false;
     };
+    let intent = search.guarded_intent(requested, &found, DISPLAYED.locked().as_ref());
+    if intent != requested {
+        // A refresh changed the target. Wait for the replacement to draw.
+        search.selected_action = None;
+    } else if navigating || matches!(intent, Intent::At(_)) {
+        search.selected_action = found.get(search.selected).map(|row| row.action.clone());
+    } else if matches!(key, Key::Backspace | Key::Delete) {
+        search.selected_action = None;
+    }
 
     let query = search.query.clone();
 
@@ -1827,18 +1985,15 @@ fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
         Intent::Idle => {}
 
         // `Ctrl+K` opens the actions of the answer selected now, which the view then draws
-        Intent::Panel => opened(visit, &found, selected),
-
-        Intent::Selected => {
+        Intent::Panel => {
             if let Some(answer) = found.get(selected) {
-                press(monitor, visit, answer.action.clone(), &query);
+                opened(visit, answer);
             }
         }
 
-        // the nth answer, which the list already held
-        Intent::At(at) => {
-            if let Some(answer) = found.get(at) {
-                press(monitor, visit, answer.action.clone(), &query);
+        Intent::Selected | Intent::At(_) => {
+            if let Some(answer) = found.get(selected) {
+                activate(monitor, visit, answer, &query);
             }
         }
 
@@ -1909,12 +2064,20 @@ fn copied(text: String) {
     let _ = copy(text, |_| {});
 }
 
-// the actions of the answer at `at`, read now so what it says of its app and the Dock is current
-fn opened(visit: u64, found: &Found, at: usize) {
-    let Some(answer) = found.get(at) else {
+// Mouse, Enter and numbered shortcuts all pass through the same review step.
+fn activate(monitor: &str, visit: u64, answer: &Answer, query: &str) {
+    let search = Search::read().of(visit);
+    if !showing(monitor, visit) || search.panel.is_some() || search.query != query {
         return;
-    };
+    }
+    if answer.action.needs_review() {
+        opened(visit, answer);
+    } else {
+        press(monitor, visit, answer.action.clone(), query);
+    }
+}
 
+fn opened(visit: u64, answer: &Answer) {
     let apps = Apps::read();
     let pinned = config::get().pinned.clone();
     let panel = actions::of(answer, apps.list(), &pinned);
@@ -1925,9 +2088,7 @@ fn opened(visit: u64, found: &Found, at: usize) {
         return;
     }
 
-    search.panel = Some(panel);
-    search.chosen = 0;
-    search.panel_offset = 0.0;
+    search.open_panel(panel);
     store(search);
 }
 
@@ -1935,14 +2096,15 @@ fn opened(visit: u64, found: &Found, at: usize) {
  * a row of the actions pressed by pointer: the same as Enter on it, over the answer the Launcher
  * still has selected, and the query it was found by
  */
-fn act_on(monitor: &str, visit: u64, act: Act) {
-    let search = Search::read().of(visit);
-
-    if search.visit != visit {
+fn act_on(monitor: &str, visit: u64, generation: u64, index: usize) {
+    if !showing(monitor, visit) {
         return;
     }
-
-    acted(monitor, visit, act, &search.query);
+    let search = Search::read().of(visit);
+    let Some(act) = search.displayed_offer(DISPLAYED.locked().as_ref(), generation, index) else {
+        return;
+    };
+    acted(monitor, visit, act.clone(), &search.query);
 }
 
 // the actions' rows scrolled by the wheel
@@ -2026,9 +2188,7 @@ fn pinned_to(visit: u64, id: String, pinned: bool) {
  * or a verb once it is done. One of those at a time
  */
 fn press(monitor: &str, visit: u64, action: Action, query: &str) {
-    if matches!(action, Action::File(_) | Action::Restore(_))
-        && (!showing(monitor, visit) || Search::read().query != query)
-    {
+    if !showing(monitor, visit) || Search::read().of(visit).query != query {
         return;
     }
 
@@ -2450,9 +2610,12 @@ fn wheel(lines: f32) {
     }
 
     let apps = Apps::read();
-    let (_, layout) = found_with_layout(visit, apps.list(), &search.query, rec, apps.found());
-
-    store(search.bounded(&layout).wheel(lines, &layout));
+    let (found, layout) = found_with_layout(visit, apps.list(), &search.query, rec, apps.found());
+    let mut search = search
+        .follow_selection(&found, &layout)
+        .wheel(lines, &layout);
+    search.selected_action = found.get(search.selected).map(|row| row.action.clone());
+    store(search);
 }
 
 #[cfg(test)]
@@ -2791,6 +2954,189 @@ mod tests {
         let (next, _) = search.step(Key::Right, &one()).unwrap();
         search = next;
         assert_eq!(search.caret, 5);
+    }
+
+    #[test]
+    fn enter_waits_for_a_refreshed_default_to_draw() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let original = Found::ranked(vec![answer("file-old")]);
+        let shown = Highlight::shown(&search, &original);
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &original, shown.as_ref()),
+            Intent::Selected
+        );
+
+        let refreshed = Found::ranked(vec![answer("file-new"), answer("file-old")]);
+        let layout = refreshed.layout();
+        let (search, intent) = search
+            .follow_selection(&refreshed, &layout)
+            .step(Key::Enter, &layout)
+            .unwrap();
+        assert_eq!(intent, Intent::Selected);
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &refreshed, shown.as_ref()),
+            Intent::Idle
+        );
+        let redrawn = Highlight::shown(&search, &refreshed);
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &refreshed, redrawn.as_ref()),
+            Intent::Selected
+        );
+    }
+
+    #[test]
+    fn ctrl_one_waits_for_a_refreshed_first_row_to_draw() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let original = Found::ranked(vec![answer("file-old")]);
+        let shown = Highlight::shown(&search, &original);
+        let refreshed = Found::ranked(vec![answer("file-new"), answer("file-old")]);
+        let layout = refreshed.layout();
+        let (search, intent) = search.step(Key::Shortcut('1'), &layout).unwrap();
+        assert_eq!(intent, Intent::At(0));
+        assert_eq!(
+            search.guarded_intent(intent, &refreshed, shown.as_ref()),
+            Intent::Idle
+        );
+
+        let redrawn = Highlight::shown(&search, &refreshed);
+        let (search, intent) = search.step(Key::Shortcut('1'), &layout).unwrap();
+        assert_eq!(
+            search.guarded_intent(intent, &refreshed, redrawn.as_ref()),
+            Intent::At(0)
+        );
+    }
+
+    #[test]
+    fn default_highlight_is_scoped_to_the_visit_and_query() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let found = Found::ranked(vec![answer("files")]);
+        let shown = Highlight::shown(&search, &found);
+        assert_eq!(
+            Search::begin(8).pasted("file").unwrap().guarded_intent(
+                Intent::Selected,
+                &found,
+                shown.as_ref()
+            ),
+            Intent::Idle
+        );
+        assert_eq!(
+            search
+                .pasted("s")
+                .unwrap()
+                .guarded_intent(Intent::Selected, &found, shown.as_ref()),
+            Intent::Idle
+        );
+    }
+
+    #[test]
+    fn navigation_follows_the_chosen_action_after_files_arrive() {
+        let search = Search {
+            selected: 1,
+            selected_action: Some(Action::Copy("target".into())),
+            ..Default::default()
+        };
+        let found = Found::ranked(vec![answer("new"), answer("first"), answer("target")]);
+        let search = search.follow_selection(&found, &found.layout());
+        assert_eq!(search.selected, 2);
+        assert!(
+            search
+                .pasted("new query")
+                .unwrap()
+                .selected_action
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn scopes_isolate_apps_calculation_and_settings() {
+        let apps = [named("Wi-Fi", "")];
+        let scoped = |query: &str| local::Scope::parse(query).unwrap().answers(&apps);
+        assert!(matches!(
+            scoped(" APPS: wi-fi ")[0].action,
+            Action::Launch(..)
+        ));
+        assert!(scoped("apps:2+2").is_empty());
+        assert_eq!(scoped("= 2+2")[0].action, Action::Copy("4".into()));
+        assert!(scoped("= 1/0").is_empty());
+        assert_eq!(
+            local::Scope::parse("Settings: wifi"),
+            Some(local::Scope::Settings("wifi"))
+        );
+        assert_eq!(
+            local::Scope::parse("recent: a:b"),
+            Some(local::Scope::Recent("a:b"))
+        );
+        assert!(local::Scope::parse("https://example.org").is_none());
+    }
+
+    #[test]
+    fn confirmation_waits_for_each_panel_opening_to_draw() {
+        let mut run = answer("Sleep");
+        run.action = Action::Run(&["session", "suspend"]);
+        let found = Found::ranked(vec![run.clone()]);
+        let panel = actions::of(&run, &[], &[]);
+        let mut search = Search::begin(7);
+        let list = Highlight::shown(&search, &found);
+        search.open_panel(panel.clone());
+        let generation = search.panel_generation;
+        let shown = Highlight::shown(&search, &found);
+        for key in [Key::Enter, Key::Space, Key::Shortcut('1')] {
+            let (next, intent) = search.clone().step(key, &found.layout()).unwrap();
+            assert_eq!(intent, Intent::Offer);
+            assert_eq!(
+                next.guarded_intent(intent, &found, list.as_ref()),
+                Intent::Idle
+            );
+            assert_eq!(
+                next.guarded_intent(intent, &found, shown.as_ref()),
+                Intent::Offer
+            );
+        }
+        search.closed();
+        search.open_panel(panel);
+        assert_eq!(
+            search.guarded_intent(Intent::Offer, &found, shown.as_ref()),
+            Intent::Idle
+        );
+        let redrawn = Highlight::shown(&search, &found);
+        assert!(
+            search
+                .displayed_offer(redrawn.as_ref(), generation, 0)
+                .is_none()
+        );
+        assert_eq!(
+            search.displayed_offer(redrawn.as_ref(), search.panel_generation, 0),
+            Some(&Act::Press(run.action))
+        );
+        search.query.push('x');
+        assert_eq!(
+            search.guarded_intent(Intent::Offer, &found, redrawn.as_ref()),
+            Intent::Idle
+        );
+    }
+
+    #[test]
+    fn tab_moves_without_running_and_escape_cancels_command_review() {
+        let mut run = answer("Sleep");
+        run.action = Action::Run(&["session", "suspend"]);
+        let mut rows = [run.clone(), answer("Sleep timer")];
+        learned_first(&mut rows, "sleep", 0, &sources::recents::Usage::default());
+        assert!(!rows[0].action.needs_review());
+        assert!(rows[1].action.needs_review());
+        assert!(Action::Browse("https://example.org".into()).needs_review());
+        assert!(Action::Quicklink(vec!["example".into()]).needs_review());
+        let layout = Layout::plain(2);
+        let (mut search, intent) = Search::default().step(Key::Tab, &layout).unwrap();
+        assert_eq!((search.selected, intent), (1, Intent::Idle));
+        let panel = actions::of(&run, &[], &[]);
+        assert_eq!(panel.offers[0].label, "Confirm · Sleep");
+        assert_eq!(panel.offers[0].act, Some(Act::Press(run.action)));
+        search.panel = Some(panel);
+        let (search, intent) = search.step(Key::Escape, &layout).unwrap();
+        assert!(search.panel.is_none());
+        assert_eq!(intent, Intent::Idle);
+        let (search, intent) = search.step(Key::BackTab, &layout).unwrap();
+        assert_eq!((search.selected, intent), (0, Intent::Idle));
     }
 
     #[test]

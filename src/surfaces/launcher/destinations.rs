@@ -293,15 +293,21 @@ impl LauncherProvider for Destinations {
 
         if self.settings {
             // a recent Settings page lists in the Recents; a setting alone takes a query
-            answers.extend(pages(&query));
-            if !empty {
-                answers.extend(placed(&query));
-                answers.extend(non_schema(&query));
-            }
+            answers.extend(settings_matches(&query));
         }
 
         answers
     }
+}
+
+pub(super) fn settings_matches(query: &str) -> Vec<Answer> {
+    let query = query.to_lowercase();
+    let mut answers: Vec<_> = pages(&query).collect();
+    if !query.is_empty() {
+        answers.extend(placed(&query));
+        answers.extend(non_schema(&query));
+    }
+    answers
 }
 
 // each page of Settings, as "<page> settings"

@@ -164,10 +164,16 @@ pub(super) fn learned_first(
 ) {
     let query = query.trim().to_lowercase();
 
-    answers.sort_by_key(|answer| {
+    answers.sort_by_cached_key(|answer| {
         let learned = kept(answer).map_or(0, |key| usage.learned(&key, &query, now));
 
-        (answer.filler, answer.fit, std::cmp::Reverse(learned))
+        // For equally good matches, prefer navigation over an unlearned side effect.
+        (
+            answer.filler,
+            answer.fit,
+            std::cmp::Reverse(learned),
+            answer.action.needs_review(),
+        )
     });
 }
 
@@ -336,7 +342,10 @@ fn rank(
     key: &Inputs,
     quicklinks: &[Quicklink],
 ) -> Found {
-    if query.trim().starts_with('?') && key.launcher_commands {
+    if query.trim().starts_with('?') {
+        if !key.launcher_commands {
+            return Found::default();
+        }
         let rest = query.trim()[1..].trim();
         let provider = commands(true, recording);
         let mut ranked = provider::ordered(provider.find_any(rest), rest);
@@ -349,7 +358,7 @@ fn rank(
 
     // Scoped queries stay local even if the module is off or nothing matches.
     if let Some(scope) = Scope::parse(query) {
-        return Found::ranked(scope.answers());
+        return Found::ranked(scope.answers(apps));
     }
 
     // read only when a ranking is made, never on the frames that reuse one
