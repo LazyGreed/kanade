@@ -2063,6 +2063,14 @@ pub(super) enum Drawing {
     },
 }
 
+thread_local! {
+    static DRAWINGS: RefCell<Vec<(Drawing, Arc<Bitmap>)>> = const { RefCell::new(Vec::new()) };
+}
+
+pub(in crate::settings) fn release_drawings() {
+    DRAWINGS.take();
+}
+
 impl Drawing {
     fn size(self) -> (f32, f32) {
         match self {
@@ -2072,9 +2080,6 @@ impl Drawing {
     }
 
     fn bitmap(self) -> Option<Arc<Bitmap>> {
-        thread_local! {
-            static DRAWINGS: RefCell<Vec<(Drawing, Arc<Bitmap>)>> = const { RefCell::new(Vec::new()) };
-        }
         DRAWINGS.with_borrow_mut(|cache| {
             if let Some((_, bitmap)) = cache.iter().find(|(key, _)| *key == self) {
                 return Some(Arc::clone(bitmap));
@@ -2112,6 +2117,24 @@ impl Drawing {
             None => rect,
         }
     }
+}
+
+#[test]
+fn closing_settings_releases_drawings_and_allows_rebuilding() {
+    let spring = Drawing::Spring {
+        bounce: Bounce::Smooth,
+        short: false,
+        guide: Color::RED,
+        curve: Color::BLUE,
+    };
+    let cached = Arc::downgrade(&spring.bitmap().unwrap());
+    assert!(cached.upgrade().is_some());
+
+    crate::settings::release_closed();
+    assert!(cached.upgrade().is_none());
+
+    let rebuilt = spring.bitmap().unwrap();
+    assert!(Arc::ptr_eq(&rebuilt, &spring.bitmap().unwrap()));
 }
 
 #[test]
