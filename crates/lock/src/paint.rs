@@ -136,40 +136,101 @@ pub(crate) struct Look<'a> {
     pub scale: f32,
 }
 
-// Limit the overlay to the clock, corner and identity regions. Prepare it once per backdrop.
-pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32) {
-    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
-    let height = pixmap.height() as f32;
-    let column = column(height / scale);
-    let top = (column.date_top + 136.0) * scale / height;
-    let bottom = (column.field_top - 88.0) * scale / height;
-    let fade = (bottom - top) * 0.45;
-    if fade <= 0.0 {
-        picture::fill(pixmap, color);
-        return;
+// The clock stays fixed while the account name and visible corner widgets can change.
+pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32, placement: Placement) {
+    let column = column(pixmap.height() as f32 / scale);
+    let x = placement.middle(pixmap.width() as f32 / scale);
+    feather(
+        pixmap,
+        color,
+        scale,
+        (x, column.date_top + 62.0),
+        (500.0, 236.0),
+    );
+}
+
+// Sample the fitted name, since the clock and the landscape below it can have opposite tones.
+fn name_ink(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, scale: f32) -> Color {
+    static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+    });
+    let left = (x - width / 2.0).floor() as u32;
+    let right = ((x + width / 2.0).ceil() as u32).min(pixmap.width());
+    let top = (y - NAME * scale * 0.65).floor() as u32;
+    let bottom = ((y + NAME * scale * 0.65).ceil() as u32).min(pixmap.height());
+    let (mut low, mut high) = (1.0_f32, 0.0_f32);
+    for row in top..bottom {
+        for col in left..right {
+            let p = pixmap.pixel(col, row).unwrap();
+            let luma = 0.2126 * LINEAR[p.red() as usize]
+                + 0.7152 * LINEAR[p.green() as usize]
+                + 0.0722 * LINEAR[p.blue() as usize];
+            low = low.min(luma);
+            high = high.max(luma);
+        }
     }
-    let clear = color.faded(0.0).skia();
-    let Some(shader) = LinearGradient::new(
-        Point::from_xy(0.0, 0.0),
-        Point::from_xy(0.0, height),
-        vec![
-            GradientStop::new(top, color.skia()),
-            GradientStop::new(top + fade, clear),
-            GradientStop::new(bottom - fade, clear),
-            GradientStop::new(bottom, color.skia()),
-        ],
+    // At 0.18 relative luminance either black or white clears 4.5:1.
+    if low >= 0.18 {
+        return Color::rgba(0, 0, 0, 255);
+    }
+    if high > 0.18 {
+        let alpha = if high > 0.45 { 150 } else { 96 };
+        feather(
+            pixmap,
+            Color::rgba(0, 0, 0, alpha),
+            1.0,
+            (x, y),
+            (width * 1.4 + 60.0 * scale, 80.0 * scale),
+        );
+    }
+    Color::rgba(255, 255, 255, 255)
+}
+
+// Keep full contrast under the glyphs, then ease to transparent at the ellipse boundary.
+fn feather(
+    pixmap: &mut Pixmap,
+    color: Color,
+    scale: f32,
+    (x, y): (f32, f32),
+    (rx, ry): (f32, f32),
+) {
+    use tiny_skia::{GradientStop, Point, RadialGradient, SpreadMode};
+    let (x, y, rx, ry) = (x * scale, y * scale, rx * scale, ry * scale);
+    let Some(bounds) = Rect::from_xywh(x - rx, y - ry, rx * 2.0, ry * 2.0) else {
+        return;
+    };
+    let stops = (0..=12)
+        .map(|step| {
+            let t = step as f32 / 12.0;
+            let opacity = 1.0 - t * t * (3.0 - 2.0 * t);
+            GradientStop::new(0.4 + 0.6 * t, color.faded(opacity).skia())
+        })
+        .collect();
+    let origin = Point::from_xy(0.0, 0.0);
+    let Some(shader) = RadialGradient::new(
+        origin,
+        0.0,
+        origin,
+        1.0,
+        stops,
         SpreadMode::Pad,
-        Transform::identity(),
+        Transform::from_row(rx, 0.0, 0.0, ry, x, y),
     ) else {
         return;
     };
-    let paint = Paint {
-        shader,
-        ..Paint::default()
-    };
     pixmap.fill_rect(
-        Rect::from_xywh(0.0, 0.0, pixmap.width() as f32, height).unwrap(),
-        &paint,
+        bounds,
+        &Paint {
+            shader,
+            ..Paint::default()
+        },
         Transform::identity(),
         None,
     );
@@ -247,14 +308,32 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     let scale = look.scale;
     let (logical_width, logical_height) = look.size;
     let palette = look.scene.palette;
-    let middle = look.scene.preferences.placement.middle(logical_width);
+    let scene = look.scene;
+    if let (Some(_), Backdrop::Wallpaper { scrim, .. }) = (prepared, &scene.backdrop) {
+        let battery = scene.preferences.battery && scene.battery.is_some();
+        let weather = scene.preferences.weather && scene.temperature.is_some();
+        let span = f32::from(u8::from(battery)) * 76.0
+            + f32::from(u8::from(weather)) * 48.0
+            + f32::from(u8::from(scene.waiting > 0)) * 60.0;
+        if span > 0.0 {
+            feather(
+                &mut pixmap,
+                *scrim,
+                scale,
+                (logical_width - CORNER - span / 2.0, CORNER + SMALL / 2.0),
+                (span * 1.3 + 56.0, 108.0),
+            );
+        }
+    }
+    let middle = scene.preferences.placement.middle(logical_width);
     let span = 2.0 * middle.min(logical_width - middle);
     let available = (span - 32.0).max(1.0) * scale;
     let text = |pixmap: &mut Pixmap,
                 font: fn(&Faces) -> &Font,
                 text: &str,
                 size: f32,
-                baseline: &dyn Fn(&Line) -> f32| {
+                baseline: &dyn Fn(&Line) -> f32,
+                account_y: Option<f32>| {
         let Some(faces) = look.faces else { return };
         let font = font(faces).family(&faces.fallbacks, text);
         let mut line = font.shape(text, size * scale, false);
@@ -262,13 +341,13 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             line = font.shape(text, size * scale * available / line.width, false);
         }
         let x = middle * scale - line.width / 2.0;
-        font.draw(
-            pixmap,
-            &line,
-            (x, baseline(&line) * scale),
-            palette.text,
-            1.0,
-        );
+        let ink = match (account_y, prepared, &scene.backdrop) {
+            (Some(y), Some(_), Backdrop::Wallpaper { .. }) => {
+                name_ink(pixmap, middle * scale, y * scale, line.width, scale)
+            }
+            _ => palette.text,
+        };
+        font.draw(pixmap, &line, (x, baseline(&line) * scale), ink, 1.0);
     };
 
     let column = column(logical_height);
@@ -301,6 +380,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             &look.scene.date,
             if compact { BODY } else { DATE },
             &|line| date_top + line.cap / scale,
+            None,
         );
         let font = faces.display.family(&faces.fallbacks, &look.scene.time);
         let (digits, suffix) = match look.scene.time.rsplit_once(' ') {
@@ -363,6 +443,14 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         }
     }
 
+    text(
+        &mut pixmap,
+        |faces| &faces.semibold,
+        &look.scene.name,
+        NAME,
+        &|name| name_middle + (name.ascender - name.descender) / scale / 2.0,
+        Some(name_middle),
+    );
     player::draw(&mut pixmap, look);
 
     // their picture in a circle, else their initial
@@ -404,18 +492,11 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
                     &initial,
                     AVATAR * 0.42,
                     &|line| avatar_top + AVATAR / 2.0 + line.cap / scale / 2.0,
+                    None,
                 );
             }
         }
     }
-
-    text(
-        &mut pixmap,
-        |faces| &faces.semibold,
-        &look.scene.name,
-        NAME,
-        &|name| name_middle + (name.ascender - name.descender) / scale / 2.0,
-    );
 
     // the field, shaken aside after a password is refused
     draw_plate(&mut pixmap, look, field);

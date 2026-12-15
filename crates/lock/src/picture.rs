@@ -60,6 +60,7 @@ pub(crate) fn prepare(
     wallpaper: Option<&Pixmap>,
     (width, height): (u32, u32),
     scale: f32,
+    placement: crate::Placement,
 ) -> Option<Pixmap> {
     let mut shown = Pixmap::new(width, height)?;
 
@@ -77,7 +78,7 @@ pub(crate) fn prepare(
             let by = blurred.then(|| (BLURRED_BY * scale).round().max(1.0) as u32);
 
             compose(&mut shown, wallpaper, by, *shade, *otherwise)?;
-            crate::paint::scrim(&mut shown, *scrim, scale);
+            crate::paint::scrim(&mut shown, *scrim, scale, placement);
         }
         (Backdrop::Wallpaper { otherwise, .. }, None) | (Backdrop::Solid(otherwise), _) => {
             fill(&mut shown, *otherwise);
@@ -375,7 +376,14 @@ mod tests {
                 otherwise: Color::rgba(40, 40, 40, 255),
             };
 
-            let prepared = prepare(&backdrop, Some(&wallpaper), (16, 16), 1.0).unwrap();
+            let prepared = prepare(
+                &backdrop,
+                Some(&wallpaper),
+                (16, 16),
+                1.0,
+                crate::Placement::Auto,
+            )
+            .unwrap();
             assert!(prepared.pixels().iter().all(|pixel| pixel.alpha() == 255));
         }
     }

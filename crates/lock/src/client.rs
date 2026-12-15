@@ -105,6 +105,7 @@ struct Base {
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
     backdrop: Backdrop,
+    placement: crate::Placement,
     size: (u32, u32),
     scale: f32,
 }
@@ -112,11 +113,16 @@ struct Key {
 fn prepared_for<'a>(
     cached: Option<&'a (Key, Pixmap)>,
     backdrop: &Backdrop,
+    placement: crate::Placement,
     size: (u32, u32),
     scale: f32,
 ) -> Option<&'a Pixmap> {
     let (key, prepared) = cached?;
-    (key.backdrop == *backdrop && key.size == size && key.scale == scale).then_some(prepared)
+    (key.backdrop == *backdrop
+        && key.placement == placement
+        && key.size == size
+        && key.scale == scale)
+        .then_some(prepared)
 }
 
 // the worker's tasks and what came of them
@@ -423,8 +429,15 @@ fn prepare(jobs: &mpsc::Receiver<Job>, done: &channel::Sender<Done>, decode: Dec
                         Backdrop::Solid(_) => None,
                     };
 
-                    let prepared =
-                        guarded(|| picture::prepare(&key.backdrop, wallpaper, key.size, key.scale));
+                    let prepared = guarded(|| {
+                        picture::prepare(
+                            &key.backdrop,
+                            wallpaper,
+                            key.size,
+                            key.scale,
+                            key.placement,
+                        )
+                    });
                     Done::Backdrop {
                         output,
                         key,
@@ -838,6 +851,7 @@ impl State {
 
         let key = Key {
             backdrop: presentation.scene.backdrop.clone(),
+            placement: presentation.scene.preferences.placement,
             size,
             scale,
         };
@@ -991,7 +1005,13 @@ impl State {
                     effects,
                     position,
                     faces: self.fonts.as_ref().and_then(|(_, faces)| faces.as_ref()),
-                    prepared: prepared_for(self.prepared.get(&name), &scene.backdrop, size, scale),
+                    prepared: prepared_for(
+                        self.prepared.get(&name),
+                        &scene.backdrop,
+                        scene.preferences.placement,
+                        size,
+                        scale,
+                    ),
                     face: scene
                         .face
                         .clone()
@@ -1718,12 +1738,24 @@ mod tests {
         let size = (8, 8);
         let key = Key {
             backdrop: wallpaper(0),
+            placement: crate::Placement::Auto,
             size,
             scale: 1.0,
         };
         let cached = (key, Pixmap::new(8, 8).unwrap());
-        let select =
-            |backdrop: &Backdrop, size, scale| prepared_for(Some(&cached), backdrop, size, scale);
+        let select = |backdrop: &Backdrop, size, scale| {
+            prepared_for(Some(&cached), backdrop, crate::Placement::Auto, size, scale)
+        };
+        assert!(
+            prepared_for(
+                Some(&cached),
+                &wallpaper(0),
+                crate::Placement::Left,
+                size,
+                1.0
+            )
+            .is_none()
+        );
 
         // Both pending and failed jobs leave the old entry in the cache.
         assert!(select(&wallpaper(255), size, 1.0).is_none());

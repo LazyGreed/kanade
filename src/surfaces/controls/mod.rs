@@ -8,7 +8,7 @@
 //! The Wi-Fi and Bluetooth switches' tiles each open a sub-surface in its place, their knobs still
 //! switching them: the networks in range, to join or leave, and the password a secured one asks
 //! for; or the Bluetooth devices, to pair, connect, disconnect or forget. The speaker's
-//! level ends in a chevron to the Audio sub-surface: the devices to play on and record from, the
+//! level ends in a sliders button to the Audio sub-surface: the devices to play on and record from, the
 //! microphone's level and mute, and each app's level. A sub-surface goes back a level by its chevron or Escape. Every target
 //! is a key away, a ring on the one the arrows reach (`focus`). The pencil in the header arranges
 //! the tiles (`arrange`): move, resize, hide or bring back, saved by Done.
@@ -80,8 +80,7 @@ const KNOB_INSET: f32 = (SWITCH - KNOB) / 2.0;
 
 const ICON_GAP: f32 = 10.0;
 const VALUE_GAP: f32 = 6.0;
-const LEVEL_LABEL: f32 = 76.0;
-const MIXER: f32 = 72.0;
+const MIXER: f32 = 32.0;
 
 // Three section gaps and one between the sliders share the fixed panel height.
 fn vertical_spacing() -> (f32, f32) {
@@ -383,7 +382,7 @@ fn pencil(ring: bool) -> Rectangle {
         .on_click(super::on_left(|| {
             click(Act::Press(At::Edit));
         }))
-        .child(Icon::Sliders.on(14.0, theme::island().on_surface_variant))
+        .child(Icon::Grid.on(14.0, theme::island().on_surface_variant))
 }
 
 /*
@@ -1001,7 +1000,7 @@ fn run(press: Press) {
 }
 
 /*
- * the speaker, its icon pressed to mute and its chevron to open the Audio sub-surface, then the
+ * the speaker, its icon pressed to mute and its sliders button to open the Audio sub-surface, then the
  * screen. Disabled modules skip the service read and show N/A.
  */
 fn levels(ring: Option<&At>, gap: f32) -> Column {
@@ -1054,7 +1053,7 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
                 tone,
                 muted,
                 ring == Some(&At::Speaker),
-                Some(chevron(ring == Some(&At::Audio), true)),
+                Some(mixer_button(ring == Some(&At::Audio), true)),
             )
         }
         None => level(
@@ -1064,7 +1063,7 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
             roles.primary,
             false,
             ring == Some(&At::Speaker),
-            Some(chevron(ring == Some(&At::Audio), false)),
+            Some(mixer_button(ring == Some(&At::Audio), false)),
         ),
     };
 
@@ -1088,9 +1087,8 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
     Column::new(children![volume, brightness]).gap(gap)
 }
 
-// The whole label opens the mixer.
-fn chevron(ring: bool, on: bool) -> Rectangle {
-    let chevron = Rectangle::new()
+fn mixer_button(ring: bool, on: bool) -> Rectangle {
+    let button = Rectangle::new()
         .width(MIXER)
         .height(TARGET)
         .fill(theme::island().surface_container_high)
@@ -1102,32 +1100,25 @@ fn chevron(ring: bool, on: bool) -> Rectangle {
                 .label("Mixer")
                 .disabled(!on)
         })
-        .child(
-            Row::new(children![
-                list::label("Mixer"),
-                Icon::Forward.on(14.0, theme::island().on_surface)
-            ])
-            .gap(4.0)
-            .align(Center),
-        );
+        .child(Icon::Sliders.draw(20.0));
 
     if !on {
-        return chevron.opacity(DISABLED);
+        return button.opacity(DISABLED);
     }
 
-    chevron.cursor(Cursor::Pointer).on_click(super::on_left(|| {
+    button.cursor(Cursor::Pointer).on_click(super::on_left(|| {
         click(Act::Press(At::Audio));
     }))
 }
 
-// row width and slider track width for a level row with or without a trailing chevron
+// row width and slider track width for a level row with or without a trailing mixer button
 fn level_widths(has_end: bool) -> (f32, f32) {
     let row_width = if has_end {
         WIDTH - VALUE_GAP - MIXER
     } else {
         WIDTH
     };
-    let slider_width = row_width - TARGET - ICON_GAP - LEVEL_LABEL - 2.0 * VALUE_GAP - NUMBER;
+    let slider_width = row_width - TARGET - ICON_GAP - VALUE_GAP - NUMBER;
 
     (row_width, slider_width)
 }
@@ -1160,7 +1151,7 @@ fn numerals(percent: Option<u8>, ink: Color) -> Rectangle {
 
 /*
  * its icon (pressable to mute on the speaker row), its glass capsule slider, its dot readout,
- * then an optional trailing control (the Audio chevron on volume; none on brightness so it aligns
+ * then an optional trailing control (the mixer button on volume; none on brightness so it aligns
  * flush with the right edge); the wheel on the row before `end` moves it, as Left and Right do
  * with the ring on it. None to set leaves that faded and empty
  */
@@ -1193,17 +1184,7 @@ fn level(
 
     let number = numerals(percent, theme::island().on_surface);
 
-    let label = match (end.is_some(), muted) {
-        (false, _) => "Brightness",
-        (true, true) => "Muted",
-        (true, false) => "Volume",
-    };
-    let label = Rectangle::new()
-        .width(LEVEL_LABEL)
-        .height(TARGET)
-        .align_child(Start, Center)
-        .child(list::label(label).elide());
-    let control = Row::new(children![label, capsule, number])
+    let control = Row::new(children![capsule, number])
         .gap(VALUE_GAP)
         .align(Center);
 
@@ -1929,16 +1910,18 @@ mod tests {
 
         assert_eq!(vol_row + VALUE_GAP + MIXER, WIDTH);
         assert_eq!(bri_row, WIDTH);
-        assert_eq!(
-            TARGET + ICON_GAP + LEVEL_LABEL + vol_slider + 2.0 * VALUE_GAP + NUMBER,
-            vol_row
-        );
-        assert_eq!(
-            TARGET + ICON_GAP + LEVEL_LABEL + bri_slider + 2.0 * VALUE_GAP + NUMBER,
-            bri_row
-        );
+        assert_eq!(TARGET + ICON_GAP + vol_slider + VALUE_GAP + NUMBER, vol_row);
+        assert_eq!(TARGET + ICON_GAP + bri_slider + VALUE_GAP + NUMBER, bri_row);
         assert!(bri_slider > vol_slider);
-        assert!(vol_slider >= 6.0 * TARGET);
+        assert!(vol_slider >= 10.0 * TARGET);
+        for width in [vol_slider, bri_slider] {
+            for (fraction, expected) in [(0.0, 0), (0.5, 50), (1.0, 100)] {
+                assert_eq!(
+                    crate::surfaces::slider::drag_percent(width * fraction, width),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
