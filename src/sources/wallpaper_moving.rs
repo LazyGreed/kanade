@@ -13,9 +13,8 @@
 //! The file is read once, bounded, to tell its size and how many shots it has. Its shots are then
 //! decoded one at a time by a thread of its own, into a ring of at most `RING`, and paced by the
 //! thread that hands each to the runtime's image path as plain RGBA: the decode is never on a draw
-//! thread, nothing is encoded, and a long animation costs no more memory than a short one. A change
-//! of file fades from the shot that was there to the new one, or swaps them at once under reduced
-//! motion.
+//! thread, nothing is encoded, and a long animation costs no more memory than a short one.
+//! Each active file has its own deadline. The first frames fade in over the poster.
 //!
 //! Pacing pauses, without losing the shot on screen, while the session is locked, while the
 //! compositor's overview is open, and over an output a fullscreen or maximized window covers. Each
@@ -36,8 +35,8 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::{
-    Bitmap, Image, Keyboard, Layer, LayerWindow, Monitor, Monitors, Rectangle, Size, Stack, Widget,
-    WindowSize, Zone,
+    Bitmap, Image, Keyboard, Layer, LayerWindow, Monitor, Monitors, Rectangle, Size, WindowSize,
+    Zone, clock, request_frame,
 };
 use kanade_runtime::{MOST_PIXELS, MutexExt};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -66,10 +65,7 @@ const RING: usize = 3;
 const LEAST: Duration = Duration::from_millis(20);
 const UNSET: Duration = Duration::from_millis(100);
 
-// how long a wallpaper change fades from the shot that was there to the new one, and how many
-// steps it takes: under reduced motion there is one step, so it swaps at once
 const FADE: Duration = Duration::from_millis(180);
-const FADE_STEPS: u32 = 10;
 
 // the fastest a video's shots are shown, whatever its own rate says, and the rate a video with
 // none is given
@@ -144,20 +140,17 @@ pub fn is_video_name(path: &Path) -> bool {
 
 /*
  * what each output's window draws now, by the output's name, none while only awww's still shows:
- * one part per output, so a shot advances that output's window alone. A change of file fades from
- * the shot that was there to the new one, and under reduced motion swaps them at once
+ * one part per output, so a shot advances that output's window alone.
  */
 #[derive(Default)]
 pub struct Moving {
     layers: HashMap<String, Part>,
 }
 
-// one output's window: the shot it draws, the shot it fades from, and how far the fade has gone
 #[derive(Clone)]
 struct Part {
     shot: Arc<Bitmap>,
-    from: Option<Arc<Bitmap>>,
-    fade: f32,
+    arrived: Instant,
 }
 
 pub(super) fn current_shot(name: &str) -> Option<Arc<Bitmap>> {
@@ -176,47 +169,6 @@ impl Moving {
     // the part `output` draws now, none while awww's still is all there is
     fn part(&self, output: &str) -> Option<Part> {
         self.layers.get(output).cloned()
-    }
-
-    // fades `output` to `shot`: from the one it showed, or from awww's still if it showed none
-    fn fade_to(&mut self, output: &str, shot: Arc<Bitmap>, fade: f32) {
-        match self.layers.get_mut(output) {
-            Some(part) => {
-                if part.from.is_none() {
-                    part.from = Some(Arc::clone(&part.shot));
-                }
-
-                part.shot = shot;
-                part.fade = fade;
-            }
-            None => {
-                self.layers.insert(
-                    output.to_owned(),
-                    Part {
-                        shot,
-                        from: None,
-                        fade,
-                    },
-                );
-            }
-        }
-    }
-
-    // fades every layer of `outputs` out to awww's still, without keeping the shot it came from
-    fn leave(&mut self, outputs: &[String], fade: f32) {
-        for output in outputs {
-            if let Some(part) = self.layers.get_mut(output) {
-                part.from = None;
-                part.fade = fade;
-            }
-        }
-    }
-
-    // whether any of `outputs` draws a shot
-    fn any(&self, outputs: &[String]) -> bool {
-        outputs
-            .iter()
-            .any(|output| self.layers.contains_key(output))
     }
 }
 
@@ -318,25 +270,19 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .child(Rectangle::new().width(0.0).height(0.0));
     };
 
-    let shot = |bitmap: &Arc<Bitmap>, opacity: f32| {
-        Box::new(
+    let image = effects.render(monitor, Image::bitmap(part.shot));
+    let elapsed = clock::now().saturating_duration_since(part.arrived);
+    if elapsed < FADE && crate::config::on(&monitor.name).island.motion != Mode::Reduced {
+        request_frame();
+        return shell().visible(true).child(
             Rectangle::new()
                 .width(Size::Parent)
                 .height(Size::Parent)
-                .fill(Image::bitmap(Arc::clone(bitmap)))
-                .opacity(opacity),
-        ) as Box<dyn Widget>
-    };
-
-    let child: Box<dyn Widget> = match &part.from {
-        Some(from) if part.fade < 1.0 => Box::new(Stack::new(vec![
-            shot(from, 1.0 - part.fade),
-            shot(&part.shot, part.fade),
-        ])),
-        _ => shot(&part.shot, part.fade),
-    };
-
-    shell().visible(true).child(child)
+                .opacity(ease(elapsed.as_secs_f32() / FADE.as_secs_f32()))
+                .child(image),
+        );
+    }
+    shell().visible(true).child(image)
 }
 
 fn shell() -> LayerWindow {
@@ -351,15 +297,16 @@ fn shell() -> LayerWindow {
 }
 
 /*
- * what the shell is being asked to draw, the newest request winning: a file that is not drawn hides
- * every window and leaves awww's picture where it was
+ * The newest request wins on its target outputs. Stills leave those outputs to awww.
  */
 #[derive(Default)]
 struct Asked {
+    changed: bool,
     pending: VecDeque<(PathBuf, Output)>,
 }
 
 static ASKED: Mutex<Asked> = Mutex::new(Asked {
+    changed: false,
     pending: VecDeque::new(),
 });
 
@@ -382,6 +329,7 @@ pub fn play(path: PathBuf, output: Output) {
     }
 
     STARTED.call_once(|| {
+        kanade_runtime::service::watch::<Monitors>(paused);
         crate::supervise::spawn("wallpaper-moving", run);
     });
 
@@ -390,7 +338,7 @@ pub fn play(path: PathBuf, output: Output) {
 
 // what holds a moving wallpaper back changed: the lock, the overview, a fullscreen window
 pub fn paused() {
-    let _asked = ASKED.locked();
+    ASKED.locked().changed = true;
 
     WAKE.notify_all();
 }
@@ -401,87 +349,48 @@ pub fn paused() {
  * wake a change gives it, waking for no shot and drawing no frame
  */
 pub fn run() {
-    let mut playing: Option<Playing> = None;
-    let mut due: Option<Instant> = None;
-
+    let mut playing: Vec<Playing> = Vec::new();
     loop {
-        // Release ASKED before a fade checks it for cancellation.
-        let request = ASKED.locked().pending.pop_front();
+        let request = {
+            let mut asked = ASKED.locked();
+            asked.changed = false;
+            asked.pending.pop_front()
+        };
+        let connected = named(&Output::All);
+        let stale: Vec<_> = Moving::read()
+            .layers
+            .keys()
+            .filter(|name| !connected.contains(name))
+            .cloned()
+            .collect();
+        if !stale.is_empty() {
+            hide(&stale);
+        }
+        playing.retain_mut(|stream| {
+            stream.outputs.retain(|name| connected.contains(name));
+            !stream.outputs.is_empty()
+        });
         if let Some((path, output)) = request {
             let targets = named(&output);
-            let next = Playing::start(path, output.clone());
-            if next.is_none() {
-                leave(&targets);
-                if let Some(old) = &mut playing
-                    && old.keep_after_still(&output)
-                {
-                    continue;
-                }
+            playing.retain_mut(|stream| stream.keep_except(&targets));
+            hide(&targets);
+            if !targets.is_empty()
+                && let Some(next) = Playing::start(path, targets)
+            {
+                playing.push(next);
             }
-            if let Some(old) = &playing {
-                old.ring.stop();
-            }
-            playing = next;
-            due = None;
             continue;
         }
-
-        let Some(current) = &mut playing else {
-            wait(None);
-
-            continue;
-        };
-
-        // the outputs this file was set on that are advancing now
-        let mut live = advancing(&current.output);
-        live.retain(|name| !current.excluded.contains(name));
-
-        if live.is_empty() {
-            wait(None);
-
-            continue;
-        }
-
-        if let Some(at) = due
-            && at > Instant::now()
-        {
-            wait(Some(at));
-
-            continue;
-        }
-
-        let Some(shot) = current.ring.next() else {
-            let mut targets = named(&current.output);
-            targets.retain(|name| !current.excluded.contains(name));
-
-            leave(&targets);
-            failed(&current.path);
-
-            playing = None;
-
-            continue;
-        };
-
-        let base = due.unwrap_or_else(Instant::now);
-        let delay = shot.delay;
-
-        // the first shot of a file arrives over the one that was there, the rest just advance
-        if current.first {
-            current.first = false;
-
-            arrive(&live, shot);
-        } else {
-            show(&live, shot);
-        }
-
-        due = Some(due_after(base, delay, Instant::now()));
+        let mut until = None;
+        playing.retain_mut(|stream| stream.advance(&mut until));
+        wait(until);
     }
 }
 
 // waits on the wake until `until`, or for any waker when there is none; every waker takes the lock first
 fn wait(until: Option<Instant>) {
     let asked = ASKED.locked();
-    if !asked.pending.is_empty() {
+    if asked.changed || !asked.pending.is_empty() {
         return;
     }
 
@@ -498,85 +407,105 @@ fn wait(until: Option<Instant>) {
 
 // what plays: its file, the outputs it was set on, and its ring of decoded shots
 struct Playing {
-    path: PathBuf,
-    output: Output,
-    excluded: Vec<String>,
+    outputs: Vec<String>,
     ring: Arc<Ring>,
+    due: Option<Instant>,
+}
 
-    // no shot of it has been shown yet, so the first arrives over what was there
-    first: bool,
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.ring.stop();
+    }
 }
 
 impl Playing {
-    fn keep_after_still(&mut self, output: &Output) -> bool {
-        let Output::Named(name) = output else {
-            return false;
-        };
-        if let Output::Named(current) = &self.output {
-            return current != name;
-        }
-        if !self.excluded.contains(name) {
-            self.excluded.push(name.clone());
-        }
-        named(&self.output)
-            .iter()
-            .any(|other| other != name && !self.excluded.contains(other))
+    fn keep_except(&mut self, targets: &[String]) -> bool {
+        self.outputs.retain(|name| !targets.contains(name));
+        !self.outputs.is_empty()
     }
 
-    // none for a file that is a still, is past the caps or cannot be decoded, and for one that is
-    // asked for with `wallpaper.moving` off: awww keeps showing it
-    fn start(path: PathBuf, output: Output) -> Option<Playing> {
-        if !crate::config::get().wallpaper_moving {
+    fn advance(&mut self, until: &mut Option<Instant>) -> bool {
+        let live = advancing(&self.outputs);
+        if live.is_empty() {
+            return true;
+        }
+        let now = Instant::now();
+        let mut due = self.due.unwrap_or(now);
+        if now >= due {
+            match self.ring.next() {
+                Next::Waiting => return true,
+                Next::Ended => {
+                    hide(&self.outputs);
+                    return false;
+                }
+                Next::Frame(shot) => {
+                    due = due_after(due, shot.delay, now);
+                    self.due = Some(due);
+                    show(&live, shot);
+                }
+            }
+        }
+        *until = Some(until.map_or(due, |other| other.min(due)));
+        true
+    }
+
+    fn start(path: PathBuf, mut outputs: Vec<String>) -> Option<Playing> {
+        outputs.retain(|name| crate::config::on(name).wallpaper_moving);
+        if outputs.is_empty() {
             return None;
         }
+        // A slow probe must not stall playback or replacement on another output.
+        let ring = Arc::new(Ring::default());
+        let decoding = ring.clone();
+        if let Err(error) = spawn(move || decode_file(decoding, path)) {
+            eprintln!("kanade: cannot start decoding the moving wallpaper: {error}");
+            return None;
+        }
+        Some(Playing {
+            outputs,
+            ring,
+            due: None,
+        })
+    }
+}
 
-        match inspect(&path) {
-            Inspection::Still => None,
-            Inspection::Refused(why) => {
-                failed_because(&path, why);
-
-                None
-            }
-            Inspection::Moving {
-                kind,
-                width,
-                height,
-                source,
-            } => {
-                let ring = Arc::new(Ring::default());
-                let decoding = Arc::clone(&ring);
-
-                let spawned = match source {
-                    Source::Bytes(bytes) => {
-                        let Some(canvas) = Canvas::new(width, height) else {
-                            failed(&path);
-
-                            return None;
-                        };
-
-                        spawn(move || read(decoding, bytes, kind, canvas))
-                    }
-                    Source::Video {
-                        path,
-                        delay,
-                        capped,
-                    } => spawn(move || watch(decoding, path, width, height, delay, capped)),
-                };
-
-                if let Err(error) = spawned {
-                    eprintln!("kanade: cannot start decoding the moving wallpaper: {error}");
-                    failed(&path);
-
-                    return None;
+fn decode_file(ring: Arc<Ring>, path: PathBuf) {
+    if ring.stopped() {
+        return;
+    }
+    let inspection = inspect(&path);
+    if ring.stopped() {
+        return;
+    }
+    match inspection {
+        Inspection::Still => ring.end(),
+        Inspection::Refused(why) => {
+            failed_because(&path, why);
+            ring.end();
+        }
+        Inspection::Moving {
+            kind,
+            width,
+            height,
+            source,
+        } => {
+            match source {
+                Source::Bytes(bytes) => {
+                    let Some(canvas) = Canvas::new(width, height) else {
+                        failed(&path);
+                        ring.end();
+                        return;
+                    };
+                    read(ring.clone(), bytes, kind, canvas);
                 }
-
-                Some(Playing {
+                Source::Video {
                     path,
-                    output,
-                    excluded: Vec::new(),
-                    ring,
-                    first: true,
-                })
+                    delay,
+                    capped,
+                } => watch(ring.clone(), path, width, height, delay, capped),
+            }
+            if !ring.stopped() {
+                failed(&path);
             }
         }
     }
@@ -602,33 +531,14 @@ fn named(output: &Output) -> Vec<String> {
     }
 }
 
-// the outputs `output` names that advance now
-fn advancing(output: &Output) -> Vec<String> {
+fn advancing(outputs: &[String]) -> Vec<String> {
     let resting = Resting::read();
     let locked = lock::holds();
-
-    let monitors: Vec<Monitor> = Monitors::read().all().to_vec();
-
-    let covered = |name: &str| resting.covered.iter().any(|covered| covered == name);
-
-    let mut live = Vec::new();
-
-    match output {
-        Output::All => {
-            for monitor in &monitors {
-                if advancing_now(locked, resting.overview, covered(&monitor.name)) {
-                    live.push(monitor.name.clone());
-                }
-            }
-        }
-        Output::Named(name) => {
-            if advancing_now(locked, resting.overview, covered(name)) {
-                live.push(name.clone());
-            }
-        }
-    }
-
-    live
+    outputs
+        .iter()
+        .filter(|name| advancing_now(locked, resting.overview, resting.covered.contains(name)))
+        .cloned()
+        .collect()
 }
 
 /*
@@ -653,118 +563,20 @@ fn pace(delay: Duration) -> Duration {
 
 // hands `shot` to the window of each output, one part each, so only those windows draw again
 fn show(outputs: &[String], shot: Shot) {
-    let pixels = Arc::new(shot.pixels);
-
+    let bitmap = Arc::new(Bitmap::from_rgba(shot.width, shot.height, shot.pixels));
     let mut moving = Moving::write();
-
+    let now = Instant::now();
     for output in outputs {
-        let bitmap = Arc::new(Bitmap::shared(shot.width, shot.height, Arc::clone(&pixels)));
-
+        let arrived = moving.layers.get(output).map_or(now, |part| part.arrived);
         moving.layers.insert(
             output.clone(),
             Part {
-                shot: bitmap,
-                from: None,
-                fade: 1.0,
+                shot: bitmap.clone(),
+                arrived,
             },
         );
         moving.part(output);
     }
-}
-
-/*
- * the first shot of a file arrives over the one that was there: a short fade, or a swap under
- * reduced motion; a part each step, so only those windows draw again
- */
-fn arrive(outputs: &[String], shot: Shot) {
-    let steps = steps();
-
-    if steps <= 1 {
-        show(outputs, shot);
-
-        return;
-    }
-
-    let pixels = Arc::new(shot.pixels);
-
-    // one picture per output for the whole fade, so its texture is handed over once, not each step
-    let bitmaps: Vec<(String, Arc<Bitmap>)> = outputs
-        .iter()
-        .map(|output| {
-            let bitmap = Arc::new(Bitmap::shared(shot.width, shot.height, Arc::clone(&pixels)));
-
-            (output.clone(), bitmap)
-        })
-        .collect();
-
-    for step in 0..=steps {
-        if step > 0 && !ASKED.locked().pending.is_empty() {
-            return;
-        }
-
-        let fade = ease(step as f32 / steps as f32);
-
-        let mut moving = Moving::write();
-
-        for (output, bitmap) in &bitmaps {
-            moving.fade_to(output, Arc::clone(bitmap), fade);
-            moving.part(output);
-        }
-
-        drop(moving);
-
-        if step < steps {
-            thread::sleep(FADE / steps);
-        }
-    }
-
-    let mut moving = Moving::write();
-
-    for (output, bitmap) in bitmaps {
-        moving.layers.insert(
-            output.clone(),
-            Part {
-                shot: bitmap,
-                from: None,
-                fade: 1.0,
-            },
-        );
-        moving.part(&output);
-    }
-}
-
-// fades what `outputs` draw out to awww's still, then hides their windows
-fn leave(outputs: &[String]) {
-    let steps = steps();
-
-    if steps <= 1 || !Moving::read().any(outputs) {
-        hide(outputs);
-
-        return;
-    }
-
-    for step in 1..=steps {
-        if !ASKED.locked().pending.is_empty() {
-            hide(outputs);
-            return;
-        }
-
-        let fade = 1.0 - ease(step as f32 / steps as f32);
-
-        let mut moving = Moving::write();
-
-        moving.leave(outputs, fade);
-
-        for output in outputs {
-            moving.part(output);
-        }
-
-        drop(moving);
-
-        thread::sleep(FADE / steps);
-    }
-
-    hide(outputs);
 }
 
 // `outputs` draw no shot of their own any more, so awww's still shows there again
@@ -781,15 +593,6 @@ fn hide(outputs: &[String]) {
 
     if !changed {
         moving.quiet();
-    }
-}
-
-// how many steps a change takes: one under reduced motion, so it swaps at once
-fn steps() -> u32 {
-    if crate::config::get().island.motion == Mode::Reduced {
-        1
-    } else {
-        FADE_STEPS
     }
 }
 
@@ -1667,7 +1470,6 @@ fn blend(under: &mut [u8], over: &[u8]) {
 #[derive(Default)]
 struct Ring {
     state: Mutex<Ringed>,
-    ready: Condvar,
     space: Condvar,
 }
 
@@ -1682,27 +1484,23 @@ struct Ringed {
     stop: bool,
 }
 
+enum Next {
+    Waiting,
+    Frame(Shot),
+    Ended,
+}
+
 impl Ring {
-    // the next shot, waiting for it while the decode runs; none once no more come
-    fn next(&self) -> Option<Shot> {
+    // Never block the other outputs or a replacement request on this decoder.
+    fn next(&self) -> Next {
         let mut state = self.state.locked();
-
-        loop {
-            if let Some(shot) = state.shots.pop_front() {
-                drop(state);
-                self.space.notify_one();
-
-                return Some(shot);
-            }
-
-            if state.over {
-                return None;
-            }
-
-            state = self
-                .ready
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
+        if let Some(shot) = state.shots.pop_front() {
+            self.space.notify_one();
+            Next::Frame(shot)
+        } else if state.over || state.stop {
+            Next::Ended
+        } else {
+            Next::Waiting
         }
     }
 
@@ -1721,10 +1519,12 @@ impl Ring {
             return false;
         }
 
+        let wake = state.shots.is_empty();
         state.shots.push_back(shot);
-
         drop(state);
-        self.ready.notify_one();
+        if wake {
+            paused();
+        }
 
         true
     }
@@ -1733,19 +1533,17 @@ impl Ring {
         let mut state = self.state.locked();
 
         state.over = true;
-
         drop(state);
-        self.ready.notify_all();
+        paused();
     }
 
     fn stop(&self) {
         let mut state = self.state.locked();
 
         state.stop = true;
-
+        state.shots.clear();
         drop(state);
         self.space.notify_all();
-        self.ready.notify_all();
     }
 
     // whether the pacing moved on to another file
@@ -1767,17 +1565,29 @@ mod tests {
     }
 
     #[test]
-    fn a_still_on_another_monitor_keeps_the_live_stream() {
+    fn replacing_one_output_keeps_its_peer_and_releases_the_last_decoder() {
+        let ring = Arc::new(Ring::default());
         let mut playing = Playing {
-            path: PathBuf::new(),
-            output: Output::Named("a".into()),
-            excluded: Vec::new(),
-            ring: Arc::new(Ring::default()),
-            first: true,
+            outputs: vec!["a".into(), "b".into()],
+            ring: ring.clone(),
+            due: None,
         };
-        assert!(playing.keep_after_still(&Output::Named("b".into())));
-        assert!(!playing.keep_after_still(&Output::Named("a".into())));
-        assert!(!playing.keep_after_still(&Output::All));
+        assert!(matches!(ring.next(), Next::Waiting));
+        assert!(playing.keep_except(&["b".into()]));
+        assert_eq!(playing.outputs, ["a"]);
+        assert!(!ring.stopped());
+        let frame = || Shot {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+            delay: UNSET,
+        };
+        assert!(ring.push(frame()));
+        assert!(!playing.keep_except(&["a".into()]));
+        drop(playing);
+        assert!(matches!(ring.next(), Next::Ended));
+        assert!(!ring.push(frame()));
+        assert!(ring.state.locked().shots.is_empty());
     }
 
     // a file past the caps is refused rather than read
