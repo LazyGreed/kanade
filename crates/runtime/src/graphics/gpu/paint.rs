@@ -6,7 +6,7 @@ use vello::peniko::{Fill, Mix};
 use vello::wgpu::Texture;
 
 use crate::graphics::renderer::Command;
-use crate::graphics::{Area, Corners, Transform};
+use crate::graphics::{Area, BezierPath, Corners, Transform};
 
 use super::Gpu;
 use super::bounds::{Bounds, GroupBounds};
@@ -27,12 +27,23 @@ struct Batch {
 const MAX_CROPPED_PATHS: u32 = 8;
 
 impl Batch {
+    fn can_crop(&self) -> bool {
+        self.scene.encoding().n_paths <= MAX_CROPPED_PATHS
+    }
+
+    fn include(&mut self, command: &Command, clips: &[BezierPath]) {
+        // A command can encode no paths, leaving the batch at the crop limit.
+        if self.can_crop() {
+            self.bounds.include(command, clips);
+        }
+    }
+
     fn take_size(&mut self, width: u32, height: u32) -> (u32, u32) {
         let bounds = std::mem::take(&mut self.bounds);
-        if self.scene.encoding().n_paths > MAX_CROPPED_PATHS {
-            (width, height)
-        } else {
+        if self.can_crop() {
             bounds.size(width, height)
+        } else {
+            (width, height)
         }
     }
 }
@@ -348,9 +359,7 @@ impl Gpu {
             paths.push(path);
         }
 
-        if batch.scene.encoding().n_paths < MAX_CROPPED_PATHS {
-            batch.bounds.include(&command, &paths);
-        }
+        batch.include(&command, &paths);
         let scene = &mut batch.scene;
         for path in &paths {
             scene.push_layer(
@@ -587,7 +596,7 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{BezierPath, Color, PathBuilder};
+    use crate::graphics::{Color, PathBuilder};
 
     #[test]
     fn clip_scissor_uses_exact_device_edges_without_padding() {
@@ -730,13 +739,16 @@ mod tests {
         let mut path = PathBuilder::new();
         path.arc(x, 34.0, 1.0, 0.0, 360.0);
         path.close();
-        let path = path.finish().unwrap();
+        fill(batch, path.finish().unwrap(), clips);
+    }
+
+    fn fill(batch: &mut Batch, path: BezierPath, clips: &[BezierPath]) {
         let command = Command::Fill {
             path,
             transform: Transform::IDENTITY,
             color: Color::WHITE,
         };
-        batch.bounds.include(&command, clips);
+        batch.include(&command, clips);
         for clip in clips {
             batch.scene.push_layer(
                 Fill::NonZero,
@@ -773,6 +785,20 @@ mod tests {
         ];
         dot(&mut batch, 32.0, &clips);
         assert_eq!(batch.take_size(692, 572), (448, 320));
+    }
+
+    #[test]
+    fn move_only_fill_still_updates_bounds_at_eight_paths() {
+        let mut batch = Batch::default();
+        for x in 10..18 {
+            dot(&mut batch, x as f32, &[]);
+        }
+        assert_eq!(batch.scene.encoding().n_paths, 8);
+        let mut path = PathBuilder::new();
+        path.move_to(200.0, 34.0);
+        fill(&mut batch, path.finish().unwrap(), &[]);
+        assert_eq!(batch.scene.encoding().n_paths, 8);
+        assert_eq!(batch.take_size(692, 572), (256, 64));
     }
 
     #[test]
