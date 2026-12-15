@@ -70,6 +70,36 @@ class StressTest(unittest.TestCase):
                 stress['idle']('baseline', 32, log, 1)
         self.assertEqual(log.tell(), 0)
 
+    def test_late_rss_growth(self):
+        for late in (0, 8):
+            log = StringIO()
+            output = StringIO()
+            sizes = iter([10, 12, 14, 16, 18, 28 - late, 28, 28])
+
+            def sample(pid):
+                self.assertEqual(pid, 32)
+                return 0, b'42', 0, next(sizes) * 256
+
+            def cycle():
+                position = log.tell()
+                log.seek(0, 2)
+                log.write('frame dock submitted true work_ns 800\n')
+                log.seek(position)
+
+            with patch.dict(stress['perf'], sample=sample), patch('os.sysconf', return_value=4096), \
+                    redirect_stdout(output):
+                stress['stress_rounds'](cycle, 32, b'42', 400, 50)
+            self.assertEqual(output.getvalue().count('checkpoint '), 8)
+            self.assertIn(f'late_growth from_pairs=1500 to_pairs=2000 rss_mib=+{late}.000',
+                          output.getvalue())
+            self.assertEqual(stress['frames'](log), (400, [800] * 400))
+
+    def test_checkpoint_rejects_reused_pid(self):
+        with patch.dict(stress['perf'], sample=lambda pid: (0, b'43', 0, 1)):
+            stress['stress_rounds'](lambda: None, 32, b'42', 1, None)
+            with self.assertRaisesRegex(RuntimeError, 'renderer PID changed'):
+                stress['stress_rounds'](lambda: None, 32, b'42', 1, 50)
+
     def test_gaps_between_submissions(self):
         log = StringIO('frame kanade 1x1 gap 900 submitted true work_ns 7000000\n'
                        'frame dock 1x1 gap 1 submitted true work_ns 2\n'
@@ -126,7 +156,8 @@ class StressTest(unittest.TestCase):
         self.assertEqual(check(144, first).returncode, 2)
 
     def test_invalid_budgets(self):
-        for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--max-growth', 'nan')]:
+        for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--rss-every', '0'),
+                              ('--max-growth', 'nan')]:
             result = sp.run([SCRIPT, option, value], capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 2, result.stderr)
 
