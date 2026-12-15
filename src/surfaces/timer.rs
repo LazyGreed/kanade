@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Key, Rectangle, Row, Text, children};
+use kanade_runtime::{Center, Column, End, Key, Rectangle, Row, Start, Text, children};
 
 use super::pad::{self, Focus};
 use crate::icon::Icon;
@@ -19,9 +19,11 @@ use crate::theme;
 
 const MINUTE: u64 = 60;
 
-// Keep Start above the running controls so a second click cannot cancel the timer.
-const DURATION_HEIGHT: f32 = pad::PILL;
-const _: () = assert!(DURATION_HEIGHT + 2.0 * (pad::PILL + pad::PILL_GAP) < pad::BODY - pad::PILL);
+// Start ends above both Custom and the running controls. Back sits below the tiles,
+// opposite Custom, so a second click after either navigation misses the other button.
+const DURATION_HEIGHT: f32 = theme::space::TARGET;
+const START_BOTTOM: f32 = DURATION_HEIGHT + 2.0 * (pad::PILL + pad::PILL_GAP);
+const _: () = assert!(START_BOTTOM + 2.0 * pad::PILL_GAP < pad::BODY - pad::PILL);
 
 // the countdowns a tile starts, by seconds; the CLI takes any length
 const PRESETS: [(&str, u64); 4] = [
@@ -112,7 +114,8 @@ fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<
         None if editing => {
             return vec![
                 vec![(At::Less, 0.25), (At::More, 0.75)],
-                vec![(At::Back, 0.25), (At::Start, 0.75)],
+                vec![(At::Start, 0.5)],
+                vec![(At::Back, 0.75)],
             ];
         }
         None => (0..PRESETS.len())
@@ -143,7 +146,7 @@ fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<
             .collect(),
     ];
     if running.is_none() {
-        rows.push(vec![(At::Custom, 0.5)]);
+        rows.push(vec![(At::Custom, 0.25)]);
     }
     rows
 }
@@ -174,10 +177,16 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
                         .size(theme::text::TITLE_LARGE)
                         .color(theme::island().on_surface),
                 );
+            let back = Rectangle::new()
+                .width(pad::WIDTH)
+                .height(pad::BODY - START_BOTTOM - pad::PILL_GAP)
+                .align_child(End, End)
+                .child(pills(&grid[2], ring));
             let body = Column::new(children![
                 duration,
                 pills(&grid[0], ring),
-                pills(&grid[1], ring)
+                pills(&grid[1], ring),
+                back
             ])
             .align(Center)
             .gap(pad::PILL_GAP);
@@ -216,7 +225,12 @@ fn tiles(ring: Option<At>, custom: Row) -> Rectangle {
         || click(At::Pomodoro),
     )));
 
-    pad::tiled(row, custom)
+    let custom = Rectangle::new()
+        .width(pad::WIDTH)
+        .height(pad::PILL)
+        .align_child(Start, Center)
+        .child(custom);
+    pad::tiled(row, Row::new(children![custom]))
 }
 
 // the time left, then what the timer takes along the bottom
@@ -370,6 +384,21 @@ mod tests {
         }
         assert_eq!(requests, [Request::Start(Duration::from_secs(420))]);
         assert_eq!(draft.minutes, None);
+    }
+
+    #[test]
+    fn back_from_the_editor_returns_to_presets_without_starting() {
+        let mut draft = Draft::default();
+        draft.press(At::Custom);
+        let editor = grid(None, true);
+        let focus = Focus::<At>::default().of(1, true);
+        let (focus, _) = focus.step(Key::End, &editor).unwrap();
+        let (focus, at) = focus.step(Key::Enter, &editor).unwrap();
+        assert_eq!(at, Some(At::Back));
+        let (focus, request) = activate(focus, &mut draft, At::Back);
+        assert_eq!(request, None);
+        assert_eq!(draft.minutes, None);
+        assert_eq!(focus.ring(&grid(None, false)), Some(At::Preset(0)));
     }
 
     #[test]
