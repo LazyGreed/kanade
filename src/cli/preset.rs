@@ -33,7 +33,7 @@ const KEYS: &[&str] = &[
     "cursor_theme",
 ];
 
-pub(super) fn checked(document: &Table) -> Result<&Table, String> {
+pub(super) fn check_header(document: &Table) -> Result<(), String> {
     if document.get("version").and_then(Value::as_integer) != Some(1) {
         return Err("expected preset version 1".into());
     }
@@ -44,6 +44,11 @@ pub(super) fn checked(document: &Table) -> Result<&Table, String> {
     if name.trim().is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err("expected a preset name of 1 to 80 characters on one line".into());
     }
+    Ok(())
+}
+
+pub(super) fn checked(document: &Table) -> Result<&Table, String> {
+    check_header(document)?;
     let appearance = document
         .get("appearance")
         .and_then(Value::as_table)
