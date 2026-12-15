@@ -115,7 +115,16 @@ pub fn load_weighted(family: Option<&str>, weight: Weight) -> &'static Face<'sta
     };
 
     // bold and regular are different files, so each weight is kept apart
-    let key = format!("{family} {}", weight.style());
+    let key = {
+        let installed = INSTALLED.locked();
+        let style = weight.style();
+        let name = installed
+            .as_ref()
+            .filter(|slot| slot.family.eq_ignore_ascii_case(&family))
+            .filter(|slot| slot.faces.contains_key(style))
+            .map_or(&family, |slot| &slot.family);
+        format!("{name} {style}")
+    };
 
     let mut loaded = LOADED.locked();
 
@@ -379,6 +388,19 @@ mod tests {
 
         assert!(face.units_per_em() > 0);
         assert!(face.glyph_index('a').is_some());
+    }
+
+    #[test]
+    fn installed_family_case_variants_share_a_face_per_weight() {
+        let bytes = read("sans-serif", Weight::Regular).raw_face().data;
+        install("Kanade Fixture", &[("Regular", bytes), ("Medium", bytes)]);
+
+        let regular = load_weighted(Some("Kanade Fixture"), Weight::Regular);
+        let lowercase = load_weighted(Some("kanade fixture"), Weight::Regular);
+        let medium = load_weighted(Some("Kanade Fixture"), Weight::Medium);
+
+        assert!(std::ptr::eq(regular, lowercase));
+        assert!(!std::ptr::eq(regular, medium));
     }
 
     // font files are read once and cached, so multiple faces in one file share the slice
