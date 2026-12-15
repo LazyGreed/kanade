@@ -85,6 +85,18 @@ impl Pass {
         target: &TextureView,
         settings: [f32; 4],
     ) {
+        self.run_scissored(device, encoder, source, target, settings, None);
+    }
+
+    pub fn run_scissored(
+        &self,
+        device: &Device,
+        encoder: &mut CommandEncoder,
+        source: &TextureView,
+        target: &TextureView,
+        settings: [f32; 4],
+        scissor: Option<[u32; 4]>,
+    ) {
         let create = || {
             device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
@@ -133,7 +145,9 @@ impl Pass {
         });
 
         let source = source.texture();
-        if source.size() != target.texture().size() {
+        if let Some([x, y, width, height]) = scissor {
+            pass.set_scissor_rect(x, y, width, height);
+        } else if source.size() != target.texture().size() {
             pass.set_scissor_rect(0, 0, source.width(), source.height());
         }
         pass.set_pipeline(&self.pipeline);

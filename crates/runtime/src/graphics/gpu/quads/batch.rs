@@ -235,6 +235,12 @@ impl Quads {
         picture: Option<usize>,
         destination: Option<usize>,
     ) {
+        if let Some(bounds) = &mut self.group_bounds {
+            // Transitions use a separate vertex shader that transforms the rectangle.
+            if destination.is_some() || !bounds.include(area) {
+                self.group_bounds = None;
+            }
+        }
         let outer = clips.outer.unwrap_or(NO_CLIP);
         let inner = clips.inner.unwrap_or(NO_CLIP);
 
