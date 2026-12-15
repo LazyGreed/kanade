@@ -2,13 +2,17 @@
 
 Run `kanade strip open`. The overview groups workspaces by monitor, with the focused monitor first. Each thumbnail shows the column widths and stacked windows reported by the compositor. Floating windows have a separate row. The frame estimates which columns are visible on the active workspace.
 
-The overview and dock can show live window contents, including windows on other workspaces. Anyone looking at your screen may see those contents and titles. Kanade requests frames while previews are in use and keeps thumbnails in memory. It stops showing previews when Kanade starts locking the session. A missing or blocked preview leaves the app icon and title where space allows.
+The overview and dock can show live window contents, including windows on other workspaces. Anyone looking at your screen may see those contents and titles. Kanade refreshes thumbnails one window at a time and keeps them in memory. More windows or a slow capture can increase the time between updates. Closing the overview cancels its pending requests and discards its frames. A dock preview can still request its own frames. Kanade hides both sets of previews when it starts locking the session. A missing or blocked preview leaves the app icon and title where space allows. Kanade waits before retrying a failed capture.
 
 On Niri, Kanade starts a short window cast and reads one frame through PipeWire and GStreamer. This needs Niri’s ScreenCast service, `gst-launch-1.0`, the PipeWire and GL plugins, and working EGL support. Previews are suppressed during other casts reported by Niri. On Umbriel, Kanade uses `grim -T` when the window ID matches a foreign toplevel handle. Neither path copies a screenshot to your clipboard or crops the visible desktop.
 
 Click a window to focus it, or use the arrow keys and press Enter. If the selection is hidden, the first arrow key or Enter reveals it. Escape closes the overview. A pinned overview stays open after selection.
 
-Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size from 60% to 180% in steps of 20 percentage points. Click the percentage or press `0` to reset to 100%.
+Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size from 60% to 180% in steps of 20 percentage points. You can also scroll over the zoom controls. Scroll up to zoom in or down to zoom out. Click the percentage or press `0` to reset to 100%.
+
+## Empty workspaces
+
+On Niri, select **Focus empty workspace** to switch to that workspace. On Umbriel, choose **Move focused window here** to move the focused window without following it. This action appears only when Kanade can identify the window. Both controls accept a click or the arrow keys and Enter. You can also drag a window to an empty row.
 
 ## Reorder workspaces
 

@@ -6,11 +6,11 @@ use std::time::Instant;
 
 pub(super) const BAR: f32 = 32.0;
 
-struct Zoom(Spring<1>);
+struct Zoom(Spring<1>, f32);
 
 impl Service for Zoom {
     fn new() -> Self {
-        Self(Spring::new([100.0], Mode::Spring))
+        Self(Spring::new([100.0], Mode::Spring), 0.0)
     }
 }
 
@@ -43,8 +43,36 @@ pub(super) fn sample() -> (u16, f32) {
     )
 }
 
+fn wheel_step(pending: &mut f32, delta: f32) -> i16 {
+    if !delta.is_finite() || delta == 0.0 {
+        return 0;
+    }
+    if pending.signum() != delta.signum() {
+        *pending = 0.0;
+    }
+    *pending += delta.clamp(-2.0, 2.0);
+    let lines = pending.trunc();
+    *pending -= lines;
+    -20 * lines as i16
+}
+
+fn wheel(delta: f32) {
+    let step = {
+        let mut zoom = Zoom::write();
+        zoom.quiet();
+        wheel_step(&mut zoom.1, delta)
+    };
+    if step != 0 {
+        change(step);
+    }
+}
+
 fn change(step: i16) {
     if IslandService::read().surface() != Some(Surface::Strip) {
+        return;
+    }
+    let current = Zoom::read().0.target()[0] as u16;
+    if next(current, step) == current {
         return;
     }
     drag::cancel();
@@ -87,6 +115,7 @@ pub(super) fn bar(percent: u16, interaction: Interaction) -> Row {
             .radius(theme::panel_radius(radius::TILE))
             .fill(roles.surface_container_high)
             .identity(("strip zoom", step))
+            .on_scroll(|scroll| wheel(scroll.y))
             .semantics(|| {
                 Semantics::new(Role::Button, "strip_zoom")
                     .label(label)
@@ -124,6 +153,17 @@ pub(super) fn bar(percent: u16, interaction: Interaction) -> Row {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touchpad_accumulates_lines_without_resetting_or_carrying_reversed_motion() {
+        let mut pending = 0.0;
+        assert_eq!(wheel_step(&mut pending, -0.75), 0);
+        assert_eq!(wheel_step(&mut pending, -0.25), 20);
+        assert_eq!(wheel_step(&mut pending, -0.75), 0);
+        assert_eq!(wheel_step(&mut pending, 1.0), -20);
+        assert_eq!(wheel_step(&mut pending, f32::NAN), 0);
+        assert_eq!(wheel_step(&mut pending, 50.0), -40);
+    }
 
     #[test]
     fn bounded_zoom_resizes_the_list_and_caps_the_island() {
