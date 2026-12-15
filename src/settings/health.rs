@@ -35,24 +35,23 @@ pub fn needing(checks: &[Check]) -> usize {
  * is shown as a failed check rather than an empty page
  */
 pub fn load() {
-    {
-        let mut settings = Settings::write();
-        if settings.health_loading {
-            return;
-        }
-        settings.health_loading = true;
-    }
+    let Some(generation) = Settings::write().start_health() else {
+        return;
+    };
 
     let worker = thread::Builder::new()
         .name(String::from("kanade-health"))
-        .spawn(|| finish(doctor::in_shell()));
+        .spawn(move || finish(generation, doctor::in_shell()));
 
     if let Err(error) = worker {
-        finish(vec![Check {
-            verdict: Verdict::Fail,
-            text: format!("could not start the checks: {error}"),
-            detail: Vec::new(),
-        }]);
+        finish(
+            generation,
+            vec![Check {
+                verdict: Verdict::Fail,
+                text: format!("could not start the checks: {error}"),
+                detail: Vec::new(),
+            }],
+        );
     }
 }
 
@@ -93,16 +92,36 @@ fn metrics(snapshot: Snapshot) -> Vec<String> {
     lines
 }
 
-fn finish(mut checks: Vec<Check>) {
+impl Settings {
+    fn start_health(&mut self) -> Option<u64> {
+        if self.health_loading {
+            return None;
+        }
+        self.health_loading = true;
+        Some(self.visit_generation)
+    }
+
+    fn finish_health(&mut self, generation: u64, checks: Vec<Check>) -> bool {
+        if generation != self.visit_generation {
+            return false;
+        }
+        self.health = checks;
+        self.health_loading = false;
+        self.health_loaded = true;
+        true
+    }
+}
+
+fn finish(generation: u64, mut checks: Vec<Check>) {
     checks.push(Check {
         verdict: Verdict::Ok,
         text: String::from("Shell rendering statistics"),
         detail: runtime_metrics(),
     });
     let mut settings = Settings::write();
-    settings.health = checks;
-    settings.health_loading = false;
-    settings.health_loaded = true;
+    if !settings.finish_health(generation, checks) {
+        settings.quiet();
+    }
 }
 
 /*
@@ -153,6 +172,30 @@ fn marker() -> Option<std::path::PathBuf> {
 mod tests {
     use super::*;
     use diagnostics::{FrameTimes, TextureCache};
+
+    #[test]
+    fn released_health_worker_cannot_replace_reopened_checks() {
+        let mut settings = Settings::default();
+        let old = settings.start_health().unwrap();
+        assert!(settings.start_health().is_none());
+        settings.release_fonts_and_health();
+        assert!(!settings.finish_health(old, Vec::new()));
+        assert!(!settings.health_loaded);
+
+        let current = settings.start_health().unwrap();
+        assert!(!settings.finish_health(old, Vec::new()));
+        assert!(settings.health_loading);
+        let check = Check {
+            verdict: Verdict::Ok,
+            text: "current".into(),
+            detail: Vec::new(),
+        };
+        assert!(settings.finish_health(current, vec![check]));
+        assert!(!settings.finish_health(old, Vec::new()));
+        assert_eq!(settings.health[0].text, "current");
+        assert!(settings.health_loaded);
+        assert!(settings.start_health().is_some());
+    }
 
     #[test]
     fn rendering_metrics_include_caches_even_before_the_first_redraw() {
