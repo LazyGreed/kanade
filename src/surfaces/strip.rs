@@ -22,6 +22,7 @@ use crate::icon::Icon;
 use crate::island::geometry::DEFAULT_LARGEST;
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
+use crate::sources::compositor::{self, Compositor};
 use crate::sources::icons;
 use crate::sources::niri::{self, Niri, StripWindow, WorkspaceInfo};
 use crate::sources::umbriel::{self, Umbriel};
@@ -39,9 +40,8 @@ struct Seen {
 }
 
 fn seen() -> Seen {
-    use crate::sources::compositor::{self, Compositor};
     match compositor::active() {
-        Compositor::None => Seen::default(),
+        Compositor::None if compositor::workspace_backend().is_none() => Seen::default(),
         Compositor::Umbriel => {
             let source = Umbriel::read();
             if !source.connected {
@@ -58,13 +58,17 @@ fn seen() -> Seen {
                 windows: source.seen.windows.clone(),
             }
         }
-        Compositor::Niri => {
+        backend @ (Compositor::Niri | Compositor::None) => {
             let source = Niri::read();
             if !source.is_connected() {
                 return Seen::default();
             }
             Seen {
-                stream: Some(drag::Stream::Niri(source.stream_id)),
+                stream: Some(if backend == Compositor::Niri {
+                    drag::Stream::Niri(source.stream_id)
+                } else {
+                    drag::Stream::WorkspaceOnly(source.stream_id)
+                }),
                 trailing_empty: Vec::new(),
                 focused_output: source.seen.focused_output.clone(),
                 workspaces: source.seen.workspaces.clone(),
@@ -125,6 +129,15 @@ pub fn start() {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum At {
     Window(u64),
+    FocusWorkspace {
+        workspace: u64,
+        stream: u64,
+    },
+    MoveHere {
+        workspace: u64,
+        window: u64,
+        from: u64,
+    },
     Move {
         workspace: u64,
         target: u64,
@@ -332,12 +345,45 @@ fn ring_grid(strips: &[Strip]) -> Vec<Vec<(At, f32)>> {
     grid
 }
 
+fn workspace_action(seen: &Seen, workspace: u64) -> Option<At> {
+    if !seen.workspaces.iter().any(|ws| ws.id == workspace)
+        || (!matches!(seen.stream, Some(drag::Stream::WorkspaceOnly(_)))
+            && seen
+                .windows
+                .iter()
+                .any(|w| w.workspace_id == Some(workspace)))
+    {
+        return None;
+    }
+    match seen.stream? {
+        drag::Stream::Niri(stream) | drag::Stream::WorkspaceOnly(stream) => {
+            Some(At::FocusWorkspace { workspace, stream })
+        }
+        drag::Stream::Umbriel { active, .. } => {
+            let window = active?;
+            let from = seen.windows.iter().find(|w| w.id == window)?.workspace_id?;
+            Some(At::MoveHere {
+                workspace,
+                window,
+                from,
+            })
+        }
+    }
+}
+
 // Keep the first window selected by default. Header actions are reachable to its right,
 // including on empty workspaces where there is no window to select.
 fn navigation(seen: &Seen, strips: &[Strip], workspaces: &[WorkspaceInfo]) -> Vec<Vec<(At, f32)>> {
     let mut grid = Vec::new();
     for (strip, workspace) in strips.iter().zip(workspaces) {
         let mut rows = ring_grid(std::slice::from_ref(strip));
+        if let Some(action) = workspace_action(seen, workspace.id) {
+            if let Some(row) = rows.first_mut() {
+                row.push((action, 1.05));
+            } else {
+                rows.push(vec![(action, 0.5)]);
+            }
+        }
         for at in reorder::moves(seen, workspace) {
             if rows.is_empty() {
                 rows.push(Vec::new());
@@ -360,7 +406,9 @@ fn reveal_workspace(strips: &[Strip], ring: Option<At>, visit: u64) -> Option<(u
 
     let at = ring?;
     let index = strips.iter().position(|strip| match at {
-        At::Move { workspace, .. } => strip.workspace == workspace,
+        At::Move { workspace, .. }
+        | At::FocusWorkspace { workspace, .. }
+        | At::MoveHere { workspace, .. } => strip.workspace == workspace,
         At::Window(id) => {
             strip.floating.contains(&id)
                 || strip
@@ -556,12 +604,32 @@ fn workspace(
         .align(Center)
         .gap(COLUMN_GAP);
 
+    let header: Box<dyn Widget> = if matches!(seen.stream, Some(drag::Stream::WorkspaceOnly(_)))
+        && interaction.visit().is_some()
+        && let Some(at) = workspace_action(seen, strip.workspace)
+    {
+        Box::new(
+            Rectangle::new()
+                .width(WIDTH)
+                .height(HEADER)
+                .border_if(ring == Some(at))
+                .cursor(kanade_runtime::Cursor::Pointer)
+                .identity(("strip workspace", at))
+                .semantics(|| {
+                    Semantics::new(Role::Button, "strip_workspace").label("Focus workspace")
+                })
+                .on_click(on_left(move || click(at)))
+                .child(header),
+        )
+    } else {
+        Box::new(header)
+    };
     let row = Rectangle::new()
         .width(WIDTH)
         .height(HEADER + strip_height)
         .child(
             Column::new(vec![
-                Box::new(header) as Box<dyn Widget>,
+                header,
                 Box::new(strip_view(seen, strip, ring, interaction, strip_height)),
             ])
             .width(WIDTH),
@@ -709,19 +777,35 @@ fn strip_view(
     }
 
     if strip.columns.is_empty() && strip.floating.is_empty() {
-        layers.push(Box::new(
-            Rectangle::new()
-                .width(WIDTH)
-                .height(strip_height)
-                .radius(theme::panel_radius(radius::TILE))
-                .fill(roles.surface_container)
-                .align_child(Center, Center)
-                .child(
-                    Text::new("Empty workspace")
-                        .size(theme::text::LABEL_SMALL)
-                        .color(roles.on_surface_variant),
-                ),
-        ));
+        let action = workspace_action(seen, strip.workspace);
+        let label = match action {
+            _ if interaction.target == Some(strip.workspace) => "Release to move here",
+            Some(At::FocusWorkspace { .. }) => "Focus empty workspace",
+            Some(At::MoveHere { .. }) => "Move focused window here",
+            _ => "Empty workspace",
+        };
+        let empty = Rectangle::new()
+            .width(WIDTH)
+            .height(strip_height)
+            .radius(theme::panel_radius(radius::TILE))
+            .fill(roles.surface_container)
+            .align_child(Center, Center)
+            .child(
+                Text::new(label)
+                    .size(theme::text::LABEL_SMALL)
+                    .color(roles.on_surface_variant),
+            );
+        let empty = if let Some(at) = action.filter(|_| interaction.visit().is_some()) {
+            empty
+                .border_if(ring == Some(at))
+                .cursor(kanade_runtime::Cursor::Pointer)
+                .identity(("strip empty", at))
+                .semantics(|| Semantics::new(Role::Button, "strip_empty").content(label))
+                .on_click(on_left(move || click(at)))
+        } else {
+            empty
+        };
+        layers.push(Box::new(empty));
     }
     if !strip.floating.is_empty() {
         let slot = inner_width / strip.floating.len() as f32;
@@ -781,13 +865,15 @@ fn tile(
         window.title.clone()
     };
 
-    let preview = (interaction.open() && width >= 36.0 && height >= 24.0)
-        .then(|| crate::sources::windows::preview(window.id))
-        .flatten();
+    let preview = interaction
+        .visit()
+        .filter(|_| width >= 36.0 && height >= 24.0)
+        .and_then(|visit| crate::sources::windows::Windows::overview_preview(window.id, visit));
+    let inset = TILE_INSET.min(width / 4.0);
     let size = if preview.is_none() && height >= 40.0 && width >= 48.0 {
         28.0
     } else {
-        16.0
+        16.0_f32.min(width - 2.0 * inset).min(height)
     };
     let mark = match &icon {
         Some(path) => {
@@ -836,15 +922,15 @@ fn tile(
         })
         .padding(Padding {
             top: 0.0,
-            right: TILE_INSET.min(width / 4.0),
+            right: inset,
             bottom: 0.0,
-            left: TILE_INSET.min(width / 4.0),
+            left: inset,
         })
         .align_child(Start, Center)
         .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title));
     let card = interaction.tile(card, window);
-    let card = if width >= 30.0 && height >= 16.0 {
-        if width < 70.0 {
+    let card = if size >= 10.0 {
+        if width < 70.0 || height < 16.0 {
             row_children.truncate(1);
         }
         let caption = Row::new(row_children).gap(TILE_GAP).align(Center);
@@ -887,8 +973,50 @@ fn tile(
     }
 }
 
-// focuses the window and collapses the Surface if not pinned, niri asked off the draw thread
-fn focus_and_close(id: u64, monitor: Option<&str>) {
+fn activate_workspace(action: At, monitor: Option<&str>) {
+    let workspace = match action {
+        At::FocusWorkspace { workspace, .. } | At::MoveHere { workspace, .. } => workspace,
+        _ => return,
+    };
+    if crate::lock::holds() || workspace_action(&seen(), workspace) != Some(action) {
+        return;
+    }
+    let visit = IslandService::read().visit();
+    if matches!(action, At::FocusWorkspace { .. }) {
+        close_unpinned(monitor);
+    }
+    let _ = std::thread::Builder::new().name("strip-workspace".into()).spawn(move || {
+        let snapshot = seen();
+        if crate::lock::holds() || workspace_action(&snapshot, workspace) != Some(action) {
+            return;
+        }
+        match action {
+            At::FocusWorkspace { .. } => {
+                let result = if matches!(snapshot.stream, Some(drag::Stream::WorkspaceOnly(_))) {
+                    compositor::focus_workspace(workspace)
+                } else {
+                    let request = serde_json::json!({"Action": {"FocusWorkspace": {"reference": {"Id": workspace}}}});
+                    niri::act(&request.to_string())
+                };
+                if !matches!(result, Ok(niri::Acted::Done)) {
+                    eprintln!("strip: workspace focus unconfirmed");
+                }
+            }
+            At::MoveHere { window, from, .. } => {
+                let current = || {
+                    let island = IslandService::read();
+                    island.visit() == visit && island.surface() == Some(Surface::Strip)
+                };
+                if let Err(error) = umbriel::drop_window(window, from, umbriel::DropTarget::Workspace(workspace), current) {
+                    eprintln!("strip: {error}");
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn close_unpinned(monitor: Option<&str>) {
     let is_pinned = {
         let island = IslandService::read();
         let target = monitor.or_else(|| island.expanded_on());
@@ -898,7 +1026,10 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
     if !is_pinned {
         pad::close();
     }
+}
 
+fn focus_and_close(id: u64, monitor: Option<&str>) {
+    close_unpinned(monitor);
     if !seen().windows.iter().any(|window| window.id == id) {
         return;
     }
@@ -954,6 +1085,9 @@ pub fn key(monitor: &str, key: Key) -> bool {
         |focus, at| {
             match at {
                 At::Window(id) => focus_and_close(id, Some(monitor)),
+                At::FocusWorkspace { .. } | At::MoveHere { .. } => {
+                    activate_workspace(at, Some(monitor))
+                }
                 At::Move { .. } => {
                     if let Some(action) = reorder::plan(&seen, at) {
                         action.send();
@@ -968,8 +1102,10 @@ pub fn key(monitor: &str, key: Key) -> bool {
 // the ring moved by a click lands hidden, as the pointer is what moves now
 pub fn click(at: At) {
     pad::click(Surface::Strip, at, |focus, at| {
-        if let At::Window(id) = at {
-            focus_and_close(id, None);
+        match at {
+            At::Window(id) => focus_and_close(id, None),
+            At::FocusWorkspace { .. } | At::MoveHere { .. } => activate_workspace(at, None),
+            At::Move { .. } => {}
         }
         focus
     });
@@ -1005,6 +1141,69 @@ mod tests {
             is_active: index == 1,
             is_focused: index == 1,
         }
+    }
+
+    #[test]
+    fn adapter_headers_focus_occupied_and_empty_workspaces_until_reconnect() {
+        let mut seen = Seen {
+            stream: Some(drag::Stream::WorkspaceOnly(5)),
+            workspaces: vec![info(10, 1), info(22, 2)],
+            windows: vec![window(7, 10, 1, 1, 400.0)],
+            ..Seen::default()
+        };
+        let layout = strips(&seen.windows, &seen.workspaces);
+        let grid = navigation(&seen, &layout, &seen.workspaces);
+        let focus = |workspace| At::FocusWorkspace {
+            workspace,
+            stream: 5,
+        };
+        assert_eq!(
+            grid[0].iter().map(|entry| entry.0).collect::<Vec<_>>(),
+            [At::Window(7), focus(10)]
+        );
+        assert_eq!(grid[1], [(focus(22), 0.5)]);
+        assert_eq!(workspace_action(&seen, 99), None);
+        seen.stream = Some(drag::Stream::WorkspaceOnly(6));
+        assert_ne!(workspace_action(&seen, 10), Some(focus(10)));
+    }
+
+    #[test]
+    fn empty_actions_follow_the_visit_stream_and_disappear_when_occupied() {
+        let mut seen = Seen {
+            stream: Some(drag::Stream::Niri(5)),
+            workspaces: vec![info(10, 1), info(22, 2)],
+            windows: vec![window(7, 10, 1, 1, 400.0)],
+            ..Seen::default()
+        };
+        let layout = strips(&seen.windows, &seen.workspaces);
+        let grid = navigation(&seen, &layout, &seen.workspaces);
+        let action = At::FocusWorkspace {
+            workspace: 22,
+            stream: 5,
+        };
+        assert_eq!(grid[1][0].0, action);
+        assert_eq!(reveal_workspace(&layout, Some(action), 4).unwrap().0, 1);
+        seen.stream = Some(drag::Stream::Niri(6));
+        assert_ne!(workspace_action(&seen, 22), Some(action));
+        seen.stream = Some(drag::Stream::Umbriel {
+            active: None,
+            close: true,
+        });
+        assert_eq!(workspace_action(&seen, 22), None);
+        seen.stream = Some(drag::Stream::Umbriel {
+            active: Some(7),
+            close: true,
+        });
+        assert_eq!(
+            workspace_action(&seen, 22),
+            Some(At::MoveHere {
+                workspace: 22,
+                window: 7,
+                from: 10
+            })
+        );
+        seen.windows.push(window(9, 22, 1, 1, 400.0));
+        assert_eq!(workspace_action(&seen, 22), None);
     }
 
     #[test]

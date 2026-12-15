@@ -101,7 +101,7 @@ pub(crate) struct OpenError {
 
 impl Cast {
     pub fn open(id: u64) -> Result<Cast, String> {
-        Self::open_checked(id).map_err(|error| {
+        Self::open_checked(id, || false).map_err(|error| {
             if error.stop_failed {
                 format!("{} (could not confirm screen cast stopped)", error.reason)
             } else {
@@ -115,7 +115,14 @@ impl Cast {
      * does one it does, so only the lack of a cast within `CASTING` says the window is gone. Blocks,
      * so never under a lock
      */
-    pub(crate) fn open_checked(id: u64) -> Result<Cast, OpenError> {
+    pub(crate) fn open_checked(id: u64, cancelled: impl Fn() -> bool) -> Result<Cast, OpenError> {
+        const CANCELLED: &str = "window cast cancelled";
+        if cancelled() {
+            return Err(OpenError {
+                reason: CANCELLED.into(),
+                stop_failed: false,
+            });
+        }
         let bus = Bus::session();
         let path = bus
             .call(
@@ -158,6 +165,14 @@ impl Cast {
             reason,
             stop_failed: !cast.stop(),
         };
+        let check = || {
+            if cancelled() {
+                Err(failed(CANCELLED.into()))
+            } else {
+                Ok(())
+            }
+        };
+        check()?;
         let window = Argument::Map(BTreeMap::from([(
             String::from("window-id"),
             Argument::from(id),
@@ -171,15 +186,18 @@ impl Cast {
             return Err(failed(format!("niri would not cast window {id}")));
         }
 
+        check()?;
         bus.call(SERVICE, &cast.path, SESSION, "Start", &[]);
 
         let until = Instant::now() + CASTING;
 
         loop {
+            check()?;
             let found = niri::ask("\"Casts\"")
                 .map(|casts| node(&casts, session))
                 .map_err(|error| format!("niri: {error}"));
 
+            check()?;
             match found {
                 Ok(Some(node)) => return Ok(Cast { node, ..cast }),
                 Err(why) => return Err(failed(why)),

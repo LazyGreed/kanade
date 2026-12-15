@@ -3,6 +3,7 @@ use kanade_runtime::Cursor;
 
 fn neighbor<'a>(seen: &'a Seen, from: &WorkspaceInfo, up: bool) -> Option<&'a WorkspaceInfo> {
     match seen.stream? {
+        drag::Stream::WorkspaceOnly(_) => return None,
         drag::Stream::Umbriel { .. } if !from.is_focused => return None,
         _ => {}
     }
@@ -109,6 +110,7 @@ impl Move {
                     return;
                 }
                 match self.stream {
+                    drag::Stream::WorkspaceOnly(_) => {}
                     drag::Stream::Niri(_) => {
                         match niri::move_workspace(self.from.id, self.to.index as u8) {
                             Ok(niri::Acted::Done) => {}
@@ -142,6 +144,9 @@ mod tests {
         };
         let up = moves(&seen, &seen.workspaces[1]).next().unwrap();
         let old = plan(&seen, up).unwrap();
+        seen.stream = Some(drag::Stream::WorkspaceOnly(1));
+        assert_eq!(moves(&seen, &seen.workspaces[1]).count(), 0);
+        assert!(plan(&seen, up).is_none());
         seen.stream = Some(drag::Stream::Niri(2));
         assert!(plan(&seen, up).unwrap() != old);
         seen.stream = Some(drag::Stream::Umbriel {
