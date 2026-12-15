@@ -152,10 +152,10 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
                 ring,
             )
         }
-        Some(Subsurface::Audio { apps_only }) => audio::sound(
+        Some(Subsurface::Audio(view)) => audio::sound(
             &mixer(),
             *Switching::read(),
-            *apps_only,
+            *view,
             focus.offset,
             ring.as_ref(),
         ),
@@ -164,7 +164,8 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
             draft,
             chosen,
             swapping,
-        }) => arrange::view(draft, *chosen, *swapping, ring.as_ref()),
+            drag,
+        }) => arrange::view(draft, *chosen, *swapping, drag.as_ref(), ring.as_ref()),
     };
 
     Rectangle::new()
@@ -293,12 +294,13 @@ fn rows(sub: Option<&Subsurface>) -> Vec<Vec<(At, f32)>> {
         None => tile_rows(),
         Some(Subsurface::Wifi) => wifi::rows(Connectivity::read().wifi, &Networks::read()),
         Some(Subsurface::Bluetooth) => bluetooth::rows(&Adapter::read(), &Prompt::read()),
-        Some(Subsurface::Audio { apps_only }) => audio::rows(&mixer(), *apps_only),
+        Some(Subsurface::Audio(view)) => audio::rows(&mixer(), *view),
         Some(Subsurface::Focus) => focus_rows(),
         Some(Subsurface::Arrange {
             draft,
             chosen,
             swapping,
+            ..
         }) => arrange::rows(draft, *chosen, *swapping),
         _ => Vec::new(),
     }
@@ -470,6 +472,16 @@ fn switches(dnd: Option<bool>, ring: Option<&At>) -> Column {
     Column::new(rows).gap(SWITCH_GAP)
 }
 
+#[derive(PartialEq)]
+struct Hovered(Option<Tile>);
+
+impl Service for Hovered {
+    fn new() -> Self {
+        Self(None)
+    }
+    fn listen() {}
+}
+
 // one tile, none for what has no place now
 fn tile(
     placed: &Placed,
@@ -505,11 +517,27 @@ fn tile(
 
     let ring = on(target(placed.tile));
 
-    Some(if placed.size == Size::Icon {
-        Box::new(round(item, ring, opens))
+    let enabled = item.press.is_some();
+    let tile = placed.tile;
+    let mut face = if placed.size == Size::Icon {
+        round(item, ring, opens)
     } else {
-        Box::new(switch(item, width, knob, ring, opens))
-    })
+        switch(item, width, knob, ring, opens)
+    }
+    .identity(("quick-tile", tile.name()));
+    if enabled {
+        if !ring && !knob && Hovered::read().0 == Some(tile) {
+            face = face.border(1.0, theme::faded(theme::island().outline, 0.75));
+        }
+        face = face.on_hover(move |inside| {
+            if inside {
+                store(Hovered(Some(tile)));
+            } else if Hovered::read().0 == Some(tile) {
+                store(Hovered(None));
+            }
+        });
+    }
+    Some(Box::new(face))
 }
 
 // one switch, as the Surface draws it
@@ -855,7 +883,8 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .child(item.icon.on(18.0, ink));
 
     let right = 10.0;
-    let gap = if opens.is_some() { 6.0 } else { ICON_GAP };
+    // Start both labels at the same x, allowing for the split tile’s divider.
+    let gap = if opens.is_some() { 5.0 } else { 11.0 };
     let chevron = if opens.is_some() {
         // Reserve a separator between the power button and drawer.
         1.0 + gap + 16.0 + gap
@@ -870,7 +899,11 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
             .elide(),
         Text::new(&item.status)
             .size(theme::text::LABEL_SMALL)
-            .color(roles.on_surface_variant)
+            .color(if item.on {
+                roles.on_surface
+            } else {
+                roles.on_surface_variant
+            })
             .weight(theme::text::MEDIUM)
             .elide(),
     ])
@@ -912,12 +945,12 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         let divider = Rectangle::new()
             .width(1.0)
             .height(24.0)
-            .fill(theme::faded(roles.outline, 0.6));
+            .fill(theme::faded(roles.outline, 0.45));
         children![
             knob,
             divider,
             words,
-            Icon::Forward.on(16.0, roles.on_surface)
+            Icon::Forward.on(16.0, roles.on_surface_variant)
         ]
     } else {
         children![knob, words]
@@ -929,7 +962,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .radius(theme::panel_radius(radius::CARD))
         .continuous()
         .fill(if item.on && theme::paper().is_none() {
-            theme::over(theme::faded(roles.primary, 0.22), roles.surface_container)
+            theme::over(theme::faded(roles.primary, 0.16), roles.surface_container)
         } else {
             roles.surface_container
         })
@@ -1678,15 +1711,10 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
                 return focus;
             }
 
-            return focus.enter(Subsurface::Audio { apps_only: false });
+            return focus.enter(Subsurface::Audio(audio::PLAYBACK));
         }
-        At::AppsOnly => {
-            if let Some(Subsurface::Audio { apps_only }) = &focus.sub {
-                let apps_only = !apps_only;
-                return focus.enter(Subsurface::Audio { apps_only });
-            }
-            None
-        }
+        At::AppsOnly | At::Tab(_) => return audio::press(focus, at, &Mixer::default()),
+        At::Route(_) | At::Destination(_, _) => return audio::press(focus, at, &mixer()),
         At::MicrophoneLevel => {
             if modules::on("audio") {
                 Audio::toggle_microphone_mute();
@@ -1709,17 +1737,7 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
 
             None
         }
-        At::Route(node) => {
-            let mixer = mixer();
 
-            if let Some(stream) = mixer.streams.iter().find(|stream| stream.node == node)
-                && let Some(devices) = mixer.routes(stream)
-            {
-                sound::ask_route(node, stream.next_route(devices));
-            }
-
-            None
-        }
         At::Brightness => None,
         At::Profile(profile) => {
             let profiles = Profiles::read().clone();
@@ -1928,19 +1946,30 @@ mod tests {
     fn mixer_filter_resets_scroll_and_keeps_keyboard_access_when_empty() {
         let mut focus = Focus::default()
             .of(1, true)
-            .enter(Subsurface::Audio { apps_only: false });
+            .enter(Subsurface::Audio(audio::PLAYBACK));
         focus.offset = 120.0;
         let filtered = press(focus, At::AppsOnly, 1);
         assert_eq!(filtered.offset, 0.0);
-        assert_eq!(filtered.sub, Some(Subsurface::Audio { apps_only: true }));
+        assert_eq!(
+            filtered.sub,
+            Some(Subsurface::Audio(audio::View {
+                playback_apps: true,
+                ..audio::PLAYBACK
+            }))
+        );
         let grid = filtered.grid(vec![], false);
-        let (focus, _) = filtered.step(Key::Tab, &grid).unwrap();
+        let (focus, _) = filtered.step(Key::Home, &grid).unwrap();
+        let (focus, _) = focus.step(Key::Tab, &grid).unwrap();
+        assert_eq!(focus.ring(&grid), Some(At::Tab(Direction::Output)));
+        let (focus, _) = focus.step(Key::Tab, &grid).unwrap();
+        assert_eq!(focus.ring(&grid), Some(At::Tab(Direction::Input)));
+        let (focus, _) = focus.step(Key::Tab, &grid).unwrap();
         assert_eq!(focus.ring(&grid), Some(At::AppsOnly));
         let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
         assert_eq!(action, Some(Act::Press(At::AppsOnly)));
         assert_eq!(
             press(focus, At::AppsOnly, 1).sub,
-            Some(Subsurface::Audio { apps_only: false })
+            Some(Subsurface::Audio(audio::PLAYBACK))
         );
     }
 

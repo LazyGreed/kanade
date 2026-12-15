@@ -1,17 +1,18 @@
 //! Arranging the Controls tiles: the pencil in the header opens a draft of
 //! `controls.tiles`. Choose a tile, move or swap it, give it another size, hide it, or bring
-//! a hidden one back; Done saves the draft, and Escape or the back chevron drops it. The draft lives
+//! a hidden one back; Save commits the draft, and Escape or the back chevron drops it. The draft lives
 //! in the Surface's focus, so leaving the Surface drops it too. An edit that would not fit the
 //! Surface's rows is not offered.
 
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Padding, Rectangle, Row, SpaceBetween, Start, Text, Widget, children,
+    Center, Column, Cursor, Rectangle, Row, SpaceBetween, Text, Widget, children,
 };
+use kanade_runtime::{Point, service::Service};
 use toml::Value;
 
 use super::focus::{Act, At, Focus, Subsurface};
-use super::{ICON_GAP, KNOB_INSET, SWITCH, SWITCH_GAP, WIDTH, click, icon, list};
+use super::{KNOB_INSET, SWITCH, SWITCH_GAP, WIDTH, click, icon, list};
 use crate::config;
 use crate::icon::Icon;
 use crate::reload;
@@ -131,16 +132,144 @@ pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32
     rows
 }
 
-pub fn view(draft: &[Placed], chosen: usize, swapping: bool, ring: Option<&At>) -> Column {
+// Keep the packed rows fixed during a drag. The runtime reports points relative to
+// the captured tile, including moves beyond its bounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Drag {
+    tile: Tile,
+    start: Point,
+    resize: bool,
+    pub cancelled: bool,
+    preview: Option<(Vec<Placed>, usize)>,
+}
+
+const GRIP: f32 = 18.0;
+
+fn destination(draft: &[Placed], from: usize, point: Point) -> Option<usize> {
+    let mut bounds = Vec::new();
+    for (row, tiles) in tiles::pack(draft).iter().enumerate() {
+        let mut left = 0.0;
+        for width in tiles::widths(tiles, WIDTH, SWITCH_GAP, SWITCH) {
+            bounds.push((left, row as f32 * (SWITCH + SWITCH_GAP), width));
+            left += width + SWITCH_GAP;
+        }
+    }
+    let (left, top, _) = *bounds.get(from)?;
+    let (x, y) = (left + point.x, top + point.y);
+    bounds
+        .iter()
+        .position(|&(l, t, w)| (l..l + w).contains(&x) && (t..t + SWITCH).contains(&y))
+}
+
+impl Drag {
+    fn update(&self, draft: &[Placed], from: usize, point: Point) -> Option<(Vec<Placed>, usize)> {
+        if self.cancelled {
+            return None;
+        }
+        if self.resize {
+            let horizontal = point.x - self.start.x;
+            let vertical = point.y - self.start.y;
+            let dx = if horizontal.abs() >= vertical.abs() {
+                horizontal
+            } else {
+                vertical
+            };
+            let placed = draft[from];
+            let size = match placed.size {
+                Size::Icon if dx >= 100.0 => Size::Full,
+                Size::Icon if dx >= 20.0 => Size::Half,
+                Size::Half if dx >= 20.0 => Size::Full,
+                Size::Half if dx <= -20.0 => Size::Icon,
+                Size::Full if dx <= -100.0 && placed.tile.sizes().contains(&Size::Icon) => {
+                    Size::Icon
+                }
+                Size::Full if dx <= -20.0 => Size::Half,
+                _ => return None,
+            };
+            Some((tiles::resized(draft, from, size)?, from))
+        } else {
+            let to = destination(draft, from, point)?;
+            Some((tiles::reordered(draft, from, to)?, to))
+        }
+    }
+}
+
+fn motion(tile: Tile, width: f32, point: Point) {
+    let visit = super::IslandService::read().visit();
+    let mut focus = Focus::read().of(visit, false).hidden();
+    let Some(Subsurface::Arrange {
+        draft,
+        chosen,
+        swapping: false,
+        drag,
+    }) = &mut focus.sub
+    else {
+        return;
+    };
+    let Some(from) = draft.iter().position(|p| p.tile == tile) else {
+        return;
+    };
+    *chosen = from;
+    let active = drag.get_or_insert(Drag {
+        tile,
+        start: point,
+        resize: point.x >= width - GRIP,
+        cancelled: false,
+        preview: None,
+    });
+    active.preview = active.update(draft, from, point);
+    super::store(focus);
+}
+
+fn finish(mut focus: Focus, tile: Tile, released: bool) -> Focus {
+    let Some(Subsurface::Arrange { drag, .. }) = &mut focus.sub else {
+        return focus;
+    };
+    if let Some(active) = drag.take()
+        && active.tile == tile
+        && released
+        && !active.cancelled
+        && let Some((draft, chosen)) = active.preview
+    {
+        return focus.arranged(draft, chosen);
+    }
+    focus
+}
+
+fn drop_tile(tile: Tile, released: bool) {
+    let visit = super::IslandService::read().visit();
+    let focus = Focus::read().of(visit, false);
+    super::store(finish(focus, tile, released));
+}
+
+pub fn view(
+    draft: &[Placed],
+    chosen: usize,
+    swapping: bool,
+    drag: Option<&Drag>,
+    ring: Option<&At>,
+) -> Column {
+    let active = drag.filter(|d| !d.cancelled);
+    let preview = active.and_then(|d| d.preview.as_ref());
     let on = |at: At| ring == Some(&at);
 
     let header = Row::new(children![
         Row::new(children![
-            list::back(on(At::Back)),
+            if swapping {
+                list::back(on(At::Back))
+            } else {
+                pill("Cancel", HIDE, false, on(At::Back), Some(At::Back))
+            },
             Text::new(if swapping {
                 "Swap with another tile"
             } else {
-                "Edit Controls"
+                match (active, preview) {
+                    (Some(d), Some((next, to))) if d.resize => label(next[*to].size),
+                    (Some(_), Some(_)) => "Release to move",
+                    (Some(d), None) if d.resize => "Drag to resize",
+                    (Some(_), None) => "Drop on another tile",
+                    _ => "Arrange tiles",
+                }
             })
             .size(theme::text::TITLE)
             .color(theme::island().on_surface)
@@ -151,11 +280,11 @@ pub fn view(draft: &[Placed], chosen: usize, swapping: bool, ring: Option<&At>) 
         if swapping {
             pill("Cancel", HIDE, false, on(At::Swap), Some(At::Swap))
         } else {
-            pill("Done", DONE, true, on(At::Done), Some(At::Done))
+            pill("Save", DONE, true, on(At::Done), Some(At::Done))
         },
     ])
     .width(WIDTH)
-    .height(list::HEADER)
+    .height(BUTTON)
     .justify(SpaceBetween)
     .align(Center);
 
@@ -167,13 +296,37 @@ pub fn view(draft: &[Placed], chosen: usize, swapping: bool, ring: Option<&At>) 
         let mut faces: Vec<Box<dyn Widget>> = Vec::new();
 
         for (placed, width) in row.iter().zip(widths) {
-            faces.push(Box::new(face(
+            let mut tile_face = face(
                 placed,
                 width,
                 index == chosen,
                 swapping && index != chosen && tiles::swapped(draft, chosen, index).is_none(),
                 on(At::Pick(placed.tile)),
-            )));
+                !swapping,
+            );
+            if !swapping {
+                let tile = placed.tile;
+                tile_face = tile_face
+                    .identity(("arrange", tile.name()))
+                    .cursor(if active.is_some() {
+                        Cursor::Grabbing
+                    } else {
+                        Cursor::Grab
+                    })
+                    .on_drag(move |point| motion(tile, width, point))
+                    .on_drag_end(move |released| drop_tile(tile, released));
+                if preview.is_some_and(|(_, to)| *to == index) {
+                    tile_face = tile_face.border(
+                        2.0,
+                        if index == chosen {
+                            theme::island().on_primary
+                        } else {
+                            theme::island().primary
+                        },
+                    );
+                }
+            }
+            faces.push(Box::new(tile_face));
             index += 1;
         }
 
@@ -235,6 +388,7 @@ pub fn view(draft: &[Placed], chosen: usize, swapping: bool, ring: Option<&At>) 
 // what `kanade ui` names a button of the arrangement
 fn node(at: &At) -> &'static str {
     match at {
+        At::Back => "back",
         At::Swap => "swap",
         At::Earlier => "earlier",
         At::Later => "later",
@@ -257,7 +411,14 @@ fn label(size: Size) -> &'static str {
 }
 
 // a tile as it is: the chosen one filled, the rest as a switch off
-fn face(placed: &Placed, width: f32, chosen: bool, disabled: bool, ring: bool) -> Rectangle {
+fn face(
+    placed: &Placed,
+    width: f32,
+    chosen: bool,
+    disabled: bool,
+    ring: bool,
+    resizable: bool,
+) -> Rectangle {
     let (fill, ink) = if chosen {
         (theme::island().primary, theme::island().on_primary)
     } else {
@@ -287,25 +448,32 @@ fn face(placed: &Placed, width: f32, chosen: bool, disabled: bool, ring: bool) -
             .on_click(on_left(move || click(Act::Press(At::Pick(tile)))))
     };
 
-    if placed.size == Size::Icon {
-        return face
+    let grip_width = if resizable { GRIP } else { 0.0 };
+    let grip = Rectangle::new()
+        .width(GRIP)
+        .height(SWITCH)
+        .align_child(Center, Center)
+        .cursor(Cursor::ResizeHorizontal)
+        .child(
+            Rectangle::new()
+                .width(3.0)
+                .height(14.0)
+                .radius(1.5)
+                .fill(theme::faded(ink, 0.65)),
+        );
+    let mut parts = children![
+        Rectangle::new()
+            .width(if placed.size == Size::Icon {
+                width - grip_width
+            } else {
+                KNOB_INSET + 32.0
+            })
+            .height(SWITCH)
             .align_child(Center, Center)
-            .child(icon(tile).on(18.0, ink));
-    }
-
-    let right = 16.0;
-    let words = width - KNOB_INSET - 18.0 - ICON_GAP - right;
-
-    face.padding(Padding {
-        top: 0.0,
-        right,
-        bottom: 0.0,
-        left: KNOB_INSET + 7.0,
-    })
-    .align_child(Start, Center)
-    .child(
-        Row::new(children![
-            icon(tile).on(18.0, ink),
+            .child(icon(tile).on(18.0, ink))
+    ];
+    if placed.size != Size::Icon {
+        parts.push(Box::new(
             Column::new(children![
                 Text::new(tile.label())
                     .size(theme::text::LABEL)
@@ -313,11 +481,13 @@ fn face(placed: &Placed, width: f32, chosen: bool, disabled: bool, ring: bool) -
                     .weight(theme::text::SEMIBOLD)
                     .elide()
             ])
-            .width(words - 7.0),
-        ])
-        .gap(ICON_GAP)
-        .align(Center),
-    )
+            .width(width - KNOB_INSET - 32.0 - grip_width),
+        ));
+    }
+    if resizable {
+        parts.push(Box::new(grip));
+    }
+    face.child(Row::new(parts).align(Center))
 }
 
 fn round(icon: Icon, ring: bool, at: At) -> Rectangle {
@@ -378,6 +548,7 @@ pub fn press(focus: Focus, at: At) -> Focus {
         draft,
         chosen,
         swapping,
+        ..
     }) = focus.sub.clone()
     else {
         return focus;
@@ -483,6 +654,66 @@ mod tests {
     use kanade_runtime::Key;
 
     #[test]
+    fn drag_uses_tile_local_coordinates_and_applies_only_on_release() {
+        let draft = tiles::DEFAULT;
+        let mut active = Drag {
+            tile: Tile::Wifi,
+            start: Point::default(),
+            resize: false,
+            cancelled: false,
+            preview: None,
+        };
+        assert_eq!(
+            destination(
+                &draft,
+                3,
+                Point {
+                    x: -200.0,
+                    y: -50.0
+                }
+            ),
+            Some(0)
+        );
+        assert_eq!(destination(&draft, 0, Point { x: 200.0, y: 10.0 }), None);
+        active.preview = active.update(&draft, 0, Point { x: 15.0, y: 65.0 });
+        let mut focus = Focus::default().of(1, true).arrange(draft.to_vec());
+        let original = focus.clone();
+        if let Some(Subsurface::Arrange { drag, .. }) = &mut focus.sub {
+            *drag = Some(active);
+        }
+        assert_eq!(finish(focus.clone(), Tile::Wifi, false), original);
+        let (cancelled, _) = focus.clone().step(Key::Escape, &[]).unwrap();
+        assert_eq!(finish(cancelled, Tile::Wifi, true), original);
+        assert_eq!(
+            finish(focus, Tile::Wifi, true),
+            original.arranged(tiles::reordered(&draft, 0, 2).unwrap(), 2)
+        );
+    }
+
+    #[test]
+    fn every_tile_can_be_resized_by_dragging_when_there_is_room() {
+        for tile in Tile::ALL {
+            let draft = [Placed {
+                tile,
+                size: Size::Half,
+            }];
+            let active = Drag {
+                tile,
+                start: Point { x: 185.0, y: 20.0 },
+                resize: true,
+                cancelled: false,
+                preview: None,
+            };
+            let (grown, _) = active
+                .update(&draft, 0, Point { x: 185.0, y: 55.0 })
+                .unwrap();
+            assert_eq!(grown[0].size, Size::Full);
+            let smaller = active.update(&draft, 0, Point { x: 150.0, y: 20.0 });
+            assert_eq!(smaller.is_some(), tile.sizes().contains(&Size::Icon));
+        }
+    }
+
+    #[test]
     fn swap_keeps_selection_and_escape_cancels_before_leaving_the_editor() {
         let focus = Focus::default()
             .of(1, true)
@@ -503,7 +734,8 @@ mod tests {
             Some(Subsurface::Arrange {
                 draft: expected,
                 chosen: 5,
-                swapping: false
+                swapping: false,
+                drag: None
             })
         );
     }
