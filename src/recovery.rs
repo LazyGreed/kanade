@@ -132,6 +132,8 @@ fn supervise(socket: &Path, owner: &Path, mut command: impl FnMut() -> Command) 
         clock::die_with_parent(&mut launch);
         let began = Instant::now();
         let mut child = launch.spawn()?;
+        // Command retains its copy of the child's socket until dropped.
+        drop(launch);
         let result = watch(
             &mut child,
             &mut parent,
@@ -172,6 +174,7 @@ fn watch(
         .write_all(&[if *locked { LOCK } else { CLEAR }])
         .is_ok();
     let mut greeting = true;
+    let deadline = Instant::now() + TIMEOUT;
     loop {
         let events = clock::wait_readable(
             &[
@@ -184,10 +187,15 @@ fn watch(
                     child_fd.as_fd()
                 },
             ],
-            None,
+            greeting.then(|| deadline.saturating_duration_since(Instant::now())),
         )?;
         if events[0] || events[1] {
             return Ok(true);
+        }
+        if greeting && !events[2] && !events[3] {
+            eprintln!("kanade: Umbriel recovery: shell did not acknowledge startup");
+            stop(child);
+            return Ok(false);
         }
         // Drain channel bytes before reaping, including checkpoints sent just before child death.
         if connected && events[3] {
@@ -308,7 +316,9 @@ mod tests {
             }
             "child" => {
                 let behavior = fs::read_to_string(dir.join("behavior")).unwrap();
-                if behavior == "before-handshake" {
+                if behavior == "before-handshake"
+                    || (behavior == "stall-once" && !dir.join("children").exists())
+                {
                     fs::write(
                         dir.join("children"),
                         format!("{} false\n", std::process::id()),
@@ -487,6 +497,17 @@ mod tests {
                 .trim(),
             "kanade-recover"
         );
+        world.stop_parent();
+        world.no_children_alive();
+    }
+
+    #[test]
+    fn stalled_startup_is_reaped_before_the_next_launch() {
+        let mut world = World::new("stall-once");
+        world.start();
+        let children = world.launched(2);
+        assert_ne!(children[0].0, children[1].0);
+        assert!(!Path::new(&format!("/proc/{}", children[0].0)).exists());
         world.stop_parent();
         world.no_children_alive();
     }

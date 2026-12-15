@@ -314,7 +314,10 @@ thread_local! {
  */
 fn with_connection<T: Default>(work: impl FnOnce(&mut Connection) -> T) -> T {
     CONNECTION.with_borrow_mut(|slot| {
-        let alive = slot.as_ref().is_some_and(Connection::ready);
+        // An idle worker hasn't pumped its mainloop since the previous request.
+        let alive = slot.as_mut().is_some_and(|connection| {
+            connection.ready() && connection.iterate(false) && connection.ready()
+        });
 
         if !alive {
             *slot = Connection::open();
@@ -511,16 +514,32 @@ fn follow(mut connection: Connection, changed: &mut impl FnMut(&mut Connection))
 
     let interests = InterestMaskSet::SINK | InterestMaskSet::SOURCE | InterestMaskSet::SERVER;
 
-    connection.context.subscribe(interests, |_| {});
+    let accepted = Rc::new(Cell::new(false));
+    let result = Rc::clone(&accepted);
+    let subscription = connection
+        .context
+        .subscribe(interests, move |ok| result.set(ok));
+    connection.wait(subscription);
+    if !accepted.get() || !connection.ready() {
+        return;
+    }
 
     // a new connection may come after a restart that changed the levels
     changed(&mut connection);
+    if !connection.ready() {
+        return;
+    }
     let _up = UpGuard::enter();
 
-    while connection.iterate() {
-        while dirty.replace(false) {
+    // Reading levels also dispatches callbacks. Drain those before blocking again.
+    while connection.ready() {
+        if dirty.replace(false) {
             changed(&mut connection);
-            SUBSCRIBERS.locked().announced();
+            if connection.ready() {
+                SUBSCRIBERS.locked().announced();
+            }
+        } else if !connection.iterate(true) {
+            break;
         }
     }
 }
@@ -555,7 +574,7 @@ impl Connection {
         let mut connection = Self { context, mainloop };
 
         loop {
-            if !connection.iterate() {
+            if !connection.iterate(true) {
                 return None;
             }
 
@@ -613,7 +632,7 @@ impl Connection {
     // blocks until pulse has answered
     fn wait<F: ?Sized>(&mut self, operation: Operation<F>) {
         while operation.get_state() == operation::State::Running {
-            if !self.iterate() {
+            if !self.ready() || !self.iterate(true) {
                 return;
             }
         }
@@ -624,11 +643,16 @@ impl Connection {
     }
 
     // false once the connection to the sound server is broken
-    fn iterate(&mut self) -> bool {
-        let result = self.mainloop.iterate(true);
-
-        matches!(result, IterateResult::Success(_))
+    fn iterate(&mut self, block: bool) -> bool {
+        let result = self.mainloop.iterate(block);
+        // Dispatching the disconnect itself can be a successful iteration.
+        can_continue(result, self.context.get_state())
     }
+}
+
+fn can_continue(result: IterateResult, state: State) -> bool {
+    matches!(result, IterateResult::Success(_))
+        && !matches!(state, State::Failed | State::Terminated)
 }
 
 // pulse counts volume with 100% at Volume::NORMAL
@@ -678,6 +702,16 @@ mod tests {
         assert!(rx2.try_recv().is_err());
 
         subscribers.unsubscribe(id1);
+    }
+
+    #[test]
+    fn dispatching_disconnect_ends_the_watch_even_when_iteration_succeeds() {
+        for state in [State::Failed, State::Terminated] {
+            assert!(!can_continue(IterateResult::Success(1), state));
+        }
+        for state in [State::Connecting, State::Ready] {
+            assert!(can_continue(IterateResult::Success(0), state));
+        }
     }
 
     #[test]

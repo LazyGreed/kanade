@@ -28,8 +28,8 @@
 //! running `kanade lock`; both honor caffeine's idle inhibitor.
 
 use std::os::fd::OwnedFd;
-use std::sync::Mutex;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kanade_runtime::MutexExt;
@@ -175,6 +175,12 @@ impl Retry {
     }
 }
 
+// A lost wake signal must not leave the inhibitor released forever. Never infer a
+// wake from a timeout, and give queued signals priority over a property reply.
+fn reconcile(asleep: bool, pending: usize, preparing: Option<bool>) -> Option<bool> {
+    preparing.filter(|&state| pending == 0 && (!state || !asleep))
+}
+
 pub(super) fn sleep_rule() -> MatchRule<'static> {
     // `sender(LOGIND)` ensures `Bus` tracks `org.freedesktop.login1` ownership synchronously before
     // delivering any `PrepareForSleep` signal or `Reconnected` event.
@@ -228,6 +234,8 @@ fn follow() {
 
     let sleep_rule = sleep_rule();
     let sleep_tell = tell.clone();
+    let pending = Arc::new(Mutex::new(0usize));
+    let queued = Arc::clone(&pending);
     let _sleep_guard = Bus::system().watch_signals(sleep_rule, true, move |event| match event {
         SignalEvent::Disconnected => sleep_tell.send(Event::Disconnected).is_ok(),
         SignalEvent::Reconnected => sleep_tell.send(Event::Reconnected).is_ok(),
@@ -236,6 +244,8 @@ fn follow() {
                 return true;
             };
 
+            let mut count = queued.locked();
+            *count += 1;
             // Update the lock gate immediately before inhibitor / hook handling runs.
             if *sleeping {
                 lock::sleeping();
@@ -272,18 +282,8 @@ fn follow() {
         true
     });
 
-    /*
-     * a sleep begun or ended while no run was heard, as after a restart or a lost bus; before any
-     * signal is, so one after it is not undone. Not knowing is no wake
-     */
-    match preparing() {
-        Some(true) => {
-            lock::sleeping();
-            let _ = tell.send(Event::Sleep(true));
-        }
-        Some(false) => lock::woke(),
-        None => eprintln!("kanade: logind does not say whether the machine is on its way to sleep"),
-    }
+    let mut check = Retry::now(Instant::now());
+    check.backoff = Backoff::new(FIRST, Duration::from_secs(10));
 
     let mut delay: Option<Delay> = None;
     let mut asleep = false;
@@ -294,7 +294,25 @@ fn follow() {
     let mut patience = read_patience();
 
     loop {
-        if !asleep && retry.due(Instant::now()) {
+        if check.due(Instant::now()) {
+            let state = preparing();
+            let mut count = pending.locked();
+            check.held();
+            if let Some(sleeping) = reconcile(asleep, *count, state) {
+                if sleeping {
+                    lock::sleeping();
+                } else {
+                    lock::woke();
+                }
+                if sleeping != asleep {
+                    *count += 1;
+                    let _ = tell.send(Event::Sleep(sleeping));
+                }
+            } else if *count == 0 {
+                check.failed(Instant::now());
+            }
+        }
+        if !asleep && *pending.locked() == 0 && retry.due(Instant::now()) {
             match take() {
                 Ok(held) => {
                     delay = Some(held);
@@ -318,7 +336,7 @@ fn follow() {
         }
 
         // a sleep that began without the lock owes one: asked again, now that the machine is awake
-        if !asleep && relock.due(Instant::now()) {
+        if !asleep && *pending.locked() == 0 && relock.due(Instant::now()) {
             match hold_again(patience) {
                 Ok(()) => {
                     eprintln!("kanade: locked on waking, as sleep began without it");
@@ -342,14 +360,10 @@ fn follow() {
             }
         }
 
-        // the sooner of the inhibitor's next try and the owed lock's
         let due = if asleep {
-            None
+            check.at
         } else {
-            match (retry.at, relock.at) {
-                (Some(at), Some(owed)) => Some(at.min(owed)),
-                (at, owed) => at.or(owed),
-            }
+            [check.at, retry.at, relock.at].into_iter().flatten().min()
         };
 
         // never disconnected: `tell` is kept
@@ -365,8 +379,9 @@ fn follow() {
         };
 
         match event {
-            // heard twice, as when it began before this run did, it locks once more
             Event::Sleep(true) => {
+                *pending.locked() -= 1;
+                // A second real sleep signal can follow a missed wake.
                 asleep = true;
 
                 if delay.is_none() {
@@ -403,9 +418,14 @@ fn follow() {
 
                 delay = None;
                 health(Health::Sleeping);
+                check.backoff.reset();
+                check.failed(Instant::now());
             }
             // also said when a sleep failed, or never began here
             Event::Sleep(false) => {
+                *pending.locked() -= 1;
+                check.held();
+                check.backoff.reset();
                 if std::mem::replace(&mut asleep, false) {
                     hooks::fire(hooks::Event::Resume);
                 }
@@ -417,59 +437,22 @@ fn follow() {
                     retry = Retry::now(Instant::now());
                 }
             }
-            Event::LogindRestarted => {
-                delay = None;
-                patience = read_patience();
-
-                match preparing() {
-                    Some(true) => {
-                        lock::sleeping();
-                        let _ = tell.send(Event::Sleep(true));
-                    }
-                    Some(false) => {
-                        lock::woke();
-                        if asleep {
-                            let _ = tell.send(Event::Sleep(false));
-                        }
-                    }
-                    None => eprintln!(
-                        "kanade: logind does not say whether the machine is on its way to sleep"
-                    ),
-                }
-
-                if !asleep {
-                    health(Health::Starting);
-                    retry = Retry::now(Instant::now());
-                }
-            }
             Event::Disconnected => {
                 health(Health::Lost(
                     String::from("the system bus closed"),
                     Instant::now(),
                 ));
             }
-            Event::Reconnected => {
-                patience = read_patience();
-
-                match preparing() {
-                    Some(true) => {
-                        lock::sleeping();
-                        let _ = tell.send(Event::Sleep(true));
-                    }
-                    Some(false) => {
-                        lock::woke();
-                        if asleep {
-                            let _ = tell.send(Event::Sleep(false));
-                        }
-                    }
-                    None => eprintln!(
-                        "kanade: logind does not say whether the machine is on its way to sleep"
-                    ),
+            Event::LogindRestarted | Event::Reconnected => {
+                // logind may have restarted during the bus outage. Replace a possibly
+                // stale inhibitor only after obtaining the next one.
+                if matches!(event, Event::LogindRestarted) {
+                    delay = None;
                 }
-
-                if delay.is_some() {
-                    health(Health::Held);
-                } else if !asleep {
+                patience = read_patience();
+                check.at = Some(Instant::now());
+                check.backoff.reset();
+                if !asleep {
                     health(Health::Starting);
                     retry = Retry::now(Instant::now());
                 }
@@ -530,6 +513,15 @@ fn read_patience() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_confirmed_wake_without_pending_signals_recovers_a_lost_resume() {
+        assert_eq!(reconcile(true, 0, None), None);
+        assert_eq!(reconcile(true, 0, Some(true)), None);
+        assert_eq!(reconcile(true, 1, Some(false)), None);
+        assert_eq!(reconcile(true, 0, Some(false)), Some(false));
+        assert_eq!(reconcile(false, 0, Some(true)), Some(true));
+    }
 
     /*
      * a sleep that began without the lock owes one asked again as the machine wakes: at once when
