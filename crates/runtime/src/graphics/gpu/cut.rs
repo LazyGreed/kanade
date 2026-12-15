@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use vello::Scene;
 use vello::wgpu::{
     BlendComponent, BlendFactor, BlendOperation, BlendState, Device, ShaderModule, Texture,
@@ -22,11 +24,18 @@ impl Gpu {
 
         shape::fill(&mut scene, path, transform, Color::WHITE);
 
-        self.erase_covered(&scene, canvas, strength);
+        self.erase_covered(&scene, canvas, strength, "cut");
     }
 
     // takes away from the canvas as much as the scene covers
-    pub(super) fn erase_covered(&mut self, scene: &Scene, canvas: &Texture, strength: f32) {
+    pub(super) fn erase_covered(
+        &mut self,
+        scene: &Scene,
+        canvas: &Texture,
+        strength: f32,
+        kind: &str,
+    ) {
+        let start = crate::timing::enabled().then(Instant::now);
         let coverage = self.take_scratch(canvas.width(), canvas.height());
         self.render(scene, &coverage);
 
@@ -42,6 +51,14 @@ impl Gpu {
         );
 
         self.give_back(coverage);
+        if let Some(start) = start {
+            eprintln!(
+                "gpu mask {kind} {}x{} elapsed_ns {}",
+                canvas.width(),
+                canvas.height(),
+                start.elapsed().as_nanos()
+            );
+        }
     }
 }
 
