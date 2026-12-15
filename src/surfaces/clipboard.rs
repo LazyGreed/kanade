@@ -1,6 +1,6 @@
 //! The Clipboard Surface: the clipboard history, newest first, searched as it is typed.
 //! It opens only from IPC or a keybind, so it always holds the keyboard, like the Launcher: typing
-//! searches, the arrow keys move a ring over each entry, its pin, its delete and Clear all, and Enter
+//! searches, the arrow keys move a ring over each entry, its pin, its delete and the footer, and Enter
 //! presses what the ring is on. Pressing an entry copies it and closes the island once it is on the
 //! clipboard, or says it was not copied; pressing its pin pins it, or unpins it. It says
 //! when the history is empty and when nothing matches. Text shows as its first words; an image as
@@ -94,8 +94,8 @@ pub struct Search {
     // The action selected within the row.
     stop: Stop,
 
-    // the ring is on Clear all, below the rows
-    clear: bool,
+    // the ring is on Reset search or Clear all, below the rows
+    footer: bool,
 
     // how far the rows scrolled, in pixels
     offset: f32,
@@ -187,10 +187,23 @@ impl Visited for Search {
 }
 
 impl Search {
+    fn searching(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    fn footer_enabled(&self, unpinned: bool) -> bool {
+        self.searching() || (!self.pinned_only && unpinned)
+    }
+
+    fn reset_query(mut self) -> Self {
+        self.query.clear();
+        self.reset()
+    }
+
     /*
      * the search after a key and whether it presses what the ring is on, none when the key is not
-     * for the Surface. `count` is how many entries the query finds and `any` whether the history
-     * has any to clear (all but the pinned), before the key. Space types, as in the Launcher, so
+     * for the Surface. `count` is how many entries the query finds and `any` whether the footer
+     * has an action before the key. Space types, as in the Launcher, so
      * only Enter presses
      */
     fn step(mut self, key: Key, count: usize, any: bool) -> Option<(Search, bool)> {
@@ -202,11 +215,11 @@ impl Search {
             Key::Space => return Some((self.typed(Some(' ')), false)),
             Key::Backspace => return Some((self.typed(None), false)),
             Key::Enter => {
-                let presses = if self.clear { any } else { count > 0 };
+                let presses = if self.footer { any } else { count > 0 };
 
                 return Some((self, presses));
             }
-            Key::Shortcut('p' | 'g') if !self.clear && count > 0 => {
+            Key::Shortcut('p' | 'g') if !self.footer && count > 0 => {
                 self.stop = if key == Key::Shortcut('p') {
                     Stop::Pin
                 } else {
@@ -221,21 +234,21 @@ impl Search {
                 } else {
                     (self.selected + page).min(last)
                 };
-                self.clear = false;
+                self.footer = false;
             }
-            Key::Up if self.clear && count > 0 => {
-                self.clear = false;
+            Key::Up if self.footer && count > 0 => {
+                self.footer = false;
                 self.selected = last;
             }
             Key::Up => self.selected = self.selected.saturating_sub(1),
-            Key::Down if self.clear => {}
+            Key::Down if self.footer => {}
             Key::Down if self.selected < last => self.selected += 1,
-            Key::Down => self.clear = any,
-            Key::Left if !self.clear => self.stop = self.stop.previous(),
-            Key::Right if !self.clear && count > 0 => self.stop = self.stop.next(),
+            Key::Down => self.footer = any,
+            Key::Left if !self.footer => self.stop = self.stop.previous(),
+            Key::Right if !self.footer && count > 0 => self.stop = self.stop.next(),
             Key::Left | Key::Right => {}
-            Key::BackTab if self.clear && count > 0 => {
-                self.clear = false;
+            Key::BackTab if self.footer && count > 0 => {
+                self.footer = false;
                 self.selected = last;
                 self.stop = Stop::Delete;
             }
@@ -244,13 +257,13 @@ impl Search {
                 self.selected -= 1;
                 self.stop = Stop::Delete;
             }
-            Key::BackTab if any => self.clear = true,
+            Key::BackTab if any => self.footer = true,
             Key::BackTab => {
                 self.selected = last;
                 self.stop = Stop::Delete;
             }
-            Key::Tab if self.clear => {
-                self.clear = false;
+            Key::Tab if self.footer => {
+                self.footer = false;
                 self.selected = 0;
                 self.stop = Stop::Entry;
             }
@@ -260,24 +273,24 @@ impl Search {
                 self.stop = Stop::Entry;
             }
             Key::Tab => {
-                self.clear = any;
+                self.footer = any;
                 if !any {
                     self.selected = 0;
                 }
                 self.stop = Stop::Entry;
             }
             Key::Home => {
-                self.clear = false;
+                self.footer = false;
                 self.selected = 0;
             }
             Key::End => {
-                self.clear = false;
+                self.footer = false;
                 self.selected = last;
             }
             _ => return None,
         }
 
-        if !self.clear {
+        if !self.footer {
             self.offset = reveal(self.offset.clamp(0.0, most(count)), self.selected);
         }
 
@@ -321,18 +334,21 @@ impl Search {
             }
             Panel::List => {}
         }
-        let any = !self.pinned_only && entries.iter().any(|entry| !entry.pinned);
+        let any = self.footer_enabled(entries.iter().any(|entry| !entry.pinned));
         let found = self.results(entries);
         let search = self.bounded(found.len(), any);
         if key == Key::Shortcut('i') {
             let press = found
                 .get(search.selected)
                 .map(|&at| &entries[at])
-                .filter(|entry| !search.clear && matches!(entry.content, Content::Image { .. }))
+                .filter(|entry| !search.footer && matches!(entry.content, Content::Image { .. }))
                 .map(|entry| Press::Image(entry.id));
             return Some((search, press));
         }
         let (search, presses) = search.step(key, found.len(), any)?;
+        if presses && search.footer && search.searching() {
+            return Some((search.reset_query(), None));
+        }
         let press = presses
             .then(|| search.press(entries, &found, any))
             .flatten();
@@ -359,7 +375,7 @@ impl Search {
     fn reset(mut self) -> Self {
         self.selected = 0;
         self.stop = Stop::Entry;
-        self.clear = false;
+        self.footer = false;
         self.offset = 0.0;
 
         self
@@ -378,8 +394,7 @@ impl Search {
     }
 
     /*
-     * what the view draws; fewer entries found leave the selection on the last, and a history of
-     * only pins the ring on nothing, as there is nothing to clear
+     * fewer entries leave the selection on the last row, and a disabled footer loses the ring
      */
     fn bounded(mut self, count: usize, any: bool) -> Search {
         self.selected = self.selected.min(count.saturating_sub(1));
@@ -388,7 +403,7 @@ impl Search {
             self.stop = Stop::Entry;
         }
 
-        self.clear = self.clear && any;
+        self.footer = self.footer && any;
         self.offset = self.offset.clamp(0.0, most(count));
 
         self
@@ -404,7 +419,7 @@ impl Search {
             Some(at) => {
                 self.selected = at;
                 self.stop = Stop::Pin;
-                self.clear = false;
+                self.footer = false;
                 self.offset = reveal(self.offset.clamp(0.0, most(found.len())), at);
             }
             None => {
@@ -420,7 +435,7 @@ impl Search {
     // what Enter presses, from the entries the query finds; Clear all is held to act, and `any` is
     // whether there is anything for it to clear
     fn press(&self, entries: &[Entry], found: &[usize], any: bool) -> Option<Press> {
-        if self.clear {
+        if self.footer {
             return any.then_some(Press::Clear);
         }
 
@@ -740,7 +755,7 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
     let found = search.results(entries);
     let pinned = entries.iter().filter(|entry| entry.pinned).count();
     let search = {
-        let any = !search.pinned_only && entries.len() > pinned;
+        let any = search.footer_enabled(entries.len() > pinned);
         search.bounded(found.len(), any)
     };
 
@@ -805,10 +820,14 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
 }
 
 fn button(label: &'static str, click: impl Fn() + 'static) -> Rectangle {
+    sized_button(label, TARGET, click)
+}
+
+fn sized_button(label: &'static str, height: f32, click: impl Fn() + 'static) -> Rectangle {
     Rectangle::new()
         .width(PILL)
-        .height(TARGET)
-        .radius(theme::panel_radius(TARGET / 2.0))
+        .height(height)
+        .radius(theme::panel_radius(height / 2.0))
         .fill(theme::island().surface_container)
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
@@ -957,7 +976,7 @@ fn list(monitor: &str, entries: &[Entry], found: &[usize], search: &Search) -> S
         rows.iter()
             .zip(first..)
             .map(|(&at, index)| {
-                let ring = (index == search.selected && !search.clear).then_some(search.stop);
+                let ring = (index == search.selected && !search.footer).then_some(search.stop);
 
                 Box::new(row(
                     monitor,
@@ -1185,25 +1204,56 @@ fn delete(id: u64, ring: bool) -> Rectangle {
         .border_if(ring)
 }
 
-/*
- * how many entries there are, of how many while searching, and Clear all, which clears the whole
- * history but the pinned whatever is found, faded while there is nothing to clear
- */
 fn footer(search: &Search, found: usize, all: usize, pinned: usize) -> Row {
-    let clearable = if search.pinned_only { 0 } else { all - pinned };
-
     let count = match all {
         _ if search.copying == Copying::Failed => String::from("The entry was not copied"),
         _ if search.full => format!("Pins are full: at most {PINS}, {} MiB", PIN_BYTES >> 20),
         0 => String::from("0 entries"),
         _ if search.pinned_only => format!("{found} of {pinned} pinned"),
-        _ if !search.query.trim().is_empty() => format!("{found} of {all}"),
+        _ if search.searching() => format!("{found} of {all}"),
         1 if pinned > 0 => String::from("1 entry, pinned"),
         all if pinned > 0 => format!("{all} entries, {pinned} pinned"),
         1 => String::from("1 entry"),
         all => format!("{all} entries"),
     };
 
+    let pill = if search.searching() {
+        let visit = search.visit;
+        sized_button("Reset search", FOOTER, move || {
+            let search = Search::read().of(visit);
+            store(search.reset_query());
+        })
+    } else {
+        clear_button(search.visit, search.footer_enabled(all > pinned))
+    };
+    let pill = if search.footer {
+        pill.border(RING, theme::island().on_surface)
+    } else {
+        pill.border(1.0, theme::island().surface_container_high)
+    };
+
+    Row::new(children![
+        Text::new(count)
+            .size(theme::text::LABEL_SMALL)
+            .color(theme::island().on_surface_variant)
+            .weight(theme::text::MEDIUM),
+        pill,
+    ])
+    .width(width())
+    .height(FOOTER)
+    .justify(SpaceBetween)
+    .align(Center)
+}
+
+// The filter can change between drawing a hold target and its timer firing.
+fn clear_history(visit: u64) {
+    let search = Search::read().of(visit);
+    if !search.searching() && !search.pinned_only && search.panel == Panel::List {
+        clipboard::clear();
+    }
+}
+
+fn clear_button(visit: u64, enabled: bool) -> Rectangle {
     let ink = theme::island().on_surface;
 
     let label = Rectangle::new()
@@ -1230,36 +1280,18 @@ fn footer(search: &Search, found: usize, all: usize, pinned: usize) -> Row {
             label,
         ));
 
-    let pill = if search.clear {
-        pill.border(RING, ink)
-    } else {
-        pill.border(1.0, theme::island().surface_container_high)
-    };
-
     // kept for the hold, so a press by name, which is a tap, clears nothing
-    let pill = pill.semantics(|| Semantics::new(Role::Button, "clear").disabled(clearable == 0));
+    let pill = pill.semantics(|| Semantics::new(Role::Button, "clear").disabled(!enabled));
 
-    let pill = if clearable > 0 {
+    if enabled {
         confirm::target(
             pill.cursor(Cursor::Pointer),
             CLEAR,
-            Arc::new(clipboard::clear),
+            Arc::new(move || clear_history(visit)),
         )
     } else {
         pill.opacity(DISABLED)
-    };
-
-    Row::new(children![
-        Text::new(count)
-            .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface_variant)
-            .weight(theme::text::MEDIUM),
-        pill,
-    ])
-    .width(width())
-    .height(FOOTER)
-    .justify(SpaceBetween)
-    .align(Center)
+    }
 }
 
 /*
@@ -1347,7 +1379,7 @@ fn run(monitor: &str, visit: u64, press: Press) {
             store(Search { panel, ..search });
         }
         Press::Remove(id) => clipboard::remove(id),
-        Press::Clear => confirm::press(CLEAR, Arc::new(clipboard::clear)),
+        Press::Clear => confirm::press(CLEAR, Arc::new(move || clear_history(visit))),
     }
 }
 
@@ -1430,7 +1462,7 @@ fn wheel(lines: f32) {
 
         (
             search.results(entries).len(),
-            !search.pinned_only && entries.iter().any(|entry| !entry.pinned),
+            search.footer_enabled(entries.iter().any(|entry| !entry.pinned)),
         )
     };
 
@@ -1474,11 +1506,36 @@ mod tests {
         assert_eq!(search.results(&entries), [0]);
         assert_eq!(search.query, "note");
         let (search, _) = search.input(Key::Down, &entries).unwrap();
-        assert!(!search.clear);
+        assert!(search.footer);
+        let (reset, press) = search.clone().input(Key::Enter, &entries).unwrap();
+        assert_eq!(press, None);
+        assert!(reset.pinned_only && reset.query.is_empty());
+        assert!(!reset.input(Key::Down, &entries).unwrap().0.footer);
+        let (search, _) = search.input(Key::Up, &entries).unwrap();
         assert_eq!(
             search.input(Key::Shortcut('p'), &entries).unwrap().1,
             Some(Press::Pin(101))
         );
+    }
+
+    #[test]
+    fn footer_resets_partial_and_empty_searches_before_clear_can_be_held() {
+        let _turn = MEMO_TURN.locked();
+        let entries = [entry(201, "visible"), entry(202, "hidden")];
+        for query in ["visible", "missing"] {
+            let search = Search {
+                query: query.into(),
+                ..Search::default()
+            };
+            let (search, _) = search.input(Key::Down, &entries).unwrap();
+            assert!(search.footer);
+            let (reset, press) = search.input(Key::Enter, &entries).unwrap();
+            assert_eq!(press, None);
+            assert_eq!(reset, Search::default());
+            let (search, _) = reset.input(Key::BackTab, &entries).unwrap();
+            let (_, press) = search.input(Key::Enter, &entries).unwrap();
+            assert_eq!(press, Some(Press::Clear));
+        }
     }
 
     #[test]
