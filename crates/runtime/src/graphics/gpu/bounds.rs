@@ -1,6 +1,50 @@
 use crate::graphics::path::Segment;
 use crate::graphics::renderer::Command;
-use crate::graphics::{BezierPath, Transform};
+use crate::graphics::{Area, BezierPath, Transform};
+
+pub(super) struct GroupBounds {
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+}
+
+impl GroupBounds {
+    pub fn new() -> Self {
+        Self {
+            left: f32::INFINITY,
+            top: f32::INFINITY,
+            right: 0.0,
+            bottom: 0.0,
+        }
+    }
+
+    pub fn include(&mut self, area: Area) -> bool {
+        if !(area.width >= 0.0
+            && area.height >= 0.0
+            && area.x.abs() + area.width <= 65536.0
+            && area.y.abs() + area.height <= 65536.0)
+        {
+            return false;
+        }
+        self.left = self.left.min(area.x);
+        self.top = self.top.min(area.y);
+        self.right = self.right.max(area.x + area.width);
+        self.bottom = self.bottom.max(area.y + area.height);
+        true
+    }
+
+    pub fn scissor(self, width: u32, height: u32) -> Option<[u32; 4]> {
+        // quads.wgsl grows shapes by one pixel. Leave another for projection rounding.
+        let start = |v: f32| (v.floor() as u32).saturating_sub(2);
+        let end = |v: f32, limit| (v.ceil() as u32 + 2).min(limit);
+        let x = start(self.left);
+        let y = start(self.top);
+        let right = end(self.right, width);
+        let bottom = end(self.bottom, height);
+        (x < right && y < bottom).then(|| [x, y, right - x, bottom - y])
+    }
+}
 
 // Keep the canvas origin so Vello sees exactly the same device coordinates.
 #[derive(Default)]
@@ -120,7 +164,35 @@ impl Bounds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{Area, Cap, Color, Corners, PathBuilder};
+    use crate::graphics::{Cap, Color, Corners, PathBuilder};
+
+    #[test]
+    fn group_scissor_rounds_outward_and_includes_all_quads() {
+        let mut bounds = GroupBounds::new();
+        assert!(bounds.include(Area::new(25.25, 10.75, 12.5, 4.0)));
+        assert!(bounds.include(Area::new(9.5, 16.0, 8.0, 7.5)));
+        assert_eq!(bounds.scissor(100, 100), Some([7, 8, 33, 18]));
+    }
+
+    #[test]
+    fn group_scissor_stays_inside_canvas_or_falls_back() {
+        let mut bounds = GroupBounds::new();
+        assert!(bounds.include(Area::new(-4.0, 20.0, 24.0, 50.0)));
+        assert_eq!(bounds.scissor(60, 40), Some([0, 18, 22, 22]));
+        assert_eq!(GroupBounds::new().scissor(60, 40), None);
+        let mut bounds = GroupBounds::new();
+        assert!(bounds.include(Area::new(90.0, 20.0, 10.0, 5.0)));
+        assert_eq!(bounds.scissor(60, 40), None);
+    }
+
+    #[test]
+    fn group_rejects_unreliable_quad_extents() {
+        for width in [f32::NAN, f32::INFINITY, -1.0, 1e10] {
+            let mut bounds = GroupBounds::new();
+            assert!(bounds.include(Area::new(10.0, 4.0, 8.0, 15.0)));
+            assert!(!bounds.include(Area::new(10.0, 4.0, width, 15.0)));
+        }
+    }
 
     fn icon() -> BezierPath {
         let mut path = PathBuilder::new();

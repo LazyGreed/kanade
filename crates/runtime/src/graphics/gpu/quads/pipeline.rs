@@ -136,6 +136,7 @@ impl Quads {
             pictures: HashMap::new(),
             blank: shared.blank.clone(),
             waiting: Vec::new(),
+            group_bounds: None,
             runs: Vec::new(),
             deferred: Vec::new(),
         }

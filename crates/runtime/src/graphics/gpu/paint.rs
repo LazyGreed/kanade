@@ -1,16 +1,20 @@
+use std::collections::BTreeMap;
+
 use vello::Scene;
 use vello::kurbo::Affine;
 use vello::peniko::{Fill, Mix};
 use vello::wgpu::Texture;
 
 use crate::graphics::renderer::Command;
-use crate::graphics::{Area, Corners, Transform};
+use crate::graphics::{Area, BezierPath, Corners, Transform};
 
 use super::Gpu;
-use super::bounds::Bounds;
+use super::bounds::{Bounds, GroupBounds};
 use super::convert::bezier;
+use super::pass::Scissor;
 use super::quads::{Clip, Clips};
 use super::shade::Material;
+use super::texture;
 
 #[derive(Default)]
 struct Batch {
@@ -23,12 +27,23 @@ struct Batch {
 const MAX_CROPPED_PATHS: u32 = 8;
 
 impl Batch {
+    fn can_crop(&self) -> bool {
+        self.scene.encoding().n_paths <= MAX_CROPPED_PATHS
+    }
+
+    fn include(&mut self, command: &Command, clips: &[BezierPath]) {
+        // A command can encode no paths, leaving the batch at the crop limit.
+        if self.can_crop() {
+            self.bounds.include(command, clips);
+        }
+    }
+
     fn take_size(&mut self, width: u32, height: u32) -> (u32, u32) {
         let bounds = std::mem::take(&mut self.bounds);
-        if self.scene.encoding().n_paths > MAX_CROPPED_PATHS {
-            (width, height)
-        } else {
+        if self.can_crop() {
             bounds.size(width, height)
+        } else {
+            (width, height)
         }
     }
 }
@@ -41,7 +56,22 @@ impl Batch {
 impl Gpu {
     // draws each command over what the commands before it left on the canvas
     pub(super) fn run(&mut self, commands: Vec<Command>, canvas: &Texture) {
+        if !crate::timing::enabled() {
+            return self.run_clipped(commands, canvas, Clips::default());
+        }
+
+        let mut counts = Routes::default();
+        counts.count(&commands, false);
         self.run_clipped(commands, canvas, Clips::default());
+        eprintln!(
+            "gpu quads {} canvas {} own_canvas {} vello_batches {} vello {:?} nested {:?}",
+            counts.quads,
+            counts.canvas,
+            counts.own_canvas,
+            self.painting,
+            counts.vello,
+            counts.nested
+        );
     }
 
     fn run_clipped(&mut self, commands: Vec<Command>, canvas: &Texture, clips: Clips) {
@@ -62,6 +92,7 @@ impl Gpu {
         for command in commands {
             match route(&command) {
                 Route::Canvas => {
+                    self.quads.group_bounds = None;
                     self.flush(scene, canvas);
 
                     self.change_canvas(command, canvas);
@@ -87,7 +118,10 @@ impl Gpu {
                     self.add_to_quads(command, clips, canvas);
                 }
 
-                Route::Vello => self.add_to_vello(scene, command, canvas, clips),
+                Route::Vello => {
+                    self.quads.group_bounds = None;
+                    self.add_to_vello(scene, command, canvas, clips);
+                }
             }
         }
     }
@@ -143,15 +177,45 @@ impl Gpu {
 
         let own = self.take_canvas(canvas.width(), canvas.height());
 
+        // A nested canvas replaces the parent's bounds, leaving the parent unscissored.
+        self.quads.group_bounds =
+            (clipped_to.is_none() && opacity.is_finite()).then(GroupBounds::new);
         self.run_clipped(commands, &own, clips);
+        let bounds = self.quads.group_bounds.take();
+        let scissor = if let Some((area, radius, transform)) = clipped_to {
+            let rect = clip_scissor(area, radius, transform, canvas.width(), canvas.height());
+            if rect.is_some_and(|s| s.rect[2] == 0 || s.rect[3] == 0) {
+                self.give_back(own);
+                return;
+            }
+            if rect.is_none()
+                && let Some(path) = area.trace(radius)
+            {
+                if crate::timing::enabled() {
+                    eprintln!(
+                        "gpu clip trim area {area:?} radius {radius:?} transform {transform:?}"
+                    );
+                }
+                self.trim(&own, &path, transform);
+            }
+            rect
+        } else {
+            bounds
+                .and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()))
+                .map(|rect| Scissor {
+                    rect,
+                    fractional_bounds: None,
+                })
+        };
 
-        if let Some((area, radius, transform)) = clipped_to
-            && let Some(path) = area.trace(radius)
-        {
-            self.trim(&own, &path, transform);
-        }
-
-        self.lay(&own, canvas, opacity, false);
+        self.composite.run_scissored(
+            &self.device,
+            self.frame.acquire(&self.device),
+            &texture::view(&own),
+            &texture::view(canvas),
+            [opacity, 0.0, 0.0, 0.0],
+            scissor,
+        );
 
         self.give_back(own);
     }
@@ -295,9 +359,7 @@ impl Gpu {
             paths.push(path);
         }
 
-        if batch.scene.encoding().n_paths < MAX_CROPPED_PATHS {
-            batch.bounds.include(&command, &paths);
-        }
+        batch.include(&command, &paths);
         let scene = &mut batch.scene;
         for path in &paths {
             scene.push_layer(
@@ -392,6 +454,65 @@ fn route(command: &Command) -> Route {
     }
 }
 
+// Only walk the command tree a second time when frame tracing is enabled.
+#[derive(Default)]
+struct Routes {
+    quads: usize,
+    canvas: usize,
+    own_canvas: usize,
+    vello: BTreeMap<&'static str, usize>,
+    nested: BTreeMap<&'static str, usize>,
+}
+
+impl Routes {
+    fn count(&mut self, commands: &[Command], in_vello: bool) {
+        for command in commands {
+            // Vello clips take their entire subtree through Gpu::add, bypassing route.
+            let destination = if in_vello {
+                Route::Vello
+            } else {
+                route(command)
+            };
+            match destination {
+                Route::Quads => self.quads += 1,
+                Route::Canvas => self.canvas += 1,
+                Route::OwnCanvas => self.own_canvas += 1,
+                Route::QuadClip(_) => {}
+                Route::Vello => {
+                    let kinds = if in_vello {
+                        &mut self.nested
+                    } else {
+                        &mut self.vello
+                    };
+                    *kinds.entry(command_name(command)).or_default() += 1;
+                }
+            }
+            if let Command::Group { commands, .. } | Command::Clip { commands, .. } = command {
+                self.count(commands, matches!(destination, Route::Vello));
+            }
+        }
+    }
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::Rectangle { .. } => "Rectangle",
+        Command::Border { .. } => "Border",
+        Command::Glyph { .. } => "Glyph",
+        Command::Fill { .. } => "Fill",
+        Command::Gradient { .. } => "Gradient",
+        Command::Stroke { .. } => "Stroke",
+        Command::Image { .. } => "Image",
+        Command::Shadow { .. } => "Shadow",
+        Command::InnerShadow { .. } => "InnerShadow",
+        Command::Group { .. } => "Group",
+        Command::Clip { .. } => "Clip",
+        Command::Transition { .. } => "Transition",
+        Command::Cut { .. } => "Cut",
+        Command::Shader { .. } => "Shader",
+    }
+}
+
 // Keep GPU-only commands out of Vello even under rotated clips.
 fn needs_own_canvas(commands: &[Command]) -> bool {
     commands.iter().any(|command| match command {
@@ -420,6 +541,49 @@ fn device_area(area: Area, transform: Transform) -> Area {
     )
 }
 
+// Unlike group bounds, these edges define coverage. Padding would leak clipped pixels.
+fn clip_scissor(
+    area: Area,
+    radius: Corners,
+    transform: Transform,
+    width: u32,
+    height: u32,
+) -> Option<Scissor> {
+    if radius.continuous
+        || radius.to_array() != [0.0; 4]
+        || !straight(transform)
+        || area.width <= 0.0
+        || area.height <= 0.0
+    {
+        return None;
+    }
+
+    // Match trim's f64 affine applied to the f32 endpoints from Area::trace.
+    let edge = |value: f32, scale: f32, offset: f32, limit: u32| {
+        let pixel = f64::from(value) * f64::from(scale) + f64::from(offset);
+        pixel
+            .is_finite()
+            .then(|| pixel.clamp(0.0, f64::from(limit)) as f32)
+    };
+    let x = edge(area.x, transform.sx, transform.tx, width)?;
+    let y = edge(area.y, transform.sy, transform.ty, height)?;
+    let right = edge(area.x + area.width, transform.sx, transform.tx, width)?;
+    let bottom = edge(area.y + area.height, transform.sy, transform.ty, height)?;
+    let edges = [x, y, right, bottom];
+    let fractional = edges.iter().any(|v| v.fract() != 0.0);
+    let left = x.floor() as u32;
+    let top = y.floor() as u32;
+    Some(Scissor {
+        rect: [
+            left,
+            top,
+            right.ceil() as u32 - left,
+            bottom.ceil() as u32 - top,
+        ],
+        fractional_bounds: fractional.then_some(edges),
+    })
+}
+
 fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip> {
     let scale = transform.even_scale()?;
 
@@ -432,19 +596,159 @@ fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::graphics::{BezierPath, Color, PathBuilder};
+    use crate::graphics::{Color, PathBuilder};
+
+    #[test]
+    fn clip_scissor_uses_exact_device_edges_without_padding() {
+        let area = Area::new(1.5, 2.0, 10.0, 6.0);
+        let transform = Transform::from_row(2.0, 0.0, 0.0, 3.0, 4.0, -1.0);
+        assert_eq!(
+            clip_scissor(area, Corners::default(), transform, 80, 60),
+            Some(Scissor {
+                rect: [7, 5, 20, 18],
+                fractional_bounds: None
+            })
+        );
+    }
+
+    #[test]
+    fn clip_scissor_clamps_partial_and_fully_offscreen_rectangles() {
+        let scissor = |x| {
+            clip_scissor(
+                Area::new(x, 4.0, 20.0, 20.0),
+                Corners::default(),
+                Transform::IDENTITY,
+                30,
+                16,
+            )
+            .map(|s| s.rect)
+        };
+        assert_eq!(scissor(-5.0), Some([0, 4, 15, 12]));
+        assert_eq!(scissor(40.0), Some([30, 4, 0, 12]));
+    }
+
+    #[test]
+    fn clip_scissor_keeps_settings_scroll_area_fractional_top() {
+        let area = Area::new(227.0, 130.08401, 693.0, 512.916);
+        let clip = clip_scissor(area, Corners::default(), Transform::IDENTITY, 1000, 700).unwrap();
+        assert_eq!(clip.rect, [227, 130, 693, 513]);
+        assert_eq!(
+            clip.fractional_bounds,
+            Some([227.0, 130.08401, 920.0, 643.0])
+        );
+    }
+
+    #[test]
+    fn clip_scissor_rounds_outward_even_with_both_edges_in_one_pixel() {
+        let area = Area::new(1.0, 2.0, 0.25, 0.5);
+        let transform = Transform::from_translate(0.5, 0.25);
+        let clip = clip_scissor(area, Corners::default(), transform, 80, 60).unwrap();
+        assert_eq!(clip.rect, [1, 2, 1, 1]);
+        assert_eq!(clip.fractional_bounds, Some([1.5, 2.25, 1.75, 2.75]));
+    }
+
+    #[test]
+    fn clip_scissor_preserves_trim_for_unsupported_edges() {
+        let area = Area::new(1.0, 2.0, 10.0, 6.0);
+        let square = Corners::default();
+        for transform in [
+            Transform::from_rotate(45.0),
+            Transform::from_scale(-1.0, 1.0),
+            Transform::from_translate(f32::NAN, 0.0),
+        ] {
+            assert_eq!(clip_scissor(area, square, transform, 80, 60), None);
+        }
+        let continuous = Corners {
+            continuous: true,
+            ..square
+        };
+        assert_eq!(
+            clip_scissor(area, continuous, Transform::IDENTITY, 80, 60),
+            None
+        );
+        let rounded = Corners {
+            bottom_left: 1.0,
+            ..square
+        };
+        assert_eq!(
+            clip_scissor(area, rounded, Transform::IDENTITY, 80, 60),
+            None
+        );
+    }
+
+    fn rectangle(transform: Transform) -> Command {
+        Command::Rectangle {
+            area: Area::new(0.0, 0.0, 20.0, 20.0),
+            radius: Corners::from(0.0),
+            transform,
+            color: Color::WHITE,
+        }
+    }
+
+    fn clip(transform: Transform, commands: Vec<Command>) -> Command {
+        Command::Clip {
+            area: Area::new(0.0, 0.0, 20.0, 20.0),
+            radius: Corners::from(0.0),
+            transform,
+            commands,
+        }
+    }
+
+    #[test]
+    fn trace_routes_children_of_groups_and_quad_clips_individually() {
+        let mut counts = Routes::default();
+        let commands = [Command::Group {
+            opacity: 0.5,
+            commands: vec![clip(
+                Transform::IDENTITY,
+                vec![
+                    rectangle(Transform::IDENTITY),
+                    rectangle(Transform::from_rotate(45.0)),
+                    rectangle(Transform::from_scale(1.0, 2.0)),
+                ],
+            )],
+        }];
+        counts.count(&commands, false);
+        assert_eq!(counts.own_canvas, 1);
+        assert_eq!(counts.quads, 1);
+        assert_eq!(counts.vello, BTreeMap::from([("Rectangle", 2)]));
+        assert!(counts.nested.is_empty());
+    }
+
+    #[test]
+    fn trace_separates_rotated_clip_from_forced_vello_descendants() {
+        let mut counts = Routes::default();
+        let commands = [clip(
+            Transform::from_rotate(45.0),
+            vec![Command::Group {
+                opacity: 0.5,
+                commands: vec![rectangle(Transform::IDENTITY)],
+            }],
+        )];
+        counts.count(&commands, false);
+        assert_eq!(counts.quads, 0);
+        assert_eq!(counts.own_canvas, 0);
+        assert_eq!(counts.vello, BTreeMap::from([("Clip", 1)]));
+        assert_eq!(
+            counts.nested,
+            BTreeMap::from([("Group", 1), ("Rectangle", 1)])
+        );
+    }
 
     fn dot(batch: &mut Batch, x: f32, clips: &[BezierPath]) {
         let mut path = PathBuilder::new();
         path.arc(x, 34.0, 1.0, 0.0, 360.0);
         path.close();
-        let path = path.finish().unwrap();
+        fill(batch, path.finish().unwrap(), clips);
+    }
+
+    fn fill(batch: &mut Batch, path: BezierPath, clips: &[BezierPath]) {
         let command = Command::Fill {
             path,
             transform: Transform::IDENTITY,
             color: Color::WHITE,
         };
-        batch.bounds.include(&command, clips);
+        batch.include(&command, clips);
         for clip in clips {
             batch.scene.push_layer(
                 Fill::NonZero,
@@ -481,6 +785,20 @@ mod tests {
         ];
         dot(&mut batch, 32.0, &clips);
         assert_eq!(batch.take_size(692, 572), (448, 320));
+    }
+
+    #[test]
+    fn move_only_fill_still_updates_bounds_at_eight_paths() {
+        let mut batch = Batch::default();
+        for x in 10..18 {
+            dot(&mut batch, x as f32, &[]);
+        }
+        assert_eq!(batch.scene.encoding().n_paths, 8);
+        let mut path = PathBuilder::new();
+        path.move_to(200.0, 34.0);
+        fill(&mut batch, path.finish().unwrap(), &[]);
+        assert_eq!(batch.scene.encoding().n_paths, 8);
+        assert_eq!(batch.take_size(692, 572), (256, 64));
     }
 
     #[test]
