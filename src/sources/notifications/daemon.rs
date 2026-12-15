@@ -173,10 +173,13 @@ impl Notifications {
     }
 
     fn apply_version(&mut self, id: u32, version: u64, action: CardAction<'_>) -> bool {
-        if !self.active().any(|n| n.id == id && n.version == version) {
+        let Some(note) = self.active().find(|n| n.id == id && n.version == version) else {
             return false;
-        }
+        };
         match action {
+            CardAction::Invoke(key) if !note.actions().iter().any(|action| action.key() == key) => {
+                return false;
+            }
             CardAction::Click => self.run_click(id),
             CardAction::Invoke(key) => self.run_action(id, key),
             CardAction::Reply(text) => return self.send_reply(id, text),
@@ -459,6 +462,22 @@ mod tests {
         }
         assert_eq!(notes.active().next().unwrap().version(), current);
         assert!(notes.apply_version(id, current, CardAction::Click));
+        assert!(notes.list().is_empty());
+    }
+
+    #[test]
+    fn a_missing_action_does_not_close_the_card() {
+        let mut notes = Notifications::new();
+        let mut card = notification(true);
+        card.actions.push(Action {
+            key: "open".into(),
+            label: "Open".into(),
+        });
+        let id = notes.add(card, 0);
+        let current = version(&notes, id);
+        assert!(!notes.apply_version(id, current, CardAction::Invoke("missing")));
+        assert_eq!(version(&notes, id), current);
+        assert!(notes.apply_version(id, current, CardAction::Invoke("open")));
         assert!(notes.list().is_empty());
     }
 
