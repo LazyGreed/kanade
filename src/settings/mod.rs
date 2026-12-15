@@ -418,19 +418,21 @@ pub fn open(page: Option<&'static str>) {
     kanade_runtime::open_window(WINDOW, || track_visit(view::window()));
 }
 
-// Each view owns a focus handler, including the initial view before the first draw.
-// Focus loss itself does nothing. Only teardown removes the name before dropping it.
+// The runtime retains the initial handler until teardown, even before configure.
+// Later frames need no guard. Focus loss itself does nothing.
 fn track_visit(window: kanade_runtime::Window) -> kanade_runtime::Window {
+    if kanade_runtime::window_open(WINDOW) {
+        return window;
+    }
+
     struct Visit;
 
     impl Drop for Visit {
         fn drop(&mut self) {
-            if !kanade_runtime::window_open(WINDOW) {
-                let mut settings = Settings::write();
-                settings.quiet();
-                settings.visit_active = false;
-                settings.release_fonts_and_health();
-            }
+            let mut settings = Settings::write();
+            settings.quiet();
+            settings.visit_active = false;
+            settings.release_fonts_and_health();
         }
     }
 
