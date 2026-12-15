@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::FrameCallbackData;
 use wayland_client::Proxy;
@@ -61,7 +61,8 @@ impl OpenWindow {
         // a later change to one of these services draws this window again
         self.reads = reads;
 
-        let viewed = Instant::now();
+        let trace = timing::enabled();
+        let viewed = trace.then(Instant::now);
 
         let name = content.name();
 
@@ -145,9 +146,9 @@ impl OpenWindow {
             self.ask_for_frame();
         }
 
-        let drawn = Instant::now();
+        let drawn = trace.then(Instant::now);
 
-        let presented = self.present(frame.renderer);
+        let (presented, hidden_wait) = self.present(frame.renderer);
         // A final callback can have the same pixels as its predecessor. Retire
         // burst capacity even when that frame was skipped.
         if !self.frame_requested
@@ -166,34 +167,34 @@ impl OpenWindow {
          * the frame is on screen, so its time is measured; the wait below frees what it held and
          * would otherwise be counted as part of presenting, drain.rs
          */
-        let shown = Instant::now();
-
-        if presented {
+        let shown = if presented {
+            let shown = Instant::now();
             crate::graphics::after_frame();
-        }
-
-        let timing = Timing {
-            started,
-            target,
-            viewed,
-            drawn,
-            presented: shown,
-        };
-
-        if presented {
             crate::diagnostics::record(shown.duration_since(started));
+            Some(shown)
+        } else {
+            trace.then(Instant::now)
+        };
+        if let (Some(viewed), Some(drawn), Some(shown)) = (viewed, drawn, shown) {
+            let timing = Timing {
+                started,
+                target,
+                viewed,
+                drawn,
+                presented: shown,
+                hidden_wait,
+            };
+            timing::log(
+                name,
+                self.width,
+                self.height,
+                self.last_frame,
+                &timing,
+                presented,
+                self.gpu.as_ref(),
+            );
+            self.last_frame = Some(started);
         }
-        timing::log(
-            name,
-            self.width,
-            self.height,
-            self.last_frame,
-            &timing,
-            presented,
-            self.gpu.as_ref(),
-        );
-
-        self.last_frame = Some(started);
 
         // a skipped frame commits nothing, so the request goes out on its own
         if !presented && (request || changed) {
@@ -261,7 +262,22 @@ impl OpenWindow {
 
         let surface = self.role.wl_surface();
 
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        let callback = FrameCallbackData(surface.clone());
+        if timing::enabled() {
+            surface.frame(
+                &self.qh,
+                super::compositor::TimedFrame {
+                    callback,
+                    requested: Instant::now(),
+                    name: match self.view {
+                        View::Normal(..) => "normal",
+                        _ => self.name,
+                    },
+                },
+            );
+        } else {
+            surface.frame(&self.qh, callback);
+        }
     }
 
     /*
@@ -270,14 +286,15 @@ impl OpenWindow {
      * output's scale (not the UI scale, which is in the drawing) goes out with the commit
      * that presenting the frame makes
      */
-    fn present(&mut self, renderer: Renderer) -> bool {
+    fn present(&mut self, renderer: Renderer) -> (bool, Option<Duration>) {
+        let mut hidden_wait = None;
         let commands = renderer.finish();
 
         if commands.is_empty() && (self.viewport.is_some() || (self.width == 1 && self.height == 1))
         {
             let size = (self.width as i32, self.height as i32);
             if self.gpu.is_none() && self.hidden_size == Some(size) {
-                return false;
+                return (false, None);
             }
 
             if self.hidden_buffer.is_none() {
@@ -285,16 +302,15 @@ impl OpenWindow {
             }
 
             if self.hidden_buffer.is_some() {
-                if let Some(mut gpu) = self.gpu.take() {
-                    gpu.release_images();
-                    crate::graphics::drain();
-                    drop(gpu);
-                    crate::graphics::release_pool();
-                    crate::allocator::trim_heap();
+                if let Some(gpu) = self.gpu.take() {
+                    hidden_wait = gpu.retire_for_hidden_buffer();
+                    // Other windows may still draw with the shared renderer this turn.
+                    // The coalesced visit wake releases its pool and trims the heap once.
+                    crate::memory::release_visit();
                 }
 
                 if self.attach_hidden_buffer(size.0, size.1) {
-                    return true;
+                    return (true, hidden_wait);
                 }
             }
         }
@@ -310,7 +326,7 @@ impl OpenWindow {
         if submitted {
             gpu.finish_spares();
         }
-        submitted
+        (submitted, hidden_wait)
     }
 
     // draw or attach a transparent 1x1 frame to keep the layer surface mapped without visual artifacts or unmap races

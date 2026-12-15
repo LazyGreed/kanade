@@ -7,6 +7,7 @@ use std::cell::OnceCell;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use fontconfig::{CharSet, FC_FAMILY, FC_WEIGHT, Fontconfig, Pattern};
@@ -62,7 +63,19 @@ fn effects(config: &config::Config) -> kanade_lock::Effects {
     }
 }
 
+// Re-enabling motion must not replay refusals seen while it was reduced.
+fn refusal_count(mode: Mode, wrong: u64, baseline: &AtomicU64) -> u64 {
+    match mode {
+        Mode::Reduced => {
+            baseline.store(wrong, Ordering::Relaxed);
+            0
+        }
+        Mode::Spring => wrong.saturating_sub(baseline.load(Ordering::Relaxed)),
+    }
+}
+
 fn send(locker: &Locker, monitor: &Monitor) {
+    static REFUSAL_BASELINE: AtomicU64 = AtomicU64::new(0);
     let _scope = theme::Output::enter(&monitor.name);
     let config = config::on(&monitor.name);
     let backdrop = config.lock_backdrop;
@@ -157,7 +170,7 @@ fn send(locker: &Locker, monitor: &Monitor) {
         face: who.face.filter(|_| config.lock_avatar).map(Image::new),
         status: String::from(status),
         critical,
-        refused: said.wrong,
+        refused: refusal_count(config.island.motion, said.wrong, &REFUSAL_BASELINE),
         layout,
         battery,
         temperature,
@@ -282,6 +295,16 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
         action: color(roles.primary),
         on_action: color(roles.on_primary),
     }
+}
+
+#[test]
+fn reduced_motion_skips_refusals_without_replaying_them() {
+    let baseline = AtomicU64::new(0);
+    assert_eq!(refusal_count(Mode::Spring, 1, &baseline), 1);
+    assert_eq!(refusal_count(Mode::Reduced, 1, &baseline), 0);
+    assert_eq!(refusal_count(Mode::Reduced, 2, &baseline), 0);
+    assert_eq!(refusal_count(Mode::Spring, 2, &baseline), 0);
+    assert_eq!(refusal_count(Mode::Spring, 3, &baseline), 1);
 }
 
 #[test]
