@@ -174,6 +174,37 @@ mod tests {
     use diagnostics::{FrameTimes, TextureCache};
 
     #[test]
+    fn close_and_reopen_before_trim_starts_fresh_workers() {
+        let window = super::super::track_visit(kanade_runtime::Window::new());
+        let (old_fonts, old_health) = {
+            let mut settings = Settings::write();
+            settings.visit_active = true;
+            (
+                settings.start_fonts().unwrap(),
+                settings.start_health().unwrap(),
+            )
+        };
+        drop(window);
+
+        let reopened = super::super::track_visit(kanade_runtime::Window::new());
+        {
+            let mut settings = Settings::write();
+            assert!(!settings.visit_active);
+            settings.visit_active = true;
+            assert!(settings.start_fonts().is_some());
+            assert!(settings.start_health().is_some());
+        }
+        super::super::release_closed();
+        {
+            let mut settings = Settings::write();
+            assert!(!settings.finish_fonts(old_fonts, Ok(vec!["old".into()])));
+            assert!(!settings.finish_health(old_health, Vec::new()));
+            assert!(settings.fonts_loading && settings.health_loading);
+        }
+        drop(reopened);
+    }
+
+    #[test]
     fn released_health_worker_cannot_replace_reopened_checks() {
         let mut settings = Settings::default();
         let old = settings.start_health().unwrap();
