@@ -1,9 +1,4 @@
-//! The Controls Surface's Audio sub-surface: the default speaker's level, then the outputs to play
-//! on; the default microphone's level, then the inputs to record from; then each app's level, those
-//! playing first. Apps can cycle through outputs or microphones and return to the system default.
-//! A device pressed becomes the default of its list, and
-//! says so while it switches or once it failed to. A level's icon, or Enter on it, mutes it; Left and Right move it, as a
-//! press or drag along its bar does. The wheel scrolls the rows, so it moves no level here.
+//! Playback and recording share a row model for painting, navigation and scrolling.
 
 use kanade_runtime::service::Service as _;
 use kanade_runtime::ui::{Role, Semantics};
@@ -12,7 +7,7 @@ use kanade_runtime::{Center, Column, Cursor, End, Parent, Rectangle, Row, Text, 
 use crate::sources::pulse::Audio;
 
 use super::WIDTH;
-use super::focus::{Act, At};
+use super::focus::{Act, At, Focus, Subsurface};
 use super::list::{self, BADGE, GAP, ICON, ICON_GAP, ROW_INSET};
 use crate::icon::Icon;
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
@@ -29,65 +24,180 @@ enum Line<'a> {
     Speaker,
     Microphone,
     Device(&'a Device, Direction),
-    Stream(&'a Stream),
+    Stream(&'a Stream, usize, usize),
+    Choice(&'a Stream, Option<&'a Device>),
 
     // the app's output or microphone
-    Route(&'a Stream, &'a [Device]),
+    Route(&'a Stream, &'a [Device], bool),
 }
 
 impl Line<'_> {
     // what the row is, for the pointer to follow as the rows reorder
-    fn identity(self) -> (u8, Option<Node>) {
+    fn identity(self) -> (u8, Option<Node>, Option<Node>) {
         match self {
-            Line::Speaker => (0, None),
-            Line::Microphone => (1, None),
-            Line::Device(device, Direction::Output) => (2, Some(device.node)),
-            Line::Device(device, Direction::Input) => (3, Some(device.node)),
-            Line::Stream(stream) => (4, Some(stream.node)),
-            Line::Route(stream, _) => (5, Some(stream.node)),
+            Line::Speaker => (0, None, None),
+            Line::Microphone => (1, None, None),
+            Line::Device(device, Direction::Output) => (2, Some(device.node), None),
+            Line::Device(device, Direction::Input) => (3, Some(device.node), None),
+            Line::Stream(stream, ..) => (4, Some(stream.node), None),
+            Line::Route(stream, ..) => (5, Some(stream.node), None),
+            Line::Choice(stream, d) => (6, Some(stream.node), d.map(|d| d.node)),
         }
     }
-
     fn at(self) -> At {
         match self {
             Line::Speaker => At::Speaker,
             Line::Microphone => At::MicrophoneLevel,
             Line::Device(device, Direction::Output) => At::Output(device.node),
             Line::Device(device, Direction::Input) => At::Input(device.node),
-            Line::Stream(stream) => At::Stream(stream.node),
-            Line::Route(stream, _) => At::Route(stream.node),
+            Line::Stream(stream, ..) => At::Stream(stream.node),
+            Line::Route(stream, ..) => At::Route(stream.node),
+            Line::Choice(stream, d) => At::Destination(stream.node, d.map(|d| d.node)),
         }
     }
 }
 
-// the speaker's level and the outputs, while there are any, the same for the microphone, then apps
-fn lines(mixer: &Mixer, apps_only: bool) -> Vec<Line<'_>> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub direction: Direction,
+    pub playback_apps: bool,
+    pub recording_apps: bool,
+    pub picker: Option<Node>,
+}
+pub const PLAYBACK: View = View {
+    direction: Direction::Output,
+    playback_apps: false,
+    recording_apps: false,
+    picker: None,
+};
+impl View {
+    fn apps_only(self) -> bool {
+        if self.direction == Direction::Output {
+            self.playback_apps
+        } else {
+            self.recording_apps
+        }
+    }
+}
+
+pub fn press(mut focus: Focus, at: At, mixer: &Mixer) -> Focus {
+    let Some(Subsurface::Audio(mut view)) = focus.sub else {
+        return focus;
+    };
+    match at {
+        At::Tab(direction) => view.direction = direction,
+        At::AppsOnly => match view.direction {
+            Direction::Output => view.playback_apps = !view.playback_apps,
+            Direction::Input => view.recording_apps = !view.recording_apps,
+        },
+        At::Route(node) => {
+            if view.picker == Some(node) {
+                return focus.out();
+            }
+            view.picker = Some(node);
+            let lines = lines(mixer, view);
+            let target = At::Destination(node, None);
+            let Some(index) = lines.iter().position(|l| l.at() == target) else {
+                return focus;
+            };
+            // Reveal the first devices as well as the reset action when opening near the bottom.
+            let last = lines[index..]
+                .iter()
+                .take(3)
+                .take_while(|line| matches!(line, Line::Choice(..)))
+                .count();
+            focus.offset = list::ROOMY.reveal(focus.offset, index + last - 1, lines.len());
+            return focus.audio_view(view, target);
+        }
+        At::Destination(node, device) if view.picker == Some(node) => {
+            if lines(mixer, view).iter().any(|line| line.at() == at) {
+                crate::sources::audio::ask_route(node, device);
+                let mut closed = focus.out();
+                view.picker = None;
+                let rows = lines(mixer, view);
+                if let Some(index) = rows.iter().position(|l| l.at() == At::Route(node)) {
+                    closed.offset = list::ROOMY.reveal(closed.offset, index, rows.len());
+                }
+                return closed;
+            }
+            return focus;
+        }
+        _ => return focus,
+    }
+    focus.offset = 0.0;
+    view.picker = None;
+    focus.audio_view(view, at)
+}
+
+fn lines(mixer: &Mixer, view: View) -> Vec<Line<'_>> {
     let mut lines = Vec::new();
-
-    for (level, devices, direction) in [
-        (Line::Speaker, &mixer.outputs, Direction::Output),
-        (Line::Microphone, &mixer.inputs, Direction::Input),
-    ] {
-        if !apps_only && !devices.is_empty() {
-            lines.push(level);
-            lines.extend(devices.iter().map(|device| Line::Device(device, direction)));
+    let (level, devices) = match view.direction {
+        Direction::Output => (Line::Speaker, &mixer.outputs),
+        Direction::Input => (Line::Microphone, &mixer.inputs),
+    };
+    if !view.apps_only() && !devices.is_empty() {
+        lines.push(level);
+        lines.extend(
+            devices
+                .iter()
+                .map(|device| Line::Device(device, view.direction)),
+        );
+    }
+    // The mixer orders streams by direction, application and node id.
+    for group in mixer
+        .streams
+        .chunk_by(|a, b| a.plays == b.plays && a.app == b.app)
+    {
+        if group[0].plays != (view.direction == Direction::Output) {
+            continue;
+        }
+        for (i, stream) in group.iter().enumerate() {
+            let open = view.picker == Some(stream.node);
+            lines.push(Line::Stream(stream, i + 1, group.len()));
+            lines.push(Line::Route(stream, devices, open));
+            if open {
+                lines.push(Line::Choice(stream, None));
+                lines.extend(devices.iter().map(|d| Line::Choice(stream, Some(d))));
+            }
         }
     }
-
-    for stream in &mixer.streams {
-        lines.push(Line::Stream(stream));
-
-        if let Some(devices) = mixer.routes(stream) {
-            lines.push(Line::Route(stream, devices));
-        }
-    }
-
     lines
 }
 
+fn tab(direction: Direction, view: View, ring: Option<&At>) -> Rectangle {
+    let (id, title) = match direction {
+        Direction::Output => ("playback", "Playback"),
+        Direction::Input => ("recording", "Recording"),
+    };
+    let active = view.direction == direction;
+    let roles = theme::island();
+    let at = At::Tab(direction);
+    Rectangle::new()
+        .width((WIDTH - list::HEADER - 104.0 - 18.0) / 2.0)
+        .height(list::HEADER)
+        .radius(theme::panel_radius(list::HEADER / 2.0))
+        .fill(if active {
+            roles.primary
+        } else {
+            roles.surface_container
+        })
+        .align_child(Center, Center)
+        .focus_border(ring == Some(&at), active)
+        .child(list::label(title).color(if active {
+            roles.on_primary
+        } else {
+            roles.on_surface
+        }))
+        .cursor(Cursor::Pointer)
+        .semantics(|| Semantics::new(Role::Tab, id).label(title).selected(active))
+        .on_click(super::super::on_left(move || {
+            super::click(Act::Press(at.clone()))
+        }))
+}
+
 // its targets, one a row
-pub fn rows(mixer: &Mixer, apps_only: bool) -> Vec<Vec<(At, f32)>> {
-    lines(mixer, apps_only)
+pub fn rows(mixer: &Mixer, view: View) -> Vec<Vec<(At, f32)>> {
+    lines(mixer, view)
         .into_iter()
         .map(|line| vec![(line.at(), 0.5)])
         .collect()
@@ -100,24 +210,37 @@ pub fn rows(mixer: &Mixer, apps_only: bool) -> Vec<Vec<(At, f32)>> {
 pub fn sound(
     mixer: &Mixer,
     switching: Switching,
-    apps_only: bool,
+    view: View,
     offset: f32,
     ring: Option<&At>,
 ) -> Column {
-    let lines = lines(mixer, apps_only);
+    let lines = lines(mixer, view);
+    let apps_only = view.apps_only();
 
-    let list: Box<dyn Widget> = if apps_only && lines.is_empty() {
-        Box::new(list::ROOMY.state(
-            Icon::Speaker(0),
-            "No active apps",
-            "Apps appear when they play or record audio",
-        ))
-    } else if lines.is_empty() {
-        Box::new(list::ROOMY.state(
-            Icon::Speaker(0),
-            "No sound devices",
-            "Or PipeWire isn\u{2019}t running",
-        ))
+    let list: Box<dyn Widget> = if lines.is_empty() {
+        let (icon, title, detail) = match (view.direction, apps_only) {
+            (Direction::Output, true) => (
+                Icon::Speaker(0),
+                "No playback apps",
+                "Apps appear when they play audio",
+            ),
+            (Direction::Input, true) => (
+                Icon::Microphone,
+                "No recording apps",
+                "Apps appear when they record audio",
+            ),
+            (Direction::Output, false) => (
+                Icon::Speaker(0),
+                "No audio outputs",
+                "Connect a speaker or check PipeWire",
+            ),
+            (Direction::Input, false) => (
+                Icon::Microphone,
+                "No audio inputs",
+                "Connect a microphone or check PipeWire",
+            ),
+        };
+        Box::new(list::ROOMY.state(icon, title, detail))
     } else {
         let defaults = Defaults::read();
 
@@ -157,16 +280,17 @@ pub fn sound(
         .on_click(super::super::on_left(|| {
             super::click(Act::Press(At::AppsOnly))
         }));
-    Column::new(vec![
-        Box::new(list::heading(
-            "Audio mixer",
-            ring,
-            Some(Row::new(children![filter])),
-        )) as Box<dyn Widget>,
-        list,
+    let header = Row::new(children![
+        list::back(ring == Some(&At::Back)),
+        tab(Direction::Output, view, ring),
+        tab(Direction::Input, view, ring),
+        filter
     ])
-    .width(WIDTH)
-    .gap(GAP)
+    .gap(6.0)
+    .align(Center);
+    Column::new(vec![Box::new(header) as Box<dyn Widget>, list])
+        .width(WIDTH)
+        .gap(GAP)
 }
 
 fn stream_title(stream: &Stream) -> String {
@@ -186,7 +310,7 @@ fn route_title(stream: &Stream) -> String {
     format!("{kind} · {}", stream.app)
 }
 
-fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
+fn route(stream: &Stream, devices: &[Device], expanded: bool, at: At, ring: bool) -> Rectangle {
     let (icon, action) = if stream.plays {
         (Icon::Speaker(100), "Change output")
     } else {
@@ -212,13 +336,18 @@ fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
         Box::new(leading),
         &title,
         Some((&destination, false)),
-        children![Icon::Forward.draw(16.0)],
+        children![if expanded {
+            Icon::Back.draw(16.0)
+        } else {
+            Icon::Forward.draw(16.0)
+        }],
         ring,
         Some(at),
     )
     .semantics(|| {
         Semantics::new(Role::Button, "route")
             .label(action)
+            .selected(expanded)
             .content(format!("{} · {destination}", stream_title(stream)))
     })
 }
@@ -267,8 +396,33 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
             ring,
         ),
         Line::Device(device, direction) => self::device(device, direction, switching, at, ring),
-        Line::Route(stream, devices) => route(stream, devices, at, ring),
-        Line::Stream(stream) => {
+        Line::Route(stream, devices, expanded) => route(stream, devices, expanded, at, ring),
+        Line::Choice(stream, device) => {
+            let selected = stream.target == device.map(|d| d.node);
+            let name = device.map_or("System default", |d| d.name.as_str());
+            let mut trailing = Vec::<Box<dyn Widget>>::new();
+            if selected {
+                trailing.push(Box::new(Icon::Check.on(ICON, theme::island().primary)));
+            }
+            list::row(
+                Box::new(Rectangle::new().width(BADGE + 32.0).height(BADGE)),
+                name,
+                Some((&route_title(stream), false)),
+                trailing,
+                ring,
+                Some(at),
+            )
+            .semantics(|| {
+                Semantics::new(Role::Button, "destination")
+                    .content(format!("{} · {name}", stream_title(stream)))
+                    .selected(selected)
+            })
+        }
+        Line::Stream(stream, index, total) => {
+            let mut title = stream_title(stream);
+            if total > 1 {
+                title = format!("{index}/{total} · {title}");
+            }
             let icon = if stream.plays {
                 speaker(stream.level)
             } else {
@@ -278,7 +432,7 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
             level(
                 at,
                 icon,
-                &stream_title(stream),
+                &title,
                 Slider::Stream(stream.node),
                 stream.level,
                 ring,
@@ -447,7 +601,7 @@ fn device(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::surfaces::controls::focus::{Focus, Subsurface};
+
     use kanade_runtime::Key;
 
     #[test]
@@ -474,13 +628,72 @@ mod tests {
         };
         for apps_only in [false, true] {
             assert_eq!(
-                rows(&mixer, apps_only),
+                rows(
+                    &mixer,
+                    View {
+                        direction: Direction::Input,
+                        recording_apps: apps_only,
+                        ..PLAYBACK
+                    }
+                ),
                 vec![
                     vec![(At::Stream(Node::of(1)), 0.5)],
                     vec![(At::Route(Node::of(1)), 0.5)]
                 ]
             );
         }
+    }
+
+    #[test]
+    fn tabs_keep_independent_filters_and_close_a_picker_without_routing() {
+        let node = Node::of(1);
+        let mixer = Mixer {
+            streams: vec![Stream {
+                node,
+                app: "Call".into(),
+                title: None,
+                plays: true,
+                level: Level {
+                    volume: 60,
+                    muted: false,
+                },
+                target: None,
+            }],
+            ..Mixer::default()
+        };
+        let focus = Focus::default()
+            .of(1, true)
+            .enter(Subsurface::Audio(PLAYBACK));
+        let focus = press(focus, At::AppsOnly, &mixer);
+        let focus = press(focus, At::Route(node), &mixer);
+        let Some(Subsurface::Audio(view)) = focus.sub else {
+            panic!()
+        };
+        let grid = focus.grid(rows(&mixer, view), false);
+        assert_eq!(focus.ring(&grid), Some(At::Destination(node, None)));
+        assert_eq!(
+            press(
+                focus.clone(),
+                At::Destination(node, Some(node.again())),
+                &mixer
+            ),
+            focus
+        );
+        let (focus, _) = focus.step(Key::Escape, &grid).unwrap();
+        assert_eq!(focus.ring(&grid), Some(At::Route(node)));
+        let focus = press(focus, At::Tab(Direction::Input), &mixer);
+        let Some(Subsurface::Audio(recording)) = focus.sub else {
+            panic!()
+        };
+        assert!(!recording.apps_only());
+        assert!(rows(&mixer, recording).is_empty());
+        assert_eq!(
+            press(focus, At::Tab(Direction::Output), &mixer).sub,
+            Some(Subsurface::Audio(View {
+                playback_apps: true,
+                ..PLAYBACK
+            }))
+        );
     }
 
     #[test]
@@ -497,19 +710,22 @@ mod tests {
             target: None,
         };
         let mut mixer = Mixer {
-            streams: vec![stream(1, true), stream(2, false)],
+            streams: vec![stream(1, true), stream(2, true)],
             ..Mixer::default()
         };
-        let focus = Focus::default()
-            .of(1, true)
-            .enter(Subsurface::Audio { apps_only: true });
-        let grid = focus.grid(rows(&mixer, true), false);
+        let view = View {
+            playback_apps: true,
+            ..PLAYBACK
+        };
+        let focus = Focus::default().of(1, true).enter(Subsurface::Audio(view));
+        let grid = focus.grid(rows(&mixer, view), false);
+        let (focus, _) = focus.step(Key::Down, &grid).unwrap();
         let (focus, _) = focus.step(Key::Down, &grid).unwrap();
         mixer.streams.swap(0, 1);
-        let grid = focus.grid(rows(&mixer, true), false);
+        let grid = focus.grid(rows(&mixer, view), false);
         assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(2))));
         mixer.streams.remove(0);
-        let grid = focus.grid(rows(&mixer, true), false);
+        let grid = focus.grid(rows(&mixer, view), false);
         let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
         assert_eq!(action, None);
         assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(1))));
