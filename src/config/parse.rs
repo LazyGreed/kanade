@@ -53,6 +53,10 @@ pub(super) fn entries(table: &toml::Table) -> Table {
  * write back whole; one it cannot read whole is refused, so a write never drops what it held
  */
 pub fn settings_table(text: &str) -> Result<toml::Table, String> {
+    versioned_table(text).map(|(_, table)| table)
+}
+
+pub(crate) fn versioned_table(text: &str) -> Result<(usize, toml::Table), String> {
     let parsed = DeTable::parse(text).map_err(|error| {
         let line = error.span().map_or(1, |span| line(text, span.start));
 
@@ -66,9 +70,19 @@ pub fn settings_table(text: &str) -> Result<toml::Table, String> {
         return Err(format!("{line}: {problem}"));
     }
 
-    migrate(&mut table, MIGRATIONS).map_err(|(line, problem)| format!("{line}: {problem}"))?;
+    let version =
+        migrate(&mut table, MIGRATIONS).map_err(|(line, problem)| format!("{line}: {problem}"))?;
 
-    Ok(plain(&table))
+    Ok((version, plain(&table)))
+}
+
+pub(crate) fn user_layer_paths() -> Result<Vec<PathBuf>, String> {
+    let mut problems = Vec::new();
+    let paths = files(env::var("HOME").ok().as_deref(), false, &mut problems);
+    match problems.into_iter().next() {
+        Some(problem) => Err(problem),
+        None => Ok(paths),
+    }
 }
 
 // sets each key of a table as a layer would, and says what did not apply
@@ -162,7 +176,7 @@ pub(super) fn layer(
             let mut table = tree(text, table.into_inner(), &mut problems);
 
             match migrate(&mut table, migrations) {
-                Ok(()) => apply(config, &table, "", home, &mut Scope::Global, &mut problems),
+                Ok(_) => apply(config, &table, "", home, &mut Scope::Global, &mut problems),
                 Err(problem) => {
                     problems = vec![problem];
                     applied = false;
@@ -224,7 +238,10 @@ pub(super) fn tree(text: &str, table: DeTable, problems: &mut Vec<(usize, String
  * brings a file to the current layout, from its `schema_version` or else version 1; a version this
  * build has no migration from says how to read none of the file, so the whole file is skipped
  */
-pub(super) fn migrate(table: &mut Table, migrations: &[Migration]) -> Result<(), (usize, String)> {
+pub(super) fn migrate(
+    table: &mut Table,
+    migrations: &[Migration],
+) -> Result<usize, (usize, String)> {
     let current = migrations.len() + 1;
 
     let from = match table.remove("schema_version") {
@@ -269,5 +286,5 @@ pub(super) fn migrate(table: &mut Table, migrations: &[Migration]) -> Result<(),
     {
         canonical_finish(value);
     }
-    Ok(())
+    Ok(from)
 }

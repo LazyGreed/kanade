@@ -165,9 +165,22 @@ kanade config reset timings.hover
 
 `get` reports the effective value and source. `set` writes an override to `settings.toml`. Pass text directly and other values as TOML. `reset` removes the override. These commands, `config defaults`, `config schema` and `config validate <file>` work offline. A running shell handles `config validate` for all layers and `config reload` to apply them. See [Configuration](Configuration.md).
 
+Move [portable settings](Configuration.md#moving-settings) between machines offline. Keep the files outside the config directory. Both export and migration print TOML if you omit the destination.
+
+```sh
+kanade config export desktop.toml
+kanade config inspect desktop.toml
+kanade config migrate desktop.toml current.toml
+kanade config import current.toml
+```
+
 Export global [appearance presets](Presets.md) with `kanade preset export "My desktop" desktop.toml`. Check a file with `kanade preset inspect desktop.toml` before applying it with `kanade preset import desktop.toml`. Store presets outside the config directory.
 
 `module list` shows dependencies and pending changes. `module enable <name>` and `module disable <name>` take effect after restart.
+
+## Plugins
+
+Use `kanade plugin inspect <file>` to inspect a local plugin and `kanade plugin run <file>` to run it. Only run files you trust.
 
 ## Community themes and widgets
 

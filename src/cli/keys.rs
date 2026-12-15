@@ -192,6 +192,7 @@ pub fn get(key: &str) -> Result<String, String> {
     let origin = config::origin(setting);
 
     let line = match setting.kind.value(&config) {
+        Some(_) if matches!(setting.kind, Kind::Urls(_)) => format!("{key} = <redacted>"),
         Some(value) => format!("{key} = {value}"),
         None => format!("# {key} is not set"),
     };
@@ -237,7 +238,7 @@ pub fn set(key: &str, raw: &str) -> Result<String, String> {
     let setting = config::setting(key)?;
 
     // a command runs as the user: only a file the user writes holds one, never a call to the shell
-    if matches!(setting.kind, Kind::Argv(_)) {
+    if matches!(setting.kind, Kind::Argv(_) | Kind::Quicklinks(_)) {
         return Err(format!(
             "{key} runs a command, so it is set in a file under the config directory, never here"
         ));
@@ -304,6 +305,7 @@ mod tests {
             .collect();
 
         assert!(!commands.is_empty());
+        assert!(set("launcher.quicklinks", "[]").is_err());
 
         for setting in commands {
             let path: Vec<_> = setting.key.split('.').collect();

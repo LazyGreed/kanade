@@ -35,6 +35,18 @@ If Kanade starts with a broken file, it skips unreadable or malformed files and 
 
 Use `kanade status` for the last successful load, errors and pending restarts. `kanade config validate` checks all layers without applying them. For editor completion, `kanade config schema` prints JSON Schema.
 
+## Moving settings
+
+Run `kanade config export desktop.toml` outside your config directory. It combines the settings you explicitly set in your files and in Settings, including per-output overrides, in the usual layer order. It leaves out defaults, comments, hook commands, gesture bindings, launcher quicklinks, calendar subscription addresses, clipboard exclusion phrases and the lock screen PAM service. Review the result before sharing it. It can still contain private details such as your location, local paths and app names.
+
+- `kanade config inspect desktop.toml` checks the file and lists its schema version and assignment names without printing values.
+- `kanade config migrate old.toml current.toml` converts an older layer to the current `schema_version`. A missing version means version 1. The source stays untouched. Omit the destination for migration or export to print TOML.
+- `kanade config import current.toml` merges assignments into Settings. It skips keys set by files in your config directory, leaves existing overrides for those keys alone and preserves unrelated settings. An output override is a separate key. Use `kanade config get` to check a global value and `kanade config reset` to remove a Settings override.
+
+Transfers use local TOML files up to 1 MiB. Export and migration require a new destination. Inspection, migration and import reject the local-only settings listed above, invalid values, unknown keys and unsupported versions. Use ordinary dotted keys such as `appearance.scale`, without quoting the entire path. Check a file you trust with `kanade config validate <file>` for detailed diagnostics.
+
+Before replacing an existing settings file, import saves its original bytes beside it as `settings.toml.bak.0` or the next free number. It publishes the new file atomically. Keep backups private because they can include local-only values. If nothing changes, import writes nothing. Restart Kanade for keys marked as requiring a restart.
+
 ## Examples
 
 ### Per-output keys
