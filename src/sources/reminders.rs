@@ -68,6 +68,7 @@ pub const MORE: &str = "more";
 // the Activity's actions
 pub const JOIN: &str = "join";
 pub const OPEN: &str = "open";
+pub const SNOOZE: &str = "snooze";
 pub const DISMISS: &str = "dismiss";
 
 // what opens a meeting link
@@ -201,12 +202,32 @@ pub fn plan(candidates: &[Candidate], fired: &Fired, lead: Option<i64>, now: i64
     for candidate in candidates {
         let occurrence = occurrence(&candidate.event, candidate.start);
 
-        for lead in leads(candidate, lead) {
+        let alarms = leads(candidate, lead);
+        // Only a still-present, previously fired alarm can resume a snooze.
+        let snooze = alarms.iter().find_map(|alarm| {
+            let wake = *fired.0.get(&snooze_key(&occurrence, alarm.to))?;
+            (now <= alarm.to
+                && wake <= alarm.to
+                && fired.contains(&format!("{occurrence}|{}", alarm.key)))
+            .then_some((wake, alarm.to))
+        });
+
+        for mut lead in alarms {
             let key = format!("{occurrence}|{}", lead.key);
             let until = lead.to.max(lead.due).saturating_add(LATE);
 
-            if fired.contains(&key) || now >= until {
+            if now >= until {
                 continue;
+            }
+            if fired.contains(&key) {
+                let Some((wake, to)) = snooze else { continue };
+                if lead.to != to {
+                    continue;
+                }
+                lead.due = wake;
+            } else if let Some((wake, _)) = snooze {
+                // Alarms inside the five minutes coalesce at the wake.
+                lead.due = lead.due.max(wake);
             }
             if lead.due > now {
                 plan.next = Some(plan.next.map_or(lead.due, |next| next.min(lead.due)));
@@ -336,6 +357,8 @@ enum Event {
     // the reminder of this Activity key, none for every one, goes
     Dismiss(Option<String>),
 
+    Snooze(String),
+
     // the meeting of the reminder of this Activity key is joined, and the reminder goes
     Join(String),
 }
@@ -400,6 +423,10 @@ pub fn request(request: Request) -> Result<String, String> {
  * link to the monitor's thread; each takes the reminder away
  */
 pub fn act(action: &str, key: &str) {
+    if action == SNOOZE {
+        send(Event::Snooze(key.to_owned()));
+    }
+
     if action == JOIN {
         send(Event::Join(key.to_owned()));
     }
@@ -474,6 +501,14 @@ struct Shown {
     said: Option<Reminder>,
 }
 
+fn snooze_key(occurrence: &str, to: i64) -> String {
+    format!("{occurrence}|z{to}")
+}
+
+fn snooze_at(to: i64, now: i64) -> Option<i64> {
+    now.checked_add(5 * MINUTE).filter(|&wake| wake < to)
+}
+
 // a reminder a MORE stands for: its occurrence, and what it is
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Of {
@@ -485,6 +520,7 @@ struct Of {
 struct Monitor {
     file: Option<PathBuf>,
     fired: Fired,
+    dirty: bool,
 
     // the occurrences near now, the Calendars generation they are of and when they were expanded
     candidates: Vec<Candidate>,
@@ -505,6 +541,7 @@ fn follow(events: &Receiver<Event>, timer: &WallTimer) {
     .map(|dir| dir.join(FILE));
     let mut monitor = Monitor {
         fired: file.as_deref().map(load).unwrap_or_default(),
+        dirty: false,
         file,
         candidates: Vec::new(),
         expanded: None,
@@ -550,11 +587,24 @@ impl Monitor {
                 .map(candidate)
                 .collect();
             self.expanded = Some((calendars.generation, now));
+            self.shown.retain(|shown| {
+                if shown.key == MORE
+                    || self.candidates.iter().any(|candidate| {
+                        occurrence(&candidate.event, candidate.start) == shown.key
+                            && (!shown.ends || candidate.end == shown.to)
+                    })
+                {
+                    return true;
+                }
+                withdraw(&shown.key);
+                false
+            });
         }
 
         let lead = Some(i64::from(config::get().reminder) * MINUTE).filter(|&lead| lead > 0);
-        let mut changed = self.fired.prune(now);
         let plan = plan(&self.candidates, &self.fired, lead, now);
+        // Snooze timestamps are wake times, so consume them only after planning.
+        let mut changed = self.fired.prune(now) | std::mem::take(&mut self.dirty);
 
         for (key, until) in &plan.record {
             self.fired.insert(key.clone(), *until);
@@ -641,7 +691,7 @@ impl Monitor {
             let reads = reads(shown, now);
 
             if shown.said.as_ref() != Some(&reads) {
-                let post = activity(&shown.key, reads.clone(), shown.link.is_some());
+                let post = activity(shown, reads.clone(), now);
 
                 IslandService::write().post(post, Instant::now());
                 shown.said = Some(reads);
@@ -688,6 +738,18 @@ impl Monitor {
         match event {
             Event::Changed | Event::Timer => {}
             Event::Dismiss(key) => self.dismiss(key.as_deref()),
+            Event::Snooze(key) => {
+                let now = clock::unix_seconds();
+                if let Some(shown) = self.shown.iter().find(|shown| shown.key == key)
+                    && key != MORE
+                    && now < shown.until
+                    && let Some(wake) = snooze_at(shown.to, now)
+                {
+                    self.fired.insert(snooze_key(&key, shown.to), wake);
+                    self.dirty = true;
+                    self.dismiss(Some(&key));
+                }
+            }
             Event::Join(key) => {
                 let link = self
                     .shown
@@ -885,14 +947,22 @@ fn id(key: &str) -> Id {
  * Ongoing and Persistent, as a timer is: something on its way the user keeps in view, a Satellite
  * when another Activity outranks it, never pushing in front of a Surface the user opened
  */
-fn activity(key: &str, reminder: Reminder, joinable: bool) -> Activity {
+fn activity(shown: &Shown, reminder: Reminder, now: i64) -> Activity {
+    let key = &shown.key;
     // Join first, as what the user came to do
     let mut actions = Vec::new();
 
-    if joinable {
+    if shown.link.is_some() {
         actions.push(Action {
             key: String::from(JOIN),
             label: String::from("Join"),
+        });
+    }
+
+    if key != MORE && snooze_at(shown.to, now).is_some() {
+        actions.push(Action {
+            key: String::from(SNOOZE),
+            label: String::from("Snooze 5 min"),
         });
     }
 
@@ -974,6 +1044,52 @@ mod tests {
         // nor again, after a restart reads the file back
         let fired = Fired::parse(&fired.text());
         assert!(plan(&events, &fired, None, NOW + 1).show.is_empty());
+    }
+
+    #[test]
+    fn snooze_resumes_once_after_restart_and_coalesces_an_intervening_alarm() {
+        let start = NOW + 10 * MINUTE;
+        let events = [event(
+            "review",
+            start,
+            &[Trigger::At(NOW), Trigger::At(NOW + MINUTE)],
+        )];
+        let mut fired = Fired::default();
+        let first = plan(&events, &fired, None, NOW);
+        keep(&mut fired, &first);
+        let wake = snooze_at(start, NOW).unwrap();
+        assert_eq!(wake, NOW + 300);
+        fired.insert(snooze_key(&first.show[0].occurrence, start), wake);
+        let mut fired = Fired::parse(&fired.text());
+        let early = plan(&events, &fired, None, wake - 1);
+        assert!(early.show.is_empty());
+        assert_eq!(early.next, Some(wake));
+        assert!(plan(&[], &fired, None, wake).show.is_empty());
+        let moved = [event("review", start + MINUTE, &[])];
+        assert!(plan(&moved, &fired, None, wake).show.is_empty());
+        let resumed = plan(&events, &fired, None, wake);
+        assert_eq!(shown(&resumed), [("review", wake)]);
+        fired.prune(wake);
+        keep(&mut fired, &resumed);
+        assert!(plan(&events, &fired, None, wake + 1).show.is_empty());
+    }
+
+    #[test]
+    fn snooze_does_not_revive_a_past_target() {
+        let start = NOW + 301;
+        let events = [event("review", start, &[Trigger::At(NOW)])];
+        let mut fired = Fired::default();
+        let first = plan(&events, &fired, None, NOW);
+        keep(&mut fired, &first);
+        fired.insert(snooze_key(&first.show[0].occurrence, start), NOW + 300);
+        assert!(plan(&events, &fired, None, start + 1).show.is_empty());
+    }
+
+    #[test]
+    fn snooze_only_before_the_target() {
+        assert_eq!(snooze_at(NOW + 301, NOW), Some(NOW + 300));
+        assert_eq!(snooze_at(NOW + 300, NOW), None);
+        assert_eq!(snooze_at(i64::MAX, i64::MAX - 1), None);
     }
 
     #[test]

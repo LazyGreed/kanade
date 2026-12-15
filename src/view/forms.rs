@@ -634,7 +634,13 @@ fn titled(
             .weight(weight)
             .elide()
     ];
-    let mut row = vec![lead_tile(lead, side, radius)];
+    // Calendar doubles as Open, leaving the title and time room even with four actions.
+    let reminder = presentation == Presentation::Peek && matches!(lead.0, Icon::Calendar);
+    let (left, gap) = if reminder { (14.0, 4.0) } else { (inset, 9.0) };
+    let mut row = Vec::new();
+    if !reminder {
+        row.push(lead_tile(lead, side, radius));
+    }
 
     if presentation == Presentation::Peek {
         lines.push(Box::new(
@@ -649,12 +655,32 @@ fn titled(
     row.push(Box::new(Column::new(lines).width(Parent).gap(1.0)));
 
     if presentation == Presentation::Peek {
-        row.extend(
-            pills
-                .actions
-                .iter()
-                .map(|action| Box::new(action_pill(action, &pills)) as Box<dyn Widget>),
-        );
+        for action in pills.actions {
+            let button = if reminder {
+                match action.key.as_str() {
+                    reminders::OPEN => icon_pill(action, &pills, Icon::Calendar),
+                    reminders::DISMISS => icon_pill(action, &pills, Icon::Dismiss),
+                    reminders::JOIN => icon_pill(action, &pills, Icon::Camera),
+                    reminders::SNOOZE => {
+                        let island = theme::island();
+                        pill_button(action, &pills, 54.0, island.surface_container_high).child(
+                            Row::new(children![
+                                Icon::Stopwatch.on(14.0, island.on_surface),
+                                Text::new("5m")
+                                    .size(theme::text::LABEL_SMALL)
+                                    .color(island.on_surface)
+                            ])
+                            .gap(3.0)
+                            .align(Center),
+                        )
+                    }
+                    _ => action_pill(action, &pills),
+                }
+            } else {
+                action_pill(action, &pills)
+            };
+            row.push(Box::new(button));
+        }
     }
 
     Some(
@@ -663,10 +689,10 @@ fn titled(
                 top: 0.0,
                 right,
                 bottom: 0.0,
-                left: inset,
+                left,
             })
             .align_child(Start, Center)
-            .child(Row::new(row).width(Parent).gap(9.0).align(Center)),
+            .child(Row::new(row).width(Parent).gap(gap).align(Center)),
     )
 }
 
@@ -727,6 +753,21 @@ fn pill(action: &Action, pills: &Pills, main: bool, most: f32) -> Rectangle {
     } else {
         (pill_label(action, ink), width)
     };
+    pill_button(action, pills, width, fill).child(label)
+}
+
+fn icon_pill(action: &Action, pills: &Pills, icon: Icon) -> Rectangle {
+    let island = theme::island();
+    pill_button(
+        action,
+        pills,
+        theme::space::TARGET,
+        island.surface_container_high,
+    )
+    .child(icon.on(14.0, island.on_surface))
+}
+
+fn pill_button(action: &Action, pills: &Pills, width: f32, fill: Color) -> Rectangle {
     let (key, subject, act) = (action.key.clone(), pills.subject.to_owned(), pills.act);
 
     Rectangle::new()
@@ -742,5 +783,4 @@ fn pill(action: &Action, pills: &Pills, main: bool, most: f32) -> Rectangle {
                 act(&key, &subject);
             }
         })
-        .child(label)
 }
