@@ -272,13 +272,13 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     let image = effects.render(monitor, Image::bitmap(part.shot));
     let elapsed = clock::now().saturating_duration_since(part.arrived);
-    if elapsed < FADE && crate::config::on(&monitor.name).island.motion != Mode::Reduced {
+    if let Some(opacity) = fade_opacity(elapsed, &crate::config::on(&monitor.name)) {
         request_frame();
         return shell().visible(true).child(
             Rectangle::new()
                 .width(Size::Parent)
                 .height(Size::Parent)
-                .opacity(ease(elapsed.as_secs_f32() / FADE.as_secs_f32()))
+                .opacity(opacity)
                 .child(image),
         );
     }
@@ -647,6 +647,12 @@ fn hide(outputs: &[String]) {
     if !changed {
         moving.quiet();
     }
+}
+
+fn fade_opacity(elapsed: Duration, config: &crate::config::Config) -> Option<f32> {
+    let duration = config.animation_duration(FADE);
+    (config.island.motion != Mode::Reduced && elapsed < duration)
+        .then(|| ease(elapsed.as_secs_f32() / duration.as_secs_f32()))
 }
 
 // how far a fade has gone at `t`, eased so it leaves and lands softly
@@ -1979,6 +1985,21 @@ mod tests {
         let fast = ffmpeg_args(Path::new("/tmp/clip.mp4"), true);
 
         assert!(fast.iter().any(|arg| arg == "-r"));
+    }
+
+    #[test]
+    fn fade_tracks_animation_speed_and_skips_reduced_motion() {
+        let mut config = crate::config::Config {
+            animation_speed: 50,
+            ..Default::default()
+        };
+        assert_eq!(fade_opacity(FADE, &config), Some(0.5));
+        assert_eq!(fade_opacity(FADE * 2, &config), None);
+
+        config.animation_speed = 200;
+        assert_eq!(fade_opacity(FADE / 2, &config), None);
+        config.island.motion = Mode::Reduced;
+        assert_eq!(fade_opacity(Duration::ZERO, &config), None);
     }
 
     // a fade leaves and lands softly, from none to all of the new shot
