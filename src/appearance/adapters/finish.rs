@@ -94,18 +94,32 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
         Tone::Dark => (highest, variant, ink),
         Tone::Light => (variant, p.rule, highest),
     };
-    // ANSI grays double as backgrounds. Adjusting both toward the same ink
-    // can make black-on-white text disappear on a mid-tone surface.
-    // Prefer readable foregrounds wherever the surface supports 7:1 contrast.
-    let mid_tone = theme::contrast(strongest_ink, p.paper) < 7.0;
-    let minimum = if a.high_contrast { 7.0 } else { 4.5 };
+    // ANSI grays double as backgrounds. Two readable grays on the same side
+    // of the surface can reach at most strongest_contrast / 4.5 against each other.
+    let strongest_contrast = theme::contrast(strongest_ink, p.paper);
+    let collapsed = 1.1;
+    let no_room = if a.high_contrast {
+        strongest_contrast < 7.0
+    } else {
+        strongest_contrast <= 4.5 * collapsed
+    };
     for (prefix, dark, light) in [
         ("ansi_", black, white),
         ("ansi_bright_", edge, bright_white),
     ] {
         let (dark, light) = (on_paper(dark), on_paper(light));
-        let (dark, light) = if mid_tone && theme::contrast(dark, light) < minimum {
+        let (dark, light) = if no_room && theme::contrast(dark, light) <= collapsed {
             theme::maximum_contrast_pair()
+        } else if !a.high_contrast && dark == light {
+            let (black, white) = theme::maximum_contrast_pair();
+            let mut grays = (0..=255)
+                .map(|v| Color::rgb(v, v, v))
+                .filter(|&gray| theme::contrast(gray, p.paper) >= 4.5);
+            if strongest_ink == black {
+                (black, grays.next_back().unwrap_or(black))
+            } else {
+                (grays.next().unwrap_or(white), white)
+            }
         } else {
             (dark, light)
         };
@@ -255,7 +269,9 @@ mod tests {
     fn client_text_survives_reversed_and_mid_tone_surfaces() {
         let mut a = Appearance::default();
         a.accent = Accent::Custom;
-        for surface in ["#101010", "#757575", "#777777", "#fafafa"] {
+        for surface in [
+            "#101010", "#606060", "#757575", "#777777", "#909090", "#fafafa",
+        ] {
             a.surface = Some(surface.into());
             a.foreground = a.surface.clone();
             a.custom_accent = a.surface.clone();
@@ -334,6 +350,34 @@ mod tests {
             ] {
                 let gray = matugen::hex(&roles[key]).unwrap();
                 assert!(theme::contrast(gray, paper) >= 4.5, "{surface:?} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn normal_ansi_grays_stay_distinct_and_readable_across_grayscale() {
+        let mut a = Appearance::default();
+        a.high_contrast = false;
+        for tone in [Tone::Dark, Tone::Light] {
+            let mut shell = matugen::effective_roles(None, &a, tone);
+            for v in 0..=255 {
+                let surface = Color::rgb(v, v, v);
+                shell.surface = surface;
+                let mut roles = BTreeMap::new();
+                expand(&mut roles, shell, &a, tone);
+                for prefix in ["ansi_", "ansi_bright_"] {
+                    let gray = |name| matugen::hex(&roles[&format!("{prefix}{name}")]).unwrap();
+                    let (dark, light) = (gray("black"), gray("white"));
+                    assert_ne!(dark, light, "{tone:?} {v} {prefix}");
+                    if theme::contrast(theme::contrasting_ink(surface), surface) > 4.95 {
+                        for color in [dark, light] {
+                            assert!(
+                                theme::contrast(color, surface) >= 4.5,
+                                "{tone:?} {v} {prefix}"
+                            );
+                        }
+                    }
+                }
             }
         }
     }
