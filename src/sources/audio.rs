@@ -185,12 +185,19 @@ impl Role {
         )
     }
 
-    fn of(class: &str) -> Option<Role> {
-        match class {
+    fn of(object: &Object) -> Option<Role> {
+        match object.prop("media.class")? {
             "Audio/Sink" => Some(Role::Output),
             "Audio/Source" | "Audio/Source/Virtual" => Some(Role::Input),
             "Audio/Duplex" => Some(Role::Duplex),
             "Stream/Output/Audio" => Some(Role::Playback),
+            // module-remap-source feeds a virtual microphone from a sink. Routing its
+            // capture stream back to that microphone would create a loop.
+            "Stream/Input/Audio"
+                if object.flag("node.virtual") && object.flag("stream.capture.sink") =>
+            {
+                None
+            }
             "Stream/Input/Audio" => Some(Role::Recording),
             _ => None,
         }
@@ -376,7 +383,7 @@ impl Graph {
  * a device, or one without a serial, which could not be told from another given its id
  */
 fn entry(object: &Object) -> Option<Entry> {
-    let role = Role::of(object.prop("media.class")?)?;
+    let role = Role::of(object)?;
     let serial = object.serial()?;
 
     if object.flag("stream.monitor") {
@@ -872,7 +879,7 @@ fn live_role(dump: &str, node: Node) -> Option<Role> {
                 && object.kind() == Some(NODE)
                 && object.serial() == Some(node.serial)
             {
-                role = object.prop("media.class").and_then(Role::of);
+                role = Role::of(&object);
             }
         }
     });
@@ -1273,6 +1280,51 @@ mod tests {
             )]),
             [(90, None), (91, None), (92, None)]
         );
+    }
+
+    #[test]
+    fn a_virtual_microphone_is_a_route_but_its_sink_capture_is_not_an_app() {
+        let graph = print(&[
+            device(MICROPHONE, "Audio/Source", "mic", "Mic", "1.0"),
+            node(
+                89,
+                r#""media.class": "Audio/Source/Virtual", "node.name": "StudioMic", "node.virtual": true"#,
+                "1.0",
+                false,
+            ),
+            node(
+                90,
+                r#""media.class": "Stream/Input/Audio", "node.name": "input.StudioMic",
+                "media.name": "StudioMic input", "target.object": "Headphones",
+                "node.virtual": true, "stream.capture.sink": true"#,
+                "1.0",
+                false,
+            ),
+            node(
+                91,
+                r#""media.class": "Stream/Input/Audio", "application.name": "parec",
+                "stream.capture.sink": true"#,
+                "1.0",
+                false,
+            ),
+        ]);
+        let mixer = posts(std::slice::from_ref(&graph)).pop().unwrap();
+        assert_eq!(mixer.streams.len(), 1);
+        let recorder = &mixer.streams[0];
+        assert_eq!(recorder.app, "parec");
+        let inputs = mixer.routes(recorder).unwrap();
+        assert_eq!(inputs.len(), 2);
+        let studio = Node::of(89);
+        assert!(inputs.iter().any(|device| device.node == studio));
+        assert!(
+            performed(&Ask::Route(recorder.node, Some(studio)), &graph)
+                .0
+                .is_ok()
+        );
+
+        let (done, ran) = performed(&Ask::Route(Node::of(90), Some(studio)), &graph);
+        assert!(done.is_err());
+        assert!(ran.is_empty());
     }
 
     #[test]
