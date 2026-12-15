@@ -85,6 +85,7 @@ enum ReadState {
     Needed,
     Pending,
     Done,
+    Failed,
 }
 
 #[derive(PartialEq, Eq)]
@@ -210,6 +211,7 @@ impl Brightness {
 
         let mut up = false;
         let mut due = Instant::now() + RESCAN;
+        let mut settling = false;
         Self::refresh();
         loop {
             let scan = match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
@@ -222,9 +224,14 @@ impl Brightness {
                             Message::Announced => scan = Scan::Invalidate,
                         }
                     }
+                    // DRM can announce the connector before its DDC bus appears.
+                    if scan == Scan::Invalidate {
+                        settling = true;
+                        due = Instant::now() + Duration::from_secs(1);
+                    }
                     scan
                 }
-                Err(RecvTimeoutError::Timeout) if up => Scan::Keep,
+                Err(RecvTimeoutError::Timeout) if up && !settling => Scan::Keep,
                 Err(RecvTimeoutError::Timeout) => Scan::Refresh,
                 Err(RecvTimeoutError::Disconnected) => return,
             };
@@ -237,6 +244,7 @@ impl Brightness {
                 service.quiet();
             }
             if Instant::now() >= due {
+                settling = false;
                 due = Instant::now() + RESCAN;
             }
         }
@@ -315,11 +323,12 @@ impl Brightness {
                 .iter_mut()
                 .find(|screen| screen.monitor.bus == bus && screen.read == ReadState::Pending)
         {
-            screen.read = ReadState::Done;
             if let Some(reading) = reading {
+                screen.read = ReadState::Done;
                 screen.reading = Some(reading);
                 return true;
             }
+            screen.read = ReadState::Failed;
         }
         false
     }
@@ -390,11 +399,12 @@ fn screens(monitors: Vec<Monitor>, known: &[Screen], scan: Scan) -> Vec<Screen> 
     monitors
         .into_iter()
         .map(|monitor| {
-            let reading = known
-                .iter()
-                .find(|screen| screen.monitor == monitor)
-                .and_then(|screen| screen.reading);
-            let read = if reading.is_some() && scan == Scan::Keep {
+            let previous = known.iter().find(|screen| screen.monitor == monitor);
+            let reading = previous.and_then(|screen| screen.reading);
+            let read = if scan == Scan::Keep
+                && previous
+                    .is_some_and(|screen| screen.read == ReadState::Done && reading.is_some())
+            {
                 ReadState::Done
             } else {
                 ReadState::Needed
@@ -583,6 +593,21 @@ mod tests {
         assert!(brightness.learn(retry, 7, reading(65)));
         brightness.choose(None, |_, _| panic!("already read"));
         assert_eq!(brightness.percent(), 65);
+    }
+
+    #[test]
+    fn a_failed_refresh_is_retried_even_after_uevents_return() {
+        let mut brightness = Brightness::default();
+        let first = discover(&mut brightness, Scan::Keep);
+        assert!(brightness.learn(first, 7, reading(50)));
+        let refresh = discover(&mut brightness, Scan::Refresh);
+        assert!(!brightness.learn(refresh, 7, None));
+        brightness.choose(None, |_, _| panic!("wait for rescan"));
+        let retry = discover(&mut brightness, Scan::Keep);
+        assert_eq!(brightness.percent(), 50);
+        assert!(brightness.learn(retry, 7, reading(60)));
+        brightness.choose(None, |_, _| panic!("already read"));
+        assert_eq!(brightness.percent(), 60);
     }
 
     #[test]

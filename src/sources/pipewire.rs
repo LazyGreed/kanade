@@ -95,6 +95,14 @@ struct Hub {
 }
 
 impl Hub {
+    fn disconnect(&mut self) {
+        self.clear_snapshot();
+        if std::mem::take(&mut self.connected) {
+            self.subscribers
+                .retain(|send| send.send(BatchEvent::Lost).is_ok());
+        }
+    }
+
     fn clear_snapshot(&mut self) {
         self.snapshot = None;
         self.partial_metadata = None;
@@ -158,17 +166,18 @@ fn subscribe() -> Receiver<BatchEvent> {
     recv
 }
 
-fn run() {
-    {
-        let mut hub = HUB.locked();
-        hub.clear_snapshot();
-        if hub.connected {
-            hub.connected = false;
-            hub.subscribers
-                .retain(|send| send.send(BatchEvent::Lost).is_ok());
-        }
-    }
+// wake::run catches panics inside the reader and retries it in place.
+// Consumers must discard the previous graph even on that path.
+struct MonitorRun;
 
+impl Drop for MonitorRun {
+    fn drop(&mut self) {
+        HUB.locked().disconnect();
+    }
+}
+
+fn run() {
+    HUB.locked().disconnect();
     let stop = wake::Stop::default();
 
     let error = wake::run(DUMP, MONITOR, &stop, |output| {
@@ -178,7 +187,8 @@ fn run() {
             hub.clear_snapshot();
         }
 
-        let lost = prints(output, |objects| {
+        let _run = MonitorRun;
+        prints(output, |objects| {
             let filtered: Vec<Json> = objects
                 .iter()
                 .filter(|object| relevant(object))
@@ -201,17 +211,7 @@ fn run() {
             let partial_metadata = partial_metadata.get_or_insert_with(HashSet::new);
             update_snapshot(snapshot, partial_metadata, &batch);
             subscribers.retain(|send| send.send(BatchEvent::Objects(Arc::clone(&batch))).is_ok());
-        });
-
-        {
-            let mut hub = HUB.locked();
-            hub.connected = false;
-            hub.clear_snapshot();
-            hub.subscribers
-                .retain(|send| send.send(BatchEvent::Lost).is_ok());
-        }
-
-        lost
+        })
     });
 
     let Some(error) = error else { return };
@@ -324,6 +324,24 @@ mod tests {
         });
 
         (prints, lost.kind())
+    }
+
+    #[test]
+    fn a_lost_monitor_discards_the_graph_and_notifies_once() {
+        let (send, recv) = mpsc::channel();
+        let mut hub = Hub {
+            started: true,
+            connected: true,
+            snapshot: Some(HashMap::new()),
+            partial_metadata: Some(HashSet::from([7])),
+            error: None,
+            subscribers: vec![send],
+        };
+        hub.disconnect();
+        hub.disconnect();
+        assert!(hub.snapshot.is_none() && hub.partial_metadata.is_none());
+        assert!(matches!(recv.try_recv(), Ok(BatchEvent::Lost)));
+        assert!(recv.try_recv().is_err());
     }
 
     #[test]
