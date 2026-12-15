@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::bus::{Argument, Bus};
@@ -39,14 +39,14 @@ const PATH: &str = "/org/freedesktop/Notifications";
 static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
 
 static CLOCK: Form = Form {
-    redraw: Mutex::new(None),
+    redraw: |deadlines| &mut deadlines.clock,
     at: clock_at,
     subscribe: || drop(Clocks::read()),
     invalidate: || drop(Clocks::write()),
 };
 
 static SHORT: Form = Form {
-    redraw: Mutex::new(None),
+    redraw: |deadlines| &mut deadlines.short,
     at: short_at,
     subscribe: || drop(Shorts::read()),
     invalidate: || drop(Shorts::write()),
@@ -55,7 +55,7 @@ static SHORT: Form = Form {
 // one way to read what is left, with the windows that drew it
 struct Form {
     // the earliest moment a drawn reading changes, until the windows are drawn again for it
-    redraw: Mutex<Option<Instant>>,
+    redraw: fn(&mut Deadlines) -> &mut Option<Instant>,
 
     // the text for the seconds left, with the seconds left at which it next reads otherwise
     at: fn(u64) -> (String, Option<u64>),
@@ -67,9 +67,37 @@ struct Form {
     invalidate: fn(),
 }
 
-impl Form {
-    fn lock(&self) -> MutexGuard<'_, Option<Instant>> {
-        self.redraw.locked()
+static DEADLINES: Mutex<Deadlines> = Mutex::new(Deadlines {
+    timer: None,
+    clock: None,
+    short: None,
+});
+
+#[derive(Default)]
+struct Deadlines {
+    timer: Option<Instant>,
+    clock: Option<Instant>,
+    short: Option<Instant>,
+}
+
+impl Deadlines {
+    fn next(&self) -> Option<Instant> {
+        [self.timer, self.clock, self.short]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    // Keep each form's request even when another deadline already wakes the thread in time.
+    fn redraw_at(&mut self, form: &Form, at: Instant) -> bool {
+        let redraw = (form.redraw)(self);
+        if redraw.is_some_and(|pending| pending <= at) {
+            return false;
+        }
+
+        let wake = self.next().is_none_or(|next| at < next);
+        *(form.redraw)(self) = Some(at);
+        wake
     }
 }
 
@@ -419,20 +447,25 @@ fn follow(events: &Receiver<Event>) {
             timer.sync(show);
             timer.notify(notify);
 
-            for form in [&CLOCK, &SHORT] {
-                if form.lock().take_if(|redraw| *redraw <= now).is_some() {
-                    (form.invalidate)();
-                }
+            let (deadline, clock, short) = {
+                let mut deadlines = DEADLINES.locked();
+                deadlines.timer = timer.deadline();
+                let clock = deadlines.clock.take_if(|at| *at <= now);
+                let short = deadlines.short.take_if(|at| *at <= now);
+                (deadlines.next(), clock, short)
+            };
+
+            if clock.is_some() {
+                (CLOCK.invalidate)();
+            }
+            if short.is_some() {
+                (SHORT.invalidate)();
             }
 
-            let deadline = timer
-                .deadline()
-                .into_iter()
-                .chain([&CLOCK, &SHORT].into_iter().filter_map(|form| *form.lock()))
-                .min();
-
             let event = match deadline {
-                Some(deadline) => events.recv_timeout(deadline.saturating_duration_since(now)),
+                Some(deadline) => {
+                    events.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
                 None => events.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
 
@@ -585,9 +618,7 @@ pub fn short(countdown: &Countdown, now: Instant) -> String {
  * windows anyway, and they ask again for what they then read
  */
 fn forget() {
-    for form in [&CLOCK, &SHORT] {
-        *form.lock() = None;
-    }
+    *DEADLINES.locked() = Deadlines::default();
 }
 
 fn read(form: &Form, countdown: &Countdown, now: Instant) -> String {
@@ -598,25 +629,13 @@ fn read(form: &Form, countdown: &Countdown, now: Instant) -> String {
     // a paused one reads the same until it runs again, which reposts it
     let ends = countdown.running_out();
 
-    if let Some(at) = next.and_then(|next| ends?.checked_sub(Duration::from_secs(next))) {
-        redraw_at(form, at);
+    if let Some(at) = next.and_then(|next| ends?.checked_sub(Duration::from_secs(next)))
+        && DEADLINES.locked().redraw_at(form, at)
+    {
+        send(Event::Wake);
     }
 
     text
-}
-
-// only an earlier redraw wakes the thread, the one it waits for covers any later one
-fn redraw_at(form: &Form, at: Instant) {
-    let mut redraw = form.lock();
-
-    if redraw.is_some_and(|redraw| redraw <= at) {
-        return;
-    }
-
-    *redraw = Some(at);
-    drop(redraw);
-
-    send(Event::Wake);
 }
 
 // whole seconds left, rounded up, so it reads 00:01 through its last second and 00:00 once run out
@@ -723,6 +742,30 @@ mod tests {
     use super::*;
 
     const MINUTE: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn only_an_earlier_redraw_wakes_the_timer() {
+        let now = Instant::now();
+        let mut deadlines = Deadlines::default();
+        let clock = now + Duration::from_secs(1);
+        let later = now + Duration::from_secs(30);
+        let sooner = now + Duration::from_millis(500);
+
+        assert!(deadlines.redraw_at(&CLOCK, clock));
+        assert!(!deadlines.redraw_at(&SHORT, later));
+        assert_eq!(deadlines.short, Some(later));
+        assert!(deadlines.redraw_at(&SHORT, sooner));
+        assert!(!deadlines.redraw_at(&CLOCK, sooner));
+        assert_eq!(deadlines.next(), Some(sooner));
+
+        let mut deadlines = Deadlines {
+            timer: Some(clock),
+            ..Deadlines::default()
+        };
+        assert!(!deadlines.redraw_at(&SHORT, later));
+        assert!(!deadlines.redraw_at(&CLOCK, clock));
+        assert!(deadlines.redraw_at(&CLOCK, sooner));
+    }
 
     fn round(phase: Phase, round: u32) -> Round {
         Round {
