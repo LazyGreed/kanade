@@ -4,8 +4,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use kanade_runtime::{
-    Color, Gradient, Image, ImageState, Monitor, Monitors, MutexExt, Rectangle, Size, Stack,
-    Widget, clock, request_frame, service::Service,
+    Gradient, Image, ImageState, Monitor, Monitors, MutexExt, Rectangle, Size, Stack, Widget,
+    clock, request_frame, service::Service,
 };
 
 use super::{Mode, Resting, advancing_now, compositor, lock, niri, umbriel};
@@ -187,15 +187,16 @@ impl Effects {
         }
         if self.glow {
             let radius = w.min(h) * 0.4;
+            let glow = theme::WALLPAPER_GLOW;
             layers.push(Box::new(
                 Rectangle::new()
                     .width(radius * 2.0)
                     .height(radius * 2.0)
                     .translate(w * x - radius, h * y - radius)
                     .fill(Gradient::radial([
-                        (0.0, Color::rgba(255, 250, 236, 60)),
-                        (0.32, Color::rgba(255, 250, 236, 22)),
-                        (0.7, Color::rgba(255, 250, 236, 0)),
+                        (0.0, theme::faded(glow, 60.0 / 255.0)),
+                        (0.32, theme::faded(glow, 22.0 / 255.0)),
+                        (0.7, theme::faded(glow, 0.0)),
                     ])),
             ));
         }

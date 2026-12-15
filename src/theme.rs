@@ -309,6 +309,8 @@ pub const TERMINAL_HUES: [(&str, &str); 6] = [
 // a glyph or a rim over the scene
 pub const ON_SCENE: Color = Color::rgb(255, 255, 255);
 
+pub const WALLPAPER_GLOW: Color = Color::rgb(255, 250, 236);
+
 // the plate under a Desk button's glyph: it must be seen on any wallpaper
 pub const SCENE_PLATE: Color = Color::rgba(0, 0, 0, 96);
 
