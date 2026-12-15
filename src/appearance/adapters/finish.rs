@@ -84,11 +84,8 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
         roles.insert(key.to_owned(), hex(color));
     }
 
-    // ANSI slots also serve as backgrounds. When neither endpoint reaches 7:1,
-    // keep black and white opposite and aim for 4.5:1 on colored text.
-    let ansi_fallback = a.high_contrast && theme::contrast(ink, p.paper) < 7.0;
     let ansi_text = |color| {
-        if !ansi_fallback {
+        if !a.high_contrast || theme::contrast(ink, p.paper) >= 7.0 {
             return on_paper(color);
         }
         // Near the endpoints, a 1/32 step can skip every readable tint.
@@ -101,18 +98,21 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
         Tone::Dark => (highest, variant, ink),
         Tone::Light => (variant, p.rule, highest),
     };
-    for (name, color, endpoint) in [
-        ("ansi_black", black, Color::BLACK),
-        ("ansi_bright_black", edge, Color::BLACK),
-        ("ansi_white", white, Color::WHITE),
-        ("ansi_bright_white", bright_white, Color::WHITE),
+    // ANSI grays double as backgrounds. Adjusting both toward the same ink
+    // can make black-on-white text disappear on a mid-tone surface.
+    let minimum = if a.high_contrast { 7.0 } else { 4.5 };
+    for (prefix, dark, light) in [
+        ("ansi_", black, white),
+        ("ansi_bright_", edge, bright_white),
     ] {
-        let gray = if ansi_fallback {
-            endpoint
+        let (dark, light) = (on_paper(dark), on_paper(light));
+        let (dark, light) = if theme::contrast(dark, light) < minimum {
+            theme::maximum_contrast_pair()
         } else {
-            on_paper(color)
+            (dark, light)
         };
-        roles.insert(name.into(), hex(gray));
+        roles.insert(format!("{prefix}black"), hex(dark));
+        roles.insert(format!("{prefix}white"), hex(light));
     }
 
     // Keep selection backgrounds subdued and reserve warning and error hues for signals.
@@ -300,10 +300,28 @@ mod tests {
                 ] {
                     check(&format!("on_{bg}"), bg);
                 }
-                for key in roles.keys().filter(|key| key.starts_with("ansi_")) {
-                    check(key, "surface");
+                for (name, _) in theme::TERMINAL_HUES {
+                    check(&format!("kanade_{name}"), "surface");
+                    check(&format!("ansi_bright_{name}"), "surface");
                 }
+                check("ansi_black", "ansi_white");
+                check("ansi_bright_black", "ansi_bright_white");
             }
+        }
+    }
+
+    #[test]
+    fn normal_contrast_keeps_opposing_ansi_grays_on_custom_mid_gray() {
+        let mut a = Appearance::default();
+        a.high_contrast = false;
+        a.surface = Some("#777777".into());
+        let output = scheme(&a, None, None);
+        for roles in [&output.dark, &output.light] {
+            assert_eq!(roles["surface"], "#777777");
+            assert_eq!(roles["ansi_black"], "#000000");
+            assert_eq!(roles["ansi_bright_black"], "#000000");
+            assert_eq!(roles["ansi_white"], "#ffffff");
+            assert_eq!(roles["ansi_bright_white"], "#ffffff");
         }
     }
 
