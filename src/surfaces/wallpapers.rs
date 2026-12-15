@@ -143,14 +143,22 @@ fn shown(offset: f32, count: usize) -> (usize, usize) {
     (first.min(rows), end.min(rows))
 }
 
-// the first and last rows that show whole at `offset`
-fn whole(offset: f32, count: usize) -> (usize, usize) {
+// The rows that fit whole, or the row to reveal in the wheel's direction.
+fn wheel_rows(offset: f32, count: usize, lines: f32) -> (usize, usize) {
     let last = rows(count).saturating_sub(1);
     let first = (offset / step()).ceil() as usize;
     let end = ((offset + room() + TILE_GAP - RING) / step()).floor() as usize;
 
-    // A short viewport can straddle two large tiles without showing either whole.
-    (first.min(last), end.saturating_sub(1).max(first).min(last))
+    if first >= end {
+        let row = if lines < 0.0 {
+            first.saturating_sub(1)
+        } else {
+            first
+        }
+        .min(last);
+        return (row, row);
+    }
+    (first.min(last), (end - 1).min(last))
 }
 
 /*
@@ -336,7 +344,7 @@ impl Pick {
         if let Some(selected) = self.selected
             && count > 0
         {
-            let (first, last) = whole(self.offset, count);
+            let (first, last) = wheel_rows(self.offset, count, lines);
             let columns = columns();
             let row = (selected / columns).clamp(first, last);
 
@@ -1208,6 +1216,38 @@ mod tests {
         assert_eq!(columns_for(480.0, "balanced"), 3);
         assert_eq!(columns_for(480.0, "large"), 2);
         assert_eq!(columns_for(300.0, "large"), LEAST);
+    }
+
+    #[test]
+    fn single_wheel_ticks_reach_both_ends_between_large_rows() {
+        // Isolate the installed island size and density from other tests.
+        const CHILD: &str = "KANADE_TEST_GALLERY_WHEEL";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "surfaces::wallpapers::tests::single_wheel_ticks_reach_both_ends_between_large_rows"])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let mut config = crate::config::Config::default();
+        config.largest.width = 590;
+        config.largest.height = 330;
+        config.wallpaper_density = "large";
+        crate::config::install(config);
+        let found = ["a", "b", "c", "d"].map(PathBuf::from);
+        assert_eq!(columns(), 2);
+        assert_eq!(most(found.len()), 156.0);
+        let mut pick = Pick::begin(1).bounded(&found, &[]);
+        for (lines, selected, offset) in [(1.0, 2, 156.0), (-1.0, 0, 0.0)] {
+            for _ in 0..4 {
+                pick = pick.wheel(lines, found.len()).bounded(&found, &[]);
+            }
+            assert_eq!(pick.selected, Some(selected));
+            assert_eq!(pick.offset, offset);
+        }
     }
 
     // a page moves the ring a screenful of whole rows in the key's direction, keeps it visible,
