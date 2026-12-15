@@ -1,12 +1,14 @@
 # Workspace overview
 
-The overview groups workspaces by monitor, with the focused monitor first. Each thumbnail shows the column widths and stacked windows reported by the compositor. Floating windows have a separate row. The frame estimates which columns are visible on the active workspace.
+Run `kanade strip open`. The overview groups workspaces by monitor, with the focused monitor first. Each thumbnail shows the column widths and stacked windows reported by the compositor. Floating windows have a separate row. The frame estimates which columns are visible on the active workspace.
 
 The overview and dock can show live window contents, including windows on other workspaces. Anyone looking at your screen may see those contents and titles. Kanade requests frames while previews are in use and keeps thumbnails in memory. It stops showing previews when Kanade starts locking the session. A missing or blocked preview leaves the app icon and title where space allows.
 
 On Niri, Kanade starts a short window cast and reads one frame through PipeWire and GStreamer. This needs Niri’s ScreenCast service, `gst-launch-1.0`, the PipeWire and GL plugins, and working EGL support. Previews are suppressed during other casts reported by Niri. On Umbriel, Kanade uses `grim -T` when the window ID matches a foreign toplevel handle. Neither path copies a screenshot to your clipboard or crops the visible desktop.
 
-Click a window to focus it, or use the arrow keys and press Enter. The first key reveals the selection if it is hidden. Escape closes the overview. A pinned overview stays open after selection.
+Click a window to focus it, or use the arrow keys and press Enter. If the selection is hidden, the first arrow key or Enter reveals it. Escape closes the overview. A pinned overview stays open after selection.
+
+Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size from 60% to 180% in steps of 20 percentage points. Click the percentage or press `0` to reset to 100%.
 
 ## Reorder workspaces
 
@@ -16,14 +18,29 @@ Niri can move any workspace by ID. Umbriel offers these controls only for the fo
 
 ## Move a window
 
-Drag a tiled or floating window onto another workspace, including an empty one. Release when **Move here** appears on the desired row. The overview stays open and requests the move without following focus. To cancel, return to the original row or release between rows. Scrolling cancels the drag. Scroll to the desired row before starting a new drag.
+Drag a tiled or floating window onto another workspace, including an empty one. Release when **Move here** appears on the desired row. The overview stays open and requests the move without following focus. To cancel a drag, press Escape before releasing. Scrolling the list or changing zoom also cancels the drag.
+
+On the same workspace, drag a tiled window over another tile and check the row heading before releasing.
+
+- **Move window here** moves one window up or down one position in its stack. Aim for the immediate neighbor.
+- **Move column here** moves the entire column, including any stacked windows, to the target column’s position. On Umbriel, move one column at a time.
+
+Floating windows can move between workspaces but have no tile position.
 
 ### Niri
 
-Kanade sends the window ID and workspace ID to Niri. It discards a drop if the source window has moved or disappeared, the destination is gone, or the event stream has reconnected. The thumbnails follow compositor updates. Kanade does not retry an unconfirmed move.
+For a move between workspaces, Kanade sends the window ID and workspace ID to Niri. It discards a drop if the source window has moved or disappeared, the destination is gone, or the event stream has reconnected. The thumbnails follow compositor updates. Kanade does not retry an unconfirmed move.
+
+Rearranging tiles on the same workspace can focus the dragged window first. Kanade checks focus and both tile positions again before moving. A canceled move can leave focus on that window.
 
 ### Umbriel
 
-Only the focused window can be dragged. Click a different window to focus it first, then reopen the overview if it closed. Kanade never changes focus to complete a drag.
+Only the focused window can move between workspaces or rearrange tiles. Click a different window to focus it first, then reopen the overview if it closed. Kanade never changes focus to complete a drag.
 
 While the overview has keyboard focus, Umbriel still marks one window as focused on the source workspace. On release, Kanade asks Umbriel to confirm both workspaces and the focused window. If it cannot confirm them, it cancels the move. Umbriel’s move command acts on whichever window has focus when the command runs. If focus changes after the last check, Umbriel can move the newly focused window.
+
+## Close a window
+
+Drag the thumbnail to **Drop here to close window** beside the zoom controls. Release inside the target when it reads **Release to close window**. This immediately requests a close without a confirmation from Kanade. To cancel, press Escape before releasing.
+
+Both compositors can close an unfocused window by ID. Kanade checks that the window still belongs to its original workspace. On Umbriel the target appears only if Kanade finds a matching compositor executable on `PATH` and its `umbriel msg --help` advertises `window-close [<window-id>]`.

@@ -15,6 +15,19 @@ Each capture creates a new directory. It uses the private bus, temporary home an
 
 Inspect the named PNGs side by side. White pixels in `diff-*.png` mark changes above tolerance. Use a fresh diff directory each time. Keep reviewed baselines as external artifacts and replace them only after inspecting intended changes.
 
+## Niri window previews
+
+Run [scripts/niri-preview-smoke](../../scripts/niri-preview-smoke) from the repository root with a built Kanade binary. It starts Niri inside a virtual KWin display with a private D-Bus and PipeWire session. Install Niri, KWin Wayland, dbus-daemon, PipeWire, WirePlumber, wl-clipboard, GTK 3, PyGObject and Pillow. The live preview check also needs `gst-launch-1.0` with the GL and PipeWire plugins.
+
+```sh
+scripts/niri-preview-smoke --fallback target/debug/kanade
+scripts/niri-preview-smoke target/debug/kanade
+```
+
+The first command hides the encoder from Kanade and checks for an icon and title in the [overview](Overview.md). The second checks that a window on another workspace changes from red to green in its thumbnail. Both check that preview capture preserves the test clipboard and that no casts remain after dismissal.
+
+Stock Niri 26.04 lacks a GBM device in nested mode. Only the fallback is expected to pass there. A fallback pass leaves live capture unverified.
+
 ## Wallpaper picker motion
 
 Add `--picker` to the candidate capture with `awww`, `awww-daemon` and `setpriv` installed. Kanade starts its own private daemon. Before opening the picker, the check samples the desktop as it changes from orange to navy using `outline`. This catches a backing image that hides Kanade's transition on Sway.
