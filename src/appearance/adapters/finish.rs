@@ -35,12 +35,8 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
     let p = Palette::from_roles(shell, tone, a.high_contrast);
     // Mid-tone custom surfaces can leave no room to raise a background toward
     // the text. Limit that step before choosing a common ink for all clients.
-    let ink = readable_on(
-        p.ink,
-        theme::contrasting_ink(p.paper),
-        &[p.paper],
-        a.high_contrast,
-    );
+    let strongest_ink = theme::contrasting_ink(p.paper);
+    let ink = readable_on(p.ink, strongest_ink, &[p.paper], a.high_contrast);
     let ground = |color| readable_on(color, p.paper, &[ink], a.high_contrast);
     let inset = ground(p.inset);
     let low = ground(mix(p.paper, inset, 0.5));
@@ -100,13 +96,15 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
     };
     // ANSI grays double as backgrounds. Adjusting both toward the same ink
     // can make black-on-white text disappear on a mid-tone surface.
+    // Prefer readable foregrounds wherever the surface supports 7:1 contrast.
+    let mid_tone = theme::contrast(strongest_ink, p.paper) < 7.0;
     let minimum = if a.high_contrast { 7.0 } else { 4.5 };
     for (prefix, dark, light) in [
         ("ansi_", black, white),
         ("ansi_bright_", edge, bright_white),
     ] {
         let (dark, light) = (on_paper(dark), on_paper(light));
-        let (dark, light) = if theme::contrast(dark, light) < minimum {
+        let (dark, light) = if mid_tone && theme::contrast(dark, light) < minimum {
             theme::maximum_contrast_pair()
         } else {
             (dark, light)
@@ -304,8 +302,38 @@ mod tests {
                     check(&format!("kanade_{name}"), "surface");
                     check(&format!("ansi_bright_{name}"), "surface");
                 }
-                check("ansi_black", "ansi_white");
-                check("ansi_bright_black", "ansi_bright_white");
+                for (black, white) in [
+                    ("ansi_black", "ansi_white"),
+                    ("ansi_bright_black", "ansi_bright_white"),
+                ] {
+                    if matches!(surface, "#757575" | "#777777") {
+                        check(black, white);
+                    } else {
+                        check(black, "surface");
+                        check(white, "surface");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn light_paper_keeps_ansi_grays_readable_on_default_and_custom_surfaces() {
+        let mut a = Appearance::default();
+        a.finish = Finish::Paper;
+        for surface in [None, Some("#fafafa"), Some("#dedede")] {
+            a.surface = surface.map(Into::into);
+            let roles = scheme(&a, None, None).light;
+            assert_eq!(roles["surface"], surface.unwrap_or("#f7f7f2"));
+            let paper = matugen::hex(&roles["surface"]).unwrap();
+            for key in [
+                "ansi_black",
+                "ansi_white",
+                "ansi_bright_black",
+                "ansi_bright_white",
+            ] {
+                let gray = matugen::hex(&roles[key]).unwrap();
+                assert!(theme::contrast(gray, paper) >= 4.5, "{surface:?} {key}");
             }
         }
     }
