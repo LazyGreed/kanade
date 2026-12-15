@@ -131,7 +131,7 @@ impl Quads {
 
         let inputs = device.create_bind_group(&BindGroupDescriptor {
             label: None,
-            layout: &self.inputs,
+            layout: &self.shared.inputs,
             entries: &[
                 BindGroupEntry {
                     binding: 0,
@@ -168,7 +168,7 @@ impl Quads {
                 ..Default::default()
             });
 
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.shared.pipeline);
 
             pass.set_bind_group(0, &inputs, &[]);
 
@@ -177,9 +177,9 @@ impl Quads {
                 if transitioning != run.destination.is_some() {
                     transitioning = run.destination.is_some();
                     pass.set_pipeline(if transitioning {
-                        &self.transition_pipeline
+                        self.shared.transition_pipeline(device)
                     } else {
-                        &self.pipeline
+                        &self.shared.pipeline
                     });
                 }
                 if let Some(key) = run.destination {
@@ -188,7 +188,7 @@ impl Quads {
                 let picture = run
                     .picture
                     .and_then(|key| self.pictures.get(&key).map(|(_, group, _)| group))
-                    .unwrap_or(&self.blank);
+                    .unwrap_or(&self.shared.blank);
 
                 pass.set_bind_group(1, picture, &[]);
 
