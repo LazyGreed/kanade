@@ -1,6 +1,6 @@
 /* Kanade appearance sync: wallpaper colors through Matugen, rewritten on each change */
 
-@define-color accent_color {{primary}};
+@define-color accent_color {{primary_text}};
 @define-color accent_bg_color {{primary}};
 @define-color accent_fg_color {{on_primary}};
 

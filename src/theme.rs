@@ -307,6 +307,8 @@ pub const TERMINAL_HUES: [(&str, &str); 6] = [
 ];
 
 pub(crate) const KITTY_LIGHT_ANSI_WHITE: &str = "#5f6165";
+pub(crate) const BREEZE_NEUTRAL: Color = Color::rgb(246, 116, 0);
+pub(crate) const BREEZE_POSITIVE: Color = Color::rgb(39, 174, 96);
 
 // a glyph or a rim over the scene
 pub const ON_SCENE: Color = Color::rgb(255, 255, 255);
@@ -950,7 +952,11 @@ pub(crate) fn readable_on(
         .unwrap_or(ink)
 }
 
-fn contrasting_ink(surface: Color) -> Color {
+pub(crate) const fn maximum_contrast_pair() -> (Color, Color) {
+    (BLACK, WHITE)
+}
+
+pub(crate) fn contrasting_ink(surface: Color) -> Color {
     if luminance(surface) > 0.18 {
         BLACK
     } else {

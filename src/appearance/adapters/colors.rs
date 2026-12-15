@@ -396,7 +396,7 @@ fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let Some(text) = read_regular(&config)? else {
         return Ok(());
     };
-    let colors = render(KITTY, &kitty_roles(scheme, tone)?)?;
+    let colors = render(KITTY, &kitty_roles(scheme, tone))?;
     let mut changed = write_generated(&root.join("kanade.conf"), &colors)?;
     let updated = last_line(&text, KITTY_INCLUDE, true);
     if updated != text {
@@ -429,52 +429,15 @@ fn restore_kitty(root: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn kitty_roles(scheme: &Scheme, tone: Tone) -> io::Result<BTreeMap<String, String>> {
-    let mut roles = terminal_roles(scheme, tone)?;
+fn kitty_roles(scheme: &Scheme, tone: Tone) -> BTreeMap<String, String> {
+    let mut roles = scheme.roles(tone).clone();
     if tone == Tone::Light {
         roles.insert(
             "ansi_white".into(),
             crate::theme::KITTY_LIGHT_ANSI_WHITE.into(),
         );
     }
-    Ok(roles)
-}
-
-// Shared ANSI roles for kitty and Foot. The six hues are Matugen's
-// custom colors, with a lighter tone as their bright ones on dark; black stays the darker gray and
-// white the lighter one in both modes, as terminal programs expect
-fn terminal_roles(scheme: &Scheme, tone: Tone) -> io::Result<BTreeMap<String, String>> {
-    let mut roles = scheme.roles(tone).clone();
-    let grays = match tone {
-        Tone::Dark => [
-            ("black", "surface_container_highest"),
-            ("bright_black", "outline"),
-            ("white", "on_surface_variant"),
-            ("bright_white", "on_surface"),
-        ],
-        Tone::Light => [
-            ("black", "on_surface_variant"),
-            ("bright_black", "outline"),
-            ("white", "outline_variant"),
-            ("bright_white", "surface_container_highest"),
-        ],
-    };
-    let mut aliases: Vec<(String, String)> = grays
-        .iter()
-        .map(|(name, role)| (format!("ansi_{name}"), role.to_string()))
-        .collect();
-    for hue in ["red", "green", "yellow", "blue", "magenta", "cyan"] {
-        let bright = match tone {
-            Tone::Dark => format!("on_kanade_{hue}_container"),
-            Tone::Light => format!("kanade_{hue}"),
-        };
-        aliases.push((format!("ansi_bright_{hue}"), bright));
-    }
-    for (alias, role) in aliases {
-        let color = role_color(&roles, &role)?;
-        roles.insert(alias, color);
-    }
-    Ok(roles)
+    roles
 }
 
 // SIGUSR1 to each of the user's kittys old enough to handle it
@@ -797,6 +760,14 @@ mod tests {
 
     pub(super) fn sample_roles() -> BTreeMap<String, String> {
         [
+            "ansi_black",
+            "ansi_bright_black",
+            "ansi_white",
+            "ansi_bright_white",
+            "breeze_neutral",
+            "breeze_positive",
+            "disabled_text",
+            "primary_text",
             "background",
             "error",
             "error_container",
@@ -842,6 +813,7 @@ mod tests {
                 .into_iter()
                 .flat_map(|hue| {
                     [
+                        format!("ansi_bright_{hue}"),
                         format!("kanade_{hue}"),
                         format!("on_kanade_{hue}_container"),
                     ]
@@ -865,7 +837,7 @@ mod tests {
             light: roles.clone(),
         };
         for tone in [Tone::Dark, Tone::Light] {
-            let rendered = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
+            let rendered = render(KITTY, &kitty_roles(&scheme, tone)).unwrap();
             assert!(generated(&rendered));
             assert!(!rendered.contains("{{"));
         }

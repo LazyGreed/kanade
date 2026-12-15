@@ -138,7 +138,7 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
             sync(&root, Themes::new(&scheme, tone, "")).unwrap();
             let roles = scheme.roles(tone);
             let gtk = render(GTK, roles).unwrap();
-            let kitty = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
+            let kitty = render(KITTY, &kitty_roles(&scheme, tone)).unwrap();
             let qt = render(QT, roles).unwrap();
             let browser = fs::read_to_string(root.join("kanade/browser.css")).unwrap();
             let selected = browser.split_once("prefers-color-scheme:").unwrap().0;
@@ -181,6 +181,66 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
 }
 
 #[test]
+fn paper_exports_readable_links_without_recoloring_selection_or_borders() {
+    use super::super::super::finish;
+    use crate::appearance::matugen::hex;
+    use crate::theme::contrast;
+
+    let mut appearance = crate::config::Appearance::default();
+    appearance.finish = crate::look::Finish::Paper;
+    let scheme = finish::scheme(&appearance, None, None);
+    let roles = &scheme.light;
+    let link = &roles["primary_text"];
+    let fill = &roles["primary"];
+    assert_ne!(link, fill);
+    let gtk = render(GTK, roles).unwrap();
+    assert!(gtk.contains(&format!("accent_color {link};")));
+    assert!(gtk.contains(&format!("accent_bg_color {fill};")));
+    let qt = render(QT, roles).unwrap();
+    for state in ["active", "inactive", "disabled"] {
+        let prefix = format!("{state}_colors=");
+        let palette = qt
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap();
+        let colors: Vec<_> = palette.split(", ").map(|c| hex(c).unwrap()).collect();
+        for (fg, bg) in [(0, 10), (6, 9), (8, 1), (13, 12), (14, 16), (19, 18)] {
+            assert!(contrast(colors[fg], colors[bg]) >= 4.5);
+        }
+    }
+    let kde = render(KDE, roles).unwrap();
+    assert!(kde.contains(&format!("ForegroundLink={link}\n")));
+    let browser = browser(&scheme, Tone::Light).unwrap();
+    let selected = browser.split_once("prefers-color-scheme:").unwrap().0;
+    for (name, role) in [
+        ("hover", "surface_container_highest"),
+        ("text", "on_surface"),
+        ("selected-text", "on_secondary_container"),
+        ("selection", "secondary_container"),
+    ] {
+        assert!(selected.contains(&format!("--kanade-{name}: {};", roles[role])));
+    }
+    let kitty = render(KITTY, &kitty_roles(&scheme, Tone::Light)).unwrap();
+    assert!(kitty.contains("color7 #5f6165\n"));
+    assert!(kitty.contains(&format!(
+        "inactive_border_color {}\n",
+        roles["outline_variant"]
+    )));
+    let foot = foot_colors(&scheme, Tone::Light).unwrap();
+    let light = foot.split_once("[colors-light]\n").unwrap().1;
+    let white = light
+        .lines()
+        .find_map(|line| line.strip_prefix("regular7="))
+        .unwrap();
+    assert!(
+        contrast(
+            hex(&format!("#{white}")).unwrap(),
+            hex(&roles["surface"]).unwrap()
+        ) >= 4.5
+    );
+}
+
+#[test]
 fn browser_defaults_to_selected_tone_and_scopes_overrides_to_chrome() {
     let mut scheme = scheme();
     scheme
@@ -213,7 +273,7 @@ fn foot_matches_kitty_ansi_except_for_light_color7() {
     let (_, palettes) = foot.split_once("[colors-dark]\n").unwrap();
     let (dark, light) = palettes.split_once("[colors-light]\n").unwrap();
     for (tone, palette) in [(Tone::Dark, dark), (Tone::Light, light)] {
-        let kitty = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
+        let kitty = render(KITTY, &kitty_roles(&scheme, tone)).unwrap();
         let colors: BTreeMap<_, _> = palette
             .lines()
             .map(|line| line.split_once('=').unwrap())
