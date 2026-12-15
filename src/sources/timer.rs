@@ -107,7 +107,9 @@ const ANNOUNCE: Duration = Duration::from_secs(6);
 // the Skip pill's Action key, before the serial of the phase it skips
 const SKIP: &str = "skip";
 
-// the Pause or Resume pill's Action key, and the Stop pill's
+const EXTEND: &str = "extend";
+const EXTRA: Duration = Duration::from_secs(5 * 60);
+pub const EXTEND_LABEL: &str = "+5 min";
 const PAUSE: &str = "pause";
 const RESUME: &str = "resume";
 const STOP: &str = "stop";
@@ -119,6 +121,7 @@ pub enum Request {
     Pomodoro(Lengths),
     Pause,
     Resume,
+    Extend(u64),
     Cancel,
 
     // the pomodoro's next phase at once; with a serial, only while that phase runs
@@ -199,6 +202,8 @@ fn next(round: Round) -> Round {
 struct Running {
     countdown: Countdown,
     pomodoro: Option<Pomodoro>,
+    // A queued second press cannot extend or skip the next countdown.
+    serial: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,14 +211,15 @@ struct Pomodoro {
     plan: Plan,
     round: Round,
 
-    // names the phase, so a Skip pill drawn for one never skips the next
-    serial: u64,
-
     // taking attention until then, the phase begun by itself
     announce: Option<Instant>,
 }
 
 impl Running {
+    fn extension(self) -> Option<u64> {
+        (self.pomodoro.is_none() && self.countdown.length <= LONGEST - EXTRA).then_some(self.serial)
+    }
+
     fn with(self, countdown: Countdown) -> Running {
         Running { countdown, ..self }
     }
@@ -246,7 +252,14 @@ impl Service for Clocks {
  * redraws on the island's change sees it
  */
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Standing(Option<(Countdown, Option<Round>)>);
+pub struct Standing(Option<Reading>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reading {
+    pub countdown: Countdown,
+    pub round: Option<Round>,
+    pub extension: Option<u64>,
+}
 
 impl Service for Standing {
     fn new() -> Self {
@@ -256,7 +269,7 @@ impl Service for Standing {
     fn listen() {}
 }
 
-pub fn standing() -> Option<(Countdown, Option<Round>)> {
+pub fn standing() -> Option<Reading> {
     Standing::read().0
 }
 
@@ -302,7 +315,7 @@ struct Timer {
     // ran out, its notification not sent yet; a pomodoro never does
     ended: Option<Countdown>,
 
-    // the last pomodoro phase's serial, counting across pomodoros
+    // counts across starts, extensions and pomodoro phases
     serial: u64,
 }
 
@@ -318,6 +331,7 @@ impl Timer {
             Request::Start(length) => Some(Running {
                 countdown: Countdown::new(length, now),
                 pomodoro: None,
+                serial: self.next_serial(),
             }),
             Request::Pomodoro(lengths) => {
                 let plan = lengths.plan(defaults);
@@ -327,9 +341,9 @@ impl Timer {
                     pomodoro: Some(Pomodoro {
                         plan,
                         round: first(plan.rounds),
-                        serial: self.next_serial(),
                         announce: None,
                     }),
+                    serial: self.next_serial(),
                 })
             }
             Request::Pause => self
@@ -338,9 +352,17 @@ impl Timer {
             Request::Resume => self
                 .running
                 .map(|running| running.with(running.countdown.resume(now))),
+            Request::Extend(serial) => self.running.map(|mut running| {
+                if running.extension() == Some(serial) {
+                    running.countdown.length += EXTRA;
+                    running.countdown.ends += EXTRA;
+                    running.serial = self.next_serial();
+                }
+                running
+            }),
             Request::Cancel => None,
             Request::Skip(serial) => self.running.map(|running| match running.pomodoro {
-                Some(pomodoro) if serial.is_none_or(|serial| serial == pomodoro.serial) => {
+                Some(pomodoro) if serial.is_none_or(|serial| serial == running.serial) => {
                     self.advance(running, pomodoro, now, None)
                 }
                 _ => running,
@@ -392,9 +414,9 @@ impl Timer {
                 Some(_) => countdown.pause(at),
                 None => countdown,
             },
+            serial: self.next_serial(),
             pomodoro: Some(Pomodoro {
                 round,
-                serial: self.next_serial(),
                 announce,
                 ..pomodoro
             }),
@@ -485,11 +507,10 @@ fn show(running: Option<Running>) {
 
     forget();
 
-    Standing::write().0 = running.map(|running| {
-        (
-            running.countdown,
-            running.pomodoro.map(|pomodoro| pomodoro.round),
-        )
+    Standing::write().0 = running.map(|running| Reading {
+        countdown: running.countdown,
+        round: running.pomodoro.map(|pomodoro| pomodoro.round),
+        extension: running.extension(),
     });
 
     match running {
@@ -508,15 +529,21 @@ fn activity(running: Running) -> Activity {
         Some(_) => (Priority::Actionable, Interrupt::Preempt),
         None => (Priority::Ongoing, Interrupt::None),
     };
-    let skip = pomodoro.map(|pomodoro| Action {
-        key: format!("{SKIP} {}", pomodoro.serial),
-        label: String::from("Skip"),
-    });
+    let extra = match pomodoro {
+        Some(_) => Some(Action {
+            key: format!("{SKIP} {}", running.serial),
+            label: String::from("Skip"),
+        }),
+        None => running.extension().map(|serial| Action {
+            key: format!("{EXTEND} {serial}"),
+            label: String::from(EXTEND_LABEL),
+        }),
+    };
     let (pause, label) = match running.countdown.paused {
         Some(_) => (RESUME, "Resume"),
         None => (PAUSE, "Pause"),
     };
-    let actions = skip.into_iter().chain([
+    let actions = extra.into_iter().chain([
         Action {
             key: String::from(pause),
             label: String::from(label),
@@ -542,20 +569,22 @@ fn activity(running: Running) -> Activity {
     ))
 }
 
-// an Action pill pressed: Skip moves the pomodoro on, if the phase it was drawn for still runs
 pub fn act(key: &str, _subject: &str) {
-    match key {
-        PAUSE => return request(Request::Pause),
-        RESUME => return request(Request::Resume),
-        STOP => return request(Request::Cancel),
-        _ => {}
+    if let Some(action) = action_request(key) {
+        request(action);
     }
+}
 
-    if let Some(serial) = key
-        .strip_prefix(SKIP)
-        .and_then(|serial| serial.trim().parse().ok())
-    {
-        request(Request::Skip(Some(serial)));
+fn action_request(key: &str) -> Option<Request> {
+    match key {
+        PAUSE => Some(Request::Pause),
+        RESUME => Some(Request::Resume),
+        STOP => Some(Request::Cancel),
+        _ => match key.split_once(' ')? {
+            (SKIP, serial) => Some(Request::Skip(Some(serial.parse().ok()?))),
+            (EXTEND, serial) => Some(Request::Extend(serial.parse().ok()?)),
+            _ => None,
+        },
     }
 }
 
@@ -855,13 +884,61 @@ mod tests {
     }
 
     #[test]
+    fn extending_once_per_pill_keeps_elapsed_time_and_pause() {
+        let start = Instant::now();
+        let defaults = config::Pomodoro::default();
+        let mut timer = Timer::default();
+        timer.apply(Request::Start(10 * MINUTE), &defaults, start);
+        let pill = |timer: &Timer| {
+            let activity = activity(timer.running.unwrap());
+            let action = &activity.actions()[0];
+            assert_eq!(action.label, "+5 min");
+            action_request(&action.key).unwrap()
+        };
+        let extend = pill(&timer);
+        timer.apply(extend, &defaults, start + MINUTE);
+        timer.apply(extend, &defaults, start + MINUTE);
+        assert_eq!(timer.deadline(), Some(start + 15 * MINUTE));
+        timer.apply(Request::Pause, &defaults, start + 2 * MINUTE);
+        timer.apply(pill(&timer), &defaults, start + 30 * MINUTE);
+        assert_eq!(timer.deadline(), None);
+        let countdown = timer.running.unwrap().countdown;
+        assert_eq!(countdown.length, 20 * MINUTE);
+        assert_eq!(countdown.left(start + 31 * MINUTE), 18 * MINUTE);
+        timer.apply(Request::Resume, &defaults, start + 32 * MINUTE);
+        assert_eq!(timer.deadline(), Some(start + 50 * MINUTE));
+    }
+
+    #[test]
+    fn extensions_respect_the_limit_expiry_and_pomodoros() {
+        let start = Instant::now();
+        let defaults = config::Pomodoro::default();
+        let mut timer = Timer::default();
+        timer.apply(Request::Start(LONGEST - EXTRA), &defaults, start);
+        timer.apply(Request::Extend(timer.serial), &defaults, start);
+        let running = timer.running.unwrap();
+        assert_eq!(running.countdown.length, LONGEST);
+        assert_eq!(activity(running).actions().len(), 2);
+        timer.apply(Request::Extend(timer.serial), &defaults, start);
+        assert_eq!(timer.running, Some(running));
+        timer.apply(Request::Start(MINUTE), &defaults, start);
+        timer.apply(Request::Extend(timer.serial), &defaults, start + MINUTE);
+        assert_eq!(timer.running, None);
+        assert!(timer.ended.is_some());
+        pomodoro(&mut timer, start);
+        let focus = timer.running;
+        timer.apply(Request::Extend(timer.serial), &defaults, start);
+        assert_eq!(timer.running, focus);
+    }
+
+    #[test]
     fn a_skip_moves_on_only_from_the_phase_it_was_for() {
         let start = Instant::now();
         let mut timer = Timer::default();
         let defaults = config::Pomodoro::default();
 
         pomodoro(&mut timer, start);
-        let focus = timer.running.unwrap().pomodoro.unwrap().serial;
+        let focus = timer.running.unwrap().serial;
 
         timer.apply(Request::Skip(Some(focus)), &defaults, start + MINUTE);
         assert_eq!(shown(&timer), (round(Phase::Break, 1), 5 * MINUTE, false));
