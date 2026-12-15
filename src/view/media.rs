@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Color, Column, Image, Padding, Parent, Rectangle, Row, Stack, Start, Text, Widget,
-    children, request_frame,
+    Button, Center, Color, Column, Cursor, Image, Padding, Parent, Rectangle, Row, Stack, Start,
+    Text, Widget, children, request_frame,
 };
 
 use crate::config;
@@ -16,6 +17,7 @@ use crate::island::fade::{Dissolve, InPlace, swap};
 use crate::island::motion::Mode;
 use crate::island::presentation::Presentation;
 use crate::look::Visualizer;
+use crate::sources::media::{self, Control};
 use crate::sources::{playback, spectrum};
 use crate::theme::{self, ThemeRoles};
 
@@ -63,30 +65,92 @@ pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
         )
 }
 
-// the Compact with room for the artist under the title
+const PEEK_BUTTON: f32 = 30.0;
+const PEEK_GAP: f32 = 8.0;
+
+// Keep at least 96px for the title when the cluster shares the pill.
+fn peek_slots(room: f32) -> std::ops::Range<usize> {
+    if room >= 96.0 + 3.0 * PEEK_BUTTON {
+        0..3
+    } else if room >= 96.0 + PEEK_BUTTON {
+        1..2
+    } else {
+        0..0
+    }
+}
+
+fn peek_button(
+    target: media::PeekTarget,
+    control: Option<Control>,
+    icon: Icon,
+    name: &'static str,
+) -> Rectangle {
+    let roles = theme::island();
+    let enabled = control.is_some();
+    let ink = if enabled {
+        roles.on_surface
+    } else {
+        theme::faded(roles.on_surface, theme::DISABLED)
+    };
+    // Even disabled buttons take the click so it cannot expand the island underneath.
+    let button = Rectangle::new()
+        .width(PEEK_BUTTON)
+        .height(PEEK_BUTTON)
+        .identity(("media-peek", &target, name, enabled))
+        .align_child(Center, Center)
+        .semantics(|| Semantics::new(Role::Button, name).disabled(!enabled))
+        .on_click(move |button| {
+            if button == Button::Left
+                && let Some(control) = &control
+            {
+                media::press(target.clone(), control.clone());
+            }
+        })
+        .child(icon.on(16.0, ink));
+    if enabled {
+        button.cursor(Cursor::Pointer)
+    } else {
+        button
+    }
+}
+
 pub(super) fn media_peek(change: Change, _now: Instant) -> Rectangle {
     let shape = shape(Presentation::Peek);
-    let inset = 7.0;
+    let art = shape.height - 14.0;
     let lead = 12.0;
+    let right = 12.0;
+    let slots = peek_slots(shape.width - lead - right - art - 2.0 * PEEK_GAP);
+    let mut row = children![change.art(art, theme::radius::ART_PEEK), peek_lines(change)];
+    if !slots.is_empty()
+        && let Some((target, mut controls)) = media::peek(change.to)
+    {
+        let toggle = if change.to.playing {
+            (Icon::Pause, "pause")
+        } else {
+            (Icon::Play, "play")
+        };
+        let icons = [(Icon::Previous, "previous"), toggle, (Icon::Next, "next")];
+        let buttons = slots
+            .map(|i| {
+                let (icon, name) = icons[i];
+                Box::new(peek_button(target.clone(), controls[i].take(), icon, name))
+                    as Box<dyn Widget>
+            })
+            .collect();
+        row.push(Box::new(Row::new(buttons).align(Center)));
+    } else if !slots.is_empty() {
+        row.push(Box::new(state(change, change.accent())));
+    }
 
     sized(Presentation::Peek)
         .padding(Padding {
             top: 0.0,
-            right: 18.0,
+            right,
             bottom: 0.0,
             left: lead,
         })
         .align_child(Start, Center)
-        .child(
-            Row::new(children![
-                change.art(shape.height - 2.0 * inset, theme::radius::ART_PEEK),
-                peek_lines(change),
-                state(change, change.accent()),
-            ])
-            .width(Parent)
-            .gap(12.0)
-            .align(Center),
-        )
+        .child(Row::new(row).width(Parent).gap(PEEK_GAP).align(Center))
 }
 
 /*
@@ -493,6 +557,13 @@ mod tests {
     use super::*;
     use kanade_runtime::{Size, Widget};
     use std::time::Duration;
+
+    #[test]
+    fn peek_gives_up_skips_before_squeezing_the_title() {
+        assert_eq!(peek_slots(220.0), 0..3);
+        assert_eq!(peek_slots(160.0), 1..2);
+        assert!(peek_slots(120.0).is_empty());
+    }
 
     #[test]
     fn audio_bars_renders_four_bars_sized_by_audio() {

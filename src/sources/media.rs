@@ -10,6 +10,7 @@
 //! `Control`s, so the bus is only ever called from this thread.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -126,12 +127,54 @@ struct Player {
     can_seek: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PeekTarget {
+    track: TrackTarget,
+    fallback: Option<u64>,
+}
+
 impl Player {
     fn target(&self) -> TrackTarget {
         TrackTarget {
             owner: self.owner.clone(),
             track_id: self.track_id.clone(),
         }
+    }
+
+    fn peek_target(&self) -> PeekTarget {
+        let fallback = self.track_id.is_none().then(|| {
+            let mut hash = DefaultHasher::new();
+            (
+                &self.url,
+                &self.title,
+                &self.artist,
+                &self.album,
+                self.timeline.length,
+            )
+                .hash(&mut hash);
+            hash.finish()
+        });
+        PeekTarget {
+            track: self.target(),
+            fallback,
+        }
+    }
+
+    fn peek_buttons(&self) -> [Option<Control>; 3] {
+        [
+            self.can_previous
+                .then(|| Control::Previous(self.owner.clone())),
+            if self.status == Status::Playing {
+                self.can_pause.then(|| Control::Pause(self.owner.clone()))
+            } else {
+                self.can_play.then(|| Control::Play(self.owner.clone()))
+            },
+            self.can_next.then(|| Control::Next(self.owner.clone())),
+        ]
+    }
+
+    fn accepts_peek(&self, target: &PeekTarget, control: &Control) -> bool {
+        self.peek_target() == *target && self.peek_buttons().iter().flatten().any(|c| c == control)
     }
 
     fn accepts_seek(&self, target: &TrackTarget) -> bool {
@@ -312,6 +355,7 @@ enum Event {
 
     // pressed on the Media Surface
     Control(Control),
+    Peek(PeekTarget, Control),
 
     // `kanade media`, answered once the player has been asked
     Transport(Transport, Later),
@@ -882,6 +926,16 @@ fn follow_players(
                 bus.call(&name, PATH, PLAYER, method, &[]);
                 refresh(bus, players, &name);
             }
+            Ok(Event::Peek(target, control)) => {
+                if let Some(name) = players.active.clone()
+                    && let Some(player) = players.open.get(&name)
+                    && player.accepts_peek(&target, &control)
+                    && let Some((method, owner)) = watcher.take(control)
+                {
+                    bus.call(&owner, PATH, PLAYER, method, &[]);
+                    refresh(bus, players, &name);
+                }
+            }
             Ok(Event::Transport(transport, later)) => {
                 later.result(transport_call(bus, players, transport));
             }
@@ -938,8 +992,41 @@ fn follow_players(
     }
 }
 
-// what the Desk's buttons may ask: of the player `request` would ask, written when it changes
+// The expanded deck may follow a different player and stops updating when closed.
+#[derive(Default, PartialEq)]
+struct Peek(Option<(Track, PeekTarget, [Option<Control>; 3])>);
+
+impl Service for Peek {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+pub(crate) fn peek(track: &Track) -> Option<(PeekTarget, [Option<Control>; 3])> {
+    let peek = Peek::read();
+    let (shown, target, buttons) = peek.0.as_ref()?;
+    (shown == track).then(|| (target.clone(), buttons.clone()))
+}
+
+pub(crate) fn press(target: PeekTarget, control: Control) {
+    send(Event::Peek(target, control));
+}
+
 fn publish(players: &Players, chosen: Option<&Seen>) {
+    let peek = chosen.and_then(|seen| {
+        let player = players.open.get(&seen.key)?;
+        Some((
+            seen.track.clone(),
+            player.peek_target(),
+            player.peek_buttons(),
+        ))
+    });
+    if Peek::read().0 != peek {
+        Peek::write().0 = peek;
+    }
+
     let keys = chosen.and_then(|seen| {
         let player = players.open.get(&seen.key)?;
 
@@ -1260,6 +1347,52 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn peek_only_accepts_current_owner_track_and_supported_action() {
+        let mut player = player(&[], &[]);
+        player.can_next = true;
+        player.can_play = true;
+        let target = player.peek_target();
+        let play = Control::Play(player.owner.clone());
+        assert_eq!(
+            player.peek_buttons(),
+            [
+                None,
+                Some(play.clone()),
+                Some(Control::Next(player.owner.clone()))
+            ]
+        );
+        assert!(player.accepts_peek(&target, &play));
+        player.status = Status::Playing;
+        assert!(!player.accepts_peek(&target, &play));
+        assert_eq!(player.peek_buttons()[1], None);
+        player.can_pause = true;
+        let pause = Control::Pause(player.owner.clone());
+        assert!(player.accepts_peek(&target, &pause));
+        player.track_id = Some("/replacement".into());
+        assert!(!player.accepts_peek(&target, &pause));
+        player.track_id = None;
+        player.owner = ":1.3".into();
+        assert!(!player.accepts_peek(&target, &pause));
+    }
+
+    #[test]
+    fn peek_rejects_a_press_after_track_replacement_without_mpris_ids() {
+        let mut player = player(&[], &[]);
+        player.can_next = true;
+        player.title = "First".into();
+        let next = Control::Next(player.owner.clone());
+        let pressed = player.peek_target();
+        assert_eq!(player.track_id, None);
+        player.timeline.position = Duration::from_secs(1);
+        assert!(player.accepts_peek(&pressed, &next));
+
+        player.title = "Second".into();
+        assert_ne!(pressed, player.peek_target());
+        assert!(!player.accepts_peek(&pressed, &next));
+        assert!(player.accepts_peek(&player.peek_target(), &next));
     }
 
     #[test]
