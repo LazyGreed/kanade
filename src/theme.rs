@@ -486,7 +486,7 @@ pub const DISABLED: f32 = 0.35;
  * still keeps a matrix of its own, to move onto this one.
  */
 pub mod dots {
-    use kanade_runtime::{Canvas, Circle, Shape};
+    use kanade_runtime::{Rectangle, Stack, Widget};
 
     use super::Color;
 
@@ -624,7 +624,7 @@ pub mod dots {
      * `text` drawn in dots `pitch` apart and `radius` round in `ink`, none when a character is not
      * in the matrix or nothing draws (a space alone)
      */
-    pub fn text(text: &str, pitch: f32, radius: f32, ink: Color) -> Option<Canvas> {
+    pub fn text(text: &str, pitch: f32, radius: f32, ink: Color) -> Option<impl Widget + use<>> {
         let (dots, columns) = draw(text)?;
 
         if dots.is_empty() {
@@ -634,27 +634,33 @@ pub mod dots {
         // Keep dots round and the seven-row baseline fixed. Scale only horizontal air.
         let gap = (pitch - 2.0 * radius).max(0.0);
         let advance = pitch + (super::space::scaled(gap) - gap);
-        let shapes: Vec<Box<dyn Shape>> = dots
+        // Rounded squares use the quad renderer without tracing a path for each dot.
+        let diameter = 2.0 * radius;
+        let children = dots
             .into_iter()
             .map(|(column, row)| {
+                let x = dot_start(column, advance, radius);
+                let y = dot_start(row, pitch, radius);
                 Box::new(
-                    Circle::new()
-                        .center(
-                            column as f32 * advance + advance / 2.0,
-                            row as f32 * pitch + pitch / 2.0,
-                        )
+                    Rectangle::new()
+                        .width(diameter)
+                        .height(diameter)
                         .radius(radius)
-                        .fill(ink),
-                ) as Box<dyn Shape>
+                        .fill(ink)
+                        .translate(x, y),
+                ) as Box<dyn Widget>
             })
             .collect();
 
         Some(
-            Canvas::new()
+            Stack::new(children)
                 .width(columns as f32 * advance)
-                .height(ROWS as f32 * pitch)
-                .shapes(shapes),
+                .height(ROWS as f32 * pitch),
         )
+    }
+
+    fn dot_start(index: usize, step: f32, radius: f32) -> f32 {
+        index as f32 * step + step / 2.0 - radius
     }
 
     #[cfg(test)]
@@ -692,8 +698,16 @@ pub mod dots {
             assert!(glyph('Z').is_none());
             assert!(draw("8 Z").is_none());
             assert!(text("Z", 2.0, 1.0, Color::WHITE).is_none());
-            // nothing to draw is no canvas, rather than a canvas with nothing on it
+            // A space alone leaves the caller on its text fallback.
             assert!(text(" ", 2.0, 1.0, Color::WHITE).is_none());
+        }
+
+        #[test]
+        fn dots_stay_centered_in_their_cells() {
+            assert_eq!(dot_start(0, 2.5, 1.0), 0.25);
+            assert_eq!(dot_start(16, 2.5, 1.0), 40.25);
+            assert_eq!(dot_start(6, 2.5, 1.0), 15.25);
+            assert!((dot_start(1, 3.5, 1.4) - 3.85).abs() < 0.001);
         }
 
         // a digit is its lit dots, no more: 0 is a ring of 19
@@ -1155,6 +1169,7 @@ mod tests {
         assert_eq!(space::scaled(space::INSET), 24.0);
         let digits = dots::text("1", 3.0, 1.0, Color::WHITE).unwrap();
         assert!(matches!(digits.width(), Size::Fixed(w) if (w - 16.0).abs() < 0.001));
+        assert!(matches!(digits.height(), Size::Fixed(h) if (h - 21.0).abs() < 0.001));
         assert_eq!(crate::pane::body_fill().alpha(), 166);
         assert!(!blur_enabled());
         config.appearance.blur_enabled = true;
