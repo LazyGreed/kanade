@@ -16,7 +16,7 @@ use crate::island::presentation::Presentation;
 use crate::sources::timer;
 use crate::theme::{self, ThemeRoles};
 
-use super::forms::{Pills, action_pill, main_pill, sized};
+use super::forms::{Pills, action_pill, pill_button, sized};
 use super::shape::{shape, upright};
 use super::standing;
 
@@ -28,11 +28,7 @@ pub(super) fn timer_tone(countdown: &Countdown) -> Color {
     }
 }
 
-/*
- * the stopwatch, what it is, then what is left; Peek also says how long it was started for, or a
- * pomodoro's round, and has its pills: Skip for a pomodoro, Pause or Resume, Stop. The clock has a fixed width, so a second ticking by
- * redraws it in place
- */
+// A fixed clock width keeps the words in place as the timer ticks.
 pub(super) fn compact_timer_width(countdown: &Countdown, round: Option<&Round>) -> f32 {
     let (icon, _, inset, clock) =
         timer_dimensions(Presentation::Compact, countdown.length.as_secs() >= 3600).unwrap();
@@ -65,7 +61,7 @@ fn timer_dimensions(presentation: Presentation, hours: bool) -> Option<(f32, f32
         (Presentation::Compact, false) => (18.0, theme::text::BODY_LARGE, 15.0, 44.0),
         (Presentation::Compact, true) => (18.0, theme::text::BODY_LARGE, 15.0, 64.0),
         (Presentation::Peek, false) => (24.0, theme::text::TITLE_LARGE, 16.0, 52.0),
-        (Presentation::Peek, true) => (24.0, theme::text::TITLE_LARGE, 16.0, 84.0),
+        (Presentation::Peek, true) => (24.0, theme::text::BODY_LARGE, 12.0, 74.0),
         _ => return None,
     })
 }
@@ -86,7 +82,11 @@ pub(super) fn timer(
 
     let (icon, size, inset, clock) = timer_dimensions(presentation, hours)?;
 
-    let gap = TIMER_GAP;
+    let gap = if presentation == Presentation::Peek && hours {
+        4.0
+    } else {
+        TIMER_GAP
+    };
     let pills: Vec<Rectangle> = match presentation {
         Presentation::Peek => actions
             .iter()
@@ -97,8 +97,23 @@ pub(super) fn timer(
                     act: timer::act,
                 };
 
+                let island = theme::island();
+                let target = theme::space::TARGET;
                 if timer::is_main(&action.key) {
-                    main_pill(action, &pills)
+                    let icon = if countdown.paused.is_some() {
+                        Icon::Play
+                    } else {
+                        Icon::Pause
+                    };
+                    pill_button(action, &pills, target, island.primary)
+                        .child(icon.on(14.0, island.on_primary))
+                } else if action.key == "stop" {
+                    let stop = Rectangle::new()
+                        .width(10.0)
+                        .height(10.0)
+                        .radius(2.0)
+                        .fill(island.on_surface);
+                    pill_button(action, &pills, target, island.surface_container_high).child(stop)
                 } else {
                     action_pill(action, &pills)
                 }
@@ -114,7 +129,7 @@ pub(super) fn timer(
         })
         .sum();
 
-    // a pomodoro's three pills leave the words no room beside the stopwatch, so it gives way
+    // Leave room for the duration or round when Extend or Skip is available.
     let (icon, gaps) = if pills.len() > 2 {
         (0.0, 1.0)
     } else {
@@ -122,7 +137,6 @@ pub(super) fn timer(
     };
     let width = shape(presentation).width - 2.0 * inset - icon - clock - gaps * gap - taken;
 
-    // the Peek says Paused on its second line, where its Resume pill leaves the first no room
     let title = timer_title(countdown, round, presentation);
     let mut words = children![
         Text::new(title)
