@@ -26,7 +26,7 @@ use crate::icon::Icon;
 use crate::island::geometry;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
-use crate::sources::clipboard::{self, Clipboard, Content, Entry, PIN_BYTES, PINS, preview};
+use crate::sources::clipboard::{self, Clipboard, Content, Entry, PIN_BYTES, PINS, pins, preview};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
 use crate::view;
@@ -85,11 +85,13 @@ const PILL: f32 = 96.0;
 pub struct Search {
     visit: u64,
     query: String,
+    pinned_only: bool,
+    panel: Panel,
 
     // in the entries the query finds
     selected: usize,
 
-    // where the ring is on the selected entry: the entry, its pin or its delete
+    // The action selected within the row.
     stop: Stop,
 
     // the ring is on Clear all, below the rows
@@ -104,12 +106,21 @@ pub struct Search {
     full: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+enum Panel {
+    #[default]
+    List,
+    Collection(u64, String),
+    Image(u64),
+}
+
 // the ring's stops on an entry, in the order Right and Tab go
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum Stop {
     #[default]
     Entry,
     Pin,
+    Collection,
     Delete,
 }
 
@@ -117,14 +128,16 @@ impl Stop {
     fn next(self) -> Stop {
         match self {
             Stop::Entry => Stop::Pin,
-            Stop::Pin | Stop::Delete => Stop::Delete,
+            Stop::Pin => Stop::Collection,
+            Stop::Collection | Stop::Delete => Stop::Delete,
         }
     }
 
     fn previous(self) -> Stop {
         match self {
             Stop::Entry | Stop::Pin => Stop::Entry,
-            Stop::Delete => Stop::Pin,
+            Stop::Collection => Stop::Pin,
+            Stop::Delete => Stop::Collection,
         }
     }
 }
@@ -153,6 +166,9 @@ enum Press {
 
     // pins the entry, or unpins it if it is
     Pin(u64),
+    Collection(u64),
+    Save(u64, String),
+    Image(u64),
     Remove(u64),
     Clear,
 }
@@ -181,6 +197,7 @@ impl Search {
         let last = count.saturating_sub(1);
 
         match key {
+            Key::Shortcut('f') => return Some((self.filtered(), false)),
             Key::Character(letter) => return Some((self.typed(Some(letter)), false)),
             Key::Space => return Some((self.typed(Some(' ')), false)),
             Key::Backspace => return Some((self.typed(None), false)),
@@ -188,6 +205,23 @@ impl Search {
                 let presses = if self.clear { any } else { count > 0 };
 
                 return Some((self, presses));
+            }
+            Key::Shortcut('p' | 'g') if !self.clear && count > 0 => {
+                self.stop = if key == Key::Shortcut('p') {
+                    Stop::Pin
+                } else {
+                    Stop::Collection
+                };
+                return Some((self, true));
+            }
+            Key::PageUp | Key::PageDown => {
+                let page = whole(0.0, count).1.max(1);
+                self.selected = if key == Key::PageUp {
+                    self.selected.saturating_sub(page)
+                } else {
+                    (self.selected + page).min(last)
+                };
+                self.clear = false;
             }
             Key::Up if self.clear && count > 0 => {
                 self.clear = false;
@@ -200,6 +234,21 @@ impl Search {
             Key::Left if !self.clear => self.stop = self.stop.previous(),
             Key::Right if !self.clear && count > 0 => self.stop = self.stop.next(),
             Key::Left | Key::Right => {}
+            Key::BackTab if self.clear && count > 0 => {
+                self.clear = false;
+                self.selected = last;
+                self.stop = Stop::Delete;
+            }
+            Key::BackTab if self.stop != Stop::Entry => self.stop = self.stop.previous(),
+            Key::BackTab if self.selected > 0 => {
+                self.selected -= 1;
+                self.stop = Stop::Delete;
+            }
+            Key::BackTab if any => self.clear = true,
+            Key::BackTab => {
+                self.selected = last;
+                self.stop = Stop::Delete;
+            }
             Key::Tab if self.clear => {
                 self.clear = false;
                 self.selected = 0;
@@ -212,6 +261,9 @@ impl Search {
             }
             Key::Tab => {
                 self.clear = any;
+                if !any {
+                    self.selected = 0;
+                }
                 self.stop = Stop::Entry;
             }
             Key::Home => {
@@ -232,6 +284,66 @@ impl Search {
         Some((self, false))
     }
 
+    fn input(mut self, key: Key, entries: &[Entry]) -> Option<(Self, Option<Press>)> {
+        match &mut self.panel {
+            Panel::Collection(id, name) => {
+                let mut press = None;
+                match key {
+                    Key::Shortcut('g') => self.panel = Panel::List,
+                    Key::Enter => press = Some(Press::Save(*id, name.trim().to_owned())),
+                    Key::Backspace => {
+                        name.pop();
+                    }
+                    Key::Space if name.len() < pins::NAME_BYTES => name.push(' '),
+                    Key::Character(c)
+                        if !c.is_control() && name.len() + c.len_utf8() <= pins::NAME_BYTES =>
+                    {
+                        name.push(c)
+                    }
+                    _ => {}
+                }
+                return Some((self, press));
+            }
+            Panel::Image(id) => {
+                let press = if key == Key::Enter {
+                    entries
+                        .iter()
+                        .find(|e| e.id == *id)
+                        .cloned()
+                        .map(Press::Copy)
+                } else {
+                    if matches!(key, Key::Backspace | Key::Shortcut('i') | Key::Left) {
+                        self.panel = Panel::List;
+                    }
+                    None
+                };
+                return Some((self, press));
+            }
+            Panel::List => {}
+        }
+        let any = !self.pinned_only && entries.iter().any(|entry| !entry.pinned);
+        let found = self.results(entries);
+        let search = self.bounded(found.len(), any);
+        if key == Key::Shortcut('i') {
+            let press = found
+                .get(search.selected)
+                .map(|&at| &entries[at])
+                .filter(|entry| !search.clear && matches!(entry.content, Content::Image { .. }))
+                .map(|entry| Press::Image(entry.id));
+            return Some((search, press));
+        }
+        let (search, presses) = search.step(key, found.len(), any)?;
+        let press = presses
+            .then(|| search.press(entries, &found, any))
+            .flatten();
+        Some((search, press))
+    }
+
+    fn filtered(mut self) -> Self {
+        self.pinned_only = !self.pinned_only;
+        self.reset()
+    }
+
     // a letter typed, or the last one erased; a new query finds new entries, so it starts at the top
     fn typed(mut self, letter: Option<char>) -> Search {
         match letter {
@@ -241,6 +353,10 @@ impl Search {
             }
         }
 
+        self.reset()
+    }
+
+    fn reset(mut self) -> Self {
         self.selected = 0;
         self.stop = Stop::Entry;
         self.clear = false;
@@ -314,6 +430,7 @@ impl Search {
         Some(match self.stop {
             Stop::Entry => Press::Copy(entry.clone()),
             Stop::Pin => Press::Pin(entry.id),
+            Stop::Collection => Press::Collection(entry.id),
             Stop::Delete => Press::Remove(entry.id),
         })
     }
@@ -352,11 +469,15 @@ pub fn fit() {
         // borrowed, so a history of pictures is not copied to count it
         let clipboard = Clipboard::read();
         let entries = clipboard.entries();
-        let query = Search::read().of(visit).query;
+        let search = Search::read().of(visit);
 
         (
-            asks(found_at(entries, "").len()),
-            asks(found_at(entries, &query).len()),
+            asks(entries.len()),
+            match search.panel {
+                Panel::Image(_) => view::largest().height,
+                Panel::Collection(..) => 2.0 * INSET + STATE + FIELD + 2.0 * GAP + TARGET,
+                Panel::List => asks(search.results(entries).len()),
+            },
         )
     };
 
@@ -433,6 +554,25 @@ fn contains(text: &str, term: &str) -> bool {
         .any(|window| window.eq_ignore_ascii_case(term))
 }
 
+fn matches_entry(entry: &Entry, query: &str, names: &pins::Names) -> bool {
+    match names.get(&entry.id).filter(|_| entry.pinned) {
+        Some(name) => query
+            .split_whitespace()
+            .all(|word| contains(name, word) || matches(&entry.content, word)),
+        None => matches(&entry.content, query),
+    }
+}
+
+impl Search {
+    fn results(&self, entries: &[Entry]) -> Vec<usize> {
+        let mut found = found_at(entries, &self.query);
+        if self.pinned_only {
+            found.retain(|&at| entries[at].pinned);
+        }
+        found
+    }
+}
+
 /*
  * what a search last found, so the view, which runs every frame of a morph, searches again only
  * when the query or the history changed, and what each entry shows, by id, as an entry never changes
@@ -441,6 +581,7 @@ fn contains(text: &str, term: &str) -> bool {
 struct Memo {
     query: String,
     ids: Vec<u64>,
+    names: pins::Names,
     found: Vec<usize>,
     rows: HashMap<u64, Summary>,
 }
@@ -460,9 +601,11 @@ pub(super) static MEMO_TURN: Mutex<()> = Mutex::new(());
  * changed: the Launcher asks on every redraw, and a history holds up to 64 MiB
  */
 pub(super) fn found_at(entries: &[Entry], query: &str) -> Vec<usize> {
+    let names = pins::names();
     let mut memo = MEMO.locked();
 
     let same = memo.query == query
+        && memo.names == names
         && memo.ids.len() == entries.len()
         && memo
             .ids
@@ -473,8 +616,9 @@ pub(super) fn found_at(entries: &[Entry], query: &str) -> Vec<usize> {
     if !same {
         memo.query = query.to_owned();
         memo.ids = entries.iter().map(|entry| entry.id).collect();
+        memo.names = names;
         memo.found = (0..entries.len())
-            .filter(|&at| matches(&entries[at].content, query))
+            .filter(|&at| matches_entry(&entries[at], query, &memo.names))
             .collect();
 
         // what the history forgot is never shown again
@@ -590,12 +734,20 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
     let clipboard = Clipboard::read();
     let entries = clipboard.entries();
     let search = Search::read().of(visit);
-    let found = found_at(entries, &search.query);
+    if search.panel != Panel::List {
+        return panel(monitor, entries, &search);
+    }
+    let found = search.results(entries);
     let pinned = entries.iter().filter(|entry| entry.pinned).count();
-    let search = search.bounded(found.len(), entries.len() > pinned);
+    let search = {
+        let any = !search.pinned_only && entries.len() > pinned;
+        search.bounded(found.len(), any)
+    };
 
     let list: Box<dyn Widget> = if entries.is_empty() {
         Box::new(state("Clipboard is empty", ""))
+    } else if search.pinned_only && pinned == 0 {
+        Box::new(state("No pins yet", "Switch to all entries to pin a copy"))
     } else if found.is_empty() {
         Box::new(state(
             "No matching entries",
@@ -610,7 +762,31 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
     let sections = vec![
         Box::new(view::rise(
             0,
-            super::search::field(Icon::Search, &search.query, "Search clipboard", width()),
+            Row::new(children![
+                super::search::field(
+                    Icon::Search,
+                    &search.query,
+                    if search.pinned_only {
+                        "Search pins"
+                    } else {
+                        "Search clipboard"
+                    },
+                    width() - PILL - GAP
+                ),
+                button(
+                    if search.pinned_only {
+                        "All entries"
+                    } else {
+                        "Pins only"
+                    },
+                    move || {
+                        let search = Search::read().of(visit);
+                        store(search.filtered());
+                    }
+                ),
+            ])
+            .gap(GAP)
+            .align(Center),
         )) as Box<dyn Widget>,
         Box::new(view::rise(1, list)),
         Box::new(view::rise(
@@ -626,6 +802,101 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
         .align_child(Start, Start)
         .semantics(|| Semantics::new(Role::Region, "clipboard"))
         .child(Column::new(sections).width(width()).gap(GAP))
+}
+
+fn button(label: &'static str, click: impl Fn() + 'static) -> Rectangle {
+    Rectangle::new()
+        .width(PILL)
+        .height(TARGET)
+        .radius(theme::panel_radius(TARGET / 2.0))
+        .fill(theme::island().surface_container)
+        .align_child(Center, Center)
+        .cursor(Cursor::Pointer)
+        .semantics(|| Semantics::new(Role::Button, label))
+        .on_click(super::on_left(click))
+        .child(
+            Text::new(label)
+                .size(theme::text::LABEL_SMALL)
+                .weight(theme::text::SEMIBOLD)
+                .color(theme::island().on_surface),
+        )
+}
+
+fn back(visit: u64) {
+    let search = Search::read().of(visit);
+    store(Search {
+        panel: Panel::List,
+        ..search
+    });
+}
+
+fn panel(monitor: &str, entries: &[Entry], search: &Search) -> Rectangle {
+    let visit = search.visit;
+    let id = match search.panel {
+        Panel::Image(id) | Panel::Collection(id, _) => id,
+        Panel::List => unreachable!(),
+    };
+    let entry = entries.iter().find(|entry| entry.id == id);
+    let monitor = monitor.to_owned();
+    let mut controls = children![button("Back", move || back(visit))];
+    let mut body: Vec<Box<dyn Widget>> = Vec::new();
+    match (&search.panel, entry) {
+        (Panel::Collection(_, name), Some(entry)) => {
+            let hint = if entry.pinned {
+                "Empty name keeps the pin outside collections"
+            } else {
+                "Saving pins this entry"
+            };
+            body.push(Box::new(state("Collection", hint)));
+            body.push(Box::new(super::search::field(
+                Icon::Folder,
+                name,
+                "Collection name",
+                width(),
+            )));
+            let name = name.clone();
+            controls.push(Box::new(button("Save", move || {
+                run(&monitor, visit, Press::Save(id, name.clone()))
+            })));
+        }
+        (Panel::Image(_), Some(entry)) => {
+            preview::request(entry);
+            let h = view::largest().height - 2.0 * INSET - TARGET - GAP;
+            let mut tile = Rectangle::new()
+                .width(width())
+                .height(h)
+                .align_child(Center, Center);
+            let image = preview::path(id).map(|path| {
+                Image::contain(path).thumbnail((width() * SCALE) as u32, (h * SCALE) as u32)
+            });
+            tile = match image {
+                Some(picture) if picture.state() == ImageState::Ready => tile.fill(picture),
+                Some(picture) if picture.state() == ImageState::Loading => {
+                    tile.child(state("Loading preview", ""))
+                }
+                _ => tile.child(state("Preview unavailable", &summary(entry).detail)),
+            };
+            body.push(Box::new(tile));
+            let entry = entry.clone();
+            controls.push(Box::new(button("Copy", move || {
+                run(&monitor, visit, Press::Copy(entry.clone()))
+            })));
+            if search.copying == Copying::Failed {
+                controls.push(Box::new(
+                    Text::new("Copy failed").color(theme::island().on_surface),
+                ));
+            }
+        }
+        _ => body.push(Box::new(state("Entry no longer available", ""))),
+    }
+    body.push(Box::new(Row::new(controls).gap(GAP).align(Center)));
+    Rectangle::new()
+        .width(view::largest().width)
+        .height(view::largest().height)
+        .padding(INSET)
+        .align_child(Start, Start)
+        .semantics(|| Semantics::new(Role::Region, "clipboard"))
+        .child(Column::new(body).width(width()).align(Center).gap(GAP))
 }
 
 // what it means, in the middle of where the rows go
@@ -681,13 +952,20 @@ fn list(monitor: &str, entries: &[Entry], found: &[usize], search: &Search) -> S
         preview::request(&entries[at]);
     }
 
+    let names = pins::names();
     let column = Column::new(
         rows.iter()
             .zip(first..)
             .map(|(&at, index)| {
                 let ring = (index == search.selected && !search.clear).then_some(search.stop);
 
-                Box::new(row(monitor, search.visit, &entries[at], ring)) as Box<dyn Widget>
+                Box::new(row(
+                    monitor,
+                    search.visit,
+                    &entries[at],
+                    ring,
+                    names.get(&entries[at].id),
+                )) as Box<dyn Widget>
             })
             .collect(),
     )
@@ -736,8 +1014,30 @@ fn list(monitor: &str, entries: &[Entry], found: &[usize], search: &Search) -> S
  * `ring` is where the ring is when it is on this row: on the entry, its pin or its delete. Pressing
  * the entry copies it
  */
-fn row(monitor: &str, visit: u64, entry: &Entry, ring: Option<Stop>) -> Rectangle {
-    let summary = summary(entry);
+fn row(
+    monitor: &str,
+    visit: u64,
+    entry: &Entry,
+    ring: Option<Stop>,
+    name: Option<&String>,
+) -> Rectangle {
+    let mut summary = summary(entry);
+    if let Some(name) = name.filter(|_| entry.pinned) {
+        summary.detail = format!("{name} · {}", summary.detail);
+    }
+    let id = entry.id;
+    let folder_monitor = monitor.to_owned();
+    let mark = if matches!(entry.content, Content::Image { .. }) {
+        let monitor = monitor.to_owned();
+        mark(entry)
+            .cursor(Cursor::Pointer)
+            .semantics(|| Semantics::new(Role::Button, "preview"))
+            .on_click(super::on_left(move || {
+                run(&monitor, visit, Press::Image(id))
+            }))
+    } else {
+        mark(entry)
+    };
 
     let title = Text::new(&summary.title)
         .size(theme::text::BODY)
@@ -769,9 +1069,23 @@ fn row(monitor: &str, visit: u64, entry: &Entry, ring: Option<Stop>) -> Rectangl
         .cursor(Cursor::Pointer)
         .child(
             Row::new(children![
-                mark(entry),
+                mark,
                 Column::new(children![title, detail]).width(Parent).gap(1.0),
                 pin(monitor, visit, entry, ring == Some(Stop::Pin)),
+                Rectangle::new()
+                    .width(TARGET)
+                    .height(TARGET)
+                    .radius(TARGET / 2.0)
+                    .align_child(Center, Center)
+                    .cursor(Cursor::Pointer)
+                    .semantics(|| Semantics::new(Role::Button, "collection"))
+                    .on_click(super::on_left(move || run(
+                        &folder_monitor,
+                        visit,
+                        Press::Collection(id)
+                    )))
+                    .child(Icon::Folder.on(20.0, theme::island().on_surface_variant))
+                    .border_if(ring == Some(Stop::Collection)),
                 delete(entry.id, ring == Some(Stop::Delete)),
             ])
             .width(Parent)
@@ -876,12 +1190,13 @@ fn delete(id: u64, ring: bool) -> Rectangle {
  * history but the pinned whatever is found, faded while there is nothing to clear
  */
 fn footer(search: &Search, found: usize, all: usize, pinned: usize) -> Row {
-    let clearable = all - pinned;
+    let clearable = if search.pinned_only { 0 } else { all - pinned };
 
     let count = match all {
         _ if search.copying == Copying::Failed => String::from("The entry was not copied"),
         _ if search.full => format!("Pins are full: at most {PINS}, {} MiB", PIN_BYTES >> 20),
         0 => String::from("0 entries"),
+        _ if search.pinned_only => format!("{found} of {pinned} pinned"),
         _ if !search.query.trim().is_empty() => format!("{found} of {all}"),
         1 if pinned > 0 => String::from("1 entry, pinned"),
         all if pinned > 0 => format!("{all} entries, {pinned} pinned"),
@@ -967,20 +1282,10 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let (mut search, press) = {
         let clipboard = Clipboard::read();
         let entries = clipboard.entries();
-        let any = entries.iter().any(|entry| !entry.pinned);
-        let search = Search::read().of(visit);
-        let found = found_at(entries, &search.query);
-
-        let Some((search, presses)) = search.bounded(found.len(), any).step(key, found.len(), any)
-        else {
+        let Some(action) = Search::read().of(visit).input(key, entries) else {
             return false;
         };
-
-        let press = presses
-            .then(|| search.press(entries, &found, any))
-            .flatten();
-
-        (search, press)
+        action
     };
 
     // a failed copy and a refused pin are said until the next key
@@ -1023,7 +1328,24 @@ fn run(monitor: &str, visit: u64, press: Press) {
             let monitor = monitor.to_owned();
             clipboard::restore(&entry, move |done| copied(&monitor, visit, done));
         }
-        Press::Pin(id) => toggle(visit, id),
+        Press::Pin(id) => toggle(visit, id, None),
+        Press::Save(id, name) => toggle(visit, id, Some(name.trim())),
+        Press::Collection(id) | Press::Image(id) => {
+            let search = Search::read().of(visit);
+            let panel = if matches!(press, Press::Image(_)) {
+                Panel::Image(id)
+            } else {
+                Panel::Collection(id, pins::names().remove(&id).unwrap_or_default())
+            };
+            let mut search = {
+                let clipboard = Clipboard::read();
+                let entries = clipboard.entries();
+                let found = search.results(entries);
+                search.following(entries, &found, id)
+            };
+            search.stop = Stop::Entry;
+            store(Search { panel, ..search });
+        }
         Press::Remove(id) => clipboard::remove(id),
         Press::Clear => confirm::press(CLEAR, Arc::new(clipboard::clear)),
     }
@@ -1033,13 +1355,15 @@ fn run(monitor: &str, visit: u64, press: Press) {
  * pins the entry, or unpins it if it is; a pin past the caps is refused, which the footer says until
  * the next key
  */
-fn toggle(visit: u64, id: u64) {
+fn toggle(visit: u64, id: u64, collection: Option<&str>) {
     let pinned = Clipboard::read()
         .entries()
         .iter()
         .any(|entry| entry.id == id && entry.pinned);
 
-    let full = if pinned {
+    let full = if let Some(name) = collection {
+        pins::assign(id, name).is_err()
+    } else if pinned {
         clipboard::unpin(id);
         false
     } else {
@@ -1052,12 +1376,16 @@ fn toggle(visit: u64, id: u64) {
     let follow = {
         let clipboard = Clipboard::read();
         let entries = clipboard.entries();
-        let found = found_at(entries, &search.query);
+        let found = search.results(entries);
 
         search.following(entries, &found, id)
     };
 
-    store(Search { full, ..follow });
+    store(Search {
+        full,
+        panel: Panel::List,
+        ..follow
+    });
 }
 
 /*
@@ -1101,8 +1429,8 @@ fn wheel(lines: f32) {
         let entries = clipboard.entries();
 
         (
-            found_at(entries, &search.query).len(),
-            entries.iter().any(|entry| !entry.pinned),
+            search.results(entries).len(),
+            !search.pinned_only && entries.iter().any(|entry| !entry.pinned),
         )
     };
 
@@ -1119,6 +1447,57 @@ mod tests {
             content: Content::Text(text.into()),
             pinned: false,
         }
+    }
+
+    #[test]
+    fn collection_words_mix_with_content_and_unpin_drops_membership() {
+        let names = pins::Names::from([(9, "Team Notes".into())]);
+        let mut item = entry(9, "weekly plan");
+        item.pinned = true;
+        assert!(matches_entry(&item, "PLAN team", &names));
+        assert!(!matches_entry(&item, "team budget", &names));
+        item.pinned = false;
+        assert!(!matches_entry(&item, "team", &names));
+    }
+
+    #[test]
+    fn pinned_filter_keeps_query_and_never_offers_to_clear_hidden_history() {
+        let _turn = MEMO_TURN.locked();
+        let mut entries = [entry(101, "note"), entry(102, "note")];
+        entries[0].pinned = true;
+        let search = Search {
+            query: "note".into(),
+            selected: 1,
+            ..Search::default()
+        }
+        .filtered();
+        assert_eq!(search.results(&entries), [0]);
+        assert_eq!(search.query, "note");
+        let (search, _) = search.input(Key::Down, &entries).unwrap();
+        assert!(!search.clear);
+        assert_eq!(
+            search.input(Key::Shortcut('p'), &entries).unwrap().1,
+            Some(Press::Pin(101))
+        );
+    }
+
+    #[test]
+    fn panel_input_preserves_search_and_targets_the_original_id() {
+        let search = Search {
+            query: "png".into(),
+            panel: Panel::Collection(7, "Work".into()),
+            ..Search::default()
+        };
+        let (search, press) = search.input(Key::Enter, &[]).unwrap();
+        assert_eq!(press, Some(Press::Save(7, "Work".into())));
+        let (mut search, _) = search.input(Key::Shortcut('g'), &[]).unwrap();
+        assert_eq!(search.panel, Panel::List);
+        assert_eq!(search.query, "png");
+        search.panel = Panel::Image(7);
+        assert_eq!(
+            search.input(Key::Enter, &[entry(8, "other")]).unwrap().1,
+            None
+        );
     }
 
     #[test]
