@@ -15,7 +15,7 @@ Run `kanade notifications open`. Search matches the app name, summary or body re
 
 ## Grouped history
 
-Notifications from the same app appear in a stack with the newest message on top. Click the stack or press Enter on its body to expand it. Activate the group heading to collapse it. Stacks start closed each time you open the center.
+Notifications from the same app appear in a stack with the newest message on top. Choose **Expand** or press Enter on the stack to see its cards. Choose **Collapse** in the heading to return to the stack. The number beside each label counts the cards that match your filters. Stacks start closed each time you open the center.
 
 The dismiss button or Backspace on a stack or group heading dismisses the whole group. With filters active, this affects only matching notifications. Expand the group to dismiss a single card.
 
@@ -27,7 +27,7 @@ Expand a stack first. Choose **Snooze 10m** to hide one card and its banner for 
 
 Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Snooze timers live in memory and end when Kanade exits.
 
-Drag a card’s picture or text left or right until **Dismiss** appears, then release inside the window. Move at least 64 logical pixels horizontally and at least twice as far sideways as vertically. Drag back until the label disappears to cancel. A swipe never dismisses a whole stack.
+Drag a card’s picture or text left or right. A cross appears as you drag. Release inside the window once the cross changes to **Dismiss**. Move at least 64 logical pixels horizontally and at least twice as far sideways as vertically. Drag back until the label disappears to cancel. A swipe never dismisses a whole stack.
 
 ## Filter by app
 
@@ -56,7 +56,7 @@ Expand a stack to see each card's controls. A card shows up to three action butt
 
 If the app supports inline replies, click the reply field or focus it and press Enter. Type your reply and press Enter to send it to the app. Blank replies are ignored.
 
-If an app replaces a card, Kanade ignores actions, replies and dismissals aimed at the old version. If the selected card disappears or changes, the first activation key can reveal the new selection. Check the focus ring before pressing again.
+If an app replaces a card, Kanade clears its reply draft and ignores actions, replies and dismissals aimed at the old version. If the selected card or group changes, the first activation key can reveal the updated selection. Check the focus ring before pressing again.
 
 ## Do Not Disturb
 
