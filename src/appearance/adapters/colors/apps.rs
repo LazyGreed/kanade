@@ -225,7 +225,7 @@ fn foot_colors(scheme: &Scheme, tone: Tone) -> io::Result<String> {
     let mut text = format!("# {HEADER}\n[main]\ninitial-color-theme={}\n", tone.name());
     for palette in [Tone::Dark, Tone::Light] {
         text.push_str(&format!("[colors-{}]\n", palette.name()));
-        text.push_str(&render(FOOT, &terminal_roles(scheme, palette)?)?.replace("=#", "="));
+        text.push_str(&render(FOOT, scheme.roles(palette))?.replace("=#", "="));
     }
     Ok(text)
 }
