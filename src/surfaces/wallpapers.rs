@@ -629,8 +629,8 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     let previous = SHOWN.locked().get(&monitor.name).cloned();
     let (transition, wanted) = match focused {
         Some((visit, Target::Browse(path))) => (
-            transition::frame(&monitor.name, View::Preview(&path))
-                .or_else(|| transition::preview_frame(&monitor.name, &path)),
+            transition::preview_frame(&monitor.name, &path)
+                .or_else(|| transition::frame(&monitor.name, View::Preview(&path))),
             Some((visit, path)),
         ),
         Some((visit, Target::Pending)) => {
@@ -957,7 +957,7 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], current: &[PathBuf], al
         pill.opacity(theme::DISABLED)
     };
 
-    let trial = trial_pair(pick, found, current);
+    let trial = trial_pair(monitor, pick, found, current);
     let said = if trial.is_some() {
         transition::preview_status()
             .map(str::to_owned)
@@ -1018,6 +1018,7 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], current: &[PathBuf], al
 }
 
 fn trial_pair(
+    monitor: &str,
     pick: &Pick,
     found: &[PathBuf],
     current: &[PathBuf],
@@ -1028,7 +1029,7 @@ fn trial_pair(
     let index = pick.selected?;
     let target = found.get(index)?;
     let source = current.first()?;
-    if source == target || !transition::can_preview() {
+    if source == target || !transition::can_preview(monitor) {
         return None;
     }
     Some((source.clone(), target.clone(), index))
@@ -1061,7 +1062,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
     let pick = pick.bounded(&found, &current);
     if key == Key::Shortcut('p') {
-        if let Some((source, target, index)) = trial_pair(&pick, &found, &current) {
+        if let Some((source, target, index)) = trial_pair(monitor, &pick, &found, &current) {
             transition::preview(monitor, source, target, at_tile(monitor, &pick, index));
             IslandService::write().attend(monitor, Instant::now());
         }
