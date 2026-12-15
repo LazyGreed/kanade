@@ -19,6 +19,12 @@ pub struct Pass {
     opaque: [OnceCell<Buffer>; 2],
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Scissor {
+    pub rect: [u32; 4],
+    pub fractional_bounds: Option<[f32; 4]>,
+}
+
 impl Pass {
     pub fn module(device: &Device) -> ShaderModule {
         device.create_shader_module(include_wgsl!("passes.wgsl"))
@@ -88,25 +94,30 @@ impl Pass {
         self.run_scissored(device, encoder, source, target, settings, None);
     }
 
-    pub fn run_scissored(
+    pub(super) fn run_scissored(
         &self,
         device: &Device,
         encoder: &mut CommandEncoder,
         source: &TextureView,
         target: &TextureView,
         settings: [f32; 4],
-        scissor: Option<[u32; 4]>,
+        scissor: Option<Scissor>,
     ) {
+        let clip = scissor.and_then(|s| s.fractional_bounds);
         let create = || {
+            let uniform = [settings, clip.unwrap_or_default()];
             device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
-                contents: settings.map(f32::to_ne_bytes).as_flattened(),
+                contents: uniform
+                    .map(|v| v.map(f32::to_ne_bytes))
+                    .as_flattened()
+                    .as_flattened(),
                 usage: BufferUsages::UNIFORM,
             })
         };
         let dynamic;
-        let settings = match settings {
-            [1.0, y @ (0.0 | 1.0), 0.0, 0.0] => self.opaque[y as usize].get_or_init(create),
+        let settings = match (settings, clip) {
+            ([1.0, y @ (0.0 | 1.0), 0.0, 0.0], None) => self.opaque[y as usize].get_or_init(create),
             _ => {
                 dynamic = create();
                 &dynamic
@@ -145,7 +156,11 @@ impl Pass {
         });
 
         let source = source.texture();
-        if let Some([x, y, width, height]) = scissor {
+        if let Some(Scissor {
+            rect: [x, y, width, height],
+            ..
+        }) = scissor
+        {
             pass.set_scissor_rect(x, y, width, height);
         } else if source.size() != target.texture().size() {
             pass.set_scissor_rect(0, 0, source.width(), source.height());

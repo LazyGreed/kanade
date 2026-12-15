@@ -11,6 +11,7 @@ use crate::graphics::{Area, Corners, Transform};
 use super::Gpu;
 use super::bounds::{Bounds, GroupBounds};
 use super::convert::bezier;
+use super::pass::Scissor;
 use super::quads::{Clip, Clips};
 use super::shade::Material;
 use super::texture;
@@ -172,7 +173,7 @@ impl Gpu {
         let bounds = self.quads.group_bounds.take();
         let scissor = if let Some((area, radius, transform)) = clipped_to {
             let rect = clip_scissor(area, radius, transform, canvas.width(), canvas.height());
-            if let Some([_, _, 0, _] | [_, _, _, 0]) = rect {
+            if rect.is_some_and(|s| s.rect[2] == 0 || s.rect[3] == 0) {
                 self.give_back(own);
                 return;
             }
@@ -188,7 +189,12 @@ impl Gpu {
             }
             rect
         } else {
-            bounds.and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()))
+            bounds
+                .and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()))
+                .map(|rect| Scissor {
+                    rect,
+                    fractional_bounds: None,
+                })
         };
 
         self.composite.run_scissored(
@@ -533,8 +539,9 @@ fn clip_scissor(
     transform: Transform,
     width: u32,
     height: u32,
-) -> Option<[u32; 4]> {
-    if radius.to_array() != [0.0; 4]
+) -> Option<Scissor> {
+    if radius.continuous
+        || radius.to_array() != [0.0; 4]
         || !straight(transform)
         || area.width <= 0.0
         || area.height <= 0.0
@@ -545,13 +552,27 @@ fn clip_scissor(
     // Match trim's f64 affine applied to the f32 endpoints from Area::trace.
     let edge = |value: f32, scale: f32, offset: f32, limit: u32| {
         let pixel = f64::from(value) * f64::from(scale) + f64::from(offset);
-        (pixel.fract() == 0.0).then(|| (pixel as u32).min(limit))
+        pixel
+            .is_finite()
+            .then(|| pixel.clamp(0.0, f64::from(limit)) as f32)
     };
     let x = edge(area.x, transform.sx, transform.tx, width)?;
     let y = edge(area.y, transform.sy, transform.ty, height)?;
     let right = edge(area.x + area.width, transform.sx, transform.tx, width)?;
     let bottom = edge(area.y + area.height, transform.sy, transform.ty, height)?;
-    Some([x, y, right - x, bottom - y])
+    let edges = [x, y, right, bottom];
+    let fractional = edges.iter().any(|v| v.fract() != 0.0);
+    let left = x.floor() as u32;
+    let top = y.floor() as u32;
+    Some(Scissor {
+        rect: [
+            left,
+            top,
+            right.ceil() as u32 - left,
+            bottom.ceil() as u32 - top,
+        ],
+        fractional_bounds: fractional.then_some(edges),
+    })
 }
 
 fn device_clip(area: Area, radius: Corners, transform: Transform) -> Option<Clip> {
@@ -574,7 +595,10 @@ mod tests {
         let transform = Transform::from_row(2.0, 0.0, 0.0, 3.0, 4.0, -1.0);
         assert_eq!(
             clip_scissor(area, Corners::default(), transform, 80, 60),
-            Some([7, 5, 20, 18])
+            Some(Scissor {
+                rect: [7, 5, 20, 18],
+                fractional_bounds: None
+            })
         );
     }
 
@@ -588,9 +612,30 @@ mod tests {
                 30,
                 16,
             )
+            .map(|s| s.rect)
         };
         assert_eq!(scissor(-5.0), Some([0, 4, 15, 12]));
         assert_eq!(scissor(40.0), Some([30, 4, 0, 12]));
+    }
+
+    #[test]
+    fn clip_scissor_keeps_settings_scroll_area_fractional_top() {
+        let area = Area::new(227.0, 130.08401, 693.0, 512.916);
+        let clip = clip_scissor(area, Corners::default(), Transform::IDENTITY, 1000, 700).unwrap();
+        assert_eq!(clip.rect, [227, 130, 693, 513]);
+        assert_eq!(
+            clip.fractional_bounds,
+            Some([227.0, 130.08401, 920.0, 643.0])
+        );
+    }
+
+    #[test]
+    fn clip_scissor_rounds_outward_even_with_both_edges_in_one_pixel() {
+        let area = Area::new(1.0, 2.0, 0.25, 0.5);
+        let transform = Transform::from_translate(0.5, 0.25);
+        let clip = clip_scissor(area, Corners::default(), transform, 80, 60).unwrap();
+        assert_eq!(clip.rect, [1, 2, 1, 1]);
+        assert_eq!(clip.fractional_bounds, Some([1.5, 2.25, 1.75, 2.75]));
     }
 
     #[test]
@@ -598,19 +643,18 @@ mod tests {
         let area = Area::new(1.0, 2.0, 10.0, 6.0);
         let square = Corners::default();
         for transform in [
-            Transform::from_translate(0.5, 0.0),
             Transform::from_rotate(45.0),
             Transform::from_scale(-1.0, 1.0),
             Transform::from_translate(f32::NAN, 0.0),
         ] {
             assert_eq!(clip_scissor(area, square, transform, 80, 60), None);
         }
-        let fractional = Area {
-            height: 6.25,
-            ..area
+        let continuous = Corners {
+            continuous: true,
+            ..square
         };
         assert_eq!(
-            clip_scissor(fractional, square, Transform::IDENTITY, 80, 60),
+            clip_scissor(area, continuous, Transform::IDENTITY, 80, 60),
             None
         );
         let rounded = Corners {
