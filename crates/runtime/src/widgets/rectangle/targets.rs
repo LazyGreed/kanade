@@ -59,6 +59,22 @@ impl Rectangle {
         self
     }
 
+    /// Capture only this widget's own left click. Motion is displacement in window
+    /// coordinates, independent of layout changes. Return true from end to consume the click.
+    pub fn on_click_drag(
+        mut self,
+        start: impl Fn() + 'static,
+        motion: impl Fn(f32, f32) + 'static,
+        end: impl Fn(bool) -> bool + 'static,
+    ) -> Self {
+        self.handlers.click_drag = Some(crate::input::ClickDrag {
+            start: Rc::new(start),
+            motion: Rc::new(motion),
+            end: Rc::new(end),
+        });
+        self
+    }
+
     // true when the pointer comes in, false when it goes out
     pub fn on_hover(mut self, handler: impl Fn(bool) + 'static) -> Self {
         self.handlers.hover = Some(Rc::new(handler));

@@ -14,6 +14,7 @@ use super::motion::{Mode, Spring};
 // Dynamic Island crossfade choreography windows:
 // old content dissolves briskly before the morph apex (0.0..OUT_END), leaving a brief clean beat
 // while the pill transforms, then new content enters crisply at the apex (IN_START..IN_END).
+const CROSSOVER: f32 = 0.45;
 const OUT_END: f32 = 0.38;
 const IN_START: f32 = 0.50;
 const IN_END: f32 = 0.92;
@@ -56,6 +57,11 @@ pub struct Crossfade<T> {
     // Section arrival is independent of the outer fade: outgoing content keeps its displayed lift.
     from_arrival: f32,
     arrival: f32,
+
+    // Horizontal positions at the start of each half, and where the outgoing half ends.
+    from_x: f32,
+    to_x: f32,
+    exit_x: f32,
 }
 
 // what a Crossfade can show
@@ -75,6 +81,9 @@ impl<T: InPlace> Crossfade<T> {
             start: 1.0,
             from_arrival: 1.0,
             arrival: 1.0,
+            from_x: 0.0,
+            to_x: 0.0,
+            exit_x: 0.0,
         }
     }
 
@@ -82,10 +91,18 @@ impl<T: InPlace> Crossfade<T> {
         &self.to
     }
 
+    fn remaining(&self, progress: f32) -> f32 {
+        if self.exit_x == 0.0 {
+            fade_out(progress)
+        } else {
+            1.0 - (progress / CROSSOVER).clamp(0.0, 1.0).powi(2)
+        }
+    }
+
     pub fn outgoing(&self, progress: f32) -> Option<&T> {
         self.from
             .as_ref()
-            .filter(|(_, opacity)| *opacity > 0.0 && progress < OUT_END)
+            .filter(|(_, opacity)| *opacity > 0.0 && self.remaining(progress) > 0.0)
             .map(|(content, _)| content)
     }
 
@@ -93,7 +110,7 @@ impl<T: InPlace> Crossfade<T> {
      * a new leg toward `next`, begun at `progress` of the current one, and whether it began one:
      * content changed in place takes over the current leg's place as it is
      */
-    pub fn to(&mut self, next: T, progress: f32) -> bool {
+    pub fn to(&mut self, next: T, progress: f32, slide: f32) -> bool {
         if self.to.in_place(&next) {
             self.to = next;
             return false;
@@ -102,8 +119,15 @@ impl<T: InPlace> Crossfade<T> {
         let showing = self.shown(progress).into_iter().flatten().next();
         let arrival = self.arrival(progress);
 
+        let x = self.offset(progress, Mode::Spring);
+        self.from_x = x;
+        self.to_x = slide;
+        self.exit_x = -slide;
         (self.from, self.start, self.arrival) = match showing {
-            Some((content, opacity)) if content.in_place(&next) => (None, opacity, arrival),
+            Some((content, opacity)) if content.in_place(&next) => {
+                self.to_x = x;
+                (None, opacity, arrival)
+            }
             showing => (showing, 0.0, 0.0),
         };
         self.from_arrival = arrival;
@@ -121,12 +145,15 @@ impl<T: InPlace> Crossfade<T> {
             self.from = None;
             self.start = 1.0;
             self.arrival = 1.0;
+            self.to_x = 0.0;
             return;
         }
         let [from, to] = self.shown(progress);
         let into = self.enter(progress);
         let arrival = self.arrival + (1.0 - self.arrival) * into;
 
+        self.from_x = self.offset(progress, Mode::Spring);
+        self.to_x *= 1.0 - into;
         self.from = from;
         self.start = to.map_or(0.0, |(_, opacity)| opacity);
         self.arrival = arrival;
@@ -137,6 +164,9 @@ impl<T: InPlace> Crossfade<T> {
     fn enter(&self, progress: f32) -> f32 {
         if self.from.is_none() {
             1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
+        } else if self.exit_x != 0.0 {
+            let share = ((progress - CROSSOVER) / (IN_END - CROSSOVER)).clamp(0.0, 1.0);
+            1.0 - (1.0 - share).powi(3)
         } else {
             fade_in(progress)
         }
@@ -144,7 +174,7 @@ impl<T: InPlace> Crossfade<T> {
 
     // what shows at `progress` of the current leg, and how strongly; never both at once
     pub fn shown(&self, progress: f32) -> [Option<(T, f32)>; 2] {
-        let out = fade_out(progress);
+        let out = self.remaining(progress);
         let into = self.enter(progress);
 
         let from = self.from.as_ref().and_then(|(content, opacity)| {
@@ -156,9 +186,19 @@ impl<T: InPlace> Crossfade<T> {
         [from, to]
     }
 
+    pub fn offset(&self, progress: f32, mode: Mode) -> f32 {
+        if mode == Mode::Reduced {
+            0.0
+        } else if self.outgoing(progress).is_some() {
+            self.from_x + (self.exit_x - self.from_x) * (progress / CROSSOVER).clamp(0.0, 1.0)
+        } else {
+            self.to_x * (1.0 - self.enter(progress))
+        }
+    }
+
     // The view applies this same arrival to every section, including while it fades out.
     pub fn arrival(&self, progress: f32) -> f32 {
-        if self.from.is_some() && progress < OUT_END {
+        if self.outgoing(progress).is_some() {
             self.from_arrival
         } else {
             let into = self.enter(progress);
@@ -303,10 +343,10 @@ mod tests {
     fn a_settled_crossfade_shows_one_whole() {
         let mut fade = Crossfade::new(1);
 
-        fade.to(2, 0.0);
-        fade.to(3, 0.3);
+        fade.to(2, 0.0, 0.0);
+        fade.to(3, 0.3, 0.0);
         fade.rebase(0.6);
-        fade.to(1, 0.2);
+        fade.to(1, 0.2, 0.0);
 
         assert_eq!(fade.shown(1.0), [None, Some((1, 1.0))]);
     }
@@ -318,11 +358,11 @@ mod tests {
             for next in [1, 3] {
                 let mut fade = Crossfade::new(1);
 
-                fade.to(2, 0.0);
+                fade.to(2, 0.0, 0.0);
 
                 let before = showing(&fade, progress);
 
-                fade.to(next, progress);
+                fade.to(next, progress, 0.0);
 
                 assert!(
                     (showing(&fade, 0.0) - before).abs() < 1e-6,
@@ -336,9 +376,9 @@ mod tests {
     fn a_reversal_or_an_empty_handoff_recovers_immediately() {
         for progress in [0.2, 0.44] {
             let mut fade = Crossfade::new(1);
-            fade.to(2, 0.0);
+            fade.to(2, 0.0, 0.0);
             let before = showing(&fade, progress);
-            fade.to(1, progress);
+            fade.to(1, progress, 0.0);
             assert_eq!(showing(&fade, 0.0), before);
             assert!(showing(&fade, 0.1) > before);
         }
@@ -384,14 +424,46 @@ mod tests {
     }
 
     #[test]
+    fn surface_slide_has_one_crossover_and_preserves_sampled_positions() {
+        for slide in [-20.0, 20.0] {
+            let mut fade = Crossfade::new(1);
+            fade.to(2, 0.0, slide);
+            assert!(showing(&fade, 0.25) > 0.6);
+            assert_eq!(fade.shown(CROSSOVER), [None, None]);
+            for step in 1..100 {
+                let p = step as f32 / 100.0;
+                if p != CROSSOVER {
+                    assert_eq!(fade.shown(p).iter().flatten().count(), 1);
+                }
+                assert_eq!(fade.offset(p, Mode::Reduced), 0.0);
+            }
+            assert!(fade.offset(0.2, Mode::Spring) * slide < 0.0);
+            assert!(fade.offset(0.6, Mode::Spring) * slide > 0.0);
+            for p in [0.2, 0.6] {
+                let x = fade.offset(p, Mode::Spring);
+                for next in [1, 3] {
+                    let mut changed = fade.clone();
+                    changed.to(next, p, -slide);
+                    assert_eq!(changed.offset(0.0, Mode::Spring), x);
+                    assert_eq!(showing(&changed, 0.0), showing(&fade, p));
+                    let sampled = changed.offset(0.15, Mode::Spring);
+                    changed.rebase(0.15);
+                    assert_eq!(changed.offset(0.0, Mode::Spring), sampled);
+                    assert_eq!(changed.offset(1.0, Mode::Spring), 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn interrupted_content_keeps_its_section_pose() {
         for progress in [0.6, 0.75, 0.9] {
             for next in [1, 3] {
                 let mut fade = Crossfade::new(1);
-                fade.to(2, 0.0);
+                fade.to(2, 0.0, 0.0);
                 let arrival = fade.arrival(progress);
                 let opacity = showing(&fade, progress);
-                fade.to(next, progress);
+                fade.to(next, progress, 0.0);
                 assert_eq!(fade.arrival(0.0), arrival);
                 assert_eq!(showing(&fade, 0.0), opacity);
                 assert_eq!(fade.arrival(0.2), arrival);
@@ -405,13 +477,13 @@ mod tests {
     #[test]
     fn reaim_during_outgoing_half_keeps_the_incoming_entrance() {
         let mut fade = Crossfade::new(1);
-        fade.to(2, 0.0);
+        fade.to(2, 0.0, 0.0);
         fade.rebase(0.2);
         assert_eq!(fade.arrival(0.0), 1.0);
         assert_eq!(fade.arrival(0.5), 0.0);
         assert!(fade.arrival(0.75) > 0.0 && fade.arrival(0.75) < 1.0);
 
-        fade.to(3, 0.75);
+        fade.to(3, 0.75, 0.0);
         let frozen = fade.arrival(0.2);
         fade.rebase(0.2);
         assert_eq!(fade.arrival(0.0), frozen);
@@ -436,7 +508,7 @@ mod tests {
     #[test]
     fn choreography_dissolves_old_before_apex_and_enters_new_at_apex() {
         let mut fade = Crossfade::new(1);
-        fade.to(2, 0.0);
+        fade.to(2, 0.0, 0.0);
 
         // Old content is visible early, gone by OUT_END, and never overlaps new content.
         assert!(fade.outgoing(0.15).is_some());

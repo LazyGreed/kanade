@@ -69,6 +69,53 @@ impl IslandService {
         }
     }
 
+    pub fn begin_pull(&mut self, monitor: &str) {
+        let island = self.island(monitor);
+        island.pull = Some(Pull {
+            segment: island.segment,
+            dragged: false,
+            commit: false,
+        });
+    }
+
+    pub fn pulling(&self, monitor: &str) -> bool {
+        self.get(monitor).pull.is_some()
+    }
+
+    pub fn pull(&mut self, monitor: &str, dx: f32, dy: f32) {
+        let mode = self.timings.motion;
+        let Some(island) = self.islands.get_mut(monitor) else {
+            return;
+        };
+        let Some(pull) = &mut island.pull else { return };
+        // Once outside tap slop, returning to the origin cancels instead of clicking.
+        pull.dragged |= dx.hypot(dy) >= 6.0;
+        let down = dy > dx.abs();
+        pull.commit = down && dy >= 40.0;
+        if pull.dragged && mode == Mode::Spring {
+            let distance = if down { (dy - 6.0).max(0.0) } else { 0.0 };
+            let stretch = 24.0 * distance / (distance + 32.0);
+            island.stretch = Some(Spring::new([stretch], mode));
+        }
+    }
+
+    // A missing pull was already cancelled by Escape. Consume its pending release too.
+    pub fn end_pull(&mut self, monitor: &str, released: bool, now: Instant) -> bool {
+        let island = self.island(monitor);
+        let Some(pull) = island.pull.take() else {
+            return true;
+        };
+        if let Some(stretch) = &mut island.stretch
+            && stretch.target() != [0.0]
+        {
+            stretch.to([0.0], PRESS, now);
+        }
+        if released && pull.commit && !self.expanded(monitor) && !self.overview() {
+            self.input(monitor, Input::Click(pull.segment), now);
+        }
+        pull.dragged
+    }
+
     // the island's press swell now; exactly 1.0, never moving, on other monitors or under reduced motion
     pub fn press_scale(&self, monitor: &str, now: Instant) -> f32 {
         if self.timings.motion == Mode::Reduced || self.pressed_on.as_deref() != Some(monitor) {
@@ -416,11 +463,14 @@ impl IslandService {
 
     // read in the view at the frame's time
     pub fn shape(&self, monitor: &str, now: Instant) -> Shape {
-        let shape = self.spring(monitor).map_or(
+        let mut shape = self.spring(monitor).map_or(
             self.sizes
                 .target(Presentation::Rest, 0, self.sizes.holds(monitor)),
             |spring| Shape::from(spring.at(now)),
         );
+        if let Some(stretch) = self.get(monitor).stretch {
+            shape.height += stretch.at(now)[0];
+        }
         geometry::bounded(shape, self.canvas(monitor))
     }
 
@@ -434,6 +484,12 @@ impl IslandService {
             .map_or(1.0, |spring| spring.progress(now));
 
         island.content.shown(progress)
+    }
+
+    pub fn surface_offset(&self, monitor: &str, now: Instant) -> f32 {
+        let island = self.get(monitor);
+        let progress = island.shape.as_ref().map_or(1.0, |body| body.progress(now));
+        island.content.offset(progress, self.timings.motion)
     }
 
     pub fn arrival(&self, monitor: &str, now: Instant) -> f32 {
@@ -540,6 +596,7 @@ impl IslandService {
             .shape
             .as_ref()
             .is_none_or(|spring| spring.settled(now))
+            && island.stretch.is_none_or(|stretch| stretch.settled(now))
             && island.track.as_ref().is_none_or(|track| track.settled(now))
             && island.satellites.settled(now)
             && island.swap.as_ref().is_none_or(|swap| swap.settled(now))
@@ -698,7 +755,7 @@ impl IslandService {
             && self.get(monitor).files_focus != Some(self.visit());
         if self.held(monitor) && !awaiting_pointer {
             Keyboard::Exclusive
-        } else if self.expanded(monitor) || self.armed(monitor) {
+        } else if self.expanded(monitor) || self.armed(monitor) || self.pulling(monitor) {
             Keyboard::OnDemand
         } else {
             Keyboard::None

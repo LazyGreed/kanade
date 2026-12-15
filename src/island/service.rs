@@ -137,6 +137,13 @@ struct Auto {
     held: Vec<String>,
 }
 
+#[derive(Clone)]
+struct Pull {
+    segment: Segment,
+    dragged: bool,
+    commit: bool,
+}
+
 #[derive(Clone, Default)]
 struct Island {
     // A selection belongs to one output and survives short interruptions.
@@ -183,6 +190,9 @@ struct Island {
     release_at: Option<Instant>,
     departure_at: Option<Instant>,
     compact_from: Option<f32>,
+
+    pull: Option<Pull>,
+    stretch: Option<Spring<1>>,
 
     // none until the first morph; each body axis keeps its own position and velocity
     shape: Option<Body>,
@@ -3567,6 +3577,82 @@ mod tests {
         // When collapsed, floats is false again
         island.input(MONITOR, Input::Collapse, now);
         assert!(!island.floats(MONITOR, &frame));
+    }
+
+    #[test]
+    fn body_pull_survives_hover_and_release_outside() {
+        let now = Instant::now();
+        for activity in [None, Some(timer("pull")), Some(media())] {
+            let mut island = IslandService::new();
+            let expected = if activity == Some(media()) {
+                Surface::Media
+            } else {
+                Surface::Controls
+            };
+            if let Some(activity) = activity {
+                island.post(activity, now);
+            }
+            let start = now + ms(1000);
+            island.hover(MONITOR, true, true, start);
+            island.begin_pull(MONITOR);
+            let height = island.shape(MONITOR, start).height;
+            island.pull(MONITOR, 0.0, 12.0);
+            assert!(island.shape(MONITOR, start).height > height);
+            island.expire(start + HOVER_DELAY);
+            let outside = start + HOVER_DELAY + ms(1);
+            island.hover(MONITOR, false, true, outside);
+            island.pull(MONITOR, 0.0, 72.0);
+            assert_eq!(island.keyboard(MONITOR), Keyboard::OnDemand);
+            let release = outside + ms(350);
+            island.expire(release);
+            assert!(island.end_pull(MONITOR, true, release));
+            assert_eq!(
+                island.presentation(MONITOR),
+                Presentation::Expanded(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn short_or_reversed_pulls_cancel_and_only_taps_keep_the_click() {
+        let now = Instant::now();
+        let mut island = IslandService::new();
+        let height = island.shape(MONITOR, now).height;
+        island.begin_pull(MONITOR);
+        island.pull(MONITOR, 1.0, 2.0);
+        assert!(!island.end_pull(MONITOR, true, now));
+        for (x, y) in [(0.0, 0.0), (0.0, 26.0), (80.0, 72.0), (0.0, -60.0)] {
+            island.begin_pull(MONITOR);
+            island.pull(MONITOR, 0.0, 72.0);
+            island.pull(MONITOR, x, y);
+            let before = island.shape(MONITOR, now);
+            assert!(island.end_pull(MONITOR, true, now));
+            assert_eq!(island.shape(MONITOR, now), before);
+            assert_eq!(island.shape(MONITOR, now + ms(1000)).height, height);
+            assert!(island.settled(MONITOR, now + ms(1000)));
+            assert!(!island.expanded(MONITOR));
+        }
+        island.begin_pull(MONITOR);
+        island.pull(MONITOR, 0.0, 72.0);
+        island.end_pull(MONITOR, false, now);
+        assert!(island.end_pull(MONITOR, true, now));
+        assert!(!island.expanded(MONITOR));
+    }
+
+    #[test]
+    fn reduced_motion_still_accepts_a_pull_without_stretch() {
+        let now = Instant::now();
+        let mut island = IslandService::new();
+        island.retime(Timings {
+            motion: Mode::Reduced,
+            ..Timings::default()
+        });
+        let before = island.shape(MONITOR, now);
+        island.begin_pull(MONITOR);
+        island.pull(MONITOR, 0.0, 72.0);
+        assert_eq!(island.shape(MONITOR, now), before);
+        assert!(island.end_pull(MONITOR, true, now));
+        assert!(island.expanded(MONITOR));
     }
 
     #[test]

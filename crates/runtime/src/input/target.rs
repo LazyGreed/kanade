@@ -24,12 +24,20 @@ pub type DragEndHandler = Rc<dyn Fn(bool)>;
 pub type DropHandler = Rc<dyn Fn(Vec<PathBuf>)>;
 pub type HoldHandler = Rc<dyn Fn(bool)>;
 
+#[derive(Clone)]
+pub struct ClickDrag {
+    pub start: Rc<dyn Fn()>,
+    pub motion: Rc<dyn Fn(f32, f32)>,
+    pub end: Rc<dyn Fn(bool) -> bool>,
+}
+
 #[derive(Clone, Default)]
 pub struct Handlers {
     pub click: Option<ClickHandler>,
     pub hover: Option<HoverHandler>,
     pub scroll: Option<ScrollHandler>,
     pub drag: Option<PointHandler>,
+    pub click_drag: Option<ClickDrag>,
     pub drag_end: Option<DragEndHandler>,
     pub motion: Option<PointHandler>,
     pub drop: Option<DropHandler>,
