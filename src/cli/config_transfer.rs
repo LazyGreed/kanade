@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
@@ -253,14 +254,30 @@ fn backup(path: &Path, text: &str) -> Result<PathBuf, String> {
 pub(super) fn import(file: &str) -> Result<String, String> {
     let (_, incoming) = parse(&read(Path::new(file))?, Source::Transfer)?;
     let user = user_layers(Source::Local)?;
-    let (path, old) = settings()?;
-    let (new, skipped) = merge(old.as_deref().unwrap_or_default(), &user, incoming)?;
+    let path = config::settings_file().ok_or("no home directory for settings")?;
+    import_into(&path, &user, incoming)
+}
+
+fn import_into(path: &Path, user: &Assignments, incoming: Assignments) -> Result<String, String> {
+    // The settings inode changes on commit. Lock its stable parent through the rename.
+    let dir = path.parent().ok_or("missing settings directory")?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|e| e.to_string())?;
+    let directory = File::open(dir).map_err(|e| e.to_string())?;
+    directory
+        .lock()
+        .map_err(|e| format!("cannot lock settings directory: {e}"))?;
+    let old = existing(path)?;
+    let (new, skipped) = merge(old.as_deref().unwrap_or_default(), user, incoming)?;
     let mut message = format!("Skipped {skipped} assignments set by user config.\n");
     let Some(new) = new else {
         message.push_str("No settings changed.\n");
         return Ok(message);
     };
-    if let Some(saved) = install(&path, old.as_deref(), &new)? {
+    if let Some(saved) = install(path, old.as_deref(), &new)? {
         message.push_str(&format!("Backup: {}\n", saved.display()));
     }
     message.push_str("Imported settings. Restart Kanade for changes that require it.\n");
@@ -372,6 +389,40 @@ mod tests {
         assert_eq!(table["windows"]["apps"]["new"].as_str(), Some("new"));
         assert_eq!(merge(&new, &user, incoming).unwrap(), (None, 2));
         assert!(merge("broken=", &user, Assignments::new()).is_err());
+    }
+
+    #[test]
+    fn concurrent_imports_keep_both_assignments_and_intermediate_backup() {
+        let dir = std::env::temp_dir().join(format!("kanade-import-race-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        create(&path, "").unwrap();
+        let imports = ["appearance.scale=110", "appearance.opacity=90"]
+            .map(|text| parse(text, Source::Transfer).unwrap().1);
+        let start = std::sync::Barrier::new(imports.len());
+        std::thread::scope(|scope| {
+            for incoming in imports {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    import_into(path, &Assignments::new(), incoming).unwrap();
+                });
+            }
+        });
+        let expected = parse(
+            "appearance.scale=110\nappearance.opacity=90",
+            Source::Transfer,
+        )
+        .unwrap()
+        .1;
+        assert_eq!(
+            parse(&read(&path).unwrap(), Source::Local).unwrap().1,
+            expected
+        );
+        assert_eq!(read(&dir.join("settings.toml.bak.0")).unwrap(), "");
+        let intermediate = read(&dir.join("settings.toml.bak.1")).unwrap();
+        assert_eq!(parse(&intermediate, Source::Local).unwrap().1.len(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
