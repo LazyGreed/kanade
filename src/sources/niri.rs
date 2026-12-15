@@ -958,21 +958,52 @@ pub(crate) fn close_dragged(
     Ok(Acted::Done)
 }
 
-fn placement(reply: &Json, from: Position, to: Position) -> Option<Json> {
+fn placement(reply: &Json, workspaces: &Json, from: Position, to: Position) -> Option<Json> {
     let windows = reply["Windows"].as_array()?;
-    let source = windows.iter().find(|w| from.matches(w))?;
-    if !from.can_move_to(to) || !windows.iter().any(|w| to.matches(w)) {
+    if !from.can_move_to(to)
+        || !windows.iter().any(|w| from.matches(w))
+        || !windows.iter().any(|w| to.matches(w))
+    {
         return None;
     }
-    if !source["is_focused"].as_bool()? {
+
+    // The overview holds keyboard focus, so even the active tile can report is_focused=false.
+    let mut focused = workspaces["Workspaces"]
+        .as_array()?
+        .iter()
+        .filter(|ws| ws["is_focused"] == true);
+    let workspace = focused.next()?;
+    if focused.next().is_some() || !workspace["is_active"].as_bool()? {
+        return None;
+    }
+    let workspace_id = workspace["id"].as_u64()?;
+    let active = match workspace.get("active_window_id")? {
+        Json::Null => None,
+        id => {
+            let id = id.as_u64()?;
+            windows.iter().find(|w| {
+                w["id"].as_u64() == Some(id) && w["workspace_id"].as_u64() == Some(workspace_id)
+            })?;
+            Some(id)
+        }
+    };
+    for window in windows {
+        if window["is_focused"].as_bool()?
+            && (Some(window["id"].as_u64()?) != active
+                || window["workspace_id"].as_u64()? != workspace_id)
+        {
+            return None;
+        }
+    }
+    if workspace_id != from.workspace || active != Some(from.id) {
         return Some(serde_json::json!({"FocusWindow": {"id": from.id}}));
     }
     Some(if from.column != to.column {
-        serde_json::json!({"MoveColumnToIndex": {"index": to.column, "focus": true}})
+        serde_json::json!({"MoveColumnToIndex": {"index": to.column}})
     } else if from.row < to.row {
-        serde_json::json!({"MoveWindowDown": {"focus": true}})
+        serde_json::json!({"MoveWindowDown": {}})
     } else {
-        serde_json::json!({"MoveWindowUp": {"focus": true}})
+        serde_json::json!({"MoveWindowUp": {}})
     })
 }
 
@@ -984,7 +1015,11 @@ pub(crate) fn rearrange(
 ) -> io::Result<Acted> {
     let socket = drop_connection()?;
     let send = |request: &str| drop_request(&socket, stream, &current, request);
-    let plan = || placement(&send("\"Windows\"")?, from, to).ok_or_else(stale_drop);
+    let plan = || {
+        let windows = send("\"Windows\"")?;
+        let workspaces = send("\"Workspaces\"")?;
+        placement(&windows, &workspaces, from, to).ok_or_else(stale_drop)
+    };
     let mut action = plan()?;
     // Placement actions are focus-relative. Confirm both positions and focus after activation.
     if action.get("FocusWindow").is_some() {
@@ -1021,28 +1056,90 @@ fn drop_never_substitutes_the_focused_window_or_a_changed_slot() {
     );
     assert_eq!(close_request(&reply, 712, 301), None);
     assert_eq!(close_request(&reply, 999, 103), None);
+    let mut workspaces = serde_json::json!({"Workspaces": [
+        {"id":103, "is_focused":true, "is_active":true, "active_window_id":808}
+    ]});
     assert_eq!(
-        placement(&reply, from, to).unwrap(),
+        placement(&reply, &workspaces, from, to).unwrap(),
         serde_json::json!({"FocusWindow":{"id":712}})
     );
+    workspaces["Workspaces"][0]["active_window_id"] = Json::from(712);
+    assert_eq!(placement(&reply, &workspaces, from, to), None);
     reply["Windows"][0]["is_focused"] = Json::Bool(true);
     reply["Windows"][1]["is_focused"] = Json::Bool(false);
     assert_eq!(
-        placement(&reply, from, to).unwrap()["MoveColumnToIndex"]["index"],
-        2
+        placement(&reply, &workspaces, from, to).unwrap(),
+        serde_json::json!({"MoveColumnToIndex":{"index":2}})
     );
     reply["Windows"][1]["layout"]["pos_in_scrolling_layout"] = serde_json::json!([1, 2]);
-    assert_eq!(placement(&reply, from, to), None);
+    assert_eq!(placement(&reply, &workspaces, from, to), None);
     let below = Position {
         column: 1,
         row: 2,
         ..to
     };
     assert!(
-        placement(&reply, from, below)
+        placement(&reply, &workspaces, from, below)
             .unwrap()
             .get("MoveWindowDown")
             .is_some()
+    );
+}
+
+#[test]
+fn overview_drop_uses_the_active_tile_of_the_focused_workspace_without_keyboard_focus() {
+    let from = Position {
+        id: 3,
+        workspace: 2,
+        column: 2,
+        row: 1,
+    };
+    let to = Position {
+        id: 4,
+        column: 1,
+        ..from
+    };
+    let mut windows = serde_json::json!({"Windows": [
+        {"id":3, "workspace_id":2, "is_focused":false, "is_floating":false, "layout":{"pos_in_scrolling_layout":[2,1]}},
+        {"id":4, "workspace_id":2, "is_focused":false, "is_floating":false, "layout":{"pos_in_scrolling_layout":[1,1]}}
+    ]});
+    let mut workspaces = serde_json::json!({"Workspaces": [
+        {"id":2, "is_focused":false, "is_active":true, "active_window_id":3},
+        {"id":7, "is_focused":true, "is_active":true, "active_window_id":null}
+    ]});
+    let focus = serde_json::json!({"FocusWindow":{"id":3}});
+    assert_eq!(
+        placement(&windows, &workspaces, from, to),
+        Some(focus.clone())
+    );
+    workspaces["Workspaces"][0]["is_focused"] = Json::Bool(true);
+    assert_eq!(placement(&windows, &workspaces, from, to), None);
+    workspaces["Workspaces"][1]["is_focused"] = Json::Bool(false);
+    workspaces["Workspaces"][0]["active_window_id"] = Json::from(999);
+    assert_eq!(placement(&windows, &workspaces, from, to), None);
+    workspaces["Workspaces"][0]["active_window_id"] = Json::from(4);
+    assert_eq!(placement(&windows, &workspaces, from, to), Some(focus));
+    workspaces["Workspaces"][0]["active_window_id"] = Json::from(3);
+    assert_eq!(
+        placement(&windows, &workspaces, from, to),
+        Some(serde_json::json!({"MoveColumnToIndex":{"index":1}}))
+    );
+
+    windows["Windows"][0]["layout"]["pos_in_scrolling_layout"] = serde_json::json!([1, 2]);
+    assert_eq!(placement(&windows, &workspaces, from, to), None);
+    let below = Position {
+        column: 1,
+        row: 2,
+        ..from
+    };
+    assert_eq!(
+        placement(&windows, &workspaces, below, to),
+        Some(serde_json::json!({"MoveWindowUp":{}}))
+    );
+    workspaces["Workspaces"][0]["active_window_id"] = Json::from(4);
+    assert_eq!(
+        placement(&windows, &workspaces, to, below),
+        Some(serde_json::json!({"MoveWindowDown":{}}))
     );
 }
 
