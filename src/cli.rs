@@ -17,8 +17,10 @@ use kanade_runtime::{IpcCall, ipc_socket};
 
 mod community;
 mod completions;
+mod config_transfer;
 mod dictate;
 mod keys;
+mod plugin;
 mod preset;
 
 use crate::gesture;
@@ -194,6 +196,14 @@ config get <key>
 config set <key> <value>
 config reset <key>
 config validate <file>
+config export [<file>]
+config inspect <file>
+config migrate <file> [<new-file>]
+config import <file>
+  export: write portable settings to a new file or stdout
+  inspect: check a transfer and list keys without values
+  migrate: convert old TOML to the current schema in a new file or on stdout
+  import: back up and merge into Settings, skipping keys in your config files
   <key>: a dotted key of `kanade config defaults`, like timings.hover
   <value>: text as it is for a key that takes text, else a TOML value, like 300, true or [1, 2]
   set: writes the settings file, as the Settings window does, never your own files
@@ -212,6 +222,12 @@ community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
   inspect: print the validated local theme or widget
   import: apply a local theme or show a widget for 1 to 3600 seconds
   <percent>: whole number from 0 to 100",
+    ),
+    (
+        "plugin",
+        "Inspect or run a local plugin",
+        "plugin inspect <file>
+plugin run <file>",
     ),
     (
         "preset",
@@ -566,6 +582,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ] if rest.len() <= 2 => {
             return keyed(community::export_widget(path, id, seconds, text, rest));
         }
+        ["plugin", ref args @ ..] => return keyed(plugin::run(args)),
         ["preset", "export", name] => return keyed(preset::export(name, None)),
         ["preset", "export", name, file] => return keyed(preset::export(name, Some(file))),
         ["preset", "inspect", file] => return keyed(preset::inspect(file)),
@@ -576,6 +593,14 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["config", "set", key, value] => return keyed(keys::set(key, value)),
         ["config", "reset", key] => return keyed(keys::reset(key)),
         ["config", "validate", file] => return validated(file),
+        ["config", "export"] => return keyed(config_transfer::export(None)),
+        ["config", "export", file] => return keyed(config_transfer::export(Some(file))),
+        ["config", "inspect", file] => return keyed(config_transfer::inspect(file)),
+        ["config", "migrate", file] => return keyed(config_transfer::migrate(file, None)),
+        ["config", "migrate", file, new] => {
+            return keyed(config_transfer::migrate(file, Some(new)));
+        }
+        ["config", "import", file] => return keyed(config_transfer::import(file)),
         ["niri-config", ref rest @ ..] => return niri_config(rest),
         ["umbriel-config", ref rest @ ..] => return umbriel_config(rest),
         _ => {}
