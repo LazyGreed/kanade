@@ -300,6 +300,26 @@ impl Fired {
         self.0.insert(key, until);
     }
 
+    fn advance(
+        &mut self,
+        generation: u64,
+        candidates: &[Candidate],
+        lead: Option<i64>,
+        now: i64,
+    ) -> (Plan, bool) {
+        // Generation zero is the placeholder before the first asynchronous calendar read.
+        // A wake already due at startup must survive until we can match its occurrence.
+        if generation == 0 {
+            return (Plan::default(), false);
+        }
+        let plan = plan(candidates, self, lead, now);
+        let changed = self.prune(now) || !plan.record.is_empty();
+        for (key, until) in &plan.record {
+            self.insert(key.clone(), *until);
+        }
+        (plan, changed)
+    }
+
     // forgets the ones that can no longer go off at `now`; whether any went
     pub fn prune(&mut self, now: i64) -> bool {
         let before = self.0.len();
@@ -602,14 +622,10 @@ impl Monitor {
         }
 
         let lead = Some(i64::from(config::get().reminder) * MINUTE).filter(|&lead| lead > 0);
-        let plan = plan(&self.candidates, &self.fired, lead, now);
-        // Snooze timestamps are wake times, so consume them only after planning.
-        let mut changed = self.fired.prune(now) | std::mem::take(&mut self.dirty);
-
-        for (key, until) in &plan.record {
-            self.fired.insert(key.clone(), *until);
-            changed = true;
-        }
+        let (plan, changed) = self
+            .fired
+            .advance(calendars.generation, &self.candidates, lead, now);
+        let changed = std::mem::take(&mut self.dirty) || changed;
         // a failure to keep them is said until a save works again
         if changed && let Some(file) = &self.file {
             self.problem = save(file, &self.fired).err().map(|error| {
@@ -1072,6 +1088,37 @@ mod tests {
         fired.prune(wake);
         keep(&mut fired, &resumed);
         assert!(plan(&events, &fired, None, wake + 1).show.is_empty());
+    }
+
+    #[test]
+    fn overdue_snooze_waits_for_the_first_calendar_read_after_restart() {
+        let start = NOW + 10 * MINUTE;
+        let events = [event("review", start, &[Trigger::At(NOW)])];
+        let mut fired = Fired::default();
+        let (first, _) = fired.advance(1, &events, None, NOW);
+        let wake = NOW + 5 * MINUTE;
+        fired.insert(snooze_key(&first.show[0].occurrence, start), wake);
+
+        let mut restarted = Fired::parse(&fired.text());
+        let (loading, changed) = restarted.advance(0, &[], None, wake + 1);
+        assert!(loading.show.is_empty());
+        assert!(!changed);
+        assert_eq!(restarted, fired);
+
+        let (loaded, changed) = restarted.advance(1, &events, None, wake + 2);
+        assert_eq!(shown(&loaded), [("review", wake)]);
+        assert!(changed);
+        assert!(
+            restarted
+                .advance(1, &events, None, wake + 3)
+                .0
+                .show
+                .is_empty()
+        );
+
+        // A completed read with no events really does invalidate the wake.
+        assert!(fired.advance(1, &[], None, wake + 1).1);
+        assert!(fired.advance(2, &events, None, wake + 2).0.show.is_empty());
     }
 
     #[test]
