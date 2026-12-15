@@ -147,6 +147,13 @@ pub struct InitialNormal {
     pub moving: bool,
 }
 
+pub struct NormalView {
+    initial: Option<InitialNormal>,
+    // A zero-size redraw can discard the first frame before installing its handlers.
+    // Keep captured teardown guards alive without dispatching focus to a stale view.
+    _initial_lost: Option<LostHandler>,
+}
+
 // what a window runs on every redraw to find out what it shows
 pub enum View {
     Plain(fn() -> LayerWindow),
@@ -155,7 +162,7 @@ pub enum View {
     Monitor(fn(&Monitor) -> LayerWindow, Monitor),
 
     // the name tells it apart from other normal windows, with the initial window kept for the first frame
-    Normal(&'static str, fn() -> Window, Option<InitialNormal>),
+    Normal(&'static str, fn() -> Window, NormalView),
 }
 
 // what a view gave back
@@ -278,14 +285,18 @@ impl View {
             moving,
         };
 
-        (View::Normal(name, view, Some(initial)), info)
+        let state = NormalView {
+            _initial_lost: initial.window.on_lost.clone(),
+            initial: Some(initial),
+        };
+        (View::Normal(name, view, state), info)
     }
 
     pub fn run(&mut self) -> Content {
         match self {
             View::Plain(view) => Content::Layer(view()),
             View::Monitor(view, monitor) => Content::Layer(view(monitor)),
-            View::Normal(_, view, initial) => match initial.take() {
+            View::Normal(_, view, state) => match state.initial.take() {
                 Some(initial) => {
                     crate::changes::note_reads(initial.reads);
 
@@ -426,6 +437,32 @@ mod tests {
 
         assert_eq!(RUNS.load(Ordering::SeqCst), 2);
         assert!(next_reads.contains_service::<NormalTestState>());
+    }
+
+    #[test]
+    fn close_after_unconfigured_redraw_drops_initial_guard_once_per_visit() {
+        let _turn = crate::service::DERIVING.locked();
+        static CLOSED: AtomicUsize = AtomicUsize::new(0);
+        struct Guard;
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                CLOSED.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        for visit in 0..2 {
+            let (mut view, _) = View::normal("unconfigured", || {
+                let guard = Guard;
+                Window::new().on_lost(move || {
+                    let _ = &guard;
+                })
+            });
+            // Redraw returns before into_parts when the compositor hasn't configured a size.
+            drop(crate::frame::run_view(|| view.run(), 0.0, 0.0));
+            assert_eq!(CLOSED.load(Ordering::SeqCst), visit);
+            drop(view);
+            assert_eq!(CLOSED.load(Ordering::SeqCst), visit + 1);
+        }
     }
 
     static MOVING_RUNS: AtomicUsize = AtomicUsize::new(0);
