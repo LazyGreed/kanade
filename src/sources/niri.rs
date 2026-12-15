@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::{MutexExt, service::Service};
 
+use super::compositor::ipc;
 use super::json::{self, Json};
 use crate::backoff::Backoff;
 use crate::config;
@@ -140,8 +141,9 @@ impl Niri {
 
 /// Whether niri IPC is connected or reachable on its socket.
 pub fn is_active() -> bool {
-    Niri::read().connected
-        || socket().is_ok_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
+    !ipc::selected()
+        && (Niri::read().connected
+            || socket().is_ok_and(|path| std::os::unix::net::UnixStream::connect(path).is_ok()))
 }
 
 /*
@@ -838,7 +840,38 @@ fn workspace_move_selects_the_workspace_by_id_even_when_unfocused() {
 }
 
 pub fn move_window_to_workspace(window_id: u64, workspace_id: u64) -> io::Result<Acted> {
+    if ipc::selected() {
+        return ipc::dispatch(window_id, ipc::Action::Move(workspace_id), None, || true);
+    }
     act(&move_request(window_id, workspace_id))
+}
+
+pub(crate) fn move_dragged(
+    stream: u64,
+    id: u64,
+    workspace: u64,
+    target: u64,
+    current: impl Fn() -> bool,
+) -> io::Result<Acted> {
+    if !current() {
+        return Err(stale_drop());
+    }
+    if ipc::selected() {
+        return ipc::dispatch(
+            id,
+            ipc::Action::Move(target),
+            Some((stream, workspace)),
+            current,
+        );
+    }
+    move_window_to_workspace(id, target)
+}
+
+#[test]
+fn expired_strip_visit_cancels_workspace_move_before_connecting() {
+    assert!(
+        matches!(move_dragged(7, 731, 901, 902, || false), Err(err) if err.to_string() == stale_drop().to_string())
+    );
 }
 
 fn move_request(window_id: u64, workspace_id: u64) -> String {
@@ -951,6 +984,9 @@ pub(crate) fn close_dragged(
     workspace: u64,
     current: impl Fn() -> bool,
 ) -> io::Result<Acted> {
+    if ipc::selected() {
+        return ipc::dispatch(id, ipc::Action::Close, Some((stream, workspace)), current);
+    }
     let socket = drop_connection()?;
     let reply = drop_request(&socket, stream, &current, "\"Windows\"")?;
     let request = close_request(&reply, id, workspace).ok_or_else(stale_drop)?;
@@ -1013,6 +1049,12 @@ pub(crate) fn rearrange(
     to: Position,
     current: impl Fn() -> bool,
 ) -> io::Result<Acted> {
+    if ipc::selected() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "tile rearrangement unavailable",
+        ));
+    }
     let socket = drop_connection()?;
     let send = |request: &str| drop_request(&socket, stream, &current, request);
     let plan = || {
@@ -1414,6 +1456,16 @@ fn app_window(window: &Json, titles: bool) -> Option<AppWindow> {
     })
 }
 
+pub(super) fn publish_workspace_windows(windows: Option<&[StripWindow]>) {
+    let listeners = WINDOWS.locked().clone();
+    let heard = windows.map_or(Heard::Lost, |windows| {
+        Heard::All(windows.iter().map(super::windows::dock_window).collect())
+    });
+    for then in listeners {
+        then(heard.clone());
+    }
+}
+
 pub fn on_windows(then: fn(Heard)) {
     assert!(
         !FOLLOWING.load(Ordering::Relaxed),
@@ -1668,6 +1720,25 @@ pub enum Acted {
  * refuses, or does not answer, is an error
  */
 pub fn ask(request: &str) -> io::Result<Json> {
+    if ipc::selected() && request == "\"Windows\"" {
+        let state = Niri::read();
+        if !state.connected {
+            return Err(io::Error::other("workspace IPC disconnected"));
+        }
+        let windows: Vec<_> = state
+            .seen
+            .windows
+            .iter()
+            .map(|w| {
+                serde_json::json!({
+                    "id": w.id, "title": w.title, "app_id": w.app_id,
+                    "workspace_id": w.workspace_id, "is_focused": w.is_focused,
+                    "is_urgent": w.is_urgent, "is_floating": w.is_floating
+                })
+            })
+            .collect();
+        return Ok(serde_json::json!({"Windows": windows}));
+    }
     match exchange(UnixStream::connect(socket()?)?, request, PATIENCE)? {
         Exchange::Answered(answer) => Ok(answer),
         Exchange::Refused(error) | Exchange::Unclear(error) => Err(error),
@@ -1691,6 +1762,11 @@ pub fn pick() -> io::Result<Json> {
  * it failed
  */
 pub fn act(action: &str) -> io::Result<Acted> {
+    if ipc::selected() {
+        return ipc::act(
+            &json::parse(action).ok_or_else(|| io::Error::other("invalid window action"))?,
+        );
+    }
     match exchange(UnixStream::connect(socket()?)?, action, PATIENCE)? {
         Exchange::Answered(_) => Ok(Acted::Done),
         Exchange::Refused(error) => Err(error),
