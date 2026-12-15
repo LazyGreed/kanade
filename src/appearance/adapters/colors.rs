@@ -432,7 +432,10 @@ fn restore_kitty(root: &Path) -> io::Result<()> {
 fn kitty_roles(scheme: &Scheme, tone: Tone) -> io::Result<BTreeMap<String, String>> {
     let mut roles = terminal_roles(scheme, tone)?;
     if tone == Tone::Light {
-        roles.insert("ansi_white".into(), "#5f6165".into());
+        roles.insert(
+            "ansi_white".into(),
+            crate::theme::KITTY_LIGHT_ANSI_WHITE.into(),
+        );
     }
     Ok(roles)
 }
