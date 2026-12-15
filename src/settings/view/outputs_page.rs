@@ -275,17 +275,64 @@ fn appearance_path(name: &str, field: &str) -> Vec<String> {
     ]
 }
 
+fn preview_label(style: &crate::config::Appearance) -> String {
+    format!(
+        "{} finish, {} tone, {} shape, {} accent",
+        style.finish.name(),
+        style.tone.name(),
+        style.shape.name(),
+        style.accent.name()
+    )
+}
+
+#[test]
+fn display_preview_follows_overrides_and_reset() {
+    use crate::config::{Config, apply_table};
+
+    let mut config = Config::default();
+    let table = "[appearance]\nfinish='paper'\ntone='light'\nshape='square'\naccent='finish'\n\
+                 [output.external.appearance]\nfinish='mono'\ntone='dark'\naccent='wallpaper'"
+        .parse()
+        .unwrap();
+    assert!(apply_table(&mut config, &table).is_empty());
+    let inherited = preview_label(&config.on("internal").appearance);
+    assert_eq!(
+        inherited,
+        "paper finish, light tone, square shape, finish accent"
+    );
+    assert_eq!(
+        preview_label(&config.on("external").appearance),
+        "mono finish, dark tone, square shape, wallpaper accent"
+    );
+    config.outputs.remove("external");
+    assert_eq!(preview_label(&config.on("external").appearance), inherited);
+}
+
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     use crate::config::Kind;
     use toml::Value;
 
     let read = settings.read.on(name);
-    let mut rows = children![
-        Text::new("Kanade appearance")
-            .size(theme::text::BODY_LARGE)
-            .weight(theme::text::SEMIBOLD)
-            .color(roles.ink)
-    ];
+    let style = &read.appearance;
+    let sample = previews::finish_preview(style.finish.name(), style);
+    let label = preview_label(style);
+    let mut rows = children![flow(
+        children![
+            Text::new("Kanade appearance")
+                .size(theme::text::BODY_LARGE)
+                .weight(theme::text::SEMIBOLD)
+                .color(roles.ink),
+            Rectangle::new()
+                .width(sample.width())
+                .height(sample.height())
+                .semantics(
+                    move || Semantics::new(Role::Region, "finish-preview").label(label.clone())
+                )
+                .child(sample)
+        ],
+        content(),
+        10.0
+    )];
     for field in ["finish", "tone", "shape", "accent", "custom_accent"] {
         let path = appearance_path(name, field);
         let saved = settings.set_here(&path);
