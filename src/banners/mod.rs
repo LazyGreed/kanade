@@ -518,18 +518,6 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let heights: HashMap<u32, f32> = {
-        let motions = MOTIONS.locked();
-        let motion = motions.get(&monitor.name);
-        shown
-            .iter()
-            .map(|banner| {
-                let expanded = motion.is_some_and(|motion| motion.expanded(banner));
-                (banner.id, measured(banner, expanded).height)
-            })
-            .collect()
-    };
-
     /*
      * those that would hang past the column's end wait in the stack: past the Island's body as far
      * as it reaches now or where it heads, so they go before a Surface opening pushes them off the
@@ -553,7 +541,18 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
             now_from.max(heading_from)
         }
     };
-    let shown = fitting(shown, &heights, from, lane.end, hang);
+    let room = if hang.edge == Edge::Bottom {
+        from - lane.end
+    } else {
+        lane.end - from
+    };
+    let (shown, layouts) = {
+        let motions = MOTIONS.locked();
+        let motion = motions.get(&monitor.name);
+        fitting(shown, room.max(0.0), |banner| {
+            motion.is_some_and(|motion| motion.expanded(banner))
+        })
+    };
 
     // the ones the column had no room for hold their time until there is room again
     fit(
@@ -567,7 +566,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
 
         motion.follow(
             &shown,
-            |banner| heights.get(&banner.id).copied().unwrap_or_default(),
+            |banner| layouts[&banner.id].height,
             GAP,
             &config,
             now,
@@ -679,8 +678,10 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
 
         let shadows = pane::banner_shadows();
         for placed in &placed {
-            let depth = stack::stack_depth_interpolated(placed.depth);
-            let card_width = (WIDTH * depth.scale).round();
+            let layout = layouts
+                .get(&placed.banner.id)
+                .copied()
+                .unwrap_or_else(|| measured(&placed.banner, placed.expanded));
             let now_look = look(placed, now);
             let at = now_look.at;
             let body = pane_body(at, now_look.radius);
@@ -710,11 +711,14 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
                     drawn(
                         placed,
                         &now_look,
-                        card_width,
-                        reply_field(panes[&placed.banner.id]),
-                        &age,
-                        hovered,
-                        &roles,
+                        CardView {
+                            monitor: &monitor.name,
+                            layout,
+                            field: reply_field(panes[&placed.banner.id]),
+                            age: &age,
+                            hovered,
+                            roles: &roles
+                        },
                     ),
                 ])
                 .width(width)
@@ -866,6 +870,7 @@ struct Layout {
     height: f32,
     body: f32,
     expandable: bool,
+    lines: usize,
 }
 
 fn measured(banner: &Banner, expanded: bool) -> Layout {
@@ -942,39 +947,52 @@ fn rest_body(hang: Hang, canvas: Canvas, shift: Shift) -> Rect {
     ))
 }
 
-/*
- * the Banners `shown`, nearest the Island first, that hang between `from` and the column's `end`;
- * the first always, clipped if it must be. The rest keep their place in the Stack, which holds
- * their time until there is room for them again (`Stack::place`)
- */
+// Reserve the compact cards and their controls first. Expanding one must never
+// push a visible card out of the column, including the card being expanded.
 fn fitting(
-    shown: Vec<Banner>,
-    heights: &HashMap<u32, f32>,
-    from: f32,
-    end: f32,
-    hang: Hang,
-) -> Vec<Banner> {
-    // none past the end, where the Island's body already reaches
-    let room = if hang.edge == Edge::Bottom {
-        from - end
-    } else {
-        end - from
+    mut shown: Vec<Banner>,
+    mut room: f32,
+    expanded: impl Fn(&Banner) -> bool,
+) -> (Vec<Banner>, HashMap<u32, Layout>) {
+    let mut layouts = HashMap::new();
+    for (index, banner) in shown.iter().enumerate() {
+        let mut compact = measured(banner, false);
+        if compact.expandable {
+            compact.height -= TARGET + 1.0;
+            compact.expandable = false;
+        }
+        let needed = compact.height + if index == 0 { 0.0 } else { GAP };
+        if index > 0 && needed > room {
+            break;
+        }
+        room -= needed;
+        layouts.insert(banner.id, compact);
     }
-    .max(0.0);
-    let mut reached = 0.0;
+    shown.truncate(layouts.len());
 
-    shown
-        .into_iter()
-        .enumerate()
-        .take_while(|(index, banner)| {
-            reached += heights.get(&banner.id).copied().unwrap_or_default();
-            let fits = *index == 0 || reached <= room;
-            reached += GAP;
-
-            fits
-        })
-        .map(|(_, banner)| banner)
-        .collect()
+    for banner in &shown {
+        let compact = measured(banner, false);
+        if !compact.expandable {
+            continue;
+        }
+        let full = measured(banner, true);
+        let available = room - TARGET - 1.0;
+        let Some((lines, body)) = ((BODY_LINES + 1)..=EXPANDED_LINES).rev().find_map(|lines| {
+            let height = full.body.min(BODY_HEIGHTS[lines - 1]);
+            (height - compact.body <= available).then_some((lines, height))
+        }) else {
+            continue;
+        };
+        let mut layout = compact;
+        if expanded(banner) {
+            layout.height += body - compact.body;
+            layout.body = body;
+            layout.lines = lines;
+        }
+        room -= layout.height - layouts[&banner.id].height;
+        layouts.insert(banner.id, layout);
+    }
+    (shown, layouts)
 }
 
 /*
@@ -1297,15 +1315,16 @@ fn relative_age(arrived: Option<Instant>, now: Instant) -> String {
 /*
  * the card as `look` says, clipped to where it is
  */
-fn drawn(
-    placed: &motion::Placed,
-    look: &Look,
-    card_width: f32,
+struct CardView<'a> {
+    monitor: &'a str,
+    layout: Layout,
     field: &'static str,
-    age: &str,
+    age: &'a str,
     hovered: bool,
-    roles: &ThemeRoles,
-) -> Rectangle {
+    roles: &'a ThemeRoles,
+}
+
+fn drawn(placed: &motion::Placed, look: &Look, view: CardView<'_>) -> Rectangle {
     let at = look.at;
 
     let layers: Vec<Box<dyn Widget>> = vec![
@@ -1316,7 +1335,7 @@ fn drawn(
             united: None,
         })),
         Box::new(
-            card(placed, card_width, field, age, hovered, roles)
+            card(placed, view)
                 .opacity(look.says)
                 .inert(placed.leaving || placed.out < TAKES),
         ),
@@ -1353,27 +1372,35 @@ fn close(key: (u32, u64)) {
 }
 
 // Updating motion from a pointer event wakes subscribed banner windows.
-fn interact(mut update: impl FnMut(&mut Motion)) {
+fn interact<T>(monitor: &str, update: impl FnOnce(&mut Motion) -> T) -> Option<T> {
     let _wake = Banners::write();
-    for motion in MOTIONS.locked().values_mut() {
-        update(motion);
-    }
+    on_output(&mut MOTIONS.locked(), monitor, update)
 }
 
-fn finish_drag(key: (u32, u64), released: bool) -> bool {
-    let config = config::get();
-    let now = Instant::now();
+fn on_output<T>(
+    motions: &mut HashMap<String, Motion>,
+    monitor: &str,
+    update: impl FnOnce(&mut Motion) -> T,
+) -> Option<T> {
+    motions.get_mut(monitor).map(update)
+}
+
+fn finish_drag(monitor: &str, key: (u32, u64), released: bool) -> bool {
     if !Banners::read().current(key) {
         return true;
     }
-    let mut outcome = None;
-    interact(|motion| {
-        outcome = motion.finish(key, released, &config, now).or(outcome);
+    let config = config::get();
+    let outcome = interact(monitor, |motion| {
+        motion.finish(key, released, &config, Instant::now())
     });
-    if outcome == Some(true) {
-        close(key);
+    match outcome {
+        Some(Some(true)) => {
+            close(key);
+            true
+        }
+        Some(None) => false,
+        _ => true,
     }
-    outcome.is_some()
 }
 
 // the Banners waiting behind the ones shown, as a frosted pill; it takes no pointer
@@ -1405,17 +1432,18 @@ fn more_count(queued: usize, roles: &ThemeRoles) -> Rectangle {
 
 // what a Banner says: the sender's picture, who sent it + timestamp, the summary, the body and a
 // hover dismiss pill, then the actions
-fn card(
-    placed: &motion::Placed,
-    card_width: f32,
-    field: &'static str,
-    age: &str,
-    hovered: bool,
-    roles: &ThemeRoles,
-) -> Rectangle {
+fn card(placed: &motion::Placed, view: CardView<'_>) -> Rectangle {
+    let CardView {
+        monitor,
+        layout,
+        field,
+        age,
+        hovered,
+        roles,
+    } = view;
+    let card_width = (WIDTH * stack::stack_depth_interpolated(placed.depth).scale).round();
     let banner = &placed.banner;
     let key = (banner.id, banner.version);
-    let layout = measured(banner, placed.expanded);
     let words = words_in(card_width);
 
     let sender = Text::new(&banner.toast.app)
@@ -1462,10 +1490,11 @@ fn card(
                 .width(body_width())
                 .height(layout.body)
                 .align_child(Start, Start)
-                .child(body(banner, roles, placed.expanded)),
+                .child(body(banner, roles, layout.lines)),
         ));
     }
     if layout.expandable {
+        let output = monitor.to_owned();
         let (label, name) = if placed.expanded {
             ("Show less", "collapse")
         } else {
@@ -1478,7 +1507,9 @@ fn card(
                 .align_child(Start, Center)
                 .cursor(Cursor::Pointer)
                 .semantics(|| Semantics::new(Role::Button, name))
-                .on_click(on_left(move || interact(|motion| motion.toggle(key))))
+                .on_click(on_left(move || {
+                    interact(&output, |motion| motion.toggle(key));
+                }))
                 .child(
                     Text::new(label)
                         .size(theme::text::LABEL_SMALL)
@@ -1512,6 +1543,8 @@ fn card(
         )));
     }
 
+    let drag_output = monitor.to_owned();
+    let release_output = monitor.to_owned();
     let default = banner.default;
 
     Rectangle::new()
@@ -1522,8 +1555,10 @@ fn card(
         .identity(key)
         .on_click_drag(
             || {},
-            move |dx, dy| interact(|motion| motion.drag(key, dx, dy)),
-            move |released| finish_drag(key, released),
+            move |dx, dy| {
+                interact(&drag_output, |motion| motion.drag(key, dx, dy));
+            },
+            move |released| finish_drag(&release_output, key, released),
         )
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Item, "banner").content(banner.toast.summary.as_str()))
@@ -1546,14 +1581,21 @@ fn summary(banner: &Banner, roles: &ThemeRoles) -> Text {
         .elide()
 }
 
-fn body(banner: &Banner, roles: &ThemeRoles, expanded: bool) -> Text {
-    Text::new(&banner.toast.body)
+static BODY_HEIGHTS: LazyLock<[f32; EXPANDED_LINES]> =
+    LazyLock::new(|| std::array::from_fn(|i| tall(&body_text("").max_lines(i + 1))));
+
+fn body_text(text: &str) -> Text {
+    Text::new(text)
         .size(theme::text::LABEL)
-        .color(roles.on_surface_variant)
         .weight(theme::text::MEDIUM)
         .elide()
         .wrap()
-        .max_lines(if expanded { EXPANDED_LINES } else { BODY_LINES })
+}
+
+fn body(banner: &Banner, roles: &ThemeRoles, lines: usize) -> Text {
+    body_text(&banner.toast.body)
+        .color(roles.on_surface_variant)
+        .max_lines(lines)
 }
 
 // what the text column takes, between the picture and the close, in a card `card_width` wide
@@ -1579,9 +1621,9 @@ fn layout(banner: &Banner, expanded: bool) -> Layout {
     let full = if banner.toast.body.is_empty() {
         0.0
     } else {
-        body(banner, &roles, true).height_in(body_width())
+        body(banner, &roles, EXPANDED_LINES).height_in(body_width())
     };
-    let compact = tall(&body(banner, &roles, false));
+    let compact = BODY_HEIGHTS[BODY_LINES - 1];
     let expandable = full > compact;
     let body = if expanded { full } else { full.min(compact) };
     if body > 0.0 {
@@ -1607,6 +1649,7 @@ fn layout(banner: &Banner, expanded: bool) -> Layout {
         height: 2.0 * INSET + text.max(TILE) + actions + reply,
         body,
         expandable,
+        lines: if expanded { EXPANDED_LINES } else { BODY_LINES },
     }
 }
 
@@ -1704,7 +1747,7 @@ fn reply(
         .size(theme::text::LABEL_SMALL)
         .color(roles.on_surface)
         .placeholder(placeholder)
-        .on_change(move |text| draft(key.0, !text.is_empty()))
+        .on_change(move |text| draft(key, !text.is_empty()))
         .on_submit(move |text| send(key, field, &text));
 
     Row::new(children![
@@ -1731,27 +1774,28 @@ fn reply(
 
 // the reply typed on a Banner goes to the sender, and the Banner is done
 fn send(key: (u32, u64), field: &'static str, text: &str) {
-    if Notifications::reply_version(key.0, key.1, text) {
+    // A replacement can retain this pane and its draft while the old submit is in flight.
+    let sent = Notifications::reply_version(key.0, key.1, text);
+    finish_reply(&mut Banners::write(), key, field, sent);
+}
+
+fn finish_reply(banners: &mut Banners, key: (u32, u64), field: &'static str, sent: bool) {
+    if sent && banners.current(key) {
         TextInput::set_text(field, "");
         TextInput::blur_if_focused(field);
-        close(key);
-    } else {
-        TextInput::set_text(field, "");
-        TextInput::blur_if_focused(field);
-        draft(key.0, false);
+        banners.close(key.0, Instant::now());
     }
 }
 
-// a reply is being typed on a Banner, or its field is empty again
-fn draft(id: u32, drafting: bool) {
-    let now = Instant::now();
-
-    // checked first, as a write wakes every Banners window
-    // the read is let go before the write: a guard in the first operand lives through the second
-    let changed = Banners::read().stack.drafting(id) != drafting;
-
-    if changed && Banners::write().stack.draft(id, drafting, now) {
+fn draft(key: (u32, u64), drafting: bool) {
+    if Banners::read().stack.drafting(key.0) == drafting {
+        return;
+    }
+    let mut banners = Banners::write();
+    if banners.current(key) && banners.stack.draft(key.0, drafting, Instant::now()) {
         nudge();
+    } else {
+        banners.quiet();
     }
 }
 
@@ -1816,6 +1860,88 @@ mod tests {
             bypass_dnd: false,
             timeout: None,
         }
+    }
+
+    #[test]
+    fn expansion_reserves_other_cards_gaps_reply_and_actions() {
+        let mut long = reply_banner(3);
+        long.actions.push(("view".into(), "View".into()));
+        long.toast.body = "A long message. ".repeat(100);
+        let mut first = reply_banner(1);
+        first.reply = None;
+        first.toast.body = "Short".into();
+        let mut second = first.clone();
+        second.id = 2;
+        let compact = super::measured(&long, false);
+        let extra_line = super::BODY_HEIGHTS[2] - compact.body;
+        for banners in [vec![long.clone()], vec![first, second, long]] {
+            let count = banners.len();
+            let used = banners
+                .iter()
+                .map(|b| super::measured(b, false).height)
+                .sum::<f32>()
+                + (count - 1) as f32 * super::GAP;
+            let room = used + extra_line + 0.5;
+            let (shown, layouts) = super::fitting(banners.clone(), room, |_| true);
+            assert_eq!(shown.len(), count);
+            assert_eq!(layouts[&3].lines, 3);
+            assert!(layouts[&3].expandable);
+            assert!((layouts[&3].height - compact.height - extra_line).abs() < 0.001);
+            let (shown, layouts) = super::fitting(banners, used + extra_line - 0.5, |_| false);
+            assert_eq!(shown.len(), count);
+            assert!(!layouts[&3].expandable);
+            assert!(layouts[&3].height < compact.height);
+        }
+    }
+
+    #[test]
+    fn gestures_only_update_the_originating_output() {
+        let now = Instant::now();
+        let banner = reply_banner(8);
+        let mut motion = super::Motion::default();
+        motion.follow(
+            std::slice::from_ref(&banner),
+            |_| 80.0,
+            super::GAP,
+            &crate::config::Config::default(),
+            now,
+        );
+        let mut outputs = [
+            ("left".to_owned(), motion.clone()),
+            ("right".to_owned(), motion),
+        ]
+        .into_iter()
+        .collect();
+        super::on_output(&mut outputs, "right", |motion| {
+            motion.toggle((8, 0));
+            motion.drag((8, 0), 40.0, 0.0);
+        });
+        assert!(outputs["right"].expanded(&banner));
+        assert_eq!(outputs["right"].placed(now)[0].slide, 40.0);
+        assert!(!outputs["left"].expanded(&banner));
+        assert_eq!(outputs["left"].placed(now)[0].slide, 0.0);
+    }
+
+    #[test]
+    fn stale_reply_completion_preserves_the_replacement_draft() {
+        use super::{Service, TextInput};
+        let now = Instant::now();
+        let mut banners = Banners::new();
+        let mut banner = reply_banner(9);
+        banners.stack.arrive(banner.clone(), false, now);
+        banners.stack.draft(9, true, now);
+        banner.version = 1;
+        banners.stack.arrive(banner, false, now);
+        let field = "test replacement draft";
+        TextInput::set_text(field, "Keep this");
+        for (version, sent) in [(0, false), (0, true), (1, false)] {
+            super::finish_reply(&mut banners, (9, version), field, sent);
+            assert_eq!(TextInput::text(field), "Keep this");
+            assert!(banners.stack.drafting(9));
+        }
+        super::finish_reply(&mut banners, (9, 1), field, true);
+        assert!(TextInput::text(field).is_empty());
+        assert!(!banners.contains(9));
     }
 
     #[test]
