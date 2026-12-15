@@ -84,18 +84,35 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
         roles.insert(key.to_owned(), hex(color));
     }
 
-    // ANSI grays double as text. Keep the original border and surface roles intact.
+    // ANSI slots also serve as backgrounds. When neither endpoint reaches 7:1,
+    // keep black and white opposite and aim for 4.5:1 on colored text.
+    let ansi_fallback = a.high_contrast && theme::contrast(ink, p.paper) < 7.0;
+    let ansi_text = |color| {
+        if !ansi_fallback {
+            return on_paper(color);
+        }
+        // Near the endpoints, a 1/32 step can skip every readable tint.
+        (0..=255)
+            .map(|i| mix(color, ink, i as f32 / 255.0))
+            .find(|&candidate| theme::contrast(candidate, p.paper) >= 4.5)
+            .unwrap_or(ink)
+    };
     let (black, white, bright_white) = match tone {
         Tone::Dark => (highest, variant, ink),
         Tone::Light => (variant, p.rule, highest),
     };
-    for (name, color) in [
-        ("ansi_black", black),
-        ("ansi_bright_black", edge),
-        ("ansi_white", white),
-        ("ansi_bright_white", bright_white),
+    for (name, color, endpoint) in [
+        ("ansi_black", black, Color::BLACK),
+        ("ansi_bright_black", edge, Color::BLACK),
+        ("ansi_white", white, Color::WHITE),
+        ("ansi_bright_white", bright_white, Color::WHITE),
     ] {
-        roles.insert(name.into(), hex(on_paper(color)));
+        let gray = if ansi_fallback {
+            endpoint
+        } else {
+            on_paper(color)
+        };
+        roles.insert(name.into(), hex(gray));
     }
 
     // Keep selection backgrounds subdued and reserve warning and error hues for signals.
@@ -127,12 +144,12 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
             .map(String::as_str)
             .and_then(matugen::hex)
             .unwrap_or_else(|| matugen::hex(seed).expect("terminal hue"));
-        let normal = on_paper(base);
+        let normal = ansi_text(base);
         let strong = roles
             .get(&bright)
             .and_then(|s| matugen::hex(s))
             .unwrap_or_else(|| mix(normal, ink, 0.32));
-        let strong = on_paper(strong);
+        let strong = ansi_text(strong);
         roles.insert(key, hex(normal));
         roles.insert(bright, hex(strong));
         let ansi = match tone {
@@ -285,6 +302,38 @@ mod tests {
                 }
                 for key in roles.keys().filter(|key| key.starts_with("ansi_")) {
                     check(key, "surface");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn high_contrast_mid_tones_keep_ansi_pairs_and_hues_distinct() {
+        let mut a = Appearance::default();
+        a.high_contrast = true;
+        for surface in ["#757575", "#777777"] {
+            for tone in [Tone::Dark, Tone::Light] {
+                // High contrast skips manual overrides, so supply a mid-tone shell directly.
+                let mut shell = matugen::effective_roles(None, &a, tone);
+                shell.surface = matugen::hex(surface).unwrap();
+                let mut roles = BTreeMap::new();
+                expand(&mut roles, shell, &a, tone);
+                assert_eq!(roles["surface"], surface);
+                let color = |key: &str| matugen::hex(&roles[key]).unwrap();
+                for (black, white) in [
+                    ("ansi_black", "ansi_white"),
+                    ("ansi_bright_black", "ansi_bright_white"),
+                ] {
+                    assert!(theme::contrast(color(black), color(white)) >= 7.0);
+                }
+                for prefix in ["kanade_", "ansi_bright_"] {
+                    let mut hues = BTreeSet::new();
+                    for (name, _) in theme::TERMINAL_HUES {
+                        let key = format!("{prefix}{name}");
+                        assert!(theme::contrast(color(&key), color("surface")) >= 4.5);
+                        hues.insert(&roles[&key]);
+                    }
+                    assert_eq!(hues.len(), 6, "{surface} {prefix}");
                 }
             }
         }
