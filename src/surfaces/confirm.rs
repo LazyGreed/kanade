@@ -18,7 +18,7 @@ use crate::island::service::IslandService;
 // how long a press is kept before it acts
 pub const HOLD: Duration = Duration::from_millis(700);
 
-// an early release drains the fill back in this time
+// drain time at normal animation speed
 const DRAIN: Duration = Duration::from_millis(180);
 
 // the fill's strength over a Surface's own colors
@@ -86,11 +86,12 @@ impl Confirm {
 
     // how full `what` is: 0 to 1, and whether it still moves. Reduced motion has no fill to move,
     // it is full while held
-    fn fill_at(&self, what: u64, now: Instant, reduced: bool) -> (f32, bool) {
+    fn fill_at(&self, what: u64, now: Instant, config: &config::Config) -> (f32, bool) {
         if self.what != what {
             return (0.0, false);
         }
 
+        let reduced = config.island.motion == Mode::Reduced;
         if let Some(since) = self.since {
             return if reduced {
                 (1.0, false)
@@ -103,8 +104,8 @@ impl Confirm {
 
         match self.drain {
             Some((from, at)) if !reduced => {
-                let left =
-                    1.0 - (now.saturating_duration_since(at).as_secs_f32() / DRAIN.as_secs_f32());
+                let drain = config.animation_duration(DRAIN);
+                let left = 1.0 - now.saturating_duration_since(at).div_duration_f32(drain);
                 let fill = from * left.clamp(0.0, 1.0);
 
                 (fill, fill > 0.0)
@@ -182,8 +183,8 @@ pub fn release() {
 
 // how full `what` is for the view, which keeps drawing while it moves
 pub fn fill(what: impl Hash) -> f32 {
-    let reduced = config::get().island.motion == Mode::Reduced;
-    let (fill, moving) = Confirm::read().fill_at(name(what), clock::now(), reduced);
+    let config = config::get();
+    let (fill, moving) = Confirm::read().fill_at(name(what), clock::now(), &config);
 
     if moving {
         request_frame();
@@ -255,26 +256,36 @@ mod tests {
         assert!(!hold.due(newer, start + HOLD * 2));
     }
 
-    // an early release drains from where it was, and reduced motion shows no stages
     #[test]
-    fn the_fill_grows_drains_and_stays_still_under_reduced_motion() {
+    fn animation_speed_scales_only_the_drain() {
         let start = Instant::now();
-        let mut hold = Confirm::default();
+        let release = start + Duration::from_millis(350);
+        let deadline = start + Duration::from_millis(700);
 
-        hold.pressed(7, false, start);
+        for (animation_speed, ms) in [(50, 360), (100, 180), (200, 90)] {
+            let mut config = config::Config {
+                animation_speed,
+                ..Default::default()
+            };
+            let drain = Duration::from_millis(ms);
+            let mut hold = Confirm::default();
+            let serial = hold.pressed(7, false, start);
+            assert_eq!(hold.fill_at(7, release, &config), (0.5, true));
+            assert_eq!(hold.fill_at(8, release, &config), (0.0, false));
 
-        assert_eq!(hold.fill_at(7, start + HOLD / 2, false), (0.5, true));
-        assert_eq!(hold.fill_at(8, start + HOLD / 2, false), (0.0, false));
-        assert_eq!(hold.fill_at(7, start + HOLD / 2, true), (1.0, false));
+            let mut kept = hold;
+            assert!(hold.released(release));
+            assert_eq!(hold.fill_at(7, release, &config), (0.5, true));
+            assert_eq!(hold.fill_at(7, release + drain / 2, &config), (0.25, true));
+            assert_eq!(hold.fill_at(7, release + drain, &config), (0.0, false));
+            assert!(!hold.due(serial, deadline));
 
-        hold.released(start + HOLD / 2);
-
-        assert_eq!(hold.fill_at(7, start + HOLD / 2, false), (0.5, true));
-        assert_eq!(
-            hold.fill_at(7, start + HOLD / 2 + DRAIN, false),
-            (0.0, false)
-        );
-        assert_eq!(hold.fill_at(7, start + HOLD / 2, true), (0.0, false));
+            config.island.motion = Mode::Reduced;
+            assert_eq!(kept.fill_at(7, release, &config), (1.0, false));
+            assert_eq!(hold.fill_at(7, release, &config), (0.0, false));
+            assert!(!kept.due(serial, deadline - Duration::from_millis(1)));
+            assert!(kept.due(serial, deadline));
+        }
     }
 
     // a pointer hold remembers that the pointer started it, so the wording names no key
