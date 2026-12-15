@@ -16,7 +16,7 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## What’s new in 0.1.6
+## Things to try in 0.1.7
 
 - Zoom the [overview](docs/wiki/Overview.md), drag a column into place or drop a window on the close target where supported.
 - Swap tiles in [Quick Settings](docs/wiki/Quick-Settings.md) or choose a microphone for one recording app.

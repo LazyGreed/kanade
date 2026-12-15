@@ -7,7 +7,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh
 #   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --shell-only
 #   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --yes
-#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --ref v0.1.6
+#   curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/install | sh -s -- --ref v0.1.7
 # or scripts/install from a checkout, which builds that checkout. Options:
 #     --optional    also the packages of the optional features
 #     --shell-only  Kanade without the desktop packages or a niri config
