@@ -37,6 +37,7 @@ mod umbriel_page;
 pub(crate) use controls::*;
 pub(crate) use footer::*;
 pub(crate) use modules_page::*;
+pub(super) use previews::release_previews;
 pub(crate) use search::*;
 pub(crate) use sidebar::*;
 

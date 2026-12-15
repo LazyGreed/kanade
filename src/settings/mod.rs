@@ -440,6 +440,7 @@ pub(crate) fn release_closed() {
         return;
     }
 
+    view::release_previews();
     niri::clear_inputs_cache();
     umbriel::clear_inputs_cache();
     outputs::State::clear_inputs_cache();
