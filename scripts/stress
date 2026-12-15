@@ -9,6 +9,7 @@ redraws include attempts that did not submit a frame.
 
 import argparse
 from contextlib import contextmanager
+import itertools
 import os
 from pathlib import Path
 import runpy
@@ -191,6 +192,29 @@ def renderer(status, expected=None):
     return pid
 
 
+def output_cycle(run, layers, binary, profile=None):
+    hz, scale, remove_at = profile or (60, None, 'controls')
+    surfaces = iter(SURFACES)
+    run('umbriel', 'output-create', 'STRESS', f'1024x768@{hz}')
+    try:
+        layers(True)
+        for surface in surfaces:
+            run(binary, surface, 'open')
+            if surface == remove_at:
+                break
+            run(binary, surface, 'close')
+        if scale is not None:
+            run('umbriel', 'config', 'set', 'output."STRESS".scale', scale)
+            layers(True)
+    finally:
+        run('umbriel', 'output-destroy', 'STRESS')
+        layers(False)
+    run(binary, remove_at, 'close')
+    for surface in surfaces:
+        run(binary, surface, 'open')
+        run(binary, surface, 'close')
+
+
 def exercise(args, env, shell, log, login, launched):
     def run(*command):
         return sp.run(command, env=env, timeout=10, text=True, stdout=sp.PIPE, check=True)
@@ -203,15 +227,10 @@ def exercise(args, env, shell, log, login, launched):
         wait_for(f'Kanade layers with STRESS={extra}', lambda: layers_ready(
             run('umbriel', 'layers').stdout, extra), shell)
 
-    def cycle():
-        run('umbriel', 'output-create', 'STRESS', '1024x768@60')
-        layers(True)
-        for surface in SURFACES:
-            run(args.binary, surface, 'open')
-            if surface == 'controls':
-                run('umbriel', 'output-destroy', 'STRESS')
-                layers(False)
-            run(args.binary, surface, 'close')
+    profiles = itertools.cycle([(120, '1.25', 'controls'), (60, '1.5', 'calendar')])
+
+    def cycle(mixed=False):
+        output_cycle(run, layers, args.binary, next(profiles) if mixed else None)
         renderer(status(), pid)
 
     startup = wait_for('first submitted redraw', lambda: frames(log)[1], shell)
@@ -222,7 +241,9 @@ def exercise(args, env, shell, log, login, launched):
     layers(False)
     cycle()  # Warm renderer caches before measuring growth.
     base_cpu, base_rss, base_rate, identity = idle('baseline', pid, log, args.seconds)
-    stress_rounds(cycle, pid, identity, args.rounds, args.rss_every)
+    if args.mixed_outputs:
+        print('mixed_outputs controls=120Hz@1.25 calendar=60Hz@1.5')
+    stress_rounds(lambda: cycle(args.mixed_outputs), pid, identity, args.rounds, args.rss_every)
     time.sleep(1)
     redraws, work = frames(log)
     if not work:
@@ -255,6 +276,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('binary', nargs='?', type=Path, default=Path('target/debug/kanade'))
     parser.add_argument('--rounds', type=int, default=20)
+    parser.add_argument('--mixed-outputs', action='store_true',
+                        help='alternate 120/60 Hz and 1.25/1.5 scale, removing the output with controls or calendar open')
     parser.add_argument('--rss-every', type=int, metavar='N',
                         help='sample RSS every N rounds and at 75%% and 100%% of the run')
     parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
