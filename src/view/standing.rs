@@ -23,7 +23,7 @@ use crate::surfaces;
 use crate::theme;
 
 use super::forms::sized;
-use super::rest::{Charge, overflows, shown};
+use super::rest::{Charge, battery_tones, overflows, shown};
 use super::shape::{peek, shape};
 use super::status::{battery_icon, charge_tone, timer_tone};
 
@@ -235,21 +235,11 @@ pub(super) fn rest(monitor: &str, level: Option<Charge>) -> Rectangle {
 
 // the battery's icon over its percent, under a bolt while it charges
 fn battery_stack(charge: Charge) -> Column {
-    let island = theme::island();
-    let signals = theme::signals();
-    let (icon_tone, text_tone) = if charge.charging {
-        (signals.privacy, island.on_surface_variant)
-    } else if charge.percent <= 10 {
-        (signals.critical, signals.critical)
-    } else if charge.percent <= 20 {
-        (signals.warning, signals.warning)
-    } else {
-        (island.on_surface_variant, island.on_surface_variant)
-    };
+    let (icon_tone, text_tone) = battery_tones(charge);
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
     if charge.charging {
-        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, signals.privacy)));
+        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, icon_tone)));
     }
 
     parts.push(Box::new(battery_icon(20.0, charge.percent, icon_tone)));
