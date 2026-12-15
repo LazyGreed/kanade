@@ -672,14 +672,40 @@ pub(super) fn custom_finish() -> Box<dyn Widget> {
     )
 }
 
+fn finish_preview_roles(finish: Finish, a: &Appearance) -> theme::ThemeRoles {
+    let mut preview = a.clone();
+    preview.finish = finish;
+    crate::appearance::active_roles(&preview, preview.tone)
+}
+
+#[test]
+fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
+    use crate::look::Accent;
+
+    for (tone, other) in [(Tone::Light, Tone::Dark), (Tone::Dark, Tone::Light)] {
+        let mut cfg = Config::default();
+        cfg.island.motion = Mode::Reduced;
+        cfg.appearance.finish = Finish::Mono;
+        cfg.appearance.tone = other;
+        let _ambient = theme::Output::for_test(cfg.clone());
+        cfg.appearance.tone = tone;
+        cfg.appearance.custom_accent = Some("#fe4521".into());
+        for accent in [Accent::Finish, Accent::Custom] {
+            cfg.appearance.accent = accent;
+            for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+                let preview = finish_preview_roles(finish, &cfg.appearance);
+                let mut selected = cfg.clone();
+                selected.appearance.finish = finish;
+                let _output = theme::Output::for_test(selected);
+                assert_eq!(preview, theme::island(), "{finish:?} {tone:?} {accent:?}");
+            }
+        }
+    }
+}
+
 pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
-    let tone = a.tone;
     let finish = Finish::named(option);
-    let shell = if finish == Finish::Mono && theme::finish() == Finish::Mono {
-        theme::island()
-    } else {
-        crate::appearance::island_roles(finish, tone)
-    };
+    let shell = finish_preview_roles(finish, a);
     if finish == Finish::Paper {
         return Box::new(
             Stack::new(children![
