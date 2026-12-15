@@ -62,33 +62,42 @@ pub(crate) fn after_frame() {
         return;
     };
 
-    retire(&shared.device, submission, "previous");
+    if let Some(wait) = retire(&shared.device, submission) {
+        eprintln!("{}", Pacing::Retire("previous", wait));
+    }
 }
 
 // full GPU drain used when hiding/closing a window or dropping its GPU resources
 pub(crate) fn drain() {
-    let Some(shared) = shared::current() else {
-        return;
-    };
-
-    PREV.with_borrow_mut(|slot| *slot = None);
-    let Some(submission) = LAST.with_borrow_mut(Option::take) else {
-        return;
-    };
-
-    retire(&shared.device, submission, "drain");
+    if let Some(wait) = drain_last() {
+        eprintln!("{}", Pacing::Retire("drain", wait));
+    }
 }
 
-fn retire(device: &Device, submission: SubmissionIndex, kind: &'static str) {
+impl super::Gpu {
+    // Finish the wait before dropping the Vulkan surface. Redraw logs it after presentation.
+    pub(crate) fn retire_for_hidden_buffer(mut self) -> Option<Duration> {
+        self.release_images();
+        drain_last()
+    }
+}
+
+fn drain_last() -> Option<Duration> {
+    let shared = shared::current()?;
+
+    PREV.with_borrow_mut(|slot| *slot = None);
+    let submission = LAST.with_borrow_mut(Option::take)?;
+    retire(&shared.device, submission)
+}
+
+fn retire(device: &Device, submission: SubmissionIndex) -> Option<Duration> {
     let wait = PollType::Wait {
         submission_index: Some(submission),
         timeout: Some(STUCK),
     };
     let started = timing::enabled().then(Instant::now);
     let result = device.poll(wait);
-    if let Some(started) = started {
-        eprintln!("{}", Pacing::Retire(kind, started.elapsed()));
-    }
+    let elapsed = started.map(|start| start.elapsed());
 
     /*
      * a device lost is already handled: wgpu calls the lost callback the shell exits from, and a
@@ -100,4 +109,5 @@ fn retire(device: &Device, submission: SubmissionIndex, kind: &'static str) {
         Err(PollError::Timeout) => eprintln!("kanade: the gpu is still on a frame {STUCK:?} later"),
         Err(_) => {}
     }
+    elapsed
 }

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::FrameCallbackData;
 use wayland_client::Proxy;
@@ -148,7 +148,7 @@ impl OpenWindow {
 
         let drawn = trace.then(Instant::now);
 
-        let presented = self.present(frame.renderer);
+        let (presented, hidden_wait) = self.present(frame.renderer);
         // A final callback can have the same pixels as its predecessor. Retire
         // burst capacity even when that frame was skipped.
         if !self.frame_requested
@@ -182,6 +182,7 @@ impl OpenWindow {
                 viewed,
                 drawn,
                 presented: shown,
+                hidden_wait,
             };
             timing::log(
                 name,
@@ -285,14 +286,15 @@ impl OpenWindow {
      * output's scale (not the UI scale, which is in the drawing) goes out with the commit
      * that presenting the frame makes
      */
-    fn present(&mut self, renderer: Renderer) -> bool {
+    fn present(&mut self, renderer: Renderer) -> (bool, Option<Duration>) {
+        let mut hidden_wait = None;
         let commands = renderer.finish();
 
         if commands.is_empty() && (self.viewport.is_some() || (self.width == 1 && self.height == 1))
         {
             let size = (self.width as i32, self.height as i32);
             if self.gpu.is_none() && self.hidden_size == Some(size) {
-                return false;
+                return (false, None);
             }
 
             if self.hidden_buffer.is_none() {
@@ -300,16 +302,14 @@ impl OpenWindow {
             }
 
             if self.hidden_buffer.is_some() {
-                if let Some(mut gpu) = self.gpu.take() {
-                    gpu.release_images();
-                    crate::graphics::drain();
-                    drop(gpu);
-                    crate::graphics::release_pool();
+                if let Some(gpu) = self.gpu.take() {
+                    hidden_wait = gpu.retire_for_hidden_buffer();
+                    crate::memory::release_visit();
                     crate::allocator::trim_heap();
                 }
 
                 if self.attach_hidden_buffer(size.0, size.1) {
-                    return true;
+                    return (true, hidden_wait);
                 }
             }
         }
@@ -325,7 +325,7 @@ impl OpenWindow {
         if submitted {
             gpu.finish_spares();
         }
-        submitted
+        (submitted, hidden_wait)
     }
 
     // draw or attach a transparent 1x1 frame to keep the layer surface mapped without visual artifacts or unmap races
