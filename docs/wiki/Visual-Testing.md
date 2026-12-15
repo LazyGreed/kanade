@@ -15,6 +15,23 @@ Each capture creates a new directory. It uses the private bus, temporary home an
 
 Inspect the named PNGs side by side. White pixels in `diff-*.png` mark changes above tolerance. Use a fresh diff directory each time. Keep reviewed baselines as external artifacts and replace them only after inspecting intended changes.
 
+## Audit full screens in both tones
+
+Add `--audit` to both captures and the comparison. Use fresh directories.
+
+```sh
+run=$(mktemp -d)
+scripts/visual capture "$run/base" --audit --binary /path/to/known-good/kanade
+scripts/visual capture "$run/current" --audit --binary target/debug/kanade
+scripts/visual compare "$run/base" "$run/current" --audit --diffs "$run/diffs"
+```
+
+This adds 72 full-screen Mono images to the 36 standard crops. The audit uses `wtype` to provide a virtual keyboard for panels that request focus under headless Sway. It uses `busctl` to send a fixed notification on the private bus and checks for its card in `kanade-banners`. Each tone covers the desktop, the banner, all 18 [command-opened panels](CLI.md#surfaces) including the session menu, the detached Launcher and all 15 Settings pages visible on Sway. The private configuration enables screen time, session, weather and wallpaper. Weather has no location and the wallpaper folder starts empty. Window controls and the workspace overview show their Sway fallback states.
+
+The capture checks the UI tree and waits for the image to settle. If the selected Settings tab is outside the visible sidebar, the check relies on the page changing. Inspect `audit-dark-*.png` and `audit-light-*.png` for clipping, contrast and missing content. Pixel thresholds apply to the whole image, so small changes can pass. Clock digits, calendar dates and Health diagnostics can vary.
+
+The Sway run excludes the first-start tour, authentication prompts, lock screen and compositor-specific Settings pages. It does not exercise real system actions or populate external services.
+
 ## Niri window previews
 
 Run [scripts/niri-preview-smoke](../../scripts/niri-preview-smoke) from the repository root with a built Kanade binary. It starts Niri inside a virtual KWin display with a private D-Bus and PipeWire session. Install Niri, KWin Wayland, dbus-daemon, PipeWire, WirePlumber, wl-clipboard, GTK 3, PyGObject and Pillow. The live preview check also needs `gst-launch-1.0` with the GL and PipeWire plugins.

@@ -87,23 +87,47 @@ def layers_ready(layers, extra):
 
 
 def frames(log):
-    redraws = 0
-    work = []
-    for line in log:
-        if 'panicked at' in line:
-            raise RuntimeError(line.strip())
-        if not line.startswith('frame '):
-            continue
-        fields = line.split()
-        if fields[-4:-1] not in (['submitted', 'true', 'work_ns'], ['submitted', 'false', 'work_ns']):
-            raise ValueError(f'invalid KANADE_FRAMES record {line.strip()}')
-        redraws += 1
-        ns = int(fields[-1])
-        if ns < 0:
-            raise ValueError('negative frame duration')
-        if fields[-3] == 'true':
-            work.append(ns)
-    return redraws, sorted(work)
+    redraws, work, _ = perf['measurements'](log)
+    return redraws, work
+
+
+def transition(log):
+    # At 60 Hz six quiet refresh periods mark the end of the redraw burst.
+    # Keep skipped redraws so the analyzer can accumulate submission gaps.
+    deadline = time.monotonic() + 5
+    last = None
+    lines = []
+    while time.monotonic() < deadline:
+        batch = log.readlines()
+        lines.extend(batch)
+        if any(line.startswith('frame kanade ') for line in batch):
+            last = time.monotonic()
+        elif last is not None and time.monotonic() - last >= 0.1:
+            break
+        time.sleep(0.01)
+    else:
+        if last is not None:
+            raise RuntimeError('Island redraws did not settle')
+    return perf['measurements'](lines, 'kanade')
+
+
+def active(run, log, binary):
+    work, gaps = [], []
+    # One output, one namespace, and a new sample for each transition. Never
+    # bridge the pauses between CLI commands or mix in hotplug redraws.
+    for surface in ('controls', 'calendar', 'notifications'):
+        for action in ('open', 'close'):
+            frames(log)
+            run(binary, surface, action)
+            _, submitted, intervals = transition(log)
+            if not intervals:
+                raise RuntimeError(f'no Island submission gaps for {surface} {action}')
+            work.extend(submitted)
+            gaps.extend(intervals)
+    print('active single_output window=kanade transitions=6')
+    gaps.sort()
+    perf['report'](sorted(work), gaps)
+    return perf['percentile'](gaps, 95)
 
 
 def idle(label, pid, log, seconds):
@@ -119,7 +143,7 @@ def idle(label, pid, log, seconds):
     rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
     rate = redraws / (end - start)
     print(f'{label} idle_s={end-start:.3f} cpu_pct={cpu:.3f} rss_mib={rss:.3f} '
-          f'redraws_s={rate:.3f} submitted={len(work)}', flush=True)
+          f'redraws={redraws} redraws_s={rate:.3f} submitted={len(work)}', flush=True)
     return cpu, rss, rate
 
 
@@ -133,7 +157,7 @@ def renderer(status, expected=None):
     return pid
 
 
-def exercise(args, env, shell, log, login):
+def exercise(args, env, shell, log, login, launched):
     def run(*command):
         return sp.run(command, env=env, timeout=10, text=True, stdout=sp.PIPE, check=True)
 
@@ -156,6 +180,9 @@ def exercise(args, env, shell, log, login):
             run(args.binary, surface, 'close')
         renderer(status(), pid)
 
+    startup = wait_for('first submitted redraw', lambda: frames(log)[1], shell)
+    print(f'cold first_submission_observed_ms={(time.monotonic()-launched)*1000:.3f} '
+          f'submitted_at_probe={len(startup)} max_work_ms={startup[-1]/1e6:.3f}', flush=True)
     pid = renderer(wait_for('Kanade status', status, shell))
     print(f'renderer_pid={pid}', flush=True)
     layers(False)
@@ -170,6 +197,7 @@ def exercise(args, env, shell, log, login):
     p95 = work[(95 * len(work) - 1) // 100] / 1e6
     print(f'rounds={args.rounds} open_close_pairs={len(SURFACES)*args.rounds} '
           f'redraws={redraws} submitted={len(work)} p95_work_ms={p95:.3f}')
+    gap_p95 = active(run, log, args.binary)
     cpu, rss, rate = idle('final', pid, log, args.seconds)
     growth = rss - baseline[1]
     print(f'growth cpu_points={cpu-baseline[0]:+.3f} rss_mib={growth:+.3f} '
@@ -184,7 +212,7 @@ def exercise(args, env, shell, log, login):
     renderer(status(), pid)
     frames(log)
     for name, value in [('cpu', cpu), ('rss', rss), ('growth', growth),
-                        ('redraws', rate), ('p95', p95)]:
+                        ('redraws', rate), ('p95', p95), ('gap_p95', gap_p95)]:
         limit = getattr(args, 'max_' + name)
         if limit is not None and value > limit:
             raise RuntimeError(f'{name} {value:.6f} exceeds {limit}')
@@ -196,7 +224,7 @@ def main():
     parser.add_argument('--rounds', type=int, default=20)
     parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
     for name, unit in [('cpu', 'PERCENT'), ('rss', 'MIB'), ('growth', 'MIB'),
-                       ('redraws', 'PER_SECOND'), ('p95', 'MS')]:
+                       ('redraws', 'PER_SECOND'), ('p95', 'MS'), ('gap-p95', 'MS')]:
         parser.add_argument('--max-' + name, type=perf['limit'], metavar=unit)
     args = parser.parse_args()
     if min(args.rounds, args.seconds) < 1:
@@ -207,16 +235,18 @@ def main():
         home = Path(directory).resolve()
         env = smoke['setup'](home, 'umbriel')
         env['KANADE_FRAMES'] = '1'
+        env['KANADE_REDUCED_MOTION'] = '0'
         with service(['dbus-daemon', '--nofork', f'--config-file={home}/bus.conf'], env) as bus:
             wait_for('private bus', (home / 'bus').is_socket, bus)
             with service(['umbriel', '-c', home / 'compositor.conf'], env) as wm, logind(home, env) as login:
                 env['WAYLAND_DISPLAY'] = wait_for('Wayland socket', lambda: next(
                     (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
                 path = home / 'renderer.log'
+                launched = time.monotonic()
                 with path.open('w') as output, path.open(errors='replace') as log, sp.Popen(
                         [args.binary], env=env, stdout=output, stderr=output, start_new_session=True) as shell:
                     try:
-                        exercise(args, env, shell, log, login)
+                        exercise(args, env, shell, log, login, launched)
                     finally:
                         try:
                             os.killpg(shell.pid, signal.SIGTERM)

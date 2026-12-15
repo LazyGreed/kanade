@@ -6,6 +6,7 @@ import runpy
 import subprocess as sp
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -52,6 +53,48 @@ class VisualTest(unittest.TestCase):
         self.assertIn('FAIL paper-light-controls.png', result.stderr)
         self.assertIn('FAIL mono-dark-island.png: size changed', result.stderr)
         self.assertEqual(self.compare('--max-changed', 'nan').returncode, 2)
+
+    def test_audit_cases(self):
+        for tone in ('dark', 'light'):
+            cases = {surface for _, mode, surface in visual['AUDIT_CASES'] if mode == tone}
+            self.assertEqual(len(cases), 36)
+            self.assertTrue({'banner', 'session', 'launcher-detached', 'weather', 'settings-health'} <= cases)
+        for folder in (self.baseline, self.actual):
+            for case in visual['AUDIT_CASES']:
+                Image.new('RGB', (10, 10)).save(folder / ('-'.join(case) + '.png'))
+        self.assertEqual(self.compare('--audit').returncode, 0)
+        (self.actual / 'audit-light-calendar.png').unlink()
+        result = self.compare('--audit')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL audit-light-calendar.png', result.stderr)
+
+    def test_banner_uses_private_bus(self):
+        env = {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/private/bus'}
+        with patch.object(sp, 'run') as run:
+            visual['notify'](env)
+        command = run.call_args.args[0]
+        self.assertIn('--address=unix:path=/private/bus', command)
+        self.assertIn('Notify', command)
+        self.assertIs(run.call_args.kwargs['env'], env)
+        self.assertTrue(run.call_args.kwargs['check'])
+
+    def test_audit_rejects_stale_panels(self):
+        def visible(surface, name, node):
+            return visual['audit_visible'](surface, {'windows': [{'name': name, 'nodes': [node]}]})
+
+        self.assertTrue(visible('banner', 'kanade-banners', {'id': 'banner'}))
+        self.assertFalse(visible('banner', 'kanade', {'id': 'banner'}))
+        self.assertFalse(visible('banner', 'kanade-banners', {'id': 'dismiss'}))
+        pad = {'id': 'island/pad', 'label': 'Session'}
+        self.assertTrue(visible('session', 'kanade', pad))
+        self.assertFalse(visible('timer', 'kanade', pad))
+        self.assertFalse(visible('launcher-detached', 'kanade', {'id': 'search'}))
+        tab = {'role': 'tab', 'id': 'settings pages/motion', 'selected': True}
+        self.assertTrue(visible('settings-motion', 'settings', tab))
+        self.assertFalse(visible('settings-data', 'settings', tab))
+        self.assertFalse(visible('settings-motion', 'settings', dict(tab, selected=False)))
+        self.assertFalse(visible('settings-motion', 'settings', dict(tab, id='options/motion')))
+        self.assertTrue(visible('settings-motion', 'settings', dict(tab, id='motion')))
 
     def test_motion(self):
         frames = [Image.new('RGB', (10, 10), (level, 0, 0)) for level in (0, 60, 120, 180)]

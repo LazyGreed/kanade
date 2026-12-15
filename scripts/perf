@@ -2,7 +2,7 @@
 """Measure an idle renderer PID or analyze one KANADE_FRAMES=1 run.
 
 scripts/perf idle PID [--seconds 30] [--max-cpu PERCENT] [--max-rss MIB]
-scripts/perf frames LOG [--hz 120 --max-misses COUNT]
+scripts/perf frames LOG [--hz 120 --max-misses COUNT] [--max-gap-misses COUNT]
 Exit 1 for a budget overrun, 2 for invalid or unavailable measurements.
 """
 
@@ -44,32 +44,75 @@ def idle(args):
             (args.max_rss is not None and rss > args.max_rss))
 
 
-def frames(args):
+def records(log):
+    for line in log:
+        if 'panicked at' in line:
+            raise RuntimeError(line.strip())
+        if not line.startswith('frame '):
+            continue
+        fields = line.split()
+        if fields[-4:-1] not in (['submitted', 'true', 'work_ns'], ['submitted', 'false', 'work_ns']):
+            raise ValueError(f'invalid KANADE_FRAMES record {line.strip()}')
+        ns = int(fields[-1])
+        if ns < 0:
+            raise ValueError('negative frame duration')
+        gap = float(fields[4]) if fields[3] == 'gap' else None
+        if gap is not None and (not math.isfinite(gap) or gap < 0):
+            raise ValueError('invalid frame gap')
+        yield fields[1], gap, ns if fields[-3] == 'true' else None
+
+
+def measurements(log, window=None):
+    redraws = 0
     work = []
-    with args.log.open(errors='replace') as log:
-        for line in log:
-            if not line.startswith('frame '):
-                continue
-            fields = line.split()
-            if fields[-4:-1] == ['submitted', 'true', 'work_ns']:
-                ns = int(fields[-1])
-                if ns < 0:
-                    raise ValueError('negative frame duration')
-                work.append(ns)
-            elif fields[-4:-1] != ['submitted', 'false', 'work_ns']:
-                raise ValueError('missing frame submission data, capture a fresh KANADE_FRAMES=1 log')
+    gaps = []
+    elapsed = {}
+    for name, gap, ns in records(log):
+        if window is not None and name != window:
+            continue
+        redraws += 1
+        # Runtime advances last_frame even when the redraw skips submission.
+        # A zero gap may be the first redraw of a newly created window.
+        if not gap:
+            elapsed.pop(name, None)
+        elif name in elapsed:
+            elapsed[name] += round(gap * 1_000_000)
+        if ns is not None:
+            work.append(ns)
+            if name in elapsed:
+                gaps.append(elapsed[name])
+            elapsed[name] = 0
+    return redraws, sorted(work), sorted(gaps)
+
+
+def percentile(samples, p):
+    return samples[(len(samples)*p-1)//100] / 1e6
+
+
+def report(work, gaps, hz=None, max_work=None, max_gap=None):
     if not work:
         raise ValueError('no submitted frames')
-    work.sort()
-    n = len(work)
-    print(f'submitted={n}', *(f'p{p}_ms={work[(n*p-1)//100]/1e6:.6f}' for p in (50, 95, 99)))
+    if not gaps and max_gap is not None:
+        raise ValueError('no measured submission gaps')
+    print(f'submitted={len(work)}', *(f'p{p}_ms={percentile(work, p):.6f}' for p in (50, 95, 99)))
+    print(f'gaps={len(gaps)}', *(f'gap_p{p}_ms={percentile(gaps, p):.3f}' for p in (50, 95, 99) if gaps),
+          f'gap_max_ms={gaps[-1]/1e6:.3f}' if gaps else 'gap_max_ms=unavailable')
     failed = False
-    for hz in (60, 120, 144):
-        misses = sum(ns * hz > 1_000_000_000 for ns in work)
-        print(f'hz={hz} budget_ms={1000/hz:.6f} work_misses={misses}')
-        if hz == args.hz and misses > args.max_misses:
-            failed = True
+    for rate in (60, 120, 144):
+        misses = sum(ns * rate > 1_000_000_000 for ns in work)
+        late = sum(ns * rate > 1_000_000_000 for ns in gaps)
+        print(f'hz={rate} budget_ms={1000/rate:.6f} work_misses={misses} '
+              f'gap_misses={late if gaps else "unavailable"}')
+        if rate == hz:
+            failed = ((max_work is not None and misses > max_work) or
+                      (max_gap is not None and late > max_gap))
     return failed
+
+
+def frames(args):
+    with args.log.open(errors='replace') as log:
+        _, work, gaps = measurements(log, args.window)
+    return report(work, gaps, args.hz, args.max_misses, args.max_gap_misses)
 
 
 def main():
@@ -85,18 +128,22 @@ def main():
     log.add_argument('log', type=Path)
     log.add_argument('--hz', type=int, choices=(60, 120, 144), help='check this rate, zero overruns allowed by default')
     log.add_argument('--max-misses', type=int)
+    log.add_argument('--window', help='only analyze this frame log namespace')
+    log.add_argument('--max-gap-misses', type=int, help='limit gaps between submitted redraw starts')
     log.set_defaults(run=frames)
     args = parser.parse_args()
     if args.run == idle:
         if args.pid <= 0 or args.seconds <= 0:
             parser.error('PID and seconds must be positive')
-    elif args.max_misses is None:
-        args.max_misses = 0
-    elif args.hz is None or args.max_misses < 0:
-        parser.error('--max-misses requires --hz and a nonnegative count')
+    else:
+        for count in (args.max_misses, args.max_gap_misses):
+            if count is not None and (args.hz is None or count < 0):
+                parser.error('miss limits require --hz and a nonnegative count')
+        if args.max_misses is None:
+            args.max_misses = 0
     try:
         return int(args.run(args))
-    except (OSError, ValueError, IndexError, OverflowError) as error:
+    except (OSError, RuntimeError, ValueError, IndexError, OverflowError) as error:
         parser.error(str(error))
 
 
