@@ -140,6 +140,16 @@ pub(crate) struct Look<'a> {
 pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32, placement: Placement) {
     let column = column(pixmap.height() as f32 / scale);
     let x = placement.middle(pixmap.width() as f32 / scale);
+    let (low, high) = luminance_range(
+        pixmap,
+        x * scale,
+        (column.date_top + 68.0) * scale,
+        420.0 * scale,
+        76.0 * scale,
+    );
+    if low >= 0.18 || high <= 0.18 {
+        return;
+    }
     feather(
         pixmap,
         color,
@@ -149,8 +159,8 @@ pub(crate) fn scrim(pixmap: &mut Pixmap, color: Color, scale: f32, placement: Pl
     );
 }
 
-// Sample the fitted name, since the clock and the landscape below it can have opposite tones.
-fn name_ink(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, scale: f32) -> Color {
+// Sample every pixel so that a bright detail on dark artwork cannot hide in the mean.
+fn luminance_range(pixmap: &Pixmap, x: f32, y: f32, width: f32, half_height: f32) -> (f32, f32) {
     static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
         std::array::from_fn(|i| {
             let c = i as f32 / 255.0;
@@ -163,8 +173,8 @@ fn name_ink(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, scale: f32) -> Colo
     });
     let left = (x - width / 2.0).floor() as u32;
     let right = ((x + width / 2.0).ceil() as u32).min(pixmap.width());
-    let top = (y - NAME * scale * 0.65).floor() as u32;
-    let bottom = ((y + NAME * scale * 0.65).ceil() as u32).min(pixmap.height());
+    let top = (y - half_height).floor() as u32;
+    let bottom = ((y + half_height).ceil() as u32).min(pixmap.height());
     let (mut low, mut high) = (1.0_f32, 0.0_f32);
     for row in top..bottom {
         for col in left..right {
@@ -176,6 +186,18 @@ fn name_ink(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, scale: f32) -> Colo
             high = high.max(luma);
         }
     }
+    (low, high)
+}
+
+// Preparation already evened out busy regions. The center now identifies the contrasting ink.
+fn clock_ink(pixmap: &Pixmap, x: f32, y: f32) -> Color {
+    let (low, _) = luminance_range(pixmap, x, y, 2.0, 1.0);
+    let value = if low >= 0.18 { 0 } else { 255 };
+    Color::rgba(value, value, value, 255)
+}
+
+fn name_ink(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, scale: f32) -> Color {
+    let (low, high) = luminance_range(pixmap, x, y, width, NAME * scale * 0.65);
     // At 0.18 relative luminance either black or white clears 4.5:1.
     if low >= 0.18 {
         return Color::rgba(0, 0, 0, 255);
@@ -328,12 +350,20 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
     let middle = scene.preferences.placement.middle(logical_width);
     let span = 2.0 * middle.min(logical_width - middle);
     let available = (span - 32.0).max(1.0) * scale;
+    let column = column(logical_height);
+    let clock = match (prepared, &scene.backdrop) {
+        (Some(image), Backdrop::Wallpaper { .. }) => {
+            clock_ink(image, middle * scale, (column.date_top + 68.0) * scale)
+        }
+        _ => palette.text,
+    };
     let text = |pixmap: &mut Pixmap,
                 font: fn(&Faces) -> &Font,
                 text: &str,
                 size: f32,
                 baseline: &dyn Fn(&Line) -> f32,
-                account_y: Option<f32>| {
+                account_y: Option<f32>,
+                ink: Color| {
         let Some(faces) = look.faces else { return };
         let font = font(faces).family(&faces.fallbacks, text);
         let mut line = font.shape(text, size * scale, false);
@@ -345,12 +375,11 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             (Some(y), Some(_), Backdrop::Wallpaper { .. }) => {
                 name_ink(pixmap, middle * scale, y * scale, line.width, scale)
             }
-            _ => palette.text,
+            _ => ink,
         };
         font.draw(pixmap, &line, (x, baseline(&line) * scale), ink, 1.0);
     };
 
-    let column = column(logical_height);
     let field = field(look);
     let status_top = field.y + HEIGHT + 14.0;
     let name_middle = field.y - 26.0;
@@ -381,6 +410,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
             if compact { BODY } else { DATE },
             &|line| date_top + line.cap / scale,
             None,
+            clock,
         );
         let font = faces.display.family(&faces.fallbacks, &look.scene.time);
         let (digits, suffix) = match look.scene.time.rsplit_once(' ') {
@@ -414,13 +444,13 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
                     );
                 }
             }
-            font.draw(pixmap, &line, (x, baseline), palette.text, 1.0);
+            font.draw(pixmap, &line, (x, baseline), clock, 1.0);
             if let Some(half) = half {
                 font.draw(
                     pixmap,
                     &half,
                     (x + width - half.width, baseline),
-                    palette.text,
+                    clock,
                     1.0,
                 );
             }
@@ -450,6 +480,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
         NAME,
         &|name| name_middle + (name.ascender - name.descender) / scale / 2.0,
         Some(name_middle),
+        palette.text,
     );
     player::draw(&mut pixmap, look);
 
@@ -493,6 +524,7 @@ pub(crate) fn paint(look: &Look, (width, height): (u32, u32)) -> Option<Pixmap> 
                     AVATAR * 0.42,
                     &|line| avatar_top + AVATAR / 2.0 + line.cap / scale / 2.0,
                     None,
+                    palette.text,
                 );
             }
         }
