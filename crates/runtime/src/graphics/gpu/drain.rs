@@ -1,7 +1,9 @@
 use std::cell::{Cell, RefCell};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vello::wgpu::{Device, PollError, PollType, SubmissionIndex};
+
+use crate::timing::{self, Pacing};
 
 use super::shared;
 
@@ -60,16 +62,7 @@ pub(crate) fn after_frame() {
         return;
     };
 
-    let wait = PollType::Wait {
-        submission_index: Some(submission),
-        timeout: Some(STUCK),
-    };
-
-    match shared.device.poll(wait) {
-        Ok(_) => PENDING.set(0),
-        Err(PollError::Timeout) => eprintln!("kanade: the gpu is still on a frame {STUCK:?} later"),
-        Err(_) => {}
-    }
+    retire(&shared.device, submission, "previous");
 }
 
 // full GPU drain used when hiding/closing a window or dropping its GPU resources
@@ -83,17 +76,26 @@ pub(crate) fn drain() {
         return;
     };
 
+    retire(&shared.device, submission, "drain");
+}
+
+fn retire(device: &Device, submission: SubmissionIndex, kind: &'static str) {
     let wait = PollType::Wait {
         submission_index: Some(submission),
         timeout: Some(STUCK),
     };
+    let started = timing::enabled().then(Instant::now);
+    let result = device.poll(wait);
+    if let Some(started) = started {
+        eprintln!("{}", Pacing::Retire(kind, started.elapsed()));
+    }
 
     /*
      * a device lost is already handled: wgpu calls the lost callback the shell exits from, and a
      * fatal error in the poll itself panics. what is left is a gpu still on a frame, whose
      * resources the next drain frees
      */
-    match shared.device.poll(wait) {
+    match result {
         Ok(_) => PENDING.set(0),
         Err(PollError::Timeout) => eprintln!("kanade: the gpu is still on a frame {STUCK:?} later"),
         Err(_) => {}

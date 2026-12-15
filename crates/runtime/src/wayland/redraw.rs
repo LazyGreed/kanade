@@ -61,7 +61,8 @@ impl OpenWindow {
         // a later change to one of these services draws this window again
         self.reads = reads;
 
-        let viewed = Instant::now();
+        let trace = timing::enabled();
+        let viewed = trace.then(Instant::now);
 
         let name = content.name();
 
@@ -145,7 +146,7 @@ impl OpenWindow {
             self.ask_for_frame();
         }
 
-        let drawn = Instant::now();
+        let drawn = trace.then(Instant::now);
 
         let presented = self.present(frame.renderer);
         // A final callback can have the same pixels as its predecessor. Retire
@@ -166,34 +167,33 @@ impl OpenWindow {
          * the frame is on screen, so its time is measured; the wait below frees what it held and
          * would otherwise be counted as part of presenting, drain.rs
          */
-        let shown = Instant::now();
-
-        if presented {
+        let shown = if presented {
+            let shown = Instant::now();
             crate::graphics::after_frame();
-        }
-
-        let timing = Timing {
-            started,
-            target,
-            viewed,
-            drawn,
-            presented: shown,
-        };
-
-        if presented {
             crate::diagnostics::record(shown.duration_since(started));
+            Some(shown)
+        } else {
+            trace.then(Instant::now)
+        };
+        if let (Some(viewed), Some(drawn), Some(shown)) = (viewed, drawn, shown) {
+            let timing = Timing {
+                started,
+                target,
+                viewed,
+                drawn,
+                presented: shown,
+            };
+            timing::log(
+                name,
+                self.width,
+                self.height,
+                self.last_frame,
+                &timing,
+                presented,
+                self.gpu.as_ref(),
+            );
+            self.last_frame = Some(started);
         }
-        timing::log(
-            name,
-            self.width,
-            self.height,
-            self.last_frame,
-            &timing,
-            presented,
-            self.gpu.as_ref(),
-        );
-
-        self.last_frame = Some(started);
 
         // a skipped frame commits nothing, so the request goes out on its own
         if !presented && (request || changed) {
@@ -261,7 +261,22 @@ impl OpenWindow {
 
         let surface = self.role.wl_surface();
 
-        surface.frame(&self.qh, FrameCallbackData(surface.clone()));
+        let callback = FrameCallbackData(surface.clone());
+        if timing::enabled() {
+            surface.frame(
+                &self.qh,
+                super::compositor::TimedFrame {
+                    callback,
+                    requested: Instant::now(),
+                    name: match self.view {
+                        View::Normal(..) => "normal",
+                        _ => self.name,
+                    },
+                },
+            );
+        } else {
+            surface.frame(&self.qh, callback);
+        }
     }
 
     /*
