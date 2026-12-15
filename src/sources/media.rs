@@ -484,6 +484,7 @@ struct Watcher {
 
     // what Playback holds, so a tick that changes nothing does not write
     published: Option<Playback>,
+    shown_owner: Option<String>,
 
     // when to ask the shown player where it is next
     tick: Option<Instant>,
@@ -502,6 +503,12 @@ impl Watcher {
             .or_else(|| players.open.first_key_value())
     }
 
+    // A bus name can move directly to another owner without disappearing first.
+    fn previous_deck(&self, name: &str, player: &Player) -> Option<&Deck> {
+        let deck = self.published.as_ref()?.shown.as_ref()?;
+        (deck.name == name && self.shown_owner.as_deref()? == player.owner).then_some(deck)
+    }
+
     // writes what the open Surface shows when it changed, and times the next tick
     fn show(&mut self, players: &Players, watching: bool, now: Instant) {
         if !watching {
@@ -510,22 +517,19 @@ impl Watcher {
         }
 
         self.timings = IslandService::read().timings();
-        let last = self
-            .published
-            .as_ref()
-            .and_then(|published| published.shown.clone());
+        let shown = self.shown(players);
 
         // when the shown lyric line changes, if it will
         let mut line_in = None;
 
-        let deck = self.shown(players).map(|(name, player)| {
+        let deck = shown.map(|(name, player)| {
             let seen = Seen::of(name, player);
             let accent = seen.track.accent.map(|(r, g, b)| Color::rgb(r, g, b));
 
             // a track shown before dissolves to this one, a Surface just opened shows it at once
-            let (track, tint) = match last {
-                Some(last) if last.name == *name => {
-                    let (mut track, mut tint) = (last.track, last.accent);
+            let (track, tint) = match self.previous_deck(name, player) {
+                Some(last) => {
+                    let (mut track, mut tint) = (last.track.clone(), last.accent);
 
                     let response = self.timings.for_motion(self.timings.track_change());
                     track.to(seen.track, response, now);
@@ -557,6 +561,7 @@ impl Watcher {
             }
         });
 
+        self.shown_owner = shown.map(|(_, player)| player.owner.clone());
         if deck.is_none() {
             lyrics::stop();
         }
@@ -633,6 +638,7 @@ impl Watcher {
         self.page = None;
         self.tick = None;
         self.published = None;
+        self.shown_owner = None;
     }
 }
 
@@ -1239,6 +1245,34 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn artwork_transitions_never_follow_a_replacement_owner() {
+        let mut p = player(&[], &[]);
+        let mut watcher = Watcher::default();
+        let motion = watcher.timings.motion;
+        watcher.shown_owner = Some(p.owner.clone());
+        watcher.published = Some(Playback {
+            shown: Some(Deck {
+                name: "mpv".into(),
+                track: Dissolve::new(Track::default(), motion),
+                timeline: p.timeline,
+                lyric: None,
+                accent: Tint::new(None, motion),
+                can_play: false,
+                can_pause: false,
+                can_previous: false,
+                can_next: false,
+                can_seek: false,
+            }),
+            ..Playback::default()
+        });
+
+        assert!(watcher.previous_deck("mpv", &p).is_some());
+        assert!(watcher.previous_deck("other", &p).is_none());
+        p.owner = ":1.3".into();
+        assert!(watcher.previous_deck("mpv", &p).is_none());
     }
 
     #[test]
