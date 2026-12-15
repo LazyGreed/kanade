@@ -1,6 +1,8 @@
 //! The Island at Rest, its time Peek and the Tray strip's lead.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
 use kanade_runtime::service::Service;
@@ -14,6 +16,7 @@ use crate::config::{self, Config};
 use crate::icon::Icon;
 use crate::island::activity::Activity;
 use crate::island::geometry::{self, Shape};
+use crate::island::motion::Mode;
 use crate::island::presentation::{Content, Presentation};
 use crate::modules;
 use crate::sources::battery::BatteryLevel;
@@ -158,19 +161,67 @@ pub(super) fn charge_accent(charge: Charge) -> Option<kanade_runtime::Color> {
     }
 }
 
-// the battery's percent and its icon, tinted semantically while charging or low
-pub(super) fn battery_readout(charge: Charge) -> Row {
+const PULSE: Duration = Duration::from_millis(600);
+
+#[derive(Default)]
+struct BatteryPulse {
+    previous: Option<RestBatteryState>,
+    started: Option<Instant>,
+}
+
+impl BatteryPulse {
+    fn sample(&mut self, state: RestBatteryState, motion: Mode, now: Instant) -> Option<f32> {
+        let previous = self.previous.replace(state);
+        if motion == Mode::Reduced {
+            self.started = None;
+        } else if previous.is_some_and(|old| old != state) {
+            self.started = Some(now);
+        }
+
+        let elapsed = now.saturating_duration_since(self.started?);
+        if elapsed >= PULSE {
+            self.started = None;
+            return None;
+        }
+        let phase = std::f32::consts::PI * elapsed.div_duration_f32(PULSE);
+        Some(1.0 - 0.3 * phase.sin().powi(2))
+    }
+}
+
+thread_local! {
+    static PULSES: RefCell<HashMap<String, BatteryPulse>> = RefCell::default();
+}
+
+pub(super) fn battery_tones(charge: Charge) -> (kanade_runtime::Color, kanade_runtime::Color) {
     let island = theme::island();
-    let signals = theme::signals();
     let icon_tone = charge_accent(charge).unwrap_or(island.on_surface_variant);
     let text_tone = match rest_battery_state(charge) {
         RestBatteryState::Critical | RestBatteryState::Low => icon_tone,
         _ => island.on_surface_variant,
     };
+    let opacity = super::shape::drawn_output().and_then(|(output, _)| {
+        PULSES.with_borrow_mut(|pulses| {
+            pulses.entry(output).or_default().sample(
+                rest_battery_state(charge),
+                config::get().island.motion,
+                Instant::now(),
+            )
+        })
+    });
+    if let Some(opacity) = opacity {
+        kanade_runtime::request_frame();
+        (theme::faded(icon_tone, opacity), text_tone)
+    } else {
+        (icon_tone, text_tone)
+    }
+}
+
+pub(super) fn battery_readout(charge: Charge) -> Row {
+    let (icon_tone, text_tone) = battery_tones(charge);
     let mut parts: Vec<Box<dyn Widget>> = Vec::new();
 
     if charge.charging {
-        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, signals.privacy)));
+        parts.push(Box::new(Icon::Bolt.on(geometry::BOLT, icon_tone)));
     }
 
     parts.push(Box::new(
@@ -539,6 +590,33 @@ mod tests {
             }),
             RestBatteryState::Normal
         );
+    }
+
+    #[test]
+    fn battery_pulses_only_on_state_changes_and_settles() {
+        use RestBatteryState::*;
+
+        let mut pulse = BatteryPulse::default();
+        let now = Instant::now();
+        let level = |percent| {
+            rest_battery_state(Charge {
+                percent,
+                charging: false,
+            })
+        };
+        assert_eq!(pulse.sample(level(22), Mode::Spring, now), None);
+        assert_eq!(pulse.sample(level(21), Mode::Spring, now), None);
+        assert_eq!(pulse.sample(level(20), Mode::Spring, now), Some(1.0));
+        let middle = now + PULSE / 2;
+        assert_eq!(pulse.sample(level(19), Mode::Spring, middle), Some(0.7));
+        let later = now + PULSE;
+        assert_eq!(pulse.sample(Low, Mode::Spring, later), None);
+        assert!(pulse.sample(Critical, Mode::Spring, later).is_some());
+        let end = later + PULSE;
+        assert!(pulse.sample(Charging, Mode::Spring, end).is_some());
+        assert_eq!(pulse.sample(Charging, Mode::Reduced, end), None);
+        assert_eq!(pulse.sample(Normal, Mode::Reduced, end), None);
+        assert_eq!(pulse.sample(Normal, Mode::Spring, end), None);
     }
 
     #[test]
