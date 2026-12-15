@@ -1,5 +1,5 @@
 //! The Timer Surface: a preset, a custom countdown or a pomodoro, and while
-//! one runs its time left with Pause or Resume, Skip for a pomodoro, and Cancel. It asks the
+//! one runs its time left with Pause or Resume, +5 min or Skip, and Cancel. It asks the
 //! timer (`sources::timer`) as `kanade timer` does, so the island shows it at once. The arrows
 //! move a ring between the targets, Enter or Space presses it.
 
@@ -11,10 +11,9 @@ use kanade_runtime::{Center, Column, End, Key, Rectangle, Row, Start, Text, chil
 
 use super::pad::{self, Focus};
 use crate::icon::Icon;
-use crate::island::activity::{Countdown, Round};
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
-use crate::sources::timer::{self, Lengths, Request};
+use crate::sources::timer::{self, Lengths, Reading, Request};
 use crate::theme;
 
 const MINUTE: u64 = 60;
@@ -46,6 +45,7 @@ enum At {
     Back,
     Pause,
     Resume,
+    Extend(u64),
     Skip,
     Cancel,
 }
@@ -112,6 +112,7 @@ impl Draft {
             At::Pomodoro => return Some(Request::Pomodoro(Lengths::default())),
             At::Pause => return Some(Request::Pause),
             At::Resume => return Some(Request::Resume),
+            At::Extend(serial) => return Some(Request::Extend(serial)),
             At::Skip => return Some(Request::Skip(None)),
             At::Cancel => return Some(Request::Cancel),
         }
@@ -121,7 +122,7 @@ impl Draft {
     }
 }
 
-fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<(At, f32)>> {
+fn grid(running: Option<&Reading>, editing: bool) -> Vec<Vec<(At, f32)>> {
     let row: Vec<At> = match running {
         None if editing => {
             return vec![
@@ -134,15 +135,17 @@ fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<
             .map(At::Preset)
             .chain([At::Pomodoro])
             .collect(),
-        Some((countdown, round)) => {
-            let mut row = vec![if countdown.paused.is_some() {
+        Some(timer) => {
+            let mut row = vec![if timer.countdown.paused.is_some() {
                 At::Resume
             } else {
                 At::Pause
             }];
 
-            if round.is_some() {
+            if timer.round.is_some() {
                 row.push(At::Skip);
+            } else if let Some(serial) = timer.extension {
+                row.push(At::Extend(serial));
             }
 
             row.push(At::Cancel);
@@ -177,7 +180,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         .flatten();
 
     match (running, minutes) {
-        (Some((countdown, round)), _) => pad::frame("Timer", reading(&countdown, round, ring)),
+        (Some(timer), _) => pad::frame("Timer", reading(timer, &grid[0], ring)),
         (None, Some(minutes)) => {
             let line = if draft.starting {
                 format!("Starting {minutes} min…")
@@ -252,13 +255,13 @@ fn tiles(ring: Option<At>, custom: Row) -> Rectangle {
 
 // the time left, then what the timer takes along the bottom
 fn reading(
-    countdown: &Countdown,
-    round: Option<Round>,
+    timer: Reading,
+    row: &[(At, f32)],
     ring: Option<At>,
 ) -> impl kanade_runtime::Widget + use<> {
-    let clock = timer::clock(countdown, Instant::now());
+    let clock = timer::clock(&timer.countdown, Instant::now());
 
-    let line = match (countdown.paused, round) {
+    let line = match (timer.countdown.paused, timer.round) {
         (Some(_), Some(round)) => format!("{} paused  {clock}", timer::phase(round.phase)),
         (Some(_), None) => format!("Paused  {clock}"),
         (None, Some(round)) => format!("{}  {clock}", timer::phase(round.phase)),
@@ -267,9 +270,9 @@ fn reading(
 
     let said = pad::reading(Icon::Stopwatch, line);
 
-    let pills = pills(&grid(Some(&(*countdown, round)), false)[0], ring);
+    let pills = pills(row, ring);
 
-    let pills = if round.is_some() {
+    let pills = if row.len() == 3 {
         Row::new(vec![Box::new(
             Rectangle::new()
                 .width(pad::WIDTH)
@@ -311,6 +314,7 @@ fn node(at: At) -> &'static str {
         At::Back => "back",
         At::Pause => "pause",
         At::Resume => "resume",
+        At::Extend(_) => "extend",
         At::Skip => "skip",
         At::Cancel => "cancel",
     }
@@ -327,6 +331,7 @@ fn label(at: At) -> &'static str {
         At::Back => "Back",
         At::Pause => "Pause",
         At::Resume => "Resume",
+        At::Extend(_) => timer::EXTEND_LABEL,
         At::Skip => "Skip",
         At::Cancel => "Cancel",
     }
@@ -380,6 +385,28 @@ fn activate(mut focus: Focus<At>, draft: &mut Draft, at: At) -> (Focus<At>, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_extends_only_the_displayed_countdown() {
+        let mut timer = Reading {
+            countdown: crate::island::activity::Countdown::new(
+                Duration::from_secs(60),
+                Instant::now(),
+            ),
+            round: None,
+            extension: Some(7),
+        };
+        let targets = grid(Some(&timer), false);
+        let focus = Focus::<At>::default().of(1, true);
+        let (focus, _) = focus.step(Key::Right, &targets).unwrap();
+        let (focus, at) = focus.step(Key::Enter, &targets).unwrap();
+        let at = at.unwrap();
+        assert_eq!(label(at), "+5 min");
+        let (_, request) = activate(focus, &mut Draft::default(), at);
+        assert_eq!(request, Some(Request::Extend(7)));
+        timer.extension = Some(8);
+        assert!(super::super::grid::find(&grid(Some(&timer), false), &at).is_none());
+    }
 
     #[test]
     fn custom_countdown_from_the_keyboard() {
