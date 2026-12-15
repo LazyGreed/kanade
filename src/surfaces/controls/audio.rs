@@ -169,47 +169,57 @@ pub fn sound(
     .gap(GAP)
 }
 
+fn stream_title(stream: &Stream) -> String {
+    match stream
+        .title
+        .as_deref()
+        .filter(|detail| !detail.is_empty() && *detail != stream.app)
+    {
+        Some(detail) => format!("{} · {detail}", stream.app),
+        None => stream.app.clone(),
+    }
+}
+
+// The stream can scroll out of view while its route remains visible.
+fn route_title(stream: &Stream) -> String {
+    let kind = if stream.plays { "Output" } else { "Mic" };
+    format!("{kind} · {}", stream_title(stream))
+}
+
 fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
-    let (icon, action, custom, fallback) = if stream.plays {
-        (
-            Icon::Speaker(100),
-            "Change output",
-            "Custom output",
-            "Default output",
-        )
+    let (icon, action) = if stream.plays {
+        (Icon::Speaker(100), "Change output")
     } else {
-        (
-            Icon::Microphone,
-            "Change mic",
-            "Custom microphone",
-            "Default microphone",
-        )
+        (Icon::Microphone, "Change mic")
     };
     let target = stream
         .target
         .and_then(|node| devices.iter().find(|device| device.node == node));
-    let (name, status) = match target {
-        Some(device) => (device.name.as_str(), custom),
-        None => (
-            devices
-                .iter()
-                .find(|device| device.default)
-                .map_or(fallback, |device| device.name.as_str()),
-            "System default",
+    let destination = match target {
+        Some(device) => format!("Pinned · {}", device.name),
+        None => devices.iter().find(|device| device.default).map_or_else(
+            || String::from("System default"),
+            |device| format!("Default · {}", device.name),
         ),
     };
+    let title = route_title(stream);
+    let leading = Rectangle::new()
+        .width(BADGE + 20.0)
+        .height(BADGE)
+        .align_child(End, Center)
+        .child(icon.on(16.0, theme::island().on_surface_variant));
     list::row(
-        Box::new(list::badge(icon, target.is_some())),
-        name,
-        Some((status, false)),
-        children![list::label(action), Icon::Forward.draw(14.0)],
+        Box::new(leading),
+        &title,
+        Some((&destination, false)),
+        children![Icon::Forward.draw(16.0)],
         ring,
         Some(at),
     )
     .semantics(|| {
         Semantics::new(Role::Button, "route")
             .label(action)
-            .content(name)
+            .content(format!("{title} · {destination}"))
     })
 }
 
@@ -243,7 +253,7 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
         Line::Speaker => level(
             at,
             speaker(defaults.speaker),
-            ("Output", None),
+            "Speaker output",
             Slider::Speaker,
             defaults.speaker,
             ring,
@@ -251,7 +261,7 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
         Line::Microphone => level(
             at,
             microphone(defaults.microphone),
-            ("Input", None),
+            "Microphone input",
             Slider::Microphone,
             defaults.microphone,
             ring,
@@ -268,7 +278,7 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
             level(
                 at,
                 icon,
-                (&stream.app, stream.title.as_deref()),
+                &stream_title(stream),
                 Slider::Stream(stream.node),
                 stream.level,
                 ring,
@@ -300,7 +310,7 @@ fn microphone(level: Level) -> Icon {
 fn level(
     at: At,
     icon: Icon,
-    (name, detail): (&str, Option<&str>),
+    name: &str,
     slider: Slider,
     Level { volume, muted }: Level,
     ring: bool,
@@ -311,20 +321,16 @@ fn level(
         theme::island().primary
     };
 
-    // as wide as a device's badge, so the names line up
-    let icon = list::badge(icon, !muted)
+    let app = matches!(at, At::Stream(_));
+    let icon = list::badge(icon, !muted && !app)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Toggle, "mute").checked(muted))
         .on_click(super::super::on_left(move || {
             super::click(Act::Press(at.clone()));
         }));
 
-    let title = match detail.filter(|detail| !detail.is_empty() && *detail != name) {
-        Some(detail) => format!("{name} · {detail}"),
-        None => name.to_owned(),
-    };
     let mut words = children![
-        Text::new(title)
+        Text::new(name)
             .size(theme::text::LABEL)
             .color(theme::island().on_surface)
             .weight(theme::text::SEMIBOLD)
@@ -366,7 +372,7 @@ fn level(
                 .align(Center),
             ring,
         )
-        .fill(if ring {
+        .fill(if ring || !app {
             theme::island().surface_container_high
         } else {
             theme::island().surface_container
@@ -385,7 +391,13 @@ fn status(
     } else if switching.failed(device.node, direction) {
         Some(("Couldn\u{2019}t switch", true))
     } else if device.default {
-        Some(("Default", false))
+        Some((
+            match direction {
+                Direction::Output => "Default output",
+                Direction::Input => "Default input",
+            },
+            false,
+        ))
     } else {
         Some(("Set as default", false))
     }
@@ -414,7 +426,13 @@ fn device(
     }
 
     list::row(
-        Box::new(list::badge(icon, device.default)),
+        Box::new(
+            Rectangle::new()
+                .width(BADGE)
+                .height(BADGE)
+                .align_child(Center, Center)
+                .child(icon.on(18.0, theme::island().on_surface_variant)),
+        ),
         &device.name,
         status(device, direction, switching),
         trailing,
@@ -428,6 +446,38 @@ mod tests {
     use super::*;
     use crate::surfaces::controls::focus::{Focus, Subsurface};
     use kanade_runtime::Key;
+
+    #[test]
+    fn scrolled_routes_keep_direction_app_and_distinct_stream_title() {
+        let mut stream = Stream {
+            node: Node::of(1),
+            app: "LibreWolf".into(),
+            title: Some("Concert".into()),
+            plays: true,
+            level: Level {
+                volume: 50,
+                muted: false,
+            },
+            target: Some(Node::of(2)),
+        };
+        assert_eq!(route_title(&stream), "Output · LibreWolf · Concert");
+        stream.plays = false;
+        stream.title = Some(stream.app.clone());
+        assert_eq!(route_title(&stream), "Mic · LibreWolf");
+        let mixer = Mixer {
+            streams: vec![stream],
+            ..Mixer::default()
+        };
+        for apps_only in [false, true] {
+            assert_eq!(
+                rows(&mixer, apps_only),
+                vec![
+                    vec![(At::Stream(Node::of(1)), 0.5)],
+                    vec![(At::Route(Node::of(1)), 0.5)]
+                ]
+            );
+        }
+    }
 
     #[test]
     fn apps_only_tracks_stream_identity_across_reordering_and_removal() {

@@ -83,6 +83,7 @@ impl Palette {
                     Some(&hills),
                     (width, height),
                     scale,
+                    preferences.placement,
                 )?)
             }
         };

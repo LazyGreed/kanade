@@ -52,7 +52,14 @@ fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
 
 fn render_frame(scene: &Scene, wallpaper: Option<&Pixmap>, effects: Frame) -> Pixmap {
     let size = (640, 800);
-    let prepared = picture::prepare(&scene.backdrop, wallpaper, size, 1.0).unwrap();
+    let prepared = picture::prepare(
+        &scene.backdrop,
+        wallpaper,
+        size,
+        1.0,
+        scene.preferences.placement,
+    )
+    .unwrap();
     let bytes = include_bytes!("../../../../assets/fonts/OpenSauceOne-Regular.ttf");
     let regular = Font::new(&scene.fonts.regular, bytes.as_slice().into()).unwrap();
     let faces = Faces {
@@ -105,7 +112,14 @@ fn lock_preview_matches_the_prepared_lock_frame() {
             sample.status.clear();
             sample.critical = false;
             let size = (640, 400);
-            let prepared = picture::prepare(&sample.backdrop, None, size, 0.5).unwrap();
+            let prepared = picture::prepare(
+                &sample.backdrop,
+                None,
+                size,
+                0.5,
+                sample.preferences.placement,
+            )
+            .unwrap();
             let look = Look {
                 scene: &sample,
                 effects: Frame::default(),
@@ -357,9 +371,64 @@ fn paper_frame_uses_the_plate_ink_and_action_even_when_wallpaper_decode_fails() 
     let mut black = Pixmap::new(1, 1).unwrap();
     black.fill(tiny_skia::Color::BLACK);
     let frame = render(&scene, Some(&black));
-    // Even a black wallpaper is lifted behind the clock and name, but stays sharp in the middle.
-    for y in [100, 630] {
-        assert_eq!(frame.pixel(0, y).unwrap().red(), 160);
-    }
     assert_eq!(frame.pixel(0, 400).unwrap().red(), 0);
+    let corner = frame.pixel(580, 16).unwrap().red();
+    assert!(corner >= 160);
+    let mut empty = scene;
+    empty.preferences.battery = false;
+    empty.waiting = 0;
+    let frame = render(&empty, Some(&black));
+    assert!(frame.pixel(580, 16).unwrap().red() < corner);
+}
+
+#[test]
+fn account_ink_preserves_uniform_art_and_shades_only_busy_backgrounds() {
+    let mut image = Pixmap::new(400, 200).unwrap();
+    for (surface, expected) in [(tiny_skia::Color::BLACK, 255), (tiny_skia::Color::WHITE, 0)] {
+        image.fill(surface);
+        let original = image.clone();
+        assert_eq!(name_ink(&mut image, 200.0, 100.0, 80.0, 1.0).red, expected);
+        assert!(image.data() == original.data());
+    }
+    image.pixels_mut()[100 * 400 + 200] = tiny_skia::Color::BLACK.to_color_u8().premultiply();
+    assert_eq!(name_ink(&mut image, 200.0, 100.0, 80.0, 1.0).red, 255);
+    assert!(image.pixel(201, 100).unwrap().red() < 118);
+    assert_eq!(image.pixel(0, 100).unwrap().red(), 255);
+}
+
+#[test]
+fn wallpaper_fades_follow_the_clock_without_banding_the_landscape() {
+    for (placement, x) in [
+        (Placement::Left, 480),
+        (Placement::Auto, 960),
+        (Placement::Right, 1440),
+    ] {
+        for scale in [0.5, 1.0] {
+            let mut image = Pixmap::new((1920.0 * scale) as u32, (1080.0 * scale) as u32).unwrap();
+            image.fill(tiny_skia::Color::BLACK);
+            scrim(
+                &mut image,
+                Color::rgba(255, 255, 255, 160),
+                scale,
+                placement,
+            );
+            let red = |x: i32, y: i32| {
+                image
+                    .pixel((x as f32 * scale) as u32, (y as f32 * scale) as u32)
+                    .unwrap()
+                    .red()
+            };
+            for y in [216, 320] {
+                assert_eq!(red(x, y), 160);
+                let direction = if x > 960 { -1 } else { 1 };
+                let edge = red(x + direction * 300, y);
+                assert!((1..160).contains(&edge));
+                assert_eq!(red(x + direction * 540, y), 0);
+            }
+            assert_eq!(red(x, 540), 0);
+            assert_eq!(red(x, 798), 0);
+            assert_eq!(red(x, 0), 0);
+            assert_eq!(red(x, 1079), 0);
+        }
+    }
 }
