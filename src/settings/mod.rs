@@ -64,6 +64,7 @@ pub struct Settings {
 
     // Font and health workers may outlive the window that started them.
     visit_generation: u64,
+    visit_active: bool,
 
     // installed font families, listed off the draw thread
     fonts: Vec<String>,
@@ -373,6 +374,8 @@ pub fn open(page: Option<&'static str>) {
 
     {
         let mut settings = Settings::write();
+        // A pending trim runs before the event loop creates the requested window.
+        settings.visit_active = true;
         settings.refused = None;
         settings.page = layout::route_page(
             page.unwrap_or(settings.page),
@@ -412,7 +415,29 @@ pub fn open(page: Option<&'static str>) {
     umbriel::load();
     // Global search also matches connector names and monitor models.
     outputs::refresh();
-    kanade_runtime::open_window(WINDOW, view::window);
+    kanade_runtime::open_window(WINDOW, || track_visit(view::window()));
+}
+
+// Each view owns a focus handler, including the initial view before the first draw.
+// Focus loss itself does nothing. Only teardown removes the name before dropping it.
+fn track_visit(window: kanade_runtime::Window) -> kanade_runtime::Window {
+    struct Visit;
+
+    impl Drop for Visit {
+        fn drop(&mut self) {
+            if !kanade_runtime::window_open(WINDOW) {
+                let mut settings = Settings::write();
+                settings.quiet();
+                settings.visit_active = false;
+                settings.release_fonts_and_health();
+            }
+        }
+    }
+
+    let visit = Visit;
+    window.on_lost(move || {
+        let _ = &visit;
+    })
 }
 
 pub fn close() {
@@ -420,7 +445,7 @@ pub fn close() {
 }
 
 pub(crate) fn release_closed() {
-    if kanade_runtime::window_open(WINDOW) {
+    if kanade_runtime::window_open(WINDOW) || Settings::read().visit_active {
         return;
     }
 
@@ -436,7 +461,6 @@ pub(crate) fn release_closed() {
     settings.theme_pack = None;
     settings.theme_error = None;
     TextInput::set_text(theme_pack::PATH, "");
-    settings.release_fonts_and_health();
     settings.login = None;
     settings.login_loading = false;
     settings.place.busy = None;
