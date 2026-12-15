@@ -105,20 +105,28 @@ struct Base {
 #[derive(Debug, Clone, PartialEq)]
 struct Key {
     backdrop: Backdrop,
+    mask: Option<Image>,
     placement: crate::Placement,
     size: (u32, u32),
     scale: f32,
 }
 
+struct Prepared {
+    background: Pixmap,
+    subject: Option<tiny_skia::Mask>,
+}
+
 fn prepared_for<'a>(
-    cached: Option<&'a (Key, Pixmap)>,
+    cached: Option<&'a (Key, Prepared)>,
+    mask: Option<&Image>,
     backdrop: &Backdrop,
     placement: crate::Placement,
     size: (u32, u32),
     scale: f32,
-) -> Option<&'a Pixmap> {
+) -> Option<&'a Prepared> {
     let (key, prepared) = cached?;
-    (key.backdrop == *backdrop
+    (key.mask.as_ref() == mask
+        && key.backdrop == *backdrop
         && key.placement == placement
         && key.size == size
         && key.scale == scale)
@@ -135,7 +143,7 @@ enum Done {
     Backdrop {
         output: String,
         key: Key,
-        prepared: Option<Pixmap>,
+        prepared: Option<Prepared>,
     },
     Face(Image, Option<Pixmap>),
 }
@@ -150,6 +158,7 @@ enum Order {
 
 struct Presentation {
     scene: Scene,
+    mask: Option<Image>,
     effects: crate::Effects,
     sample: crate::Sample,
 }
@@ -228,7 +237,7 @@ struct State {
     font_files: HashMap<PathBuf, Arc<[u8]>>,
 
     // each output's backdrop worked out, and the one the worker was last asked for or failed on
-    prepared: HashMap<String, (Key, Pixmap)>,
+    prepared: HashMap<String, (Key, Prepared)>,
     asked: HashMap<String, Key>,
     faces: HashMap<Image, Option<Pixmap>>,
 
@@ -438,6 +447,16 @@ fn prepare(jobs: &mpsc::Receiver<Job>, done: &channel::Sender<Done>, decode: Dec
                             key.placement,
                         )
                     });
+                    let prepared = prepared.map(|background| {
+                        let subject = guarded(|| {
+                            let image = key.mask.as_ref()?;
+                            picture::subject(wallpaper?, &decode(&image.path, VECTOR)?, key.size)
+                        });
+                        Prepared {
+                            background,
+                            subject,
+                        }
+                    });
                     Done::Backdrop {
                         output,
                         key,
@@ -529,8 +548,8 @@ impl State {
                 let step = self.stage.unlock();
                 self.step(step);
             }
-            Ask::Scene(output, scene, effects, sample) => {
-                self.scene(output, *scene, effects, sample)
+            Ask::Scene(output, scene, effects, sample, mask) => {
+                self.scene(output, *scene, effects, sample, mask)
             }
             Ask::Dark(true) => {
                 // with no lock there is no field to type in, and no key here to wake them by
@@ -701,8 +720,10 @@ impl State {
         scene: Scene,
         effects: crate::Effects,
         sample: crate::Sample,
+        mask: Option<Image>,
     ) {
         if let Some(old) = self.scenes.get_mut(&output)
+            && old.mask == mask
             && old.scene == scene
             && old.effects == effects
         {
@@ -736,6 +757,7 @@ impl State {
             output.clone(),
             Presentation {
                 scene,
+                mask,
                 effects,
                 sample,
             },
@@ -851,6 +873,7 @@ impl State {
 
         let key = Key {
             backdrop: presentation.scene.backdrop.clone(),
+            mask: presentation.mask.clone(),
             placement: presentation.scene.preferences.placement,
             size,
             scale,
@@ -985,7 +1008,7 @@ impl State {
             self.animate();
         }
         let pixmap = match self.scenes.get(&name) {
-            Some(Presentation { scene, .. }) => {
+            Some(Presentation { scene, mask, .. }) => {
                 // Blinks already wake this surface. Keep the frame until the displayed second changes.
                 let position = scene
                     .media
@@ -1000,18 +1023,21 @@ impl State {
                 {
                     return;
                 }
+                let prepared = prepared_for(
+                    self.prepared.get(&name),
+                    mask.as_ref(),
+                    &scene.backdrop,
+                    scene.preferences.placement,
+                    size,
+                    scale,
+                );
                 let look = Look {
                     scene,
                     effects,
                     position,
                     faces: self.fonts.as_ref().and_then(|(_, faces)| faces.as_ref()),
-                    prepared: prepared_for(
-                        self.prepared.get(&name),
-                        &scene.backdrop,
-                        scene.preferences.placement,
-                        size,
-                        scale,
-                    ),
+                    prepared: prepared.map(|p| &p.background),
+                    subject: prepared.and_then(|p| p.subject.as_ref()),
                     face: scene
                         .face
                         .clone()
@@ -1738,17 +1764,47 @@ mod tests {
         let size = (8, 8);
         let key = Key {
             backdrop: wallpaper(0),
+            mask: None,
             placement: crate::Placement::Auto,
             size,
             scale: 1.0,
         };
-        let cached = (key, Pixmap::new(8, 8).unwrap());
-        let select = |backdrop: &Backdrop, size, scale| {
-            prepared_for(Some(&cached), backdrop, crate::Placement::Auto, size, scale)
+        let cached = (
+            key,
+            Prepared {
+                background: Pixmap::new(8, 8).unwrap(),
+                subject: None,
+            },
+        );
+        let mask = Image {
+            path: "sky.jpg.depth.png".into(),
+            modified: None,
         };
         assert!(
             prepared_for(
                 Some(&cached),
+                Some(&mask),
+                &wallpaper(0),
+                crate::Placement::Auto,
+                size,
+                1.0
+            )
+            .is_none()
+        );
+        let select = |backdrop: &Backdrop, size, scale| {
+            prepared_for(
+                Some(&cached),
+                None,
+                backdrop,
+                crate::Placement::Auto,
+                size,
+                scale,
+            )
+        };
+        assert!(
+            prepared_for(
+                Some(&cached),
+                None,
                 &wallpaper(0),
                 crate::Placement::Left,
                 size,
