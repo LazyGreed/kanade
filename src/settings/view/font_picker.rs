@@ -1,4 +1,4 @@
-use kanade_runtime::{Canvas, Path, Reveal, Shape, SpaceBetween};
+use kanade_runtime::{Reveal, SpaceBetween};
 use toml::Value;
 
 use super::*;
@@ -13,11 +13,12 @@ fn show_page(page: usize) {
     ring::focus_stop(FONT_SEARCH);
 }
 
-fn first_match<'a>(families: &'a [String], query: &str) -> Option<&'a str> {
-    if query.trim().is_empty() {
+fn first_match<'a>(settings: &'a Settings, query: &str) -> Option<&'a str> {
+    let start = settings.font_page?.checked_mul(PAGE_SIZE)?;
+    if query.trim().is_empty() || settings.fonts_loading || settings.fonts_error.is_some() {
         return None;
     }
-    fonts::matching(families, query).into_iter().next()
+    fonts::matching(&settings.fonts, query).get(start).copied()
 }
 
 fn choose(family: &str) {
@@ -39,13 +40,7 @@ fn selected_fill(hovered: bool, roles: &Palette) -> Color {
 
 fn closed(chosen: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let width = 320.0;
-    let chevron = Canvas::new().width(14.0).height(14.0).shapes(vec![Box::new(
-        Path::new()
-            .move_to(2.0, 5.0)
-            .line_to(7.0, 10.0)
-            .line_to(12.0, 5.0)
-            .stroke(2.0, roles.graphite),
-    )]);
+    let chevron = Drawing::Chevron(roles.graphite).widget();
     let field = family_row(chosen, width, Some(Box::new(chevron)), roles)
         .fill(roles.paper)
         .semantics(|| Semantics::new(Role::Button, "font").content(chosen));
@@ -203,7 +198,7 @@ fn search_field(width: f32, focused: bool, roles: &Palette) -> Rectangle {
             Settings::write().font_page = Some(0);
         })
         .on_submit(|query| {
-            let family = first_match(&Settings::read().fonts, &query).map(str::to_owned);
+            let family = first_match(&Settings::read(), &query).map(str::to_owned);
             if let Some(name) = family {
                 choose(&name);
             }
@@ -282,10 +277,35 @@ mod tests {
 
     #[test]
     fn submit_requires_a_search_match() {
-        let families = ["Inter".to_owned(), "Noto Sans".to_owned()];
-        assert_eq!(first_match(&families, " "), None);
-        assert_eq!(first_match(&families, "xyz"), None);
-        assert_eq!(first_match(&families, "ns"), Some("Noto Sans"));
+        let mut settings = Settings {
+            fonts: vec!["Inter".into(), "Noto Sans".into()],
+            font_page: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(first_match(&settings, " "), None);
+        assert_eq!(first_match(&settings, "xyz"), None);
+        assert_eq!(first_match(&settings, "ns"), Some("Noto Sans"));
+        settings.font_page = None;
+        assert_eq!(first_match(&settings, "ns"), None);
+    }
+
+    #[test]
+    fn submit_uses_the_first_match_on_the_current_page() {
+        let mut settings = Settings {
+            fonts: (0..=PAGE_SIZE)
+                .rev()
+                .map(|n| format!("Family {n}"))
+                .collect(),
+            font_page: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(first_match(&settings, "family"), Some("Family 6"));
+        assert_eq!(first_match(&settings, "Family 0"), None);
+        settings.fonts_loading = true;
+        assert_eq!(first_match(&settings, "family"), None);
+        settings.fonts_loading = false;
+        settings.fonts_error = Some("Unavailable".into());
+        assert_eq!(first_match(&settings, "family"), None);
     }
 
     #[test]

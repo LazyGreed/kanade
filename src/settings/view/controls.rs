@@ -1,10 +1,13 @@
+use std::cell::RefCell;
+use std::fmt::Write;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Align, Button, Canvas, Center, Color, Column, Cursor, End, Padding, Parent, Path, Rectangle,
-    Reveal, Row, Shape, Size, SpaceBetween, Stack, Start, Text, TextInput, Widget, children,
+    Align, Bitmap, Button, Center, Color, Column, Cursor, End, Image, Padding, Parent, Rectangle,
+    Reveal, Row, Size, SpaceBetween, Stack, Start, Text, TextInput, Widget, children, draw_svg,
 };
 use toml::Value;
 
@@ -14,7 +17,7 @@ use super::previews::{
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
-use crate::look::{Along, Edge, ShellMode};
+use crate::look::{Along, Bounce, Edge, ShellMode};
 use crate::modules::{self, CORE, Module};
 use crate::settings::health;
 use crate::settings::layout::{MODULES, Page, Row as Line};
@@ -2048,14 +2051,114 @@ pub(crate) fn cards(
     halo(group, token, 0.0, roles)
 }
 
-// a spring settling on its target: the curve of its position over time, the target a guide line
+// Cache these static strokes as textures so opening Settings doesn't start the path renderer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Drawing {
+    Chevron(Color),
+    Spring {
+        bounce: Bounce,
+        short: bool,
+        guide: Color,
+        curve: Color,
+    },
+}
+
+impl Drawing {
+    fn size(self) -> (f32, f32) {
+        match self {
+            Self::Chevron(_) => (14.0, 14.0),
+            Self::Spring { short, .. } => (96.0, if short { 30.0 } else { 56.0 }),
+        }
+    }
+
+    fn bitmap(self) -> Option<Arc<Bitmap>> {
+        thread_local! {
+            static DRAWINGS: RefCell<Vec<(Drawing, Arc<Bitmap>)>> = const { RefCell::new(Vec::new()) };
+        }
+        DRAWINGS.with_borrow_mut(|cache| {
+            if let Some((_, bitmap)) = cache.iter().find(|(key, _)| *key == self) {
+                return Some(Arc::clone(bitmap));
+            }
+            let (width, height) = self.size();
+            let paths = match self {
+                Self::Chevron(ink) => format!(
+                    r#"<path d="M2 5L7 10L12 5" stroke="{}" stroke-width="2"/>"#,
+                    ink.hex()
+                ),
+                Self::Spring { bounce, short, guide, curve } => {
+                    let pad_y = if short { 4.0 } else { 8.0 };
+                    spring_paths(width, height, pad_y, bounce, guide, curve)
+                }
+            };
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" fill="none">{paths}</svg>"#
+            );
+            let (w, h, rgba) = draw_svg(svg.as_bytes(), width * 2.0)?;
+            let bitmap = Arc::new(Bitmap::from_rgba(w, h, rgba));
+            // One palette's chevron and both heights of each spring.
+            if cache.len() > 2 * Bounce::NAMES.len() {
+                cache.clear();
+            }
+            cache.push((self, Arc::clone(&bitmap)));
+            Some(bitmap)
+        })
+    }
+
+    pub(super) fn widget(self) -> Rectangle {
+        let (width, height) = self.size();
+        let rect = Rectangle::new().width(width).height(height);
+        match self.bitmap() {
+            Some(bitmap) => rect.fill(Image::contain_bitmap(bitmap)),
+            None => rect,
+        }
+    }
+}
+
+#[test]
+fn settings_drawings_keep_geometry_and_share_pixels() {
+    let chevron = Drawing::Chevron(Color::RED);
+    let bitmap = chevron.bitmap().unwrap();
+    assert!(Arc::ptr_eq(&bitmap, &chevron.bitmap().unwrap()));
+    assert_eq!((bitmap.width(), bitmap.height()), (28, 28));
+    let pixel = |x: usize, y: usize| &bitmap.pixels[4 * (28 * y + x)..][..4];
+    assert_eq!(pixel(14, 19), &[255, 0, 0, 255]);
+    assert_eq!(pixel(14, 10)[3], 0);
+    for (short, height) in [(true, 60), (false, 112)] {
+        let spring = Drawing::Spring {
+            bounce: Bounce::Smooth,
+            short,
+            guide: Color::RED,
+            curve: Color::BLUE,
+        }
+        .bitmap()
+        .unwrap();
+        assert_eq!((spring.width(), spring.height()), (192, height));
+        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
+        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[2] > 0));
+    }
+}
+
 pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
-    const WIDTH: f32 = 96.0;
-    let (height, pad_y) = if super::short_window() {
-        (30.0, 4.0)
-    } else {
-        (56.0, 8.0)
-    };
+    Box::new(
+        Drawing::Spring {
+            bounce: Bounce::named(option),
+            short: super::short_window(),
+            guide: roles.graphite,
+            curve: roles.cobalt,
+        }
+        .widget(),
+    )
+}
+
+// a spring settling on its target: the curve of its position over time, the target a guide line
+fn spring_paths(
+    width: f32,
+    height: f32,
+    pad_y: f32,
+    bounce: Bounce,
+    guide: Color,
+    ink: Color,
+) -> String {
     const PAD_X: f32 = 10.0;
     const SPAN: f32 = 1.25;
     const STEPS: usize = 40;
@@ -2064,7 +2167,7 @@ pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
     const OMEGA: f32 = 14.0;
     const SECONDS: f32 = 0.6;
 
-    let zeta = crate::look::Bounce::named(option).damping();
+    let zeta = bounce.damping();
     let position = |t: f32| {
         if zeta >= 1.0 {
             1.0 - (-OMEGA * t).exp() * (1.0 + OMEGA * t)
@@ -2077,29 +2180,25 @@ pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
     };
     let at = |t: f32, value: f32| {
         (
-            PAD_X + t / SECONDS * (WIDTH - 2.0 * PAD_X),
+            PAD_X + t / SECONDS * (width - 2.0 * PAD_X),
             height - pad_y - value / SPAN * (height - 2.0 * pad_y),
         )
     };
 
     let (x, y) = at(0.0, 0.0);
-    let mut curve = Path::new().move_to(x, y);
+    let mut curve = format!("M{x} {y}");
     for step in 1..=STEPS {
         let t = SECONDS * step as f32 / STEPS as f32;
         let (x, y) = at(t, position(t));
 
-        curve = curve.line_to(x, y);
+        write!(curve, "L{x} {y}").unwrap();
     }
-    let (start, target) = (at(0.0, 1.0), at(SECONDS, 1.0));
-    let guide = Path::new()
-        .move_to(start.0, start.1)
-        .line_to(target.0, target.1)
-        .stroke(1.0, roles.graphite);
-
-    Box::new(Canvas::new().width(WIDTH).height(height).shapes(vec![
-        Box::new(guide),
-        Box::new(curve.stroke(2.0, roles.cobalt)),
-    ]))
+    let ((x, y), (end, _)) = (at(0.0, 1.0), at(SECONDS, 1.0));
+    format!(
+        r#"<path d="M{x} {y}H{end}" stroke="{}"/><path d="{curve}" stroke="{}" stroke-width="2"/>"#,
+        guide.hex(),
+        ink.hex()
+    )
 }
 
 // a number: `-`, the number to type over and its unit, `+`, in one outlined capsule; Up and Down step it, and Tab reaches `-` and `+`
