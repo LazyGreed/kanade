@@ -25,6 +25,15 @@ pub(super) struct Scissor {
     pub fractional_bounds: Option<[f32; 4]>,
 }
 
+fn draw_rect(source: [u32; 2], target: [u32; 2], rect: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    let right = source[0].min(target[0]);
+    let bottom = source[1].min(target[1]);
+    let [x, y, width, height] = rect.unwrap_or([0, 0, right, bottom]);
+    let width = width.min(right.saturating_sub(x));
+    let height = height.min(bottom.saturating_sub(y));
+    (width > 0 && height > 0).then_some([x, y, width, height])
+}
+
 impl Pass {
     pub fn module(device: &Device) -> ShaderModule {
         device.create_shader_module(include_wgsl!("passes.wgsl"))
@@ -103,6 +112,14 @@ impl Pass {
         settings: [f32; 4],
         scissor: Option<Scissor>,
     ) {
+        let target_size = [target.texture().width(), target.texture().height()];
+        let Some([x, y, width, height]) = draw_rect(
+            [source.texture().width(), source.texture().height()],
+            target_size,
+            scissor.map(|s| s.rect),
+        ) else {
+            return;
+        };
         let clip = scissor.and_then(|s| s.fractional_bounds);
         let create = || {
             let uniform = [settings, clip.unwrap_or_default()];
@@ -155,15 +172,8 @@ impl Pass {
             ..Default::default()
         });
 
-        let source = source.texture();
-        if let Some(Scissor {
-            rect: [x, y, width, height],
-            ..
-        }) = scissor
-        {
+        if [width, height] != target_size {
             pass.set_scissor_rect(x, y, width, height);
-        } else if source.size() != target.texture().size() {
-            pass.set_scissor_rect(0, 0, source.width(), source.height());
         }
         pass.set_pipeline(&self.pipeline);
 
@@ -197,5 +207,28 @@ fn settings_entry() -> BindGroupLayoutEntry {
             min_binding_size: None,
         },
         count: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw_rect;
+
+    #[test]
+    fn resize_limits_each_axis_to_both_textures() {
+        let source = [800, 600];
+        assert_eq!(draw_rect(source, [640, 480], None), Some([0, 0, 640, 480]));
+        assert_eq!(draw_rect(source, [960, 720], None), Some([0, 0, 800, 600]));
+        assert_eq!(draw_rect(source, [640, 720], None), Some([0, 0, 640, 600]));
+        assert_eq!(draw_rect(source, [960, 480], None), Some([0, 0, 800, 480]));
+    }
+
+    #[test]
+    fn resize_intersects_explicit_scissors_and_skips_empty_draws() {
+        let draw = |rect| draw_rect([800, 600], [640, 720], Some(rect));
+        assert_eq!(draw([10, 20, 30, 40]), Some([10, 20, 30, 40]));
+        assert_eq!(draw([630, 580, u32::MAX, 80]), Some([630, 580, 10, 20]));
+        assert_eq!(draw([650, 10, 30, 40]), None);
+        assert_eq!(draw([10, 600, 30, 40]), None);
     }
 }
