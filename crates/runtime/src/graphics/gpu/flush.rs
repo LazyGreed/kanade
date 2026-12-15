@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::num::NonZeroUsize;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
@@ -93,7 +92,7 @@ pub(super) fn after_present(device: &Device) {
         if paths.after_present(|| {
             let device = device.clone();
             move || {
-                renderer(&device, "paths_background", true)
+                renderer(&device, "paths_background")
                     .inspect_err(|error| eprintln!("kanade: background vello init failed: {error}"))
                     .ok()
             }
@@ -145,8 +144,8 @@ impl Gpu {
 
         if self.draws_alone(scene) {
             PATHS.with_borrow_mut(|paths| {
-                let paths = paths
-                    .get(|| renderer(&self.device, "paths", false).expect("failed to start vello"));
+                let paths =
+                    paths.get(|| renderer(&self.device, "paths").expect("failed to start vello"));
 
                 paths
                     .render_to_texture(&self.device, &self.queue, scene, &target, &params)
@@ -157,7 +156,7 @@ impl Gpu {
             {
                 let mut vello = self.vello.borrow_mut();
                 vello.get_or_insert_with(|| {
-                    renderer(&self.device, "shared", false).expect("failed to start vello")
+                    renderer(&self.device, "shared").expect("failed to start vello")
                 });
             }
 
@@ -214,15 +213,12 @@ fn resolves_no_resources(scene: &Scene) -> bool {
 }
 
 // the options the shared renderer is made with (shared.rs), so a scene draws alike either way
-fn renderer(device: &Device, kind: &str, background: bool) -> Result<Renderer, vello::Error> {
-    let mut options = RendererOptions {
+fn renderer(device: &Device, kind: &str) -> Result<Renderer, vello::Error> {
+    let options = RendererOptions {
         antialiasing_support: AaSupport::area_only(),
         ..RendererOptions::default()
     };
 
-    if background {
-        options.num_init_threads = NonZeroUsize::new(1);
-    }
     let start = crate::timing::enabled().then(Instant::now);
     let renderer = Renderer::new(device, options);
     if let Some(start) = start {
