@@ -1438,10 +1438,10 @@ notifications dnd on until <HH:MM>
         }],
         start: |app| app,
     },
-    // the niri strip minimap across workspaces on the focused monitor
+    // Workspace overview grouped by output
     Module {
         name: "strip-surface",
-        about: "Niri strip minimap from the Island",
+        about: "Workspace overview from the Island",
         requires: &[CORE],
         optional: &[],
         warns: None,
@@ -1451,7 +1451,7 @@ notifications dnd on until <HH:MM>
         verbs: &[
             Verb {
                 name: "strip",
-                about: "Open the niri strip minimap Surface",
+                about: "Open the workspace overview",
                 usage: || String::from("strip open|close|toggle  (minimap works too)"),
                 parse: |arguments| {
                     Command::surface(Surface::Strip, arguments)
@@ -1461,7 +1461,7 @@ notifications dnd on until <HH:MM>
             },
             Verb {
                 name: "minimap",
-                about: "Open the niri strip minimap Surface",
+                about: "Open the workspace overview",
                 usage: || String::from("minimap open|close|toggle"),
                 parse: |arguments| {
                     Command::surface(Surface::Strip, arguments)
