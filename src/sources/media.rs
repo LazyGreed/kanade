@@ -308,6 +308,7 @@ enum Event {
     // a place on the timeline asked for, left in `SEEK`
     Seek,
     LockSeek(Instant, Duration),
+    LyricSeek(String, Duration),
 }
 
 // what `kanade media` asks of the player the island follows
@@ -523,7 +524,7 @@ impl Watcher {
 
             // a track shown before dissolves to this one, a Surface just opened shows it at once
             let (track, tint) = match last {
-                Some(last) => {
+                Some(last) if last.name == *name => {
                     let (mut track, mut tint) = (last.track, last.accent);
 
                     let response = self.timings.for_motion(self.timings.track_change());
@@ -532,13 +533,13 @@ impl Watcher {
 
                     (track, tint)
                 }
-                None => (
+                _ => (
                     Dissolve::new(seen.track, self.timings.motion),
                     Tint::new(accent, self.timings.motion),
                 ),
             };
 
-            let (lyric, next_line) = lyric(player, now);
+            let (lyric, next_line) = lyric(name, player, now);
 
             line_in = next_line;
 
@@ -639,7 +640,7 @@ impl Watcher {
  * the lyric line of the shown player's track, and when the next one starts. Lyrics are asked for
  * only here, while the Surface that shows them is open, and looked up only while the track plays
  */
-fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
+fn lyric(name: &str, player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
     let mode = config::get().lyrics;
 
     if mode == LyricsSource::Off {
@@ -647,14 +648,7 @@ fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
         return (None, None);
     }
 
-    let wanted = lyrics::Wanted::new(
-        mode,
-        &player.url,
-        &player.title,
-        &player.artist,
-        &player.album,
-        player.timeline.length,
-    );
+    let wanted = lyric_request(name, player, mode);
     lyrics::want(&wanted, player.status == Status::Playing);
 
     let shown = lyrics::line(&wanted, player.timeline.position(now));
@@ -666,6 +660,26 @@ fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
         .and_then(|until| playback::until(now, until, player.timeline.rate));
 
     (shown.text, next)
+}
+
+fn lyric_request(name: &str, player: &Player, mode: LyricsSource) -> lyrics::Wanted {
+    lyrics::Wanted::new(
+        mode,
+        &player.url,
+        &player.title,
+        &player.artist,
+        &player.album,
+        player.timeline.length,
+    )
+    .bind(
+        name,
+        &player.owner,
+        player.track_id.as_deref().unwrap_or_default(),
+    )
+}
+
+pub fn seek_lyric(target: String, to: Duration) {
+    send(Event::LyricSeek(target, to));
 }
 
 // the lyrics worker found (or gave up on) the shown track: the Surface shows what it found
@@ -864,6 +878,20 @@ fn follow_players(
                     && player.can_seek
                     && player.timeline.at == at
                 {
+                    set_position(bus, players, &name, to);
+                    refresh(bus, players, &name);
+                }
+            }
+            Ok(Event::LyricSeek(target, to)) => {
+                let mode = config::get().lyrics;
+                if mode != LyricsSource::Off
+                    && watching()
+                    && let Some((name, player)) = watcher.shown(players)
+                    && player.can_seek
+                    && to < player.timeline.length
+                    && lyric_request(name, player, mode).target == target
+                {
+                    let name = name.clone();
                     set_position(bus, players, &name, to);
                     refresh(bus, players, &name);
                 }
@@ -1121,7 +1149,7 @@ fn set_position(bus: Bus, players: &Players, name: &str, to: Duration) {
     let micros = i64::try_from(to.as_micros()).unwrap_or(i64::MAX);
 
     bus.call(
-        name,
+        &player.owner,
         PATH,
         PLAYER,
         "SetPosition",
@@ -1211,6 +1239,24 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn lyric_targets_survive_polls_but_never_follow_another_player_or_track() {
+        let mut p = player(&[], &[]);
+        let target = |name: &str, p: &Player| lyric_request(name, p, LyricsSource::Local).target;
+        let first = target("mpv", &p);
+        p.timeline.position = Duration::from_secs(5);
+        assert_eq!(target("mpv", &p), first);
+        assert_ne!(target("other", &p), first);
+        p.owner = ":1.3".into();
+        assert_ne!(target("mpv", &p), first);
+        let second = target("mpv", &p);
+        p.track_id = Some("/new".into());
+        assert_ne!(target("mpv", &p), second);
+        let third = target("mpv", &p);
+        p.url = "file:///other.flac".into();
+        assert_ne!(target("mpv", &p), third);
     }
 
     // a player may say any text for a track id, and the bus layer panics on a bad path

@@ -4,6 +4,8 @@ Run `kanade media open` and select a player. If the player supports seeking, dra
 
 ## Album art and visualizer
 
+With the Blur finish, the play button and current lyric use the cover’s accent. Kanade adjusts the color for contrast and uses a neutral color for gray or missing artwork. When you switch players, the previous cover and accent clear without a fade.
+
 While a track plays, the cover in the Island and Media controls pulses with the bass. The meter follows the default PipeWire output, including sound from other apps. It uses the output monitor and never opens a microphone. If capture is unavailable, the cover and meter hold still.
 
 Search Settings for **Media visualizer**. Choose `bars` or `audio` for four frequency bands, `wave` for a wave, or `dots` for bass, mids and treble. Choose `off` or enable [reduced motion](Accessibility.md) to stop the pulse and meter capture.
@@ -17,6 +19,8 @@ Lyrics start off. Search [Settings](Settings.md) for **Synced lyrics** or add th
 lyrics = "local"
 ```
 
-Put `song.lrc` beside `song.flac`. The player must report the local file URL over MPRIS. Click a timed line to jump to it, or select it with the arrows and press Enter or Space. Lines are selectable only if the player supports seeking and the timestamp falls before the track ends.
+Put `song.lrc` beside `song.flac`. The player must report the local file URL over MPRIS. Kanade highlights the current line. A thin line underneath shows how far playback has advanced toward the next timestamp. It freezes on pause and disappears during timed gaps, after the final timestamp, or with reduced motion enabled.
+
+Click a timed line to jump to it, or select it with the arrows and press Enter or Space. Lines are selectable only if the player supports seeking and the timestamp falls before the track ends. Switching players clears lyric focus, even if both songs have a line at the same time.
 
 Choose `"lrclib"` to allow online lookup. While Media is open and the track is playing, a local and cache miss sends the title, artist, album and duration to LRCLIB over HTTPS. Results are cached under `$XDG_CACHE_HOME/kanade/lyrics`. Choose `"off"` to disable lookups.
