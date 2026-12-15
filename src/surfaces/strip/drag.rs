@@ -78,22 +78,26 @@ impl Service for Pointer {
 }
 
 impl Pointer {
-    fn motion(&mut self, source: Source, point: Point) {
-        self.suppress_click = None;
-        match &mut self.drag {
-            Some(drag) if drag.source == source => {
-                drag.moved |= (point.x - drag.start.x).hypot(point.y - drag.start.y) >= 6.0;
+    // Once past the threshold only entering or leaving a target changes the view.
+    fn motion(&mut self, source: Source, point: Point) -> bool {
+        if let Some(drag) = &mut self.drag
+            && drag.source == source
+        {
+            if drag.cancelled || drag.moved {
+                return false;
             }
-            _ => {
-                self.drag = Some(Drag {
-                    source,
-                    start: point,
-                    moved: false,
-                    cancelled: false,
-                    target: None,
-                })
-            }
+            drag.moved = (point.x - drag.start.x).hypot(point.y - drag.start.y) >= 6.0;
+            return drag.moved;
         }
+        self.suppress_click = None;
+        self.drag = Some(Drag {
+            source,
+            start: point,
+            moved: false,
+            cancelled: false,
+            target: None,
+        });
+        true
     }
 
     fn cancel_scroll(&mut self, session: Session) {
@@ -250,8 +254,8 @@ pub(super) struct Interaction {
 }
 
 impl Interaction {
-    pub(super) fn open(self) -> bool {
-        self.session.is_some()
+    pub(super) fn visit(self) -> Option<u64> {
+        self.session.map(|s| s.visit)
     }
 
     pub fn read(session: Option<Session>) -> Self {
@@ -398,7 +402,12 @@ impl Interaction {
             } else {
                 Cursor::Grab
             })
-            .on_drag(move |point| Pointer::write().motion(source, point))
+            .on_drag(move |point| {
+                let mut pointer = Pointer::write();
+                if !pointer.motion(source, point) {
+                    pointer.quiet();
+                }
+            })
             .on_drag_end(move |released| source.end(released))
             .on_click(super::on_left(move || {
                 if Pointer::read().suppress_click != Some(source) {
@@ -427,6 +436,15 @@ mod tests {
             row: 1,
         }),
     };
+
+    #[test]
+    fn only_press_and_threshold_crossing_need_motion_redraws() {
+        let mut pointer = Pointer::default();
+        assert!(pointer.motion(SOURCE, Point::default()));
+        assert!(!pointer.motion(SOURCE, Point { x: 4.0, y: 2.0 }));
+        assert!(pointer.motion(SOURCE, Point { x: 6.0, y: 0.0 }));
+        assert!(!pointer.motion(SOURCE, Point { x: 180.0, y: 2.0 }));
+    }
 
     #[test]
     fn a_small_motion_clicks_but_returning_after_a_drag_does_not() {
