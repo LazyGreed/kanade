@@ -1393,20 +1393,13 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
             .align_child(Start, Start)
             .child(target)
     } else {
-        let strip = Rectangle::new()
-            .width(strip_at.width)
-            .height(strip_at.height)
-            .radius(tray_r)
-            .continuous()
-            .clip()
-            .translate(strip_at.x, strip_at.y)
-            .align_child(Start, Start)
-            .child(pane::layer(pane::Pane {
-                width: strip_at.width,
-                height: strip_at.height,
-                radius: tray_r,
-                united: None,
-            }));
+        let strip = pane::tray_layer(pane::Pane {
+            width: strip_at.width,
+            height: strip_at.height,
+            radius: tray_r,
+            united: None,
+        })
+        .translate(strip_at.x, strip_at.y);
 
         let (target, icons) = laid.drawn(None);
         Rectangle::new()
