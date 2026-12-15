@@ -77,9 +77,16 @@ const ACTION_WIDTH: f32 = 120.0;
 const TILE: f32 = 36.0;
 const TILE_GAP: f32 = 10.0;
 
-// Silence / Unsilence, beside the dismiss
-const QUIET: f32 = 78.0;
 const SNOOZE_MINUTES: u64 = 10;
+
+// Reserve one column for Silence, Snooze and the stack count.
+fn control_width() -> f32 {
+    let measured = match pill_label(&format!("Snooze {SNOOZE_MINUTES}m")).width() {
+        Size::Fixed(natural) => natural.ceil() + 8.0,
+        _ => 78.0,
+    };
+    measured.clamp(78.0, 120.0)
+}
 
 // pixels per wheel line
 const WHEEL: f32 = 40.0;
@@ -192,7 +199,7 @@ enum At {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Item {
     Card(CardKey),
-    Group(u64),
+    Group { key: u64, members: u64 },
 
     // a live Activity, by the start it shows
     Live(u64),
@@ -306,7 +313,10 @@ impl At {
             At::Card { item, row, part } => {
                 let row = cards
                     .iter()
-                    .position(|card| card.item == item)
+                    .position(|card| match (card.item, item) {
+                        (Item::Group { key: a, .. }, Item::Group { key: b, .. }) => a == b,
+                        _ => card.item == item,
+                    })
                     .unwrap_or(row.min(footer));
                 let last = columns(cards, row, filtered) - 1;
 
@@ -722,7 +732,10 @@ impl Entry {
 impl Group {
     fn shape(&self, look: Look) -> Shape {
         Shape {
-            item: Item::Group(self.key),
+            item: Item::Group {
+                key: self.key,
+                members: fingerprint(&self.ids),
+            },
             look,
             actions: 0,
             reply: false,
@@ -732,8 +745,12 @@ impl Group {
 
 // the same for the same app within a run, which is as long as a stack open is kept
 fn group(app: &str) -> u64 {
+    fingerprint(app)
+}
+
+fn fingerprint<T: Hash + ?Sized>(value: &T) -> u64 {
     let mut hasher = DefaultHasher::new();
-    app.hash(&mut hasher);
+    value.hash(&mut hasher);
 
     hasher.finish()
 }
@@ -1082,8 +1099,9 @@ fn list(
     shapes: &[Shape],
     ring: Option<Place>,
     offset: f32,
-    fields: &HashMap<u32, Field>,
+    fields: &HashMap<CardKey, Field>,
 ) -> Stack {
+    let controls = control_width();
     let column = Column::new(
         cards
             .iter()
@@ -1116,10 +1134,11 @@ fn list(
                         visit,
                         card,
                         ring,
-                        fields.get(&card.id).copied(),
+                        fields.get(&card.key()).copied(),
+                        controls,
                     )) as Box<dyn Widget>,
-                    Entry::Stack(group) => Box::new(stack(monitor, group, ring)),
-                    Entry::Head(group) => Box::new(head(monitor, group, ring)),
+                    Entry::Stack(group) => Box::new(stack(monitor, group, ring, controls)),
+                    Entry::Head(group) => Box::new(head(monitor, group, ring, controls)),
                 }
             })
             .collect(),
@@ -1189,13 +1208,8 @@ fn relative_timestamp(received: SystemTime, now: SystemTime) -> String {
     }
 }
 
-// the lines of text of a card: who sent it + timestamp, the summary and the body. A stack counts its notifications
-fn lines(
-    card: &Card,
-    critical: bool,
-    count: Option<usize>,
-    words_width: f32,
-) -> Vec<Box<dyn Widget>> {
+// The sender and timestamp, summary and body.
+fn lines(card: &Card, critical: bool, words_width: f32) -> Vec<Box<dyn Widget>> {
     let roles = theme::island();
     let sender = Text::new(&card.toast.app)
         .size(theme::text::LABEL_SMALL)
@@ -1204,10 +1218,6 @@ fn lines(
         .elide();
 
     let mut tags: Vec<Box<dyn Widget>> = Vec::new();
-
-    if let Some(count) = count {
-        tags.push(Box::new(badge(count)));
-    }
 
     // said in words before the sender, so it never rests on color alone or elides away
     if critical {
@@ -1265,25 +1275,18 @@ fn lines(
     lines
 }
 
-// how many a stack holds, in a small frosted round tag
-fn badge(count: usize) -> Rectangle {
+fn badge(count: usize, width: f32) -> Rectangle {
     let roles = theme::island();
-    let digits = count.to_string();
+    let label = pill_label(&format!("Expand {count}")).color(roles.on_surface);
 
     Rectangle::new()
-        .width(14.0 + 6.0 * digits.len() as f32)
+        .width(width)
         .height(18.0)
         .radius(9.0)
         .fill(theme::faded(roles.surface_container_high, 0.85))
         .border(1.0, theme::faded(roles.outline, 0.4))
         .align_child(Center, Center)
-        .child(
-            Text::new(digits)
-                .tabular()
-                .size(theme::text::LABEL_SMALL)
-                .color(roles.on_surface)
-                .weight(theme::text::SEMIBOLD),
-        )
+        .child(centered_in(label, width))
 }
 
 // A drag survives redraws but belongs to only one visit and one version of a card.
@@ -1293,6 +1296,8 @@ struct Source {
     id: u32,
     version: u64,
 }
+
+const SWIPE_DISTANCE: f32 = 64.0;
 
 #[derive(Default)]
 struct Swipe {
@@ -1325,7 +1330,19 @@ impl Swipe {
     }
 
     fn ready(&self) -> bool {
-        self.dx.abs() >= 64.0 && self.dx.abs() >= self.dy.abs() * 2.0
+        self.dx.abs() >= SWIPE_DISTANCE && self.horizontal()
+    }
+
+    fn horizontal(&self) -> bool {
+        self.dx.abs() >= self.dy.abs() * 2.0
+    }
+
+    fn shift(&self, source: Source) -> f32 {
+        if self.source == Some(source) && self.moved && self.horizontal() {
+            self.dx.clamp(-80.0, 80.0)
+        } else {
+            0.0
+        }
     }
 
     fn finish(&mut self, source: Source, released: bool) -> bool {
@@ -1345,21 +1362,15 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
         id: card.id,
         version: card.version,
     };
-    let (shift, ready) = {
-        let swipe = Swipe::read();
-        if swipe.source == Some(source) && swipe.moved {
-            (swipe.dx.clamp(-80.0, 80.0), swipe.ready())
-        } else {
-            (0.0, false)
-        }
-    };
+    let shift = Swipe::read().shift(source);
+    let ready = shift.abs() >= SWIPE_DISTANCE;
     let monitor = monitor.to_owned();
     let press = card.press(Part::Body);
     let width = TILE + TILE_GAP + words;
     let height = CARD - 2.0 * CARD_INSET;
     let body = Row::new(children![
         view::toast_tile(&card.toast, TILE, radius::TILE, &theme::island()),
-        Column::new(lines(card, card.critical, None, words))
+        Column::new(lines(card, card.critical, words))
             .width(words)
             .gap(1.0),
     ])
@@ -1390,21 +1401,24 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
                 click(&monitor, press.clone());
             }
         }));
-    if !ready {
+    if shift == 0.0 {
         return target.child(content);
     }
 
+    let roles = theme::island();
     let cue = Rectangle::new()
         .width(shift.abs())
         .height(height)
+        .clip()
+        .radius(radius::TILE)
+        .fill(theme::faded(roles.primary, if ready { 0.24 } else { 0.12 }))
         .translate(if shift < 0.0 { width + shift } else { 0.0 }, 0.0)
-        .align_child(Center, Center)
-        .child(
-            Text::new("Dismiss")
-                .size(theme::text::LABEL_SMALL)
-                .weight(theme::text::SEMIBOLD)
-                .color(theme::island().primary),
-        );
+        .align_child(Center, Center);
+    let cue = if ready {
+        cue.child(pill_label("Dismiss").color(roles.primary))
+    } else {
+        cue.child(Icon::Dismiss.on(16.0, roles.primary))
+    };
     target.child(
         Stack::new(children![cue, content])
             .width(width)
@@ -1422,9 +1436,10 @@ fn card(
     card: &Card,
     ring: Option<usize>,
     field: Option<Field>,
+    controls: f32,
 ) -> Rectangle {
     let roles = theme::island();
-    let words = width() - 2.0 * CARD_INSET - TILE - 3.0 * TILE_GAP - TARGET - QUIET;
+    let words = width() - 2.0 * CARD_INSET - TILE - 3.0 * TILE_GAP - TARGET - controls;
 
     // After the actions and optional reply come silence, snooze and dismiss.
     let tail = card.actions.len() + 1 + usize::from(card.reply.is_some());
@@ -1435,12 +1450,14 @@ fn card(
         Column::new(children![
             quiet(
                 monitor,
+                controls,
                 card.press(Part::Silence),
                 notifications::silence::covers(&card.toast.app, &card.desktop),
                 ring == Some(tail),
             ),
             card_button(
                 monitor,
+                controls,
                 card.press(Part::Snooze),
                 "snooze",
                 &snooze,
@@ -1502,25 +1519,30 @@ fn card(
  * opens the stack; its cross dismisses every notification of the app. `ring` is the column the ring
  * is on
  */
-fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
+fn stack(monitor: &str, group: &Group, ring: Option<usize>, controls: f32) -> Stack {
     let roles = theme::island();
     let card = &group.front;
-    let words = width() - 2.0 * CARD_INSET - TILE - 2.0 * TILE_GAP - TARGET - QUIET - 4.0;
+    let words = width() - 2.0 * CARD_INSET - TILE - 3.0 * TILE_GAP - TARGET - controls;
 
     let top = Row::new(children![
         view::toast_tile(&card.toast, TILE, radius::TILE, &roles),
-        Column::new(lines(card, group.critical, Some(group.ids.len()), words))
+        Column::new(lines(card, group.critical, words))
             .width(words)
             .gap(1.0),
-        quiet(
-            monitor,
-            Press::Silence {
-                app: card.toast.app.clone(),
-                desktop: card.desktop.clone(),
-            },
-            notifications::silence::covers(&card.toast.app, &card.desktop),
-            ring == Some(1),
-        ),
+        Column::new(children![
+            quiet(
+                monitor,
+                controls,
+                Press::Silence {
+                    app: card.toast.app.clone(),
+                    desktop: card.desktop.clone(),
+                },
+                notifications::silence::covers(&card.toast.app, &card.desktop),
+                ring == Some(1),
+            ),
+            badge(group.ids.len(), controls),
+        ])
+        .gap(4.0),
         dismiss(
             monitor,
             Press::DismissAll(group.ids.clone()),
@@ -1541,9 +1563,13 @@ fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
         .fill(roles.surface_container)
         .padding(CARD_INSET)
         .align_child(Start, Start)
-        .identity(("stack", group.key))
+        .identity(("stack", group.key, &group.ids))
         .cursor(Cursor::Pointer)
-        .semantics(|| Semantics::new(Role::Item, "stack").content(card.toast.app.as_str()))
+        .semantics(|| {
+            Semantics::new(Role::Item, "stack")
+                .label(format!("Expand {}", group.ids.len()))
+                .content(card.toast.app.as_str())
+        })
         .on_click(super::on_left(move || {
             click(&clicked, press.clone());
         }))
@@ -1585,8 +1611,8 @@ fn stack(monitor: &str, group: &Group, ring: Option<usize>) -> Stack {
  * the line over an open stack's notifications: the app and how many, pressed to close the stack,
  * and a cross that dismisses them all. `ring` is the column the ring is on
  */
-fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
-    let less = Text::new("Show less")
+fn head(monitor: &str, group: &Group, ring: Option<usize>, controls: f32) -> Rectangle {
+    let less = Text::new(format!("Collapse {}", group.ids.len()))
         .size(theme::text::LABEL_SMALL)
         .color(theme::island().on_surface_variant)
         .weight(theme::text::MEDIUM);
@@ -1596,9 +1622,9 @@ fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
         _ => 70.0,
     };
 
-    let words = width() - 2.0 * CARD_INSET - TARGET - QUIET - less_width - 3.0 * TILE_GAP - 4.0;
+    let words = width() - 2.0 * CARD_INSET - TARGET - controls - less_width - 3.0 * TILE_GAP - 4.0;
 
-    let label = Text::new(format!("{} · {}", group.front.toast.app, group.ids.len()))
+    let label = Text::new(&group.front.toast.app)
         .size(theme::text::LABEL_SMALL)
         .color(theme::island().on_surface)
         .weight(theme::text::SEMIBOLD)
@@ -1618,7 +1644,7 @@ fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
             left: CARD_INSET,
         })
         .align_child(Start, Center)
-        .identity(("head", group.key))
+        .identity(("head", group.key, &group.ids))
         .cursor(Cursor::Pointer);
 
     let head = if ring == Some(0) {
@@ -1630,32 +1656,37 @@ fn head(monitor: &str, group: &Group, ring: Option<usize>) -> Rectangle {
     let press = Press::Toggle(group.key);
     let clicked = monitor.to_owned();
 
-    head.semantics(|| Semantics::new(Role::Button, "head").content(group.front.toast.app.as_str()))
-        .on_click(super::on_left(move || {
-            click(&clicked, press.clone());
-        }))
-        .child(
-            Row::new(children![
-                Column::new(children![label]).width(words),
-                less,
-                quiet(
-                    monitor,
-                    Press::Silence {
-                        app: group.front.toast.app.clone(),
-                        desktop: group.front.desktop.clone(),
-                    },
-                    notifications::silence::covers(&group.front.toast.app, &group.front.desktop),
-                    ring == Some(1),
-                ),
-                dismiss(
-                    monitor,
-                    Press::DismissAll(group.ids.clone()),
-                    ring == Some(2)
-                ),
-            ])
-            .gap(TILE_GAP)
-            .align(Center),
-        )
+    head.semantics(|| {
+        Semantics::new(Role::Button, "head")
+            .label(format!("Collapse {}", group.ids.len()))
+            .content(group.front.toast.app.as_str())
+    })
+    .on_click(super::on_left(move || {
+        click(&clicked, press.clone());
+    }))
+    .child(
+        Row::new(children![
+            Column::new(children![label]).width(words),
+            less,
+            quiet(
+                monitor,
+                controls,
+                Press::Silence {
+                    app: group.front.toast.app.clone(),
+                    desktop: group.front.desktop.clone(),
+                },
+                notifications::silence::covers(&group.front.toast.app, &group.front.desktop),
+                ring == Some(1),
+            ),
+            dismiss(
+                monitor,
+                Press::DismissAll(group.ids.clone()),
+                ring == Some(2)
+            ),
+        ])
+        .gap(TILE_GAP)
+        .align(Center),
+    )
 }
 
 // a pill per action, as wide as fits, under the text
@@ -1779,13 +1810,14 @@ fn centered_in(text: Text, width: f32) -> Text {
 }
 
 // Silence or Unsilence for this app: no Banner and no sound, history kept
-fn quiet(monitor: &str, press: Press, silenced: bool, ring: bool) -> Rectangle {
+fn quiet(monitor: &str, width: f32, press: Press, silenced: bool, ring: bool) -> Rectangle {
     let label = if silenced { "Unsilence" } else { "Silence" };
-    card_button(monitor, press, "silence", label, ring)
+    card_button(monitor, width, press, "silence", label, ring)
 }
 
 fn card_button(
     monitor: &str,
+    width: f32,
     press: Press,
     name: &'static str,
     label: &str,
@@ -1794,7 +1826,7 @@ fn card_button(
     let monitor = monitor.to_owned();
 
     Rectangle::new()
-        .width(QUIET)
+        .width(width)
         .height(TARGET)
         .radius(theme::panel_radius(TARGET / 2.0))
         .align_child(Center, Center)
@@ -1818,10 +1850,9 @@ fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
     let monitor = monitor.to_owned();
     let roles = theme::island();
 
-    let label = if matches!(press, Press::DismissAll(_)) {
-        "Dismiss stack"
-    } else {
-        "Dismiss notification"
+    let label = match &press {
+        Press::DismissAll(cards) => format!("Dismiss {} notifications", cards.len()),
+        _ => "Dismiss notification".to_owned(),
     };
     // on the same 20 unit grid as every icon, so its 10 point cross keeps the icons' line
     let cross = Icon::Dismiss.on(16.0, roles.on_surface_variant);
@@ -2072,13 +2103,14 @@ impl Focus {
             return None;
         }
 
-        // A replacement can reuse both the row and the action index. Let the
-        // first activation show the new target before accepting another key.
+        // A replacement can reuse an action index or change a group's members.
+        // Show the updated selection before accepting an activation.
         let lost = matches!(self.ring.at, Some(At::Card { item, .. })
             if !shapes.iter().any(|shape| shape.item == item));
         if !self.ring.shown || (lost && press.is_some()) {
             self.ring.shown = true;
             self.ring = self.ring.onto(at);
+            self.offset = reveal(self.offset.clamp(0.0, most(shapes)), shapes, place.row);
 
             return Some((self, None));
         }
@@ -2162,7 +2194,7 @@ fn run(monitor: &str, press: Press) {
         }
         Press::Reply(card) => {
             if card.current()
-                && let Some(field) = reply_field(monitor, card.id)
+                && let Some(field) = reply_field(monitor, card)
             {
                 TextInput::focus(field.name());
             }
@@ -2242,7 +2274,7 @@ impl Field {
 struct Owner {
     wanted: bool,
     monitor: String,
-    id: u32,
+    key: CardKey,
     visit: u64,
 }
 
@@ -2275,12 +2307,12 @@ fn reply_fields(
     shapes: &[Shape],
     offset: f32,
     ring: Option<usize>,
-) -> HashMap<u32, Field> {
+) -> HashMap<CardKey, Field> {
     // every reply card the list holds, so one that left lets its slot go
-    let present: Vec<u32> = cards
+    let present: Vec<CardKey> = cards
         .iter()
         .filter_map(|entry| match entry {
-            Entry::Card(card) if card.reply.is_some() => Some(card.id),
+            Entry::Card(card) if card.reply.is_some() => Some(card.key()),
             _ => None,
         })
         .collect();
@@ -2300,29 +2332,29 @@ fn reply_fields(
         let top = top(shapes, row);
 
         if top < offset + room() && top + shapes[row].height() > offset {
-            wanted.push(card.id);
+            wanted.push(card.key());
         }
     }
 
     if let Some(row) = ring
         && let Some(Entry::Card(card)) = cards.get(row)
         && card.reply.is_some()
-        && !wanted.contains(&card.id)
+        && !wanted.contains(&card.key())
     {
-        wanted.push(card.id);
+        wanted.push(card.key());
     }
 
     FIELDS.locked().fill(monitor, visit, &present, &wanted)
 }
 
-// the field of the reply card `id`, giving it a slot if it has none: a key may reach a card the
+// the field of the reply card `key`, giving it a slot if it has none: a key may reach a card the
 // last draw did not show yet
-fn reply_field(monitor: &str, id: u32) -> Option<Field> {
+fn reply_field(monitor: &str, key: CardKey) -> Option<Field> {
     let visit = IslandService::read().visit();
     let mut fields = FIELDS.locked();
 
     fields.begin(monitor, visit);
-    fields.give(monitor, id, visit, &[], TextInput::is_focused)
+    fields.give(monitor, key, visit, &[], TextInput::is_focused)
 }
 
 impl Fields {
@@ -2343,11 +2375,11 @@ impl Fields {
     }
 
     // a card gone from the list keeps nothing of what was typed in its slot
-    fn keep(&mut self, monitor: &str, present: &[u32]) {
+    fn keep(&mut self, monitor: &str, present: &[CardKey]) {
         for slot in 0..SLOTS {
             let stale = self.owners[slot]
                 .as_ref()
-                .is_some_and(|owner| owner.monitor == monitor && !present.contains(&owner.id));
+                .is_some_and(|owner| owner.monitor == monitor && !present.contains(&owner.key));
 
             if stale {
                 self.clear(slot);
@@ -2360,14 +2392,14 @@ impl Fields {
         &mut self,
         monitor: &str,
         visit: u64,
-        present: &[u32],
-        wanted: &[u32],
-    ) -> HashMap<u32, Field> {
+        present: &[CardKey],
+        wanted: &[CardKey],
+    ) -> HashMap<CardKey, Field> {
         self.begin(monitor, visit);
         self.keep(monitor, present);
 
-        for id in wanted {
-            let _ = self.give(monitor, *id, visit, wanted, TextInput::is_focused);
+        for key in wanted {
+            let _ = self.give(monitor, *key, visit, wanted, TextInput::is_focused);
         }
 
         let mut fields = HashMap::new();
@@ -2375,10 +2407,10 @@ impl Fields {
         for (slot, owner) in self.owners.iter_mut().enumerate() {
             if let Some(owner) = owner
                 && owner.monitor == monitor
-                && present.contains(&owner.id)
+                && present.contains(&owner.key)
             {
-                owner.wanted = wanted.contains(&owner.id);
-                fields.insert(owner.id, Field(slot));
+                owner.wanted = wanted.contains(&owner.key);
+                fields.insert(owner.key, Field(slot));
             }
         }
 
@@ -2389,15 +2421,15 @@ impl Fields {
     fn give(
         &mut self,
         monitor: &str,
-        id: u32,
+        key: CardKey,
         visit: u64,
-        protected: &[u32],
+        protected: &[CardKey],
         focused: fn(&'static str) -> bool,
     ) -> Option<Field> {
         if let Some(slot) = (0..SLOTS).find(|&slot| {
             self.owners[slot]
                 .as_ref()
-                .is_some_and(|owner| owner.monitor == monitor && owner.id == id)
+                .is_some_and(|owner| owner.monitor == monitor && owner.key == key)
         }) {
             return Some(Field(slot));
         }
@@ -2412,7 +2444,7 @@ impl Fields {
                     .filter_map(|(slot, owner)| {
                         let owner = owner.as_ref()?;
                         (owner.monitor == monitor
-                            && !protected.contains(&owner.id)
+                            && !protected.contains(&owner.key)
                             && !focused(SLOT_NAMES[slot]))
                         .then_some((owner.wanted, slot))
                     })
@@ -2424,7 +2456,7 @@ impl Fields {
         self.owners[slot] = Some(Owner {
             wanted: true,
             monitor: monitor.to_owned(),
-            id,
+            key,
             visit,
         });
 
@@ -2460,9 +2492,7 @@ fn typing(monitor: &str) {
 fn send(monitor: &str, visit: u64, card: CardKey, field: Field, text: &str) {
     let owns = FIELDS.locked().owners[field.0]
         .as_ref()
-        .is_some_and(|owner| {
-            owner.monitor == monitor && owner.id == card.id && owner.visit == visit
-        });
+        .is_some_and(|owner| owner.monitor == monitor && owner.key == card && owner.visit == visit);
 
     if !owns || !Notifications::reply_version(card.id, card.version, text) {
         return;
@@ -2558,8 +2588,21 @@ mod tests {
             swipe.motion(source, Point::default());
             swipe.motion(source, Point { x, y });
             assert_eq!(swipe.ready(), ready);
+            let shift = swipe.shift(source);
+            assert_eq!(shift.abs() >= super::SWIPE_DISTANCE, ready);
+            if y == 80.0 || !suppress {
+                assert_eq!(shift, 0.0);
+            }
+            assert_eq!(
+                swipe.shift(Source {
+                    version: 5,
+                    ..source
+                }),
+                0.0
+            );
             assert_eq!(swipe.finish(source, released), released && ready);
             assert_eq!(swipe.suppress == Some(source), suppress);
+            assert_eq!(swipe.shift(source), 0.0);
         }
         swipe.motion(source, Point::default());
         swipe.motion(source, Point { x: 100.0, y: 0.0 });
@@ -2669,6 +2712,46 @@ mod tests {
                     card: cards[0].key(),
                     key: "pay".into()
                 }
+            );
+        }
+    }
+
+    #[test]
+    fn changed_group_keeps_focus_but_requires_a_fresh_dismissal() {
+        use super::{Entry, Focus, Press, Ring, group, rows_of};
+        for open in [vec![], vec![group("Mail")]] {
+            let mut cards = [message(2, false), message(1, false)];
+            let old = super::shapes(&cards, &open);
+            let place = Place { row: 0, column: 2 };
+            let focus = Focus {
+                ring: Ring::start(1, true).onto(At::on(place, &old)),
+                ..Focus::default()
+            };
+            cards[1].version += 1;
+            let mut updated: Vec<_> = (3..19)
+                .map(|id| {
+                    let mut other = message(id, false);
+                    other.app = format!("Chat {id}");
+                    other
+                })
+                .collect();
+            let row = updated.len();
+            updated.extend(cards.iter().cloned());
+            let rows = rows_of(&updated, &open);
+            let shapes: Vec<_> = rows.iter().map(Entry::shape).collect();
+            let (focus, press) = focus.step(Key::Enter, &rows, &shapes).unwrap();
+            assert_eq!(press, None);
+            assert_eq!(
+                At::place(focus.ring.at, &shapes, false),
+                Place { row, column: 2 }
+            );
+            let top = super::top(&shapes, row);
+            assert!(top > super::room());
+            assert!(focus.offset <= top);
+            assert!(focus.offset + super::room() >= top + shapes[row].height());
+            assert_eq!(
+                focus.step(Key::Backspace, &rows, &shapes).unwrap().1,
+                Some(Press::DismissAll(vec![cards[0].key(), cards[1].key()]))
             );
         }
     }
@@ -2821,45 +2904,55 @@ mod tests {
     fn a_reply_slot_is_never_another_cards() {
         let mut fields = Fields::default();
         let monitor = "m";
+        let [one, two, three] = [1, 2, 3].map(|id| message(id, false).key());
 
-        let first = fields.fill(monitor, 1, &[1, 2], &[1, 2]);
+        let first = fields.fill(monitor, 1, &[one, two], &[one, two]);
 
-        assert_eq!(first.get(&1), Some(&Field(0)));
-        assert_eq!(first.get(&2), Some(&Field(1)));
+        assert_eq!(first.get(&one), Some(&Field(0)));
+        assert_eq!(first.get(&two), Some(&Field(1)));
 
         TextInput::set_text(Field(0).name(), "draft");
 
         // reordered, each keeps its own slot and what was typed in it
-        let again = fields.fill(monitor, 1, &[2, 1], &[2, 1]);
+        let again = fields.fill(monitor, 1, &[two, one], &[two, one]);
 
-        assert_eq!(again.get(&1), Some(&Field(0)));
-        assert_eq!(again.get(&2), Some(&Field(1)));
+        assert_eq!(again.get(&one), Some(&Field(0)));
+        assert_eq!(again.get(&two), Some(&Field(1)));
         assert_eq!(TextInput::text(Field(0).name()), "draft");
 
+        let updated = super::CardKey { version: 2, ..one };
+        let replaced = fields.fill(monitor, 1, &[updated, two], &[updated, two]);
+        assert!(!replaced.contains_key(&one));
+        assert_eq!(replaced.get(&updated), Some(&Field(0)));
+        assert_eq!(TextInput::text(Field(0).name()), "");
+        TextInput::set_text(Field(0).name(), "new draft");
+
         // gone, its text goes with it, and a new card takes the slot empty
-        let left = fields.fill(monitor, 1, &[2, 3], &[2, 3]);
+        let left = fields.fill(monitor, 1, &[two, three], &[two, three]);
 
         assert_eq!(TextInput::text(Field(0).name()), "");
-        assert_eq!(left.get(&3), Some(&Field(0)));
+        assert_eq!(left.get(&three), Some(&Field(0)));
 
         // a new visit starts every slot of the output empty
         TextInput::set_text(Field(0).name(), "draft");
 
-        let visit = fields.fill(monitor, 2, &[3], &[3]);
+        let visit = fields.fill(monitor, 2, &[three], &[three]);
 
         assert_eq!(TextInput::text(Field(0).name()), "");
-        assert_eq!(visit.get(&3), Some(&Field(0)));
+        assert_eq!(visit.get(&three), Some(&Field(0)));
     }
 
     #[test]
     fn keyboard_allocation_spares_the_focused_draft_and_visible_cards() {
         let mut fields = Fields::default();
-        let ids: Vec<u32> = (0..=SLOTS as u32).collect();
+        let ids: Vec<_> = (0..=SLOTS as u32)
+            .map(|id| message(id, false).key())
+            .collect();
         fields.fill("m", 1, &ids, &ids[..SLOTS]);
-        fields.fill("m", 1, &ids, &[1]);
+        fields.fill("m", 1, &ids, &[ids[1]]);
         TextInput::set_text(Field(0).name(), "draft");
 
-        let field = fields.give("m", SLOTS as u32, 1, &[], |name| name == Field(0).name());
+        let field = fields.give("m", ids[SLOTS], 1, &[], |name| name == Field(0).name());
         assert_eq!(TextInput::text(Field(0).name()), "draft");
         assert_eq!(field, Some(Field(2)));
     }
@@ -2867,7 +2960,9 @@ mod tests {
     #[test]
     fn reply_slots_are_bounded_and_never_shared() {
         let mut fields = Fields::default();
-        let ids: Vec<u32> = (0..SLOTS as u32 + 5).collect();
+        let ids: Vec<_> = (0..SLOTS as u32 + 5)
+            .map(|id| message(id, false).key())
+            .collect();
         let filled = fields.fill("m", 1, &ids, &ids);
 
         assert!(filled.len() <= SLOTS);
