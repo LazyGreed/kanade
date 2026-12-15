@@ -417,6 +417,14 @@ impl Body {
     // Measurement changes can arrive every frame. Keep the content clock running.
     pub(super) fn resize(&mut self, target: [f32; 3], response: Duration, now: Instant) {
         self.tick(now);
+        if self.settled(now) {
+            // Start from the exact pose shown at rest, discarding any fractional tail.
+            for axis in &mut self.axes {
+                let damping = axis.damping();
+                axis.arrive();
+                axis.damp(damping);
+            }
+        }
         self.settle = None;
         // Width makes room first; height reveals the content; corners finish the silhouette.
         for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.92, 1.0, 1.06]) {
@@ -484,6 +492,10 @@ impl Body {
     }
 
     pub fn velocity(&self, now: Instant) -> [f32; 3] {
+        if self.settled(now) {
+            return [0.0; 3];
+        }
+
         std::array::from_fn(|i| self.axes(now)[i].velocity_in(self.mode, now)[0])
     }
 
@@ -613,6 +625,17 @@ mod tests {
         assert!(body.settled(rest));
         assert!(body.axes[1].at(rest)[0] > target[1]);
         assert_eq!(body.at(rest), target);
+        let velocity = body.velocity(rest);
+
+        body.configure(0.72, Mode::Spring);
+        body.to([300.0, 38.0, 19.0], ms(120), rest);
+        assert_eq!(body.at(rest), target);
+        assert_eq!(velocity, [0.0; 3]);
+        assert_eq!(body.velocity(rest), velocity);
+        assert!(body.axes.iter().all(|axis| axis.damping() == 0.72));
+        for elapsed in 1..=240 {
+            assert_eq!(body.at(rest + ms(elapsed))[1], target[1]);
+        }
     }
 
     #[test]
