@@ -83,8 +83,20 @@ pub(super) fn current() -> Option<Shared> {
     SHARED.with_borrow(Clone::clone)
 }
 
+impl super::Gpu {
+    // Retire visit textures even when no more frames follow and Vello stays warm.
+    pub(crate) fn poll_device() {
+        SHARED.with_borrow(|shared| {
+            if let Some(shared) = shared {
+                let _ = shared.device.poll(vello::wgpu::PollType::Poll);
+            }
+        });
+    }
+}
+
 // vello's pool lives in the renderer; dropping it on this device releases those buffers
 pub(crate) fn release_pool() {
+    crate::memory::pool_released();
     let Some(shared) = current() else {
         return;
     };

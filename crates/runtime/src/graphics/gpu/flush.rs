@@ -81,6 +81,7 @@ impl Gpu {
                 .expect("failed to draw scene");
         }
 
+        crate::memory::pool_used();
         super::drain::intermediate_submission(&self.device, None);
     }
 
