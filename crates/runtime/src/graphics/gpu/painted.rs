@@ -3,6 +3,8 @@ use vello::wgpu::Texture;
 
 use super::Gpu;
 
+const MAX_PAINTED_BYTES: u64 = 64 * 1024 * 1024;
+
 // what vello drew at one place in the frame, kept with the scene that drew it
 pub struct Painted {
     scene: Scene,
@@ -67,7 +69,31 @@ impl Gpu {
 
             self.give_back(old.result);
         }
+
+        // Charge the final slots once, including cache hits. Holes preserve paint order.
+        let mut remaining = MAX_PAINTED_BYTES;
+        for index in 0..self.painted.len() {
+            if let Some(old) = take_excess(&mut self.painted[index], &mut remaining, |painted| {
+                (painted.result.width(), painted.result.height())
+            }) {
+                self.give_back(old.result);
+            }
+        }
     }
+}
+
+fn take_excess<T>(
+    slot: &mut Option<T>,
+    remaining: &mut u64,
+    dimensions: impl FnOnce(&T) -> (u32, u32),
+) -> Option<T> {
+    let (width, height) = dimensions(slot.as_ref()?);
+    let bytes = (u64::from(width) * u64::from(height)).saturating_mul(4);
+    if bytes > *remaining {
+        return slot.take();
+    }
+    *remaining -= bytes;
+    None
 }
 
 fn cacheable(scene: &Scene) -> bool {
@@ -89,4 +115,26 @@ fn same(kept: &Scene, scene: &Scene) -> bool {
         && kept.transforms == scene.transforms
         && kept.styles == scene.styles
         && kept.flags == scene.flags
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn painted_slots_keep_exactly_the_budget_without_shifting_later_hits() {
+        let half = (4096, 2048);
+        let too_large = (4096, 2049);
+        let pixel = (1, 1);
+        let mut slots = [Some(half), Some(too_large), None, Some(half), Some(pixel)];
+        let mut remaining = MAX_PAINTED_BYTES;
+        let retired: Vec<_> = slots
+            .iter_mut()
+            .filter_map(|slot| take_excess(slot, &mut remaining, |&size| size))
+            .collect();
+
+        assert_eq!(remaining, 0);
+        assert_eq!(retired, [too_large, pixel]);
+        assert_eq!(slots, [Some(half), None, None, Some(half), None]);
+    }
 }
