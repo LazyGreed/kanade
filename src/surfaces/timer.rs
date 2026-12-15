@@ -19,6 +19,10 @@ use crate::theme;
 
 const MINUTE: u64 = 60;
 
+// Keep Start above the running controls so a second click cannot cancel the timer.
+const DURATION_HEIGHT: f32 = pad::PILL;
+const _: () = assert!(DURATION_HEIGHT + 2.0 * (pad::PILL + pad::PILL_GAP) < pad::BODY - pad::PILL);
+
 // the countdowns a tile starts, by seconds; the CLI takes any length
 const PRESETS: [(&str, u64); 4] = [
     ("5 min", 5 * MINUTE),
@@ -162,7 +166,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             let line = format!("{minutes} min");
             let duration = Rectangle::new()
                 .width(pad::WIDTH)
-                .height(pad::BODY - 2.0 * (pad::PILL + pad::PILL_GAP))
+                .height(DURATION_HEIGHT)
                 .align_child(Center, Center)
                 .semantics(|| Semantics::new(Role::Region, "duration").label(line.clone()))
                 .child(
