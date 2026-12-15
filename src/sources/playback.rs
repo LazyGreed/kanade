@@ -104,10 +104,18 @@ pub struct Choice {
     pub identity: String,
 }
 
+// A track path is unique only within the player process that published it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TrackTarget {
+    pub owner: String,
+    pub track_id: Option<String>,
+}
+
 // the player the Surface shows, and what it can do
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deck {
     pub name: String,
+    pub target: TrackTarget,
 
     // dissolving from the track shown before, of this player or the one chosen before it
     pub track: Dissolve<Track>,
