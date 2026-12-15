@@ -70,6 +70,12 @@ pub fn of(answer: &Answer, apps: &[App], pinned: &[String]) -> Panel {
         }
     }
 
+    if answer.action.needs_review() {
+        if matches!(answer.action, Action::Run(_)) {
+            offers.push(copied(&answer.action));
+        }
+        return Panel { offers };
+    }
     if !matches!(answer.action, Action::Restore(_)) {
         offers.push(copied(&answer.action));
     }
@@ -102,8 +108,16 @@ fn pressing(answer: &Answer) -> Offer {
     };
 
     Offer {
-        label: String::from(label),
-        detail: answer.detail.clone(),
+        label: if answer.action.needs_review() {
+            format!("Confirm · {}", answer.title)
+        } else {
+            String::from(label)
+        },
+        detail: match &answer.action {
+            Action::Quicklink(argv) => format!("Run {}", argv.first().map_or("", String::as_str)),
+            Action::Browse(url) if answer.detail.is_empty() => format!("Open {url}"),
+            _ => answer.detail.clone(),
+        },
         act: Some(Act::Press(answer.action.clone())),
     }
 }

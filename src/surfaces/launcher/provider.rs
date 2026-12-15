@@ -96,6 +96,12 @@ pub enum Action {
     Quicklink(Vec<String>),
 }
 
+impl Action {
+    pub(super) fn needs_review(&self) -> bool {
+        matches!(self, Self::Run(_) | Self::Browse(_) | Self::Quicklink(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     pub fit: Fit,
@@ -140,15 +146,14 @@ pub fn ordered(mut answers: Vec<Answer>, query: &str) -> Vec<Answer> {
     // Non-filler answers rank ahead of `passes_query` fillers (`false < true`); Fit remains the
     // outer ordering across real answers and scores sort only within the same tier. `sort_by` is
     // stable, so a provider's own order breaks score ties.
-    answers.sort_by(|left, right| {
-        left.filler
-            .cmp(&right.filler)
-            .then_with(|| left.fit.cmp(&right.fit))
-            .then_with(|| {
-                let left_score = match_score(query, &left.title).unwrap_or(i32::MIN);
-                let right_score = match_score(query, &right.title).unwrap_or(i32::MIN);
-                right_score.cmp(&left_score)
-            })
+    // Scoring builds a dynamic programming table. Do it at most once per row.
+    answers.sort_by_cached_key(|answer| {
+        let score = if query.is_empty() {
+            None
+        } else {
+            match_score(query, &answer.title)
+        };
+        (answer.filler, answer.fit, std::cmp::Reverse(score))
     });
 
     answers
@@ -230,9 +235,10 @@ fn match_score(query: &str, name: &str) -> Option<i32> {
     // forward, and the threshold counts the shorter query
     let mut skipped = 0usize;
     let mut previous = vec![None::<i32>; name.len()];
+    let mut current = vec![None::<i32>; name.len()];
     let mut row = 0usize;
     for &(query_char, _) in &query {
-        let mut current = vec![None::<i32>; name.len()];
+        current.fill(None);
 
         // the best score at a column already passed, so a jump over two or more characters
         // starts from the best of them, not only from two columns back. A jump costs one point
@@ -277,7 +283,7 @@ fn match_score(query: &str, name: &str) -> Option<i32> {
             }
             return None;
         }
-        previous = current;
+        std::mem::swap(&mut previous, &mut current);
         row += 1;
     }
 
