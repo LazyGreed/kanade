@@ -616,7 +616,7 @@ fn workspace(
                 .cursor(kanade_runtime::Cursor::Pointer)
                 .identity(("strip workspace", at))
                 .semantics(|| {
-                    Semantics::new(Role::Button, "strip_workspace").label(format!("Focus {name}"))
+                    Semantics::new(Role::Button, "strip_workspace").label("Focus workspace")
                 })
                 .on_click(on_left(move || click(at)))
                 .child(header),
