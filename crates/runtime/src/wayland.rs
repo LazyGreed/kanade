@@ -154,10 +154,14 @@ struct WaylandState {
 }
 
 // the state is dropped before the event loop, which holds the connection the gpu draws through
-pub struct WaylandApp {
+struct WaylandRuntime {
     state: WaylandState,
 
     event_loop: EventLoop<'static, WaylandState>,
+}
+
+pub struct WaylandApp {
+    runtime: Option<WaylandRuntime>,
 }
 
 impl WaylandApp {
@@ -168,26 +172,48 @@ impl WaylandApp {
         handlers: IpcHandlers,
         data_control: bool,
     ) -> Self {
+        match Self::try_new(views, normal_views, per_monitor, handlers, data_control) {
+            Ok(runtime) => Self {
+                runtime: Some(runtime),
+            },
+            Err(error) => {
+                eprintln!("kanade: {error}");
+                Self { runtime: None }
+            }
+        }
+    }
+
+    fn try_new(
+        views: Vec<fn() -> LayerWindow>,
+        normal_views: Vec<Named>,
+        per_monitor: Vec<fn(&Monitor) -> LayerWindow>,
+        handlers: IpcHandlers,
+        data_control: bool,
+    ) -> Result<WaylandRuntime, String> {
         // the scale asked before the runtime started is the one windows open at
         ui_scale::adopt();
 
-        let connection = connect();
+        let connection = connect()?;
 
-        let event_loop = EventLoop::try_new().expect("failed to create event loop");
+        let event_loop = EventLoop::try_new()
+            .map_err(|error| format!("failed to create event loop: {error}"))?;
 
-        let (globals, event_queue) =
-            registry_queue_init(&connection).expect("failed to discover Wayland globals");
+        let (globals, event_queue) = registry_queue_init(&connection)
+            .map_err(|error| format!("failed to discover Wayland globals: {error}"))?;
 
         let qh = event_queue.handle();
 
-        let compositor =
-            CompositorState::bind(&globals, &qh).expect("failed to bind wl_compositor");
+        let compositor = CompositorState::bind(&globals, &qh)
+            .map_err(|error| format!("failed to bind wl_compositor: {error}"))?;
 
-        let layer_shell = LayerShell::bind(&globals, &qh).expect("failed to bind wlr-layer-shell");
+        let layer_shell = LayerShell::bind(&globals, &qh)
+            .map_err(|error| format!("failed to bind wlr-layer-shell: {error}"))?;
 
-        let xdg_shell = XdgShell::bind(&globals, &qh).expect("failed to bind xdg-shell");
+        let xdg_shell = XdgShell::bind(&globals, &qh)
+            .map_err(|error| format!("failed to bind xdg-shell: {error}"))?;
 
-        let shm = Shm::bind(&globals, &qh).expect("failed to bind wl_shm");
+        let shm =
+            Shm::bind(&globals, &qh).map_err(|error| format!("failed to bind wl_shm: {error}"))?;
 
         let toplevel_manager = toplevels::bind(&globals, &qh);
 
@@ -280,7 +306,7 @@ impl WaylandApp {
 
         WaylandSource::new(connection, event_queue)
             .insert(event_loop.handle())
-            .expect("failed to insert Wayland source");
+            .map_err(|error| format!("failed to insert Wayland source: {error}"))?;
 
         socket::insert(&event_loop.handle(), handlers);
 
@@ -291,16 +317,26 @@ impl WaylandApp {
         // what was asked before the loop could be woken
         state.follow_idle();
 
-        Self { state, event_loop }
+        Ok(WaylandRuntime { state, event_loop })
     }
 
     pub fn run(&mut self) {
-        while self.state.running {
-            let result = self.event_loop.dispatch(None, &mut self.state);
-            if let Some(error) = self.state.connection.protocol_error() {
-                panic!("Wayland connection terminated with protocol error: {error}");
+        let Some(runtime) = self.runtime.as_mut() else {
+            return;
+        };
+
+        while runtime.state.running {
+            let result = runtime.event_loop.dispatch(None, &mut runtime.state);
+            if let Some(error) = runtime.state.connection.protocol_error() {
+                eprintln!("kanade: Wayland connection terminated with protocol error: {error}");
+                runtime.state.running = false;
+                break;
             }
-            result.expect("failed to dispatch events");
+            if let Err(error) = result {
+                eprintln!("kanade: failed to dispatch Wayland events: {error}");
+                runtime.state.running = false;
+                break;
+            }
         }
     }
 }
@@ -320,8 +356,8 @@ impl ShmHandler for WaylandState {
     }
 }
 
-fn connect() -> Connection {
-    Connection::connect_to_env().expect("failed to connect to Wayland")
+fn connect() -> Result<Connection, String> {
+    Connection::connect_to_env().map_err(|error| format!("failed to connect to Wayland: {error}"))
 }
 
 delegate_registry!(WaylandState);

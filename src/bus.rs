@@ -266,8 +266,7 @@ impl Manager {
                 let first_owner = if let Some(entry) = state.owners.get_mut(&wk) {
                     entry.count += 1;
                     None
-                } else {
-                    let owner_rule = name_owner_changed_rule(&wk);
+                } else if let Some(owner_rule) = name_owner_changed_rule(&wk) {
                     state.owners.insert(
                         wk.clone(),
                         OwnerEntry {
@@ -280,6 +279,8 @@ impl Manager {
                         .has_tracked_owners
                         .store(true, Ordering::Release);
                     Some((wk, owner_rule))
+                } else {
+                    None
                 };
 
                 first_owner.map(|(wk, owner_rule)| {
@@ -730,21 +731,21 @@ fn get_name_owner(connection: &Connection, name: &str) -> Option<String> {
     (!owner.is_empty()).then_some(owner)
 }
 
-fn name_owner_changed_rule(name: &str) -> OwnedMatchRule {
-    let rule = MatchRule::builder()
+fn name_owner_changed_rule(name: &str) -> Option<OwnedMatchRule> {
+    match MatchRule::builder()
         .msg_type(Type::Signal)
         .sender(DBUS_NAME)
-        .expect("valid DBus bus name")
-        .path(DBUS_PATH)
-        .expect("valid DBus path")
-        .interface(DBUS_NAME)
-        .expect("valid DBus interface")
-        .member("NameOwnerChanged")
-        .expect("valid member name")
-        .add_arg(name)
-        .expect("valid arg0")
-        .build();
-    OwnedMatchRule::from(rule)
+        .and_then(|builder| builder.path(DBUS_PATH))
+        .and_then(|builder| builder.interface(DBUS_NAME))
+        .and_then(|builder| builder.member("NameOwnerChanged"))
+        .and_then(|builder| builder.add_arg(name))
+    {
+        Ok(builder) => Some(OwnedMatchRule::from(builder.build())),
+        Err(error) => {
+            eprintln!("kanade: failed to build NameOwnerChanged match rule for {name}: {error}");
+            None
+        }
+    }
 }
 
 fn well_known_tracked_sender(rule: &MatchRule<'_>) -> Option<String> {
@@ -947,13 +948,8 @@ impl Bus {
         let reply = if arguments.is_empty() {
             connection.call_method(Some(destination), path, Some(interface), method, &())
         } else {
-            connection.call_method(
-                Some(destination),
-                path,
-                Some(interface),
-                method,
-                &body(arguments),
-            )
+            let payload = body(arguments)?;
+            connection.call_method(Some(destination), path, Some(interface), method, &payload)
         };
 
         let reply = reply.map_err(|error| error.to_string())?;
@@ -982,13 +978,8 @@ impl Bus {
         let reply = if arguments.is_empty() {
             connection.call_method(Some(destination), path, Some(interface), method, &())
         } else {
-            connection.call_method(
-                Some(destination),
-                path,
-                Some(interface),
-                method,
-                &body(arguments),
-            )
+            let payload = body(arguments)?;
+            connection.call_method(Some(destination), path, Some(interface), method, &payload)
         };
 
         let reply = reply.map_err(|error| error.to_string())?;
@@ -1083,15 +1074,21 @@ impl Bus {
 
     /// Each signal of `interface` named `name`, waited for; from a Source's thread, never a view.
     pub fn signals(&self, interface: &str, name: &str) -> impl Iterator<Item = Signal> + use<> {
-        let rule = MatchRule::builder()
+        let stream = match MatchRule::builder()
             .msg_type(Type::Signal)
             .interface(interface)
-            .expect("failed to watch signals: bad interface name")
-            .member(name)
-            .expect("failed to watch signals: bad signal name")
-            .build();
+            .and_then(|builder| builder.member(name))
+        {
+            Ok(builder) => Some(self.signals_matching(builder.build().into_owned(), false)),
+            Err(error) => {
+                eprintln!("kanade: failed to watch signals ({interface}.{name}): {error}");
+                None
+            }
+        };
 
-        self.signals_matching(rule.into_owned(), false)
+        stream
+            .into_iter()
+            .flatten()
             .filter_map(|event| match event {
                 SignalEvent::Signal(signal) => Some(signal),
                 SignalEvent::Disconnected | SignalEvent::Reconnected => None,
@@ -1105,17 +1102,22 @@ impl Bus {
         interface: &str,
         name: &str,
     ) -> impl Iterator<Item = Signal> + use<> {
-        let rule = MatchRule::builder()
+        let stream = match MatchRule::builder()
             .msg_type(Type::Signal)
             .path(path)
-            .expect("failed to watch signals: bad path")
-            .interface(interface)
-            .expect("failed to watch signals: bad interface name")
-            .member(name)
-            .expect("failed to watch signals: bad signal name")
-            .build();
+            .and_then(|builder| builder.interface(interface))
+            .and_then(|builder| builder.member(name))
+        {
+            Ok(builder) => Some(self.signals_matching(builder.build().into_owned(), false)),
+            Err(error) => {
+                eprintln!("kanade: failed to watch signals ({path} {interface}.{name}): {error}");
+                None
+            }
+        };
 
-        self.signals_matching(rule.into_owned(), false)
+        stream
+            .into_iter()
+            .flatten()
             .filter_map(|event| match event {
                 SignalEvent::Signal(signal) => Some(signal),
                 SignalEvent::Disconnected | SignalEvent::Reconnected => None,
@@ -1129,17 +1131,20 @@ impl Bus {
         interface: &str,
         name: &str,
     ) -> impl Iterator<Item = SignalEvent> + use<> {
-        let rule = MatchRule::builder()
+        let stream = match MatchRule::builder()
             .msg_type(Type::Signal)
             .path(path)
-            .expect("failed to watch signals: bad path")
-            .interface(interface)
-            .expect("failed to watch signals: bad interface name")
-            .member(name)
-            .expect("failed to watch signals: bad signal name")
-            .build();
+            .and_then(|builder| builder.interface(interface))
+            .and_then(|builder| builder.member(name))
+        {
+            Ok(builder) => Some(self.signals_matching(builder.build().into_owned(), true)),
+            Err(error) => {
+                eprintln!("kanade: failed to watch signals ({path} {interface}.{name}): {error}");
+                None
+            }
+        };
 
-        self.signals_matching_with_reconnect(rule.into_owned())
+        stream.into_iter().flatten()
     }
 
     /// Each call to `path` and `interface`, waited for; watch before taking the name, so no
@@ -1149,13 +1154,17 @@ impl Bus {
         path: &str,
         interface: &str,
     ) -> Box<dyn Iterator<Item = MethodEvent> + Send> {
-        let rule = MatchRule::builder()
+        let rule = match MatchRule::builder()
             .msg_type(Type::MethodCall)
             .path(path)
-            .expect("failed to watch method calls: bad path")
-            .interface(interface)
-            .expect("failed to watch method calls: bad interface name")
-            .build();
+            .and_then(|builder| builder.interface(interface))
+        {
+            Ok(builder) => builder.build(),
+            Err(error) => {
+                eprintln!("kanade: failed to watch method calls ({path} {interface}): {error}");
+                return Box::new(std::iter::empty());
+            }
+        };
 
         Box::new(MethodIterator::new(*self, rule.into_owned()))
     }
@@ -1189,11 +1198,20 @@ impl Bus {
             return;
         };
 
-        let _ = if arguments.is_empty() {
-            connection.emit_signal(to, path, interface, name, &())
+        if arguments.is_empty() {
+            let _ = connection.emit_signal(to, path, interface, name, &());
         } else {
-            connection.emit_signal(to, path, interface, name, &body(arguments))
-        };
+            match body(arguments) {
+                Ok(payload) => {
+                    let _ = connection.emit_signal(to, path, interface, name, &payload);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "kanade: failed to emit D-Bus signal ({path} {interface}.{name}): {error}"
+                    );
+                }
+            }
+        }
     }
 
     /// False when another program already owns the name; Kanade never takes it from them. Claim
@@ -1388,11 +1406,21 @@ impl Method {
     pub fn reply(&self, arguments: &[Argument]) {
         let header = self.message.header();
 
-        let _ = if arguments.is_empty() {
-            self.connection.reply(&header, &())
+        if arguments.is_empty() {
+            let _ = self.connection.reply(&header, &());
         } else {
-            self.connection.reply(&header, &body(arguments))
-        };
+            match body(arguments) {
+                Ok(payload) => {
+                    let _ = self.connection.reply(&header, &payload);
+                }
+                Err(error) => {
+                    eprintln!(
+                        "kanade: failed to send D-Bus reply for {}: {error}",
+                        self.name
+                    );
+                }
+            }
+        }
     }
 
     /// A call Kanade cannot take, as a caller reads it rather than as an answer. The name is one
@@ -1543,18 +1571,18 @@ fn message_values(message: &Message) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn body(arguments: &[Argument]) -> Structure<'static> {
-    arguments
-        .iter()
-        .fold(StructureBuilder::new(), |builder, argument| {
-            builder.append_field(variant(argument))
-        })
+fn body(arguments: &[Argument]) -> Result<Structure<'static>, String> {
+    let mut builder = StructureBuilder::new();
+    for argument in arguments {
+        builder = builder.append_field(variant(argument)?);
+    }
+    builder
         .build()
-        .expect("failed to build D-Bus arguments")
+        .map_err(|error| format!("failed to build D-Bus arguments: {error}"))
 }
 
-fn variant(argument: &Argument) -> Variant<'static> {
-    match argument {
+fn variant(argument: &Argument) -> Result<Variant<'static>, String> {
+    Ok(match argument {
         Argument::Bool(value) => Variant::Bool(*value),
         Argument::Int(number) => Variant::I32(*number),
         Argument::Unsigned(number) => Variant::U32(*number),
@@ -1564,26 +1592,26 @@ fn variant(argument: &Argument) -> Variant<'static> {
         Argument::Text(text) => Variant::from(text.clone()),
         Argument::Path(path) => Variant::ObjectPath(
             ObjectPath::try_from(path.clone())
-                .expect("failed to send object path: it must look like /org/example"),
+                .map_err(|error| format!("failed to send object path {path:?}: {error}"))?,
         ),
         Argument::TextList(texts) => Variant::from(texts.clone()),
         Argument::Bytes(bytes) => Variant::from(bytes.clone()),
-        Argument::Map(map) => Variant::from(entries(map)),
+        Argument::Map(map) => Variant::from(entries(map)?),
         Argument::Groups(groups) => Variant::from(
             groups
                 .iter()
-                .map(|(name, group)| (name.clone(), entries(group)))
-                .collect::<HashMap<_, _>>(),
+                .map(|(name, group)| Ok((name.clone(), entries(group)?)))
+                .collect::<Result<HashMap<_, _>, String>>()?,
         ),
-        Argument::Struct(fields) => Variant::Structure(body(fields)),
-        Argument::Variant(inner) => Variant::Value(Box::new(variant(inner))),
-    }
+        Argument::Struct(fields) => Variant::Structure(body(fields)?),
+        Argument::Variant(inner) => Variant::Value(Box::new(variant(inner)?)),
+    })
 }
 
 // each entry keeps its own kind, sent as string to variant
-fn entries(map: &BTreeMap<String, Argument>) -> HashMap<String, Variant<'static>> {
+fn entries(map: &BTreeMap<String, Argument>) -> Result<HashMap<String, Variant<'static>>, String> {
     map.iter()
-        .map(|(key, argument)| (key.clone(), variant(argument)))
+        .map(|(key, argument)| Ok((key.clone(), variant(argument)?)))
         .collect()
 }
 
@@ -1610,7 +1638,8 @@ mod tests {
                     Argument::from("3"),
                 )])),
             ]),
-        ]);
+        ])
+        .expect("valid test arguments");
 
         assert_eq!(sent.fields()[5].value_signature().to_string(), "(sa{sv})");
 
@@ -1684,7 +1713,8 @@ mod tests {
             OwnerEntry {
                 count: 1,
                 owner: Some(String::from(":1.5")),
-                owner_rule: name_owner_changed_rule("org.freedesktop.login1"),
+                owner_rule: name_owner_changed_rule("org.freedesktop.login1")
+                    .expect("valid test owner rule"),
             },
         )]);
 
@@ -1697,7 +1727,8 @@ mod tests {
         assert!(!rule_matches_signal(&rule, &from_logind, &owners));
 
         // Bus-emitted signals carry "org.freedesktop.DBus" directly as header sender.
-        let dbus_rule = name_owner_changed_rule("org.freedesktop.login1");
+        let dbus_rule =
+            name_owner_changed_rule("org.freedesktop.login1").expect("valid test owner rule");
         let bus_signal = Message::signal(DBUS_PATH, DBUS_NAME, "NameOwnerChanged")
             .unwrap()
             .sender(DBUS_NAME)

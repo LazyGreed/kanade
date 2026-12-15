@@ -326,16 +326,27 @@ impl Seen {
         }
     }
 
-    fn activity(&self) -> Activity {
-        Activity::new(
-            Id::new(Kind::Media, &self.key),
+    fn id(&self) -> Id {
+        Id::new(Kind::Media, &self.key)
+    }
+
+    fn activity(&self) -> Option<Activity> {
+        match Activity::new(
+            self.id(),
             Priority::Media,
             Lifetime::Persistent,
             Scope::Global,
             Interrupt::None,
-        )
-        .expect("a Persistent that does not auto-expand is valid")
-        .with_detail(Detail::Media(self.track.clone()))
+        ) {
+            Ok(activity) => Some(activity.with_detail(Detail::Media(self.track.clone()))),
+            Err(error) => {
+                eprintln!(
+                    "kanade: media failed to build activity for {}: {error:?}",
+                    self.key
+                );
+                None
+            }
+        }
     }
 }
 
@@ -469,7 +480,7 @@ impl Follower {
         let same = |posted: &Seen| seen.as_ref().is_some_and(|seen| seen.key == posted.key);
 
         if let Some(posted) = self.posted.take_if(|posted| !same(posted)) {
-            changes.push(Change::Withdraw(posted.activity().id().clone()));
+            changes.push(Change::Withdraw(posted.id()));
             self.paused = None;
         }
 
@@ -494,8 +505,10 @@ impl Follower {
             Status::Stopped => return self.withdraw(changes),
         }
 
-        if self.posted.as_ref() != Some(&seen) {
-            changes.push(Change::Post(seen.activity()));
+        if self.posted.as_ref() != Some(&seen)
+            && let Some(activity) = seen.activity()
+        {
+            changes.push(Change::Post(activity));
             self.posted = Some(seen);
         }
 
@@ -520,7 +533,7 @@ impl Follower {
 
     fn withdraw(&mut self, mut changes: Vec<Change>) -> Vec<Change> {
         if let Some(posted) = self.posted.take() {
-            changes.push(Change::Withdraw(posted.activity().id().clone()));
+            changes.push(Change::Withdraw(posted.id()));
         }
 
         self.paused = None;
@@ -1103,72 +1116,81 @@ fn transport_call(bus: Bus, players: &mut Players, transport: Transport) -> Resu
     Ok(String::new())
 }
 
+fn signal_rule(
+    path: &'static str,
+    interface: &'static str,
+    member: &'static str,
+) -> Option<MatchRule<'static>> {
+    match MatchRule::builder()
+        .msg_type(Type::Signal)
+        .path(path)
+        .and_then(|builder| builder.interface(interface))
+        .and_then(|builder| builder.member(member))
+    {
+        Ok(builder) => Some(builder.build()),
+        Err(error) => {
+            eprintln!(
+                "kanade: media failed to build D-Bus match rule ({path} {interface}.{member}): {error}"
+            );
+            None
+        }
+    }
+}
+
 // watched before the first look, so a player opening in between is not missed
 fn feed(bus: Bus) -> &'static Feed {
     FEED.get_or_init(|| {
         let (send, events) = mpsc::channel();
+        let mut guards = Vec::with_capacity(3);
 
-        let owner_rule = MatchRule::builder()
-            .msg_type(Type::Signal)
-            .path("/org/freedesktop/DBus")
-            .expect("valid DBus path")
-            .interface(DBUS)
-            .expect("valid DBus interface")
-            .member("NameOwnerChanged")
-            .expect("valid NameOwnerChanged member")
-            .build();
-        let owner_send = send.clone();
-        let owner_guard = bus.watch_signals(owner_rule, true, move |event| match event {
-            SignalEvent::Disconnected => true,
-            SignalEvent::Reconnected => owner_send.send(Event::Reconnected).is_ok(),
-            SignalEvent::Signal(signal) => match Event::owner(signal.arguments()) {
-                Some(ev) => owner_send.send(ev).is_ok(),
-                None => true,
-            },
-        });
+        if let Some(owner_rule) = signal_rule("/org/freedesktop/DBus", DBUS, "NameOwnerChanged") {
+            let owner_send = send.clone();
+            guards.push(
+                bus.watch_signals(owner_rule, true, move |event| match event {
+                    SignalEvent::Disconnected => true,
+                    SignalEvent::Reconnected => owner_send.send(Event::Reconnected).is_ok(),
+                    SignalEvent::Signal(signal) => match Event::owner(signal.arguments()) {
+                        Some(ev) => owner_send.send(ev).is_ok(),
+                        None => true,
+                    },
+                }),
+            );
+        }
 
-        let changed_rule = MatchRule::builder()
-            .msg_type(Type::Signal)
-            .path(PATH)
-            .expect("valid MPRIS path")
-            .interface(PROPERTIES)
-            .expect("valid Properties interface")
-            .member("PropertiesChanged")
-            .expect("valid PropertiesChanged member")
-            .build();
-        let changed_send = send.clone();
-        let changed_guard = bus.watch_signals(changed_rule, false, move |event| match event {
-            SignalEvent::Signal(signal) => {
-                match Event::changed(signal.sender(), signal.path(), signal.arguments()) {
-                    Some(ev) => changed_send.send(ev).is_ok(),
-                    None => true,
-                }
-            }
-            SignalEvent::Disconnected | SignalEvent::Reconnected => true,
-        });
+        if let Some(changed_rule) = signal_rule(PATH, PROPERTIES, "PropertiesChanged") {
+            let changed_send = send.clone();
+            guards.push(
+                bus.watch_signals(changed_rule, false, move |event| match event {
+                    SignalEvent::Signal(signal) => {
+                        match Event::changed(signal.sender(), signal.path(), signal.arguments()) {
+                            Some(ev) => changed_send.send(ev).is_ok(),
+                            None => true,
+                        }
+                    }
+                    SignalEvent::Disconnected | SignalEvent::Reconnected => true,
+                }),
+            );
+        }
 
-        let seeked_rule = MatchRule::builder()
-            .msg_type(Type::Signal)
-            .path(PATH)
-            .expect("valid MPRIS path")
-            .interface(PLAYER)
-            .expect("valid Player interface")
-            .member("Seeked")
-            .expect("valid Seeked member")
-            .build();
-        let seeked_send = send.clone();
-        let seeked_guard = bus.watch_signals(seeked_rule, false, move |event| match event {
-            SignalEvent::Signal(signal) => match Event::seeked(signal.sender(), signal.path()) {
-                Some(ev) => seeked_send.send(ev).is_ok(),
-                None => true,
-            },
-            SignalEvent::Disconnected | SignalEvent::Reconnected => true,
-        });
+        if let Some(seeked_rule) = signal_rule(PATH, PLAYER, "Seeked") {
+            let seeked_send = send.clone();
+            guards.push(
+                bus.watch_signals(seeked_rule, false, move |event| match event {
+                    SignalEvent::Signal(signal) => {
+                        match Event::seeked(signal.sender(), signal.path()) {
+                            Some(ev) => seeked_send.send(ev).is_ok(),
+                            None => true,
+                        }
+                    }
+                    SignalEvent::Disconnected | SignalEvent::Reconnected => true,
+                }),
+            );
+        }
 
         Feed {
             send,
             events: Mutex::new(events),
-            _guards: vec![owner_guard, changed_guard, seeked_guard],
+            _guards: guards,
         }
     })
 }

@@ -52,7 +52,7 @@ impl Draft {
         ]
         .into_iter()
         .filter_map(|key| {
-            let setting = config::setting(&format!("appearance.{key}")).unwrap();
+            let setting = config::setting(&format!("appearance.{key}")).ok()?;
             Some((key.to_owned(), setting.kind.value(base)?))
         })
         .collect();
@@ -121,7 +121,10 @@ impl Draft {
 
     pub(super) fn edit(&mut self, base: &Config, entries: Vec<Entry>) {
         for (path, value) in entries {
-            if path[1] == "accent" {
+            let Some(key) = path.get(1) else {
+                continue;
+            };
+            if key == "accent" {
                 // A named profile would override the new accent. Keep its finish
                 // and corners when switching the draft to a custom profile.
                 let (preview, _) = self.preview(base);
@@ -129,14 +132,17 @@ impl Draft {
                     self.appearance
                         .insert("profile".into(), Value::String("custom".into()));
                     for key in ["finish", "shape"] {
-                        let setting = config::setting(&format!("appearance.{key}")).unwrap();
-                        self.appearance
-                            .insert(key.into(), setting.kind.value(&preview).unwrap());
+                        if let Some(value) = config::setting(&format!("appearance.{key}"))
+                            .ok()
+                            .and_then(|setting| setting.kind.value(&preview))
+                        {
+                            self.appearance.insert(key.into(), value);
+                        }
                     }
                 }
             }
             self.appearance.insert(
-                path[1].clone(),
+                key.clone(),
                 value.unwrap_or_else(|| Value::String(String::new())),
             );
         }
@@ -183,7 +189,9 @@ fn begin(draft: Draft) {
     TextInput::set_text(DESTINATION, "");
     let (preview, _) = draft.preview(&settings.read);
     for &(key, id) in FIELDS {
-        let value = config::setting(key).unwrap().kind.value(&preview);
+        let value = config::setting(key)
+            .ok()
+            .and_then(|setting| setting.kind.value(&preview));
         TextInput::set_text(
             id,
             value.as_ref().and_then(Value::as_str).unwrap_or_default(),
