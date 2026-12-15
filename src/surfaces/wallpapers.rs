@@ -53,8 +53,6 @@ fn room() -> f32 {
     view::largest().height - 2.0 * INSET - FIELD - FOOTER - 2.0 * GAP
 }
 
-// a picture is at least this wide, so a wider body fits more of them in a row, at least `LEAST`
-const LEAST_TILE: f32 = 140.0;
 const LEAST: usize = 2;
 const TILE_GAP: f32 = 10.0;
 
@@ -76,7 +74,16 @@ const WHEEL: f32 = 40.0;
 
 // how many pictures a row holds
 fn columns() -> usize {
-    (((width() + TILE_GAP) / (LEAST_TILE + TILE_GAP)).floor() as usize).max(LEAST)
+    columns_for(width(), crate::config::get().wallpaper_density)
+}
+
+fn columns_for(width: f32, density: &str) -> usize {
+    let minimum = match density {
+        "compact" => 105.0,
+        "large" => 180.0,
+        _ => 140.0,
+    };
+    (((width + TILE_GAP) / (minimum + TILE_GAP)).floor() as usize).max(LEAST)
 }
 
 fn tile_width() -> f32 {
@@ -142,7 +149,8 @@ fn whole(offset: f32, count: usize) -> (usize, usize) {
     let first = (offset / step()).ceil() as usize;
     let end = ((offset + room() + TILE_GAP - RING) / step()).floor() as usize;
 
-    (first.min(last), end.saturating_sub(1).min(last))
+    // A short viewport can straddle two large tiles without showing either whole.
+    (first.min(last), end.saturating_sub(1).max(first).min(last))
 }
 
 /*
@@ -1193,6 +1201,14 @@ fn wheel(monitor: &str, lines: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_density_changes_the_row_size() {
+        assert_eq!(columns_for(480.0, "compact"), 4);
+        assert_eq!(columns_for(480.0, "balanced"), 3);
+        assert_eq!(columns_for(480.0, "large"), 2);
+        assert_eq!(columns_for(300.0, "large"), LEAST);
+    }
 
     // a page moves the ring a screenful of whole rows in the key's direction, keeps it visible,
     // clamps at either end and never wraps
