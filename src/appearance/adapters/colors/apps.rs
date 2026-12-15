@@ -208,17 +208,45 @@ fn foot_included(root: &Path, path: &Path) -> io::Result<bool> {
     let Some(text) = read_regular(&root.join("foot/foot.ini"))? else {
         return Ok(false);
     };
+    let mut main = true;
     Ok(text.lines().any(|line| {
+        let line = line.split_once('#').map_or(line, |(text, _)| text).trim();
+        if line.starts_with('[') {
+            main = line == "[main]";
+            return false;
+        }
         let Some((key, value)) = line.split_once('=') else {
             return false;
         };
+        if !main || key.trim() != "include" {
+            return false;
+        }
         let value = value.trim();
-        key.trim() == "include"
-            && ((Path::new(value).is_absolute() && Path::new(value) == path)
-                || value.strip_prefix("~/").is_some_and(|relative| {
-                    super::super::home_dir().is_some_and(|home| home.join(relative) == path)
-                }))
+        if value.ends_with('/') || value.ends_with("/.") {
+            return false;
+        }
+        if let Some(relative) = value.strip_prefix("~/") {
+            super::super::home_dir().is_some_and(|home| {
+                foot_path_matches(&home.join(relative.trim_start_matches('/')), path)
+            })
+        } else {
+            foot_path_matches(Path::new(value), path)
+        }
     }))
+}
+
+fn foot_path_matches(include: &Path, path: &Path) -> bool {
+    if !include.is_absolute() || include.file_name() != path.file_name() {
+        return false;
+    }
+    if include == path {
+        return true;
+    }
+    // Resolve .. through symlinks, leaving the possibly missing export untouched.
+    let (Some(parent), Some(target)) = (include.parent(), path.parent()) else {
+        return false;
+    };
+    matches!((parent.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 fn foot_colors(scheme: &Scheme, tone: Tone) -> io::Result<String> {
