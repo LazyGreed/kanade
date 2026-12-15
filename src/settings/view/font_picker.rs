@@ -1,4 +1,4 @@
-use kanade_runtime::{Canvas, Path, Reveal, Shape, SpaceBetween};
+use kanade_runtime::{Reveal, SpaceBetween};
 use toml::Value;
 
 use super::*;
@@ -39,13 +39,7 @@ fn selected_fill(hovered: bool, roles: &Palette) -> Color {
 
 fn closed(chosen: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let width = 320.0;
-    let chevron = Canvas::new().width(14.0).height(14.0).shapes(vec![Box::new(
-        Path::new()
-            .move_to(2.0, 5.0)
-            .line_to(7.0, 10.0)
-            .line_to(12.0, 5.0)
-            .stroke(2.0, roles.graphite),
-    )]);
+    let chevron = Drawing::Chevron(roles.graphite).widget();
     let field = family_row(chosen, width, Some(Box::new(chevron)), roles)
         .fill(roles.paper)
         .semantics(|| Semantics::new(Role::Button, "font").content(chosen));
