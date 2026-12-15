@@ -128,7 +128,7 @@ impl OpenWindow {
             if matches!(self.clear_to_hidden(), Clear::Skipped) {
                 self.role.commit();
             }
-            crate::graphics::release_pool();
+            crate::memory::release_visit();
             crate::allocator::trim_heap();
         } else if matches!(self.clear_to_hidden(), Clear::Skipped) {
             self.role.commit();

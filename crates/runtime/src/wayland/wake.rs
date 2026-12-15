@@ -1,4 +1,10 @@
-use smithay_client_toolkit::reexports::calloop::{LoopHandle, ping::make_ping};
+use std::time::Instant;
+
+use smithay_client_toolkit::reexports::calloop::{
+    LoopHandle,
+    ping::make_ping,
+    timer::{TimeoutAction, Timer},
+};
 
 use crate::changes;
 
@@ -12,6 +18,9 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
             if crate::memory::take_trim() {
                 state.release_gpu_spares();
                 crate::memory::trim_caches();
+                crate::memory::defer_pool_release(|deadline| {
+                    pool_timer(&state.loop_handle, deadline)
+                });
             }
 
             let scale_changed = state.follow_ui_scale();
@@ -27,4 +36,27 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
         .expect("failed to insert wake ping");
 
     changes::set_waker(move || ping.ping());
+}
+
+fn pool_timer(
+    handle: &LoopHandle<'static, WaylandState>,
+    deadline: Instant,
+) -> crate::memory::PoolTimer {
+    let timer = Timer::from_deadline(deadline);
+    let token = handle
+        .insert_source(timer, |_, _, _| {
+            if let Some(deadline) = crate::memory::pool_timeout(Instant::now()) {
+                return TimeoutAction::ToInstant(deadline);
+            }
+            crate::graphics::release_pool();
+            crate::allocator::trim_heap();
+            TimeoutAction::Drop
+        })
+        .expect("failed to insert renderer idle timer");
+    let handle = handle.downgrade();
+    Box::new(move || {
+        if let Some(handle) = handle.upgrade() {
+            handle.remove(token);
+        }
+    })
 }
