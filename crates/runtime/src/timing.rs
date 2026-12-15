@@ -55,6 +55,7 @@ pub struct Timing {
     pub viewed: Instant,
     pub drawn: Instant,
     pub presented: Instant,
+    pub hidden_wait: Option<Duration>,
 }
 
 impl Timing {
@@ -70,7 +71,11 @@ impl Timing {
 
     #[inline]
     pub fn gpu_ms(&self) -> f32 {
-        millis(self.drawn, self.presented)
+        self.presented
+            .saturating_duration_since(self.drawn)
+            .saturating_sub(self.hidden_wait.unwrap_or_default())
+            .as_secs_f32()
+            * 1000.0
     }
 
     #[allow(dead_code)]
@@ -108,6 +113,10 @@ pub fn log(
         return;
     }
 
+    // work_ns includes the blocking wait. Only the GPU phase excludes it.
+    if let Some(wait) = timing.hidden_wait {
+        eprintln!("{}", Pacing::Retire("hidden_in_frame", wait));
+    }
     let gap = gap_ms(last, timing.started);
 
     eprintln!(
@@ -168,6 +177,21 @@ mod tests {
     }
 
     #[test]
+    fn transparent_buffer_wait_is_in_wall_time_only() {
+        let started = Instant::now();
+        let timing = Timing {
+            started,
+            target: started,
+            viewed: started + Duration::from_millis(1),
+            drawn: started + Duration::from_millis(3),
+            presented: started + Duration::from_millis(12),
+            hidden_wait: Some(Duration::from_millis(8)),
+        };
+        assert!((timing.gpu_ms() - 1.0).abs() < 0.01);
+        assert!((timing.total_ms() - 12.0).abs() < 0.01);
+    }
+
+    #[test]
     fn timing_steps_and_gap_measure_milliseconds_safely() {
         let base = Instant::now();
         let timing = Timing {
@@ -176,6 +200,7 @@ mod tests {
             viewed: base + Duration::from_micros(1_500),
             drawn: base + Duration::from_micros(4_000),
             presented: base + Duration::from_micros(6_500),
+            hidden_wait: None,
         };
 
         assert!((timing.view_ms() - 1.5).abs() < 0.01);
