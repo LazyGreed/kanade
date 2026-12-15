@@ -10,9 +10,10 @@
 //! later Kanade's, is never written over for the run; a damaged one is first moved aside to
 //! `clipboard-pins.bak`, so the next pin change cannot destroy what was left of it.
 //!
-//! Layout: a first line `kanade-clipboard-pins 1`, then per pin, first to last, a line
-//! `text <length>` or `image <type> <length>`, that many bytes and a newline.
+//! Version 1 frames hold a header, payload and newline. Version 2 appends a tab and
+//! collection name to each header. Older readers leave the new version untouched.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -32,10 +33,43 @@ const FILE: &str = "kanade/clipboard-pins";
 
 // the first line without its version
 const MAGIC: &str = "kanade-clipboard-pins";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+// Leave enough headroom for version 1 readers to recognize a newer file before rejecting its size.
+pub const NAME_BYTES: usize = 60;
+type Stored = (Content, String);
 
-// a pin's header line is at most `image `, a type and a length
-const HEADER_BYTES: usize = MIME_BYTES + 64;
+pub type Names = BTreeMap<u64, String>;
+static NAMES: Mutex<Names> = Mutex::new(BTreeMap::new());
+
+pub fn names() -> Names {
+    NAMES.locked().clone()
+}
+
+fn valid(name: &str) -> bool {
+    name.len() <= NAME_BYTES && !name.contains(char::is_control) && name == name.trim()
+}
+
+// Publish the pin and its name together so a concurrent save never sees half an edit.
+pub fn assign(id: u64, name: &str) -> Result<(), super::PinsFull> {
+    let mut clipboard = Clipboard::write();
+    if !valid(name) || !clipboard.entries().iter().any(|e| e.id == id) {
+        return Ok(());
+    }
+    if clipboard.pin(id) == super::Pinning::Full {
+        return Err(super::PinsFull);
+    }
+    if name.is_empty() {
+        NAMES.locked().remove(&id);
+    } else {
+        NAMES.locked().insert(id, name.to_owned());
+    }
+    drop(clipboard);
+    save_soon();
+    Ok(())
+}
+
+// A header holds the image type, length and optional collection name.
+const HEADER_BYTES: usize = MIME_BYTES + 64 + NAME_BYTES;
 
 // the largest file a valid store comes to: the pins' bytes and, for each, its header and newline
 const FILE_BYTES: usize = PIN_BYTES + PINS * (HEADER_BYTES + 1) + HEADER_BYTES;
@@ -79,8 +113,10 @@ pub fn frames(bytes: &[u8]) -> Result<Frames<'_>, Refused> {
         .ok_or(Refused::Unreadable)?;
 
     match version {
-        VERSION => Ok(Frames {
+        1 | VERSION => Ok(Frames {
             rest,
+            named: version == VERSION,
+            name: "",
             damaged: false,
         }),
         _ => Err(Refused::Newer),
@@ -89,6 +125,8 @@ pub fn frames(bytes: &[u8]) -> Result<Frames<'_>, Refused> {
 
 pub struct Frames<'a> {
     rest: &'a [u8],
+    named: bool,
+    name: &'a str,
     // an entry was skipped or the framing was lost: what the iterator gave is not all the file held
     damaged: bool,
 }
@@ -118,6 +156,23 @@ impl Iterator for Frames<'_> {
                 return None;
             };
 
+            let header = if self.named {
+                let Some((header, name)) =
+                    str::from_utf8(header).ok().and_then(|s| s.split_once('\t'))
+                else {
+                    self.lose();
+                    return None;
+                };
+                self.name = if valid(name) {
+                    name
+                } else {
+                    self.damaged = true;
+                    ""
+                };
+                header.as_bytes()
+            } else {
+                header
+            };
             let Some((kind, mime, len)) = header_of(header) else {
                 self.lose();
                 return None;
@@ -190,10 +245,12 @@ fn content_of(kind: Kind, mime: &str, body: &[u8]) -> Option<Content> {
 }
 
 // the store for `pins`, first to last; a pin that is not one Kanade could read back is left out
-pub fn encode(pins: &[Content]) -> Vec<u8> {
-    let mut bytes = format!("{MAGIC} {VERSION}\n").into_bytes();
+fn encode(pins: &[Stored]) -> Vec<u8> {
+    let named = pins.iter().any(|(_, name)| !name.is_empty());
+    let version = if named { VERSION } else { 1 };
+    let mut bytes = format!("{MAGIC} {version}\n").into_bytes();
 
-    for pin in pins {
+    for (pin, name) in pins {
         let header = match pin {
             Content::Text(_) => String::from("text"),
             Content::Image { mime, .. } if mime.starts_with("image/") && framed(mime) => {
@@ -202,7 +259,12 @@ pub fn encode(pins: &[Content]) -> Vec<u8> {
             Content::Image { .. } => continue,
         };
 
-        bytes.extend_from_slice(format!("{header} {}\n", pin.len()).as_bytes());
+        bytes.extend_from_slice(format!("{header} {}", pin.len()).as_bytes());
+        if named {
+            bytes.push(b'\t');
+            bytes.extend_from_slice(name.as_bytes());
+        }
+        bytes.push(b'\n');
         bytes.extend_from_slice(pin.bytes());
         bytes.push(b'\n');
     }
@@ -211,7 +273,7 @@ pub fn encode(pins: &[Content]) -> Vec<u8> {
 }
 
 // writes the store, or deletes it when nothing is pinned, so no unpinned entry stays on disk
-pub fn write(path: &Path, pins: &[Content]) -> io::Result<()> {
+fn write(path: &Path, pins: &[Stored]) -> io::Result<()> {
     let mut pins = pins.to_vec();
     exclude(&mut pins, config::get().clipboard_exclude.as_deref());
     if pins.is_empty() {
@@ -224,8 +286,8 @@ pub fn write(path: &Path, pins: &[Content]) -> io::Result<()> {
     atomic::write(path, &encode(&pins), Mode::Private)
 }
 
-fn exclude(pins: &mut Vec<Content>, rules: Option<&str>) {
-    pins.retain(|pin| !pin.excluded(rules));
+fn exclude(pins: &mut Vec<Stored>, rules: Option<&str>) {
+    pins.retain(|(pin, _)| !pin.excluded(rules));
 }
 
 // the file's bytes; none when there is no file, no more than a store can be
@@ -256,7 +318,7 @@ fn read_file(path: &Path) -> io::Result<Option<Vec<u8>>> {
 // the pins in the store at `path`, and what may be done to the file after: none for no file, a
 // later Kanade's or one that could not be read (said by kind, and held); a damaged file gives what
 // read before the damage and is to be moved aside
-pub fn read(path: &Path) -> (Vec<Content>, Store) {
+fn read(path: &Path) -> (Vec<Stored>, Store) {
     let bytes = match read_file(path) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return (Vec::new(), Store::Ready),
@@ -297,11 +359,11 @@ pub fn read(path: &Path) -> (Vec<Content>, Store) {
  * what `Clipboard::adopt` keeps. The caps are enforced here, while reading, since a store of legal
  * size can hold a million one-byte entries, and reading them all first would hold them all
  */
-fn within_caps(frames: &mut Frames<'_>) -> Vec<Content> {
-    let mut pins: Vec<Content> = Vec::new();
+fn within_caps(frames: &mut Frames<'_>) -> Vec<Stored> {
+    let mut pins = Vec::new();
     let mut bytes = 0;
 
-    for content in frames.by_ref() {
+    while let Some(content) = frames.next() {
         let size = content.len();
 
         if pins.len() >= PINS || bytes + size > PIN_BYTES {
@@ -312,7 +374,7 @@ fn within_caps(frames: &mut Frames<'_>) -> Vec<Content> {
         }
 
         bytes += size;
-        pins.push(content);
+        pins.push((content, frames.name.to_owned()));
     }
 
     pins
@@ -337,7 +399,7 @@ fn move_aside(path: &Path) -> io::Result<()> {
 
 // the store for `pins`, as far as the file allows; a failure to move a damaged file aside holds
 // the write, so the remains are not destroyed, and is tried again by the next
-fn save(path: &Path, pins: &[Content], store: &mut Store) -> io::Result<()> {
+fn save(path: &Path, pins: &[Stored], store: &mut Store) -> io::Result<()> {
     match *store {
         Store::Held => return Ok(()),
         Store::Damaged => {
@@ -364,7 +426,15 @@ pub fn load() {
     *saving() = store;
 
     if !pins.is_empty() {
-        Clipboard::write().adopt(pins);
+        let mut clipboard = Clipboard::write();
+        let mut names = NAMES.locked();
+        for (pin, name) in pins {
+            let before = clipboard.next;
+            clipboard.adopt(vec![pin]);
+            if clipboard.next != before && !name.is_empty() {
+                names.insert(clipboard.next, name);
+            }
+        }
     }
 }
 
@@ -413,6 +483,12 @@ fn asked() -> bool {
  * pins, and no lock is held across the disk
  */
 pub fn save_soon() {
+    {
+        let clipboard = Clipboard::read();
+        NAMES
+            .locked()
+            .retain(|id, _| clipboard.entries.iter().any(|e| e.pinned && e.id == *id));
+    }
     ask(None);
 }
 
@@ -526,12 +602,21 @@ fn save_now() {
     let Some(path) = file() else { return };
 
     // The UI may be withholding all rows during reload. write() filters the actual pins.
-    let pins: Vec<Content> = Clipboard::read()
-        .entries
-        .iter()
-        .filter(|entry| entry.pinned)
-        .map(|entry| entry.content.clone())
-        .collect();
+    let pins: Vec<Stored> = {
+        let clipboard = Clipboard::read();
+        let names = NAMES.locked();
+        clipboard
+            .entries
+            .iter()
+            .filter(|entry| entry.pinned)
+            .map(|entry| {
+                (
+                    entry.content.clone(),
+                    names.get(&entry.id).cloned().unwrap_or_default(),
+                )
+            })
+            .collect()
+    };
 
     if let Err(error) = save(&path, &pins, &mut store) {
         eprintln!("kanade: cannot save the clipboard pins ({})", error.kind());
@@ -606,6 +691,26 @@ mod tests {
         dir
     }
 
+    fn plain(pins: &[Content]) -> Vec<Stored> {
+        pins.iter()
+            .cloned()
+            .map(|pin| (pin, String::new()))
+            .collect()
+    }
+    fn encode(pins: &[Content]) -> Vec<u8> {
+        super::encode(&plain(pins))
+    }
+    fn read(path: &Path) -> (Vec<Content>, Store) {
+        let (pins, store) = super::read(path);
+        (pins.into_iter().map(|(pin, _)| pin).collect(), store)
+    }
+    fn write(path: &Path, pins: &[Content]) -> io::Result<()> {
+        super::write(path, &plain(pins))
+    }
+    fn save(path: &Path, pins: &[Content], store: &mut Store) -> io::Result<()> {
+        super::save(path, &plain(pins), store)
+    }
+
     fn text(text: &str) -> Content {
         Content::Text(text.into())
     }
@@ -619,6 +724,41 @@ mod tests {
 
     fn decoded(bytes: &[u8]) -> Vec<Content> {
         frames(bytes).map(Iterator::collect).unwrap_or_default()
+    }
+
+    #[test]
+    fn damaged_name_keeps_its_pin_and_does_not_shift_the_next_name() {
+        let bytes = b"kanade-clipboard-pins 2\ntext 1\tbad\tname\na\ntext 1\tWork\nb\n";
+        let mut frames = frames(bytes).unwrap();
+        assert_eq!(
+            within_caps(&mut frames),
+            [(text("a"), String::new()), (text("b"), "Work".into())]
+        );
+        assert!(frames.damaged());
+    }
+
+    #[test]
+    fn collections_survive_reordering_and_follow_exclusions() {
+        let mut named = vec![
+            (text("private"), "Notes".into()),
+            (image("image/png", b"abc"), "仕事 photos".into()),
+            (text("plain"), String::new()),
+        ];
+        named.swap(0, 1);
+        let bytes = super::encode(&named);
+        let mut frames = frames(&bytes).unwrap();
+        let mut loaded = within_caps(&mut frames);
+        assert_eq!(loaded, named);
+        assert!(!frames.damaged());
+        exclude(&mut loaded, Some("private"));
+        named.remove(1);
+        assert_eq!(loaded, named);
+        let legacy = encode(&[text("old")]);
+        assert!(legacy.starts_with(b"kanade-clipboard-pins 1\n"));
+        assert_eq!(
+            within_caps(&mut super::frames(&legacy).unwrap()),
+            plain(&[text("old")])
+        );
     }
 
     #[test]
@@ -734,7 +874,7 @@ mod tests {
     #[test]
     fn a_later_version_is_told_apart_and_left() {
         assert_eq!(
-            frames(b"kanade-clipboard-pins 2\ntext 1\na\n").err(),
+            frames(b"kanade-clipboard-pins 3\ntext 1\na\n").err(),
             Some(Refused::Newer)
         );
         assert!(frames(b"kanade-clipboard-pins 1\n").is_ok());
@@ -859,7 +999,7 @@ mod tests {
         let path = dir.join("clipboard-pins");
         let pins = [text("new")];
 
-        let newer = b"kanade-clipboard-pins 2\ntext 1\na\n";
+        let newer = b"kanade-clipboard-pins 3\ntext 1\na\n";
         assert_eq!(read_then_save(&path, newer, &pins), Store::Held);
         assert_eq!(fs::read(&path).unwrap(), newer);
 
