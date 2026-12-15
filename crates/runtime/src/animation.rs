@@ -8,33 +8,34 @@ pub fn request_frame() {
 }
 
 pub mod moving {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::cell::Cell;
 
-    // set by any animation the view read that has not arrived yet
-    static MOVING: AtomicBool = AtomicBool::new(false);
+    thread_local! {
+        // Each UI thread samples its own view and consumes its own frame request.
+        static MOVING: Cell<bool> = const { Cell::new(false) };
+    }
 
     #[inline]
     pub fn set() {
-        // avoid dirtying the cache line when already marked moving this frame
-        if !MOVING.load(Ordering::Relaxed) {
-            MOVING.store(true, Ordering::Relaxed);
-        }
+        MOVING.set(true);
     }
 
-    // asked once after each view, so the flag only ever describes that view
     #[inline]
     pub fn take() -> bool {
-        // fast-path read avoids an atomic RMW on settled frames
-        if !MOVING.load(Ordering::Relaxed) {
-            return false;
-        }
-        MOVING.swap(false, Ordering::Relaxed)
+        MOVING.replace(false)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_ui_thread_cannot_consume_a_frame_request() {
+        request_frame();
+        assert!(!std::thread::spawn(moving::take).join().unwrap());
+        assert!(moving::take());
+    }
 
     #[test]
     fn moving_flag_sets_and_resets_cleanly() {

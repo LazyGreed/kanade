@@ -21,6 +21,10 @@ thread_local! {
 }
 
 impl Renderer {
+    pub(crate) fn release_outlines() {
+        OUTLINES.with_borrow_mut(|outlines| *outlines = HashMap::new());
+    }
+
     /*
      * letters are drawn as small cached pictures, which the gpu handles far
      * faster than outlines; only rotated or stretched text needs the outlines
@@ -52,6 +56,8 @@ impl Renderer {
         area: Area,
     ) {
         let shaped = shape::line(content, font, pixel_size, false);
+        // Each shaped glyph adds exactly one picture or atlas command.
+        self.commands.reserve(shaped.glyphs.len());
 
         let start = self.transform.map(area.x, area.y);
 
@@ -186,4 +192,20 @@ fn read_outline(font: &Face, id: GlyphId) -> Option<BezierPath> {
     font.outline_glyph(id, &mut outline)?;
 
     outline.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visit_release_drops_outline_storage() {
+        OUTLINES.with_borrow_mut(|outlines| {
+            for id in 0..CACHE_LIMIT {
+                outlines.insert((0, id as u16), None);
+            }
+        });
+        Renderer::release_outlines();
+        OUTLINES.with_borrow(|outlines| assert_eq!(outlines.capacity(), 0));
+    }
 }

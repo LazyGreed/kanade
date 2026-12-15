@@ -300,20 +300,20 @@ fn items(windows: &Windows) -> Vec<Item> {
         })
         .collect();
 
-    for running in windows.running() {
-        let pinned = desktop(&running.app)
-            .is_some_and(|entry| windows.pinned().iter().any(|pinned| pinned.id == entry.id));
-
-        if !pinned {
-            items.push(Item {
-                app: running.app.clone(),
-                windows: running.windows.clone(),
-                pin: None,
-            });
-        }
-    }
+    items.extend(unpinned(windows).map(|running| Item {
+        app: running.app.clone(),
+        windows: running.windows.clone(),
+        pin: None,
+    }));
 
     items
+}
+
+fn unpinned(windows: &Windows) -> impl Iterator<Item = &windows::Running> {
+    windows.running().iter().filter(|running| {
+        !desktop(&running.app)
+            .is_some_and(|entry| windows.pinned().iter().any(|pinned| pinned.id == entry.id))
+    })
 }
 
 fn desktop(app: &App) -> Option<&DesktopEntry> {
@@ -565,25 +565,26 @@ pub struct Extent {
 }
 
 // what `extent` was last worked out from, and the result: it runs every frame the Island morphs
-type Worked = (Vec<Piece>, Size, u32, Along, Extent);
+type Worked = ((usize, usize), Size, u32, Along, Extent);
 
 static WORKED: Mutex<Option<Worked>> = Mutex::new(None);
 
 pub fn extent() -> Option<Extent> {
-    let items = items(&Windows::read());
-
-    if items.is_empty() {
+    let counts = {
+        let windows = Windows::read();
+        (windows.pinned().len(), unpinned(&windows).count())
+    };
+    if counts == (0, 0) {
         return None;
     }
 
     let config = config::get();
     let size = Size::of(config.dock_size);
-    let pieces = pieces(&items);
     let most = config.magnify.most();
     let along = config.dock_placement().anchor.along;
 
     if let Some((had, kept, magnified, placed, extent)) = WORKED.locked().as_ref()
-        && *had == pieces
+        && *had == counts
         && *kept == size
         && *magnified == most.to_bits()
         && *placed == along
@@ -591,9 +592,9 @@ pub fn extent() -> Option<Extent> {
         return Some(*extent);
     }
 
-    let extent = worked(&pieces, size, most, along);
+    let extent = worked(&row_pieces(counts.0, counts.1), size, most, along);
 
-    *WORKED.locked() = Some((pieces, size, most.to_bits(), along, extent));
+    *WORKED.locked() = Some((counts, size, most.to_bits(), along, extent));
 
     Some(extent)
 }
@@ -823,7 +824,15 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let pitch = size.icon + size.gap;
     let mut pin_index = 0;
 
-    for ((piece, span), scale) in pieces.iter().zip(&row.spans).zip(&scales) {
+    // Probes need coverage, and a hidden strip needs its trigger, but neither
+    // needs icon widgets, desktop actions, or image lookups.
+    let icons = if kanade_runtime::visibility_only() || (!merged && (aside >= 1.0 || shown <= 0.0))
+    {
+        &[]
+    } else {
+        pieces.as_slice()
+    };
+    for ((piece, span), scale) in icons.iter().zip(&row.spans).zip(&scales) {
         let x = left + span.x;
 
         match piece {
@@ -1364,6 +1373,12 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
     };
 
     let visible = items && aside < 1.0;
+    if kanade_runtime::visibility_only() {
+        return LayerWindow::new()
+            .width(window_width)
+            .height(window_height)
+            .visible(visible);
+    }
 
     let hover = if !visible {
         Rectangle::new()
@@ -1444,7 +1459,10 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
  * another bar's reserve stacks beneath it while the Dock stays at the edge and draws over the bar
  */
 pub fn reserve(_monitor: &Monitor) -> LayerWindow {
-    let items = !items(&Windows::read()).is_empty();
+    let items = {
+        let windows = Windows::read();
+        !windows.pinned().is_empty() || !windows.running().is_empty()
+    };
     let config = config::get();
     let place = config.dock_placement();
     let body = Size::of(config.dock_size).body();
@@ -1676,17 +1694,16 @@ fn depth(size: Size) -> f32 {
 
 // the Dock's icons in order, pinned ones apart from the rest
 fn pieces(items: &[Item]) -> Vec<Piece> {
-    let divided = items.iter().any(|item| item.pinned()) && items.iter().any(|item| !item.pinned());
-    let mut pieces = Vec::new();
+    let pinned = items.iter().take_while(|item| item.pinned()).count();
+    row_pieces(pinned, items.len() - pinned)
+}
 
-    for (index, item) in items.iter().enumerate() {
-        if divided && index > 0 && item.pinned() != items[index - 1].pinned() {
-            pieces.push(Piece::Divider);
-        }
-
-        pieces.push(Piece::Icon);
+fn row_pieces(pinned: usize, unpinned: usize) -> Vec<Piece> {
+    let divided = pinned > 0 && unpinned > 0;
+    let mut pieces = vec![Piece::Icon; pinned + unpinned + usize::from(divided)];
+    if divided {
+        pieces[pinned] = Piece::Divider;
     }
-
     pieces
 }
 
@@ -2225,6 +2242,16 @@ mod tests {
         let gone = arrived + timings.reduced_fade;
         assert!(!pending(&island, gone));
         assert!(island.satellites(monitor).shown(gone).is_empty());
+    }
+
+    #[test]
+    fn dock_extent_counts_place_one_divider_only_between_groups() {
+        use Piece::{Divider, Icon};
+        assert!(row_pieces(0, 0).is_empty());
+        assert_eq!(row_pieces(0, 2), [Icon, Icon]);
+        assert_eq!(row_pieces(2, 0), [Icon, Icon]);
+        assert_eq!(row_pieces(2, 1), [Icon, Icon, Divider, Icon]);
+        assert_eq!(row_pieces(1, 2), [Icon, Divider, Icon, Icon]);
     }
 
     // the strip a Banner keeps clear of holds every place the grown row can be, and no more

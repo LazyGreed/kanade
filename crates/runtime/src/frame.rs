@@ -125,31 +125,8 @@ mod tests {
     struct StaleService;
     struct ActiveService;
 
-    // Animation and Wayland tests also consume the process-wide moving flag.
-    fn in_private_process() -> bool {
-        const CHILD: &str = "KANADE_FRAME_TEST_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            return true;
-        }
-
-        let thread = std::thread::current();
-        let test = thread.name().unwrap();
-        assert!(test.starts_with("frame::tests::"));
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test, "--nocapture"])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        false
-    }
-
     #[test]
     fn run_view_discards_stale_reads_and_captures_only_current_view() {
-        if !in_private_process() {
-            return;
-        }
-
         changes::note_read(TypeId::of::<StaleService>());
         moving::set();
 
@@ -170,10 +147,6 @@ mod tests {
 
     #[test]
     fn build_captures_moving_flag_and_targets() {
-        if !in_private_process() {
-            return;
-        }
-
         moving::take();
         let root = Rectangle::new().width(120.0).height(40.0).on_click(|_| {});
 
