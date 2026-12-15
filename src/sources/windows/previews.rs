@@ -16,6 +16,7 @@ use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
 use crate::island::{presentation::Surface, service::IslandService};
 use crate::lock;
 use crate::sources::{
+    compositor::{self, Compositor},
     niri::{self, Niri},
     recording,
     umbriel::Umbriel,
@@ -39,14 +40,32 @@ fn source(window: u64) -> Option<Source> {
     if lock::holds() {
         return None;
     }
-    let state = Umbriel::read();
-    if state.connected {
-        return Some(Source::Umbriel {
-            window,
-            identifier: state.capture_identifier(window)?,
-        });
+    select_source(
+        compositor::active(),
+        || niri_source(window),
+        || {
+            Some(Source::Umbriel {
+                window,
+                identifier: Umbriel::read().capture_identifier(window)?,
+            })
+        },
+    )
+}
+
+fn select_source(
+    active: Compositor,
+    niri: impl FnOnce() -> Option<Source>,
+    umbriel: impl FnOnce() -> Option<Source>,
+) -> Option<Source> {
+    match active {
+        Compositor::Niri => niri(),
+        Compositor::Umbriel => umbriel(),
+        // Workspace-only adapters also publish connected Niri state.
+        Compositor::None => None,
     }
-    drop(state);
+}
+
+fn niri_source(window: u64) -> Option<Source> {
     let state = Niri::read();
     (state.connected
         && state.seen.casts.is_empty()
@@ -413,6 +432,16 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_only_adapters_never_consult_capture_providers() {
+        let selected = select_source(
+            Compositor::None,
+            || panic!("workspace handles cannot identify Niri windows"),
+            || panic!("workspace handles cannot identify Umbriel windows"),
+        );
+        assert_eq!(selected, None);
+    }
 
     #[test]
     fn cast_must_still_target_the_requested_window() {
