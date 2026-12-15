@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check stress measurements and failure paths without a compositor."""
 
+from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 import runpy
 import subprocess as sp
 import unittest
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().with_name('stress')
@@ -41,6 +43,61 @@ class StressTest(unittest.TestCase):
             frames(StringIO('frame missing timings\n'))
         with self.assertRaises(RuntimeError):
             frames(StringIO("thread 'main' panicked at src/main.rs\n"))
+
+    def test_gaps_between_submissions(self):
+        log = StringIO('frame kanade 1x1 gap 900 submitted true work_ns 7000000\n'
+                       'frame dock 1x1 gap 1 submitted true work_ns 2\n'
+                       'frame kanade 1x1 gap 3.1 submitted false work_ns 9999999\n'
+                       'frame kanade 1x1 gap 4.0 submitted true work_ns 3\n'
+                       'frame kanade 1x1 gap 0 submitted true work_ns 4\n')
+        measure = stress['perf']['measurements']
+        self.assertEqual(measure(log, 'kanade'), (4, [3, 4, 7000000], [7100000]))
+        with self.assertRaises(ValueError):
+            measure(StringIO('frame dock 1x1 gap nan submitted true work_ns 100\n'))
+
+    def test_active_transitions_exclude_idle_and_other_windows(self):
+        log = StringIO()
+        output = StringIO()
+
+        now = last = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - last >= 0.4:
+                position = log.tell()
+                log.seek(0, 2)
+                log.write('frame kanade 1x1 gap 400 submitted true work_ns 9000000\n')
+                log.seek(position)
+
+        def run(binary, surface, action):
+            nonlocal last
+            last = now
+            position = log.tell()
+            log.write('frame kanade 1x1 gap 800.0 submitted true work_ns 5000\n'
+                      'frame dock 1x1 gap 0.0 submitted true work_ns 9000000\n'
+                      'frame kanade 1x1 gap 7.0 submitted true work_ns 6000\n')
+            log.seek(position)
+
+        with patch('time.sleep', sleep), patch('time.monotonic', lambda: now), redirect_stdout(output):
+            self.assertEqual(stress['active'](run, log, 'kanade'), 7.0)
+            with self.assertRaisesRegex(RuntimeError, 'no Island submission gaps'):
+                stress['active'](lambda *args: None, StringIO(), 'kanade')
+        self.assertIn('submitted=12 ', output.getvalue())
+        self.assertIn('gaps=6 ', output.getvalue())
+
+    def test_gap_budget_is_separate_from_cpu_budget(self):
+        def check(hz, data):
+            return sp.run([SCRIPT.with_name('perf'), 'frames', '/dev/stdin', '--hz', str(hz),
+                           '--max-gap-misses', '0'], input=data, capture_output=True, text=True, timeout=5)
+
+        first = 'frame kanade 1x1 gap 0 submitted true work_ns 5000\n'
+        log = first + 'frame kanade 1x1 gap 8 submitted true work_ns 6000\n'
+        self.assertEqual(check(120, log).returncode, 0)
+        result = check(144, log)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('work_misses=0 gap_misses=1', result.stdout)
+        self.assertEqual(check(144, first).returncode, 2)
 
     def test_invalid_budgets(self):
         for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--max-growth', 'nan')]:

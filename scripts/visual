@@ -2,6 +2,8 @@
 """Capture Kanade surfaces in headless Sway or compare two capture directories."""
 
 import argparse
+from contextlib import ExitStack
+import json
 from io import BytesIO
 from pathlib import Path
 import runpy
@@ -21,6 +23,22 @@ CASES = [(finish, tone, surface) for finish in smoke['PALETTE']
          for tone in ('dark', 'light') for surface in SURFACES]
 
 
+# Expected semantic names from the last rendered frame. Sway has no focused
+# niri output for Welcome, and Auth requires an external polkit request.
+PANELS = {
+    'controls': 'edit', 'timer': 'pad', 'notifications': 'notifications',
+    'calendar': 'calendar', 'launcher': 'search', 'files': 'files', 'keys': 'keys',
+    'window': 'pad', 'strip': 'strip', 'tray': 'tray', 'media': 'media',
+    'clipboard': 'clipboard', 'emoji': 'emoji', 'capture': 'pad', 'weather': 'weather',
+    'screen-time': 'screen time', 'session': 'pad', 'wallpaper': 'wallpapers',
+}
+PAGES = ('appearance', 'shell', 'island', 'dock', 'motion', 'notifications', 'timer',
+         'screen-time', 'modules', 'data', 'power', 'lock', 'login', 'health', 'displays')
+AUDIT = ('desktop', *(panel for panel in PANELS if panel != 'launcher'),
+         *('settings-' + page for page in PAGES), 'launcher', 'launcher-detached', 'banner')
+AUDIT_CASES = [('audit', tone, surface) for tone in ('dark', 'light') for surface in AUDIT]
+
+
 def difference(before, after, tolerance):
     if before.size != after.size:
         raise ValueError(f'size changed from {before.size} to {after.size}')
@@ -32,7 +50,7 @@ def difference(before, after, tolerance):
 
 def compare(args):
     failed = 0
-    for case in CASES:
+    for case in CASES + (AUDIT_CASES if args.audit else []):
         name = '-'.join(case) + '.png'
         try:
             with (
@@ -78,6 +96,106 @@ def settled(env, case, output):
         previous = crop
     image.save(output.with_suffix('.failed.png'))
     raise RuntimeError(f'{output}: {problem}')
+
+
+def notify(env):
+    service = 'org.freedesktop.Notifications'
+    sp.run(['busctl', '--address=' + env['DBUS_SESSION_BUS_ADDRESS'], 'call', service,
+            '/org/freedesktop/Notifications', service, 'Notify', 'susssasa{sv}i',
+            'Mail', '0', '', 'New message', 'Your meeting starts at noon.', '0', '0', '0'],
+           env=env, timeout=10, check=True, stdout=sp.PIPE)
+
+
+def audit_visible(surface, tree):
+    if surface == 'banner':
+        return any(node['id'].split('/')[-1] == 'banner' for window in tree['windows']
+                   if window['name'] == 'kanade-banners' for node in window['nodes'])
+    settings = surface.startswith('settings-')
+    detached = surface == 'launcher-detached'
+    name = 'settings' if settings else 'kanade-launcher' if detached else 'kanade'
+    nodes = [node for window in tree['windows'] if window['name'] == name for node in window['nodes']]
+    if settings:
+        page = surface.removeprefix('settings-')
+        # When the selected tab scrolls out of the tree, also require a changed page image.
+        tabs = {n['id'].removeprefix('settings pages/'): n.get('selected') for n in nodes
+                if n['role'] == 'tab' and n['id'].removeprefix('settings pages/') in PAGES}
+        return bool(tabs.get(page)) or (bool(tabs) and page not in tabs and not any(tabs.values()))
+    target = PANELS['launcher' if detached else surface]
+    return any(n['id'].split('/')[-1] == target and
+               (target != 'pad' or n.get('label') == surface.title()) for n in nodes)
+
+
+def audit(env, cli, tone, output, stack):
+    desktop = previous_page = None
+    for surface in AUDIT:
+        path = output / f'audit-{tone}-{surface}.png'
+        page = surface.startswith('settings-')
+        if page:
+            cli('settings', 'open', surface.removeprefix('settings-'))
+        elif surface == 'session':
+            cli('session', 'menu')
+        elif surface == 'launcher':
+            cli('settings', 'close')
+            # Earlier panels can dismiss on keyboard leave. Only Launcher needs focus.
+            stack.enter_context(service(['wtype', '-s', '450000'], env))
+            cli('launcher', 'open')
+        elif surface == 'launcher-detached':
+            cli('config', 'set', 'launcher.style', 'detached')
+            cli('config', 'reload')
+            cli('launcher', 'open')
+        elif surface == 'banner':
+            notify(env)
+        elif surface != 'desktop':
+            cli(surface, 'open')
+        previous = None
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            time.sleep(0.2)
+            image = frame(env)
+            try:
+                if surface == 'desktop':
+                    for region in ('island', 'dock'):
+                        smoke['compare'](image, 'mono', tone, region)
+                else:
+                    if not audit_visible(surface, json.loads(cli('ui', 'describe').stdout)):
+                        raise ValueError('missing expected UI node')
+                    if difference(desktop, image, 9)[1] < 0.005:
+                        raise ValueError('panel indistinguishable from desktop')
+                    if page and previous_page and difference(previous_page, image, 9)[1] < 0.002:
+                        raise ValueError('settings page did not change')
+            except ValueError as error:
+                problem = str(error)
+                previous = None
+                continue
+            if previous is not None and difference(previous, image, 9)[1] < 0.001:
+                image.save(path)
+                print(f'PASS {path}', flush=True)
+                break
+            problem = 'frames did not settle'
+            previous = image
+        else:
+            image.save(path.with_suffix('.failed.png'))
+            raise RuntimeError(f'{path}: {problem}')
+        if surface == 'desktop':
+            desktop = image
+        elif page:
+            previous_page = image
+        elif surface == 'session':
+            cli('island', 'collapse')
+        elif surface == 'launcher-detached':
+            cli('launcher', 'close')
+            cli('config', 'reset', 'launcher.style')
+        elif surface != 'banner':
+            cli(surface, 'close')
+        if surface == 'launcher':
+            # Let Sway deliver keyboard leave before switching Launcher hosts.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                time.sleep(0.15)
+                if not audit_visible(surface, json.loads(cli('ui', 'describe').stdout)):
+                    break
+            else:
+                raise RuntimeError(f'{surface} did not close')
 
 
 def moving(samples):
@@ -176,6 +294,17 @@ def capture(args):
                                 settled(env, case, args.output / ('-'.join(case) + '.png'))
                                 if panel:
                                     cli(surface, 'close')
+                if args.audit:
+                    # Empty wallpaper folder and no weather location keep fixtures local.
+                    modules = defaults.replace('session = false', 'session = true').replace(
+                        'weather = false', 'weather = true').replace('wallpaper = false', 'wallpaper = true')
+                    for tone in ('dark', 'light'):
+                        config.write_text(modules + 'screen-time = true\n[appearance]\n'
+                                          f'finish = "mono"\ntone = "{tone}"\n')
+                        with service([binary], env) as shell:
+                            ready(shell)
+                            with ExitStack() as stack:
+                                audit(env, cli, tone, args.output, stack)
                 if args.picker:
                     env['KANADE_REDUCED_MOTION'] = '0'
                     folder = home / 'Pictures/Wallpapers'
@@ -208,6 +337,8 @@ def main():
     check.add_argument('--max-changed', type=float, default=0.01,
                        help='allowed fraction of changed pixels per crop (default 0.01)')
     check.set_defaults(run=compare)
+    for command in (record, check):
+        command.add_argument('--audit', action='store_true', help='include full-screen dark and light cases')
     args = parser.parse_args()
     if args.run == compare:
         if not 0 <= args.tolerance <= 255 or not 0 <= args.max_changed <= 1:
