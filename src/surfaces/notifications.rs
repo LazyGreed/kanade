@@ -40,7 +40,11 @@ fn width() -> f32 {
 
 const SEARCH: &str = "notification history search";
 const HEADER: f32 = 34.0;
-const FOOTER: f32 = 28.0;
+const FOOTER: f32 = HEADER;
+const CONTROL_GAP: f32 = 8.0;
+const MOON: f32 = 16.0;
+const TRACK: f32 = 30.0;
+const DND_EXTRA: f32 = MOON + TRACK + 2.0 * CONTROL_GAP;
 const GAP: f32 = 10.0;
 
 // what the cards scroll in, as tall as the largest body (`island.height`) leaves
@@ -866,6 +870,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
         .map(|place| place.column);
 
     let shape = view::largest();
+    let controls = Controls::new(width());
 
     Rectangle::new()
         .width(shape.width)
@@ -875,11 +880,21 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
         .semantics(|| Semantics::new(Role::Region, "notifications"))
         .child(
             Column::new(vec![
-                Box::new(view::rise(0, header(monitor, visit, &focus.filter))) as Box<dyn Widget>,
+                Box::new(view::rise(
+                    0,
+                    header(monitor, visit, &focus.filter, &controls),
+                )) as Box<dyn Widget>,
                 Box::new(view::rise(1, list)),
                 Box::new(view::rise(
                     2,
-                    footer(monitor, dnd, count(&cards) > 0, &focus.filter, footer_ring),
+                    footer(
+                        monitor,
+                        dnd,
+                        count(&cards) > 0,
+                        &focus.filter,
+                        footer_ring,
+                        &controls,
+                    ),
                 )),
             ])
             .width(width())
@@ -899,14 +914,53 @@ fn count(rows: &[Entry]) -> usize {
         .sum()
 }
 
-fn header(monitor: &str, visit: u64, filter: &Filter) -> Row {
+const PRIORITIES: &str = "All priorities";
+const CRITICAL: &str = "Critical only";
+const RESET: &str = "Reset filters";
+const CLEAR: &str = "Clear all";
+const DND: &str = "Do Not Disturb";
+
+struct Controls {
+    search: f32,
+    action: f32,
+    dnd: f32,
+}
+
+impl Controls {
+    fn new(width: f32) -> Self {
+        Self::measured(width, |label| match pill_label(label).width() {
+            Size::Fixed(natural) => natural,
+            _ => width,
+        })
+    }
+
+    // Keep both right edges aligned and the search field still when filters change.
+    fn measured(width: f32, measure: impl Fn(&str) -> f32) -> Self {
+        let longest = [PRIORITIES, CRITICAL, RESET, CLEAR]
+            .into_iter()
+            .map(&measure)
+            .fold(0.0, f32::max);
+        let padding = 2.0 * PILL_PADDING;
+        let available = width - CONTROL_GAP;
+        let action = (longest.ceil() + padding).max(104.0).min(available * 0.4);
+        let search = available - action;
+        let dnd = (measure(DND).ceil() + DND_EXTRA + padding).min(search);
+        Self {
+            search,
+            action,
+            dnd,
+        }
+    }
+}
+
+fn header(monitor: &str, visit: u64, filter: &Filter, controls: &Controls) -> Row {
     if TextInput::text(SEARCH) != filter.query {
         TextInput::set_text(SEARCH, &filter.query);
     }
     let roles = theme::island();
     let output = monitor.to_owned();
     let submit = monitor.to_owned();
-    let field_width = width() - 112.0;
+    let field_width = controls.search;
     let input = TextInput::new(SEARCH)
         .width((field_width - 42.0).max(1.0))
         .size(theme::text::BODY)
@@ -962,19 +1016,20 @@ fn header(monitor: &str, visit: u64, filter: &Filter) -> Row {
         );
     let critical = pill(
         monitor,
-        Text::new(if filter.critical {
-            "Critical only"
-        } else {
-            "All priorities"
-        })
-        .size(theme::text::LABEL_SMALL)
-        .weight(theme::text::SEMIBOLD)
+        label_in(
+            if filter.critical {
+                CRITICAL
+            } else {
+                PRIORITIES
+            },
+            controls.action - 2.0 * PILL_PADDING,
+        )
         .color(if filter.critical {
             roles.primary
         } else {
             roles.on_surface
         }),
-        (104.0, HEADER),
+        (controls.action, HEADER),
         false,
         Some(Press::Critical),
     )
@@ -982,7 +1037,7 @@ fn header(monitor: &str, visit: u64, filter: &Filter) -> Row {
     Row::new(children![search, critical])
         .width(width())
         .height(HEADER)
-        .gap(8.0)
+        .gap(CONTROL_GAP)
         .align(Center)
 }
 
@@ -990,19 +1045,23 @@ fn header(monitor: &str, visit: u64, filter: &Filter) -> Row {
 fn state(icon: Rectangle, title: &str, detail: &str) -> Rectangle {
     let mut lines = children![
         icon,
-        Text::new(title)
-            .size(theme::text::BODY)
-            .color(theme::island().on_surface)
-            .weight(theme::text::SEMIBOLD),
+        centered_in(
+            Text::new(title)
+                .size(theme::text::BODY)
+                .color(theme::island().on_surface)
+                .weight(theme::text::SEMIBOLD),
+            width()
+        ),
     ];
 
     if !detail.is_empty() {
-        lines.push(Box::new(
+        lines.push(Box::new(centered_in(
             Text::new(detail)
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface_variant)
                 .weight(theme::text::MEDIUM),
-        ));
+            width(),
+        )));
     }
 
     Rectangle::new()
@@ -1701,13 +1760,18 @@ fn reply(
     Row::new(children![Rectangle::new().width(TILE).height(TARGET), pill,]).gap(TILE_GAP)
 }
 
-// centred while it fits, elided only when it does not, since elided text fills its width
-fn label_in(label: &str, width: f32) -> Text {
-    let text = Text::new(label)
+fn pill_label(label: &str) -> Text {
+    Text::new(label)
         .size(theme::text::LABEL_SMALL)
-        .color(theme::island().on_surface)
-        .weight(theme::text::SEMIBOLD);
+        .weight(theme::text::SEMIBOLD)
+}
 
+fn label_in(label: &str, width: f32) -> Text {
+    centered_in(pill_label(label).color(theme::island().on_surface), width)
+}
+
+// Elided text fills its width, so keep the natural width while it fits.
+fn centered_in(text: Text, width: f32) -> Text {
     match text.width() {
         Size::Fixed(natural) if natural <= width => text,
         _ => text.elide(),
@@ -1783,52 +1847,47 @@ fn dismiss(monitor: &str, press: Press, ring: bool) -> Rectangle {
 }
 
 // Do Not Disturb with a switch that says whether it is on, and Clear all while there is any
-fn footer(monitor: &str, dnd: bool, any: bool, filter: &Filter, ring: Option<usize>) -> Row {
-    let switch = {
-        let (track, knob, at) = if dnd {
-            (theme::island().primary, theme::island().on_primary, 12.0)
-        } else {
-            (
-                theme::island().surface_container_high,
-                theme::island().on_surface_variant,
-                0.0,
-            )
-        };
-
-        Rectangle::new()
-            .width(26.0)
-            .height(14.0)
-            .radius(14.0 / 2.0)
-            .fill(track)
-            .padding(2.0)
-            .align_child(Start, Center)
-            .child(
-                Rectangle::new()
-                    .width(10.0)
-                    .height(10.0)
-                    .radius(10.0 / 2.0)
-                    .fill(knob)
-                    .translate(at, 0.0),
-            )
+fn footer(
+    monitor: &str,
+    dnd: bool,
+    any: bool,
+    filter: &Filter,
+    ring: Option<usize>,
+    controls: &Controls,
+) -> Row {
+    let roles = theme::island();
+    let (track, knob, at) = if dnd {
+        (roles.primary, roles.on_primary, 14.0)
+    } else {
+        (roles.surface_container, roles.on_surface_variant, 0.0)
     };
-
-    let label = Row::new(children![
-        Icon::Moon.draw(16.0),
-        Text::new("Do Not Disturb")
-            .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface)
-            .weight(theme::text::SEMIBOLD),
-    ])
-    .gap(7.0)
-    .align(Center);
+    let switch = Rectangle::new()
+        .width(TRACK)
+        .height(16.0)
+        .radius(8.0)
+        .fill(track)
+        .border(1.0, if dnd { track } else { knob })
+        .padding(3.0)
+        .align_child(Start, Center)
+        .child(
+            Rectangle::new()
+                .width(10.0)
+                .height(10.0)
+                .radius(5.0)
+                .fill(knob)
+                .translate(at, 0.0),
+        );
 
     let dnd = pill(
         monitor,
-        Row::new(children![label, switch])
-            .width(140.0)
-            .justify(SpaceBetween)
-            .align(Center),
-        (170.0, FOOTER),
+        Row::new(children![
+            Icon::Moon.draw(MOON),
+            label_in(DND, controls.dnd - 2.0 * PILL_PADDING - DND_EXTRA),
+            switch,
+        ])
+        .gap(CONTROL_GAP)
+        .align(Center),
+        (controls.dnd, FOOTER),
         ring == Some(0),
         Some(Press::Dnd),
     )
@@ -1837,15 +1896,11 @@ fn footer(monitor: &str, dnd: bool, any: bool, filter: &Filter, ring: Option<usi
     let filtered = filter.active();
     let clear = pill(
         monitor,
-        Text::new(if filtered {
-            "Reset filters"
-        } else {
-            "Clear all"
-        })
-        .size(theme::text::LABEL_SMALL)
-        .color(theme::island().on_surface)
-        .weight(theme::text::SEMIBOLD),
-        (104.0, FOOTER),
+        label_in(
+            if filtered { RESET } else { CLEAR },
+            controls.action - 2.0 * PILL_PADDING,
+        ),
+        (controls.action, FOOTER),
         ring == Some(1),
         if filtered {
             Some(Press::Reset)
@@ -2427,6 +2482,41 @@ mod tests {
         At, Field, Fields, Item, Look, Part, Place, SLOTS, Shape, TextInput, footer_columns,
         relative_timestamp,
     };
+
+    #[test]
+    fn controls_reserve_padding_and_switch_space_for_wide_fonts() {
+        use super::{
+            CLEAR, CONTROL_GAP, CRITICAL, Controls, DND, DND_EXTRA, INSET, PILL_PADDING,
+            PRIORITIES, RESET,
+        };
+
+        for width in [520.0, 800.0].map(|body| body - 2.0 * INSET) {
+            for advance in [7.25, 10.0, 12.0] {
+                let measure = |label: &str| label.chars().count() as f32 * advance;
+                let controls = Controls::measured(width, measure);
+                for label in [PRIORITIES, CRITICAL, RESET, CLEAR] {
+                    assert!(controls.action >= measure(label) + 2.0 * PILL_PADDING);
+                }
+                assert!(controls.dnd >= measure(DND) + DND_EXTRA + 2.0 * PILL_PADDING);
+                assert!(controls.dnd <= controls.search);
+                assert_eq!(controls.search + CONTROL_GAP + controls.action, width);
+            }
+        }
+    }
+
+    #[test]
+    fn oversized_labels_elide_without_displacing_the_switch_or_search() {
+        use super::{Controls, DND_EXTRA, PILL_PADDING, Size, Widget, centered_in, pill_label};
+
+        let controls = Controls::measured(280.0, |_| 600.0);
+        let room = controls.dnd - DND_EXTRA - 2.0 * PILL_PADDING;
+        assert!(room > 0.0 && controls.dnd <= controls.search);
+        let long = pill_label(&"W".repeat(100));
+        assert_eq!(centered_in(long, room).width(), Size::Parent);
+        let short = pill_label("OK");
+        let natural = short.width();
+        assert_eq!(centered_in(short, room).width(), natural);
+    }
 
     fn message(id: u32, critical: bool) -> super::Card {
         super::Card {
