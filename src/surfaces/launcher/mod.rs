@@ -17,11 +17,11 @@
 #[cfg(test)]
 use std::sync::Arc;
 
-#[cfg(test)]
-use kanade_runtime::MutexExt;
+use std::sync::Mutex;
 use std::thread;
 use std::time::Instant;
 
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
@@ -215,6 +215,29 @@ enum Intent {
     Panel,
     Paste,
     Copy,
+}
+
+// Keep the last highlight outside Search so drawing never triggers a service update.
+static DISPLAYED: Mutex<Option<Highlight>> = Mutex::new(None);
+
+struct Highlight {
+    visit: u64,
+    query: String,
+    action: Action,
+}
+
+impl Highlight {
+    fn shown(search: &Search, found: &Found) -> Option<Self> {
+        if search.panel.is_some() {
+            return None;
+        }
+        let row = found.get(search.selected)?;
+        Some(Self {
+            visit: search.visit,
+            query: search.query.clone(),
+            action: row.action.clone(),
+        })
+    }
 }
 
 impl Service for Search {
@@ -604,6 +627,17 @@ impl Search {
         self.selected = self.selected.clamp(first, last);
 
         self
+    }
+
+    fn can_activate(&self, found: &Found, displayed: Option<&Highlight>) -> bool {
+        let expected = self.selected_action.as_ref().or_else(|| {
+            displayed
+                .filter(|shown| shown.visit == self.visit && shown.query == self.query)
+                .map(|shown| &shown.action)
+        });
+        found
+            .get(self.selected)
+            .is_some_and(|row| Some(&row.action) == expected)
     }
 
     fn follow_selection(mut self, found: &Found, layout: &Layout) -> Self {
@@ -1033,6 +1067,7 @@ pub fn surface(monitor: &str, visit: u64, recording: Rec) -> Rectangle {
     let (found, layout) =
         found_with_layout(visit, apps.list(), &search.query, recording, apps.found());
     let search = search.follow_selection(&found, &layout);
+    *DISPLAYED.locked() = Highlight::shown(&search, &found);
     let choosing = choose::of(visit);
 
     let query = search.query.trim();
@@ -1821,12 +1856,9 @@ fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     } else if matches!(key, Key::Backspace | Key::Delete) {
         search.selected_action = None;
     } else if matches!(intent, Intent::Selected | Intent::Panel)
-        && let Some(action) = &search.selected_action
-        && !found
-            .get(search.selected)
-            .is_some_and(|row| row.action == *action)
+        && !search.can_activate(&found, DISPLAYED.locked().as_ref())
     {
-        // The old selection vanished. Let the replacement draw before accepting Enter.
+        // A refresh changed the target. Wait for the replacement to draw.
         search.selected_action = None;
         intent = Intent::Idle;
     }
@@ -2845,6 +2877,44 @@ mod tests {
         let (next, _) = search.step(Key::Right, &one()).unwrap();
         search = next;
         assert_eq!(search.caret, 5);
+    }
+
+    #[test]
+    fn enter_waits_for_a_refreshed_default_to_draw() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let original = Found::ranked(vec![answer("file-old")]);
+        let shown = Highlight::shown(&search, &original);
+        assert!(search.can_activate(&original, shown.as_ref()));
+
+        let refreshed = Found::ranked(vec![answer("file-new"), answer("file-old")]);
+        let layout = refreshed.layout();
+        let (search, intent) = search
+            .follow_selection(&refreshed, &layout)
+            .step(Key::Enter, &layout)
+            .unwrap();
+        assert_eq!(intent, Intent::Selected);
+        assert!(!search.can_activate(&refreshed, shown.as_ref()));
+        let redrawn = Highlight::shown(&search, &refreshed);
+        assert!(search.can_activate(&refreshed, redrawn.as_ref()));
+    }
+
+    #[test]
+    fn default_highlight_is_scoped_to_the_visit_and_query() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let found = Found::ranked(vec![answer("files")]);
+        let shown = Highlight::shown(&search, &found);
+        assert!(
+            !Search::begin(8)
+                .pasted("file")
+                .unwrap()
+                .can_activate(&found, shown.as_ref())
+        );
+        assert!(
+            !search
+                .pasted("s")
+                .unwrap()
+                .can_activate(&found, shown.as_ref())
+        );
     }
 
     #[test]
