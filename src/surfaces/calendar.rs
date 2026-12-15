@@ -664,7 +664,7 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
         Box::new(state(
             monitor,
             "No calendars",
-            account.unwrap_or("Add an event, or connect an account in Settings"),
+            account.unwrap_or("Add an event or link an account"),
         ))
     } else {
         Box::new(agenda(
