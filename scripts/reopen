@@ -103,22 +103,30 @@ def observe(log, start, barrier):
     raise RuntimeError('Island did not submit and settle within 10 seconds')
 
 
-def report(label, hz, pid, lines, first, last):
+def report(label, args, pid, lines, first, last):
     redraws, work, gaps = perf['measurements'](lines, 'kanade')
     if not work:
         raise RuntimeError(f'{label}: no Island submissions')
     first_work = next(ns for name, _, ns in perf['records'](lines) if name == 'kanade' and ns is not None)
+    peak_work = work[-1] / 1e6
+    gap_misses = sum(ns * args.hz > 1e9 for ns in gaps)
     rss = perf['sample'](pid)[3] * os.sysconf('SC_PAGE_SIZE') / 2**20
     print(f'{label} first_observed_ms={first:.3f} last_observed_ms={last:.3f} '
           f'redraws={redraws} submitted={len(work)} first_work_ms={first_work/1e6:.3f} '
-          f'peak_work_ms={work[-1]/1e6:.3f} '
+          f'peak_work_ms={peak_work:.3f} '
           f'p95_work_ms={perf["percentile"](work, 95):.3f} '
-          f'work_misses={sum(ns * hz > 1e9 for ns in work)} gaps={len(gaps)} '
+          f'work_misses={sum(ns * args.hz > 1e9 for ns in work)} gaps={len(gaps)} '
           f'peak_gap_ms={gaps[-1]/1e6 if gaps else "unavailable"} '
-          f'gap_misses={sum(ns * hz > 1e9 for ns in gaps) if gaps else "unavailable"} '
+          f'gap_misses={gap_misses if gaps else "unavailable"} '
           f'rss_mib={rss:.3f}', flush=True)
     if label != 'startup' and not gaps:
         raise RuntimeError(f'{label}: no Island submission intervals')
+    if label.startswith(('reopen-', 'switch-')):
+        for metric, value, limit in [('first_observed_ms', first, args.max_first_ms),
+                                     ('peak_work_ms', peak_work, args.max_peak_work_ms),
+                                     ('gap_misses', gap_misses, args.max_gap_misses)]:
+            if limit is not None and value > limit:
+                raise RuntimeError(f'{label}: {metric}={value} exceeds {limit}')
 
 
 def exercise(args, env, shell, log, launched):
@@ -131,7 +139,7 @@ def exercise(args, env, shell, log, launched):
 
     startup = observe(log, launched, lambda: wait_for('Kanade status', status, shell))
     pid = stress['renderer'](status())
-    report('startup', args.hz, pid, *startup)
+    report('startup', args, pid, *startup)
     wait_for('Island and Dock', lambda: stress['layers_ready'](
         sp.check_output(['umbriel', 'layers'], env=env, timeout=10, text=True), False), shell)
     stress['idle']('baseline', pid, log, 3)
@@ -149,20 +157,31 @@ def exercise(args, env, shell, log, launched):
             finally:
                 if command.poll() is None:
                     command.kill()
-        report(label, args.hz, pid, *sample)
+        report(label, args, pid, *sample)
     stress['idle']('final', pid, log, 3)
     check_renderer()
     stress['frames'](log)
 
 
-def main():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('binary', type=Path)
     parser.add_argument('--hz', type=int, choices=(120, 144), default=120)
     parser.add_argument('--rounds', type=int, default=5)
-    args = parser.parse_args()
+    limits = parser.add_argument_group('Optional limits per warm reopen and Calendar switch')
+    limits.add_argument('--max-first-ms', type=perf['limit'], metavar='MS', help='time to first observed submission')
+    limits.add_argument('--max-peak-work-ms', type=perf['limit'], metavar='MS', help='peak submitted frame work')
+    limits.add_argument('--max-gap-misses', type=int, metavar='COUNT', help='submission gaps over one refresh interval')
+    args = parser.parse_args(argv)
     if args.rounds < 1:
         parser.error('rounds must be positive')
+    if args.max_gap_misses is not None and args.max_gap_misses < 0:
+        parser.error('--max-gap-misses must be nonnegative')
+    return args
+
+
+def main():
+    args = parse_args()
     args.binary = args.binary.resolve(strict=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with TemporaryDirectory(prefix='kanade-reopen-') as directory:

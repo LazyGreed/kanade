@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check reopening measurements without a compositor."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
@@ -58,11 +58,45 @@ class ReopenTest(unittest.TestCase):
                  'frame kanade 1x1 gap 4.0 submitted false work_ns 10\n', SECOND]
         for hz, misses in [(120, 0), (144, 1)]:
             with redirect_stdout(StringIO()) as output:
-                bench['report']('cold', hz, os.getpid(), lines, 18, 25)
+                args = bench['parse_args'](['kanade', '--hz', str(hz)])
+                bench['report']('cold', args, os.getpid(), lines, 18, 25)
             self.assertIn('redraws=3 submitted=2 first_work_ms=12.000 peak_work_ms=12.000', output.getvalue())
             self.assertIn(f'work_misses=1 gaps=1 peak_gap_ms=8.0 gap_misses={misses}', output.getvalue())
         with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, 'no Island submission intervals'):
-            bench['report']('cold', 120, os.getpid(), [FIRST], 18, 18)
+            bench['report']('cold', args, os.getpid(), [FIRST], 18, 18)
+
+    def test_limits_apply_only_to_each_warm_transition(self):
+        lines = [FIRST, SECOND.replace('4.0', '9.0')]
+        defaults = bench['parse_args'](['kanade'])
+        exact = bench['parse_args'](['kanade', '--max-first-ms', '18.5', '--max-peak-work-ms', '12',
+                                     '--max-gap-misses', '1'])
+        with redirect_stdout(StringIO()):
+            for flag, limit, metric in [('--max-first-ms', '18.4999', 'first_observed_ms'),
+                                        ('--max-peak-work-ms', '11.9999', 'peak_work_ms'),
+                                        ('--max-gap-misses', '0', 'gap_misses')]:
+                strict = bench['parse_args'](['kanade', flag, limit])
+                for label in ['startup', 'cold', 'collapse', 'collapse-1', 'calendar-1', 'close-1']:
+                    bench['report'](label, strict, os.getpid(), lines, 18.5, 28)
+                for label in ['reopen-1', 'switch-2']:
+                    with self.subTest(flag=flag, label=label):
+                        for args in [defaults, exact]:
+                            bench['report'](label, args, os.getpid(), lines, 18.5, 28)
+                        with self.assertRaisesRegex(RuntimeError, f'{label}: {metric}=.* exceeds {limit}'):
+                            bench['report'](label, strict, os.getpid(), lines, 18.5, 28)
+
+    def test_missing_measurements_cannot_pass_limits(self):
+        args = bench['parse_args'](['kanade', '--max-gap-misses', '0'])
+        for lines, error in [([], 'no Island submissions'), ([FIRST], 'no Island submission intervals')]:
+            with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, error):
+                bench['report']('switch-1', args, os.getpid(), lines, 18, 18)
+
+    def test_invalid_limits(self):
+        for flag in ['--max-first-ms', '--max-peak-work-ms', '--max-gap-misses']:
+            for value in ['-1', 'nan', 'inf'] + (['1.5'] if flag == '--max-gap-misses' else []):
+                with self.subTest(flag=flag, value=value), redirect_stderr(StringIO()):
+                    with self.assertRaises(SystemExit) as error:
+                        bench['parse_args'](['kanade', flag, value])
+                    self.assertEqual(error.exception.code, 2)
 
     def test_split_submission_blocks_command_until_checked(self):
         check = bench['check_before_command']
