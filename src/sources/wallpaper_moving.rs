@@ -343,46 +343,114 @@ pub fn paused() {
     WAKE.notify_all();
 }
 
-/*
- * draws what was last asked, one shot at a time at the file's own pace, for as long as Kanade runs;
- * a request replaces what plays, and while nothing plays or everything is paused it waits on the
- * wake a change gives it, waking for no shot and drawing no frame
- */
+// Stills and failed decodes also keep their assignment, so an override never
+// falls back to the all-output animation when a monitor returns.
+#[derive(Default)]
+struct Assignments {
+    all: Option<Assignment>,
+    named: HashMap<String, Assignment>,
+}
+
+#[derive(Default)]
+struct Assignment {
+    path: PathBuf,
+    outputs: Vec<String>,
+    playing: Option<Playing>,
+}
+
+impl Assignments {
+    fn set(&mut self, path: PathBuf, output: Output) {
+        let assignment = Assignment {
+            path,
+            ..Default::default()
+        };
+        match output {
+            Output::All => {
+                self.named.clear();
+                self.all = Some(assignment);
+            }
+            Output::Named(name) => {
+                self.named.insert(name, assignment);
+            }
+        }
+    }
+
+    fn reconcile(&mut self, enabled: &[String], start: impl Fn(PathBuf) -> Option<Playing>) {
+        if let Some(all) = &mut self.all {
+            let targets = enabled
+                .iter()
+                .filter(|name| !self.named.contains_key(*name))
+                .cloned()
+                .collect();
+            all.attach(targets, &start);
+        }
+        for (name, assignment) in &mut self.named {
+            let targets = enabled
+                .iter()
+                .filter(|output| *output == name)
+                .cloned()
+                .collect();
+            assignment.attach(targets, &start);
+        }
+    }
+}
+
+impl Assignment {
+    fn attach(&mut self, outputs: Vec<String>, start: impl Fn(PathBuf) -> Option<Playing>) {
+        if outputs.is_empty() {
+            self.playing = None;
+        } else if self.outputs.is_empty() {
+            self.playing = start(self.path.clone());
+        }
+        self.outputs = outputs;
+    }
+}
+
 pub fn run() {
-    let mut playing: Vec<Playing> = Vec::new();
+    let mut assignments = Assignments::default();
+    let mut connected = Vec::new();
     loop {
         let request = {
             let mut asked = ASKED.locked();
             asked.changed = false;
             asked.pending.pop_front()
         };
-        let connected = named(&Output::All);
-        let stale: Vec<_> = Moving::read()
-            .layers
-            .keys()
-            .filter(|name| !connected.contains(name))
-            .cloned()
-            .collect();
-        if !stale.is_empty() {
-            hide(&stale);
-        }
-        playing.retain_mut(|stream| {
-            stream.outputs.retain(|name| connected.contains(name));
-            !stream.outputs.is_empty()
-        });
-        if let Some((path, output)) = request {
-            let targets = named(&output);
-            playing.retain_mut(|stream| stream.keep_except(&targets));
-            hide(&targets);
-            if !targets.is_empty()
-                && let Some(next) = Playing::start(path, targets)
-            {
-                playing.push(next);
+        let monitors = named(&Output::All);
+        if request.is_some() || monitors != connected {
+            connected = monitors;
+            let enabled: Vec<_> = connected
+                .iter()
+                .filter(|name| crate::config::on(name).wallpaper_moving)
+                .cloned()
+                .collect();
+            let stale: Vec<_> = Moving::read()
+                .layers
+                .keys()
+                .filter(|name| !enabled.contains(name))
+                .cloned()
+                .collect();
+            if !stale.is_empty() {
+                hide(&stale);
             }
+            if let Some((path, output)) = request {
+                hide(&named(&output));
+                assignments.set(path, output);
+            }
+            assignments.reconcile(&enabled, Playing::start);
             continue;
         }
         let mut until = None;
-        playing.retain_mut(|stream| stream.advance(&mut until));
+        for assignment in assignments
+            .all
+            .iter_mut()
+            .chain(assignments.named.values_mut())
+        {
+            if let Some(stream) = &mut assignment.playing
+                && !stream.advance(&assignment.outputs, &mut until)
+            {
+                assignment.playing = None;
+            }
+        }
         wait(until);
     }
 }
@@ -405,9 +473,7 @@ fn wait(until: Option<Instant>) {
     };
 }
 
-// what plays: its file, the outputs it was set on, and its ring of decoded shots
 struct Playing {
-    outputs: Vec<String>,
     ring: Arc<Ring>,
     due: Option<Instant>,
 }
@@ -419,13 +485,8 @@ impl Drop for Playing {
 }
 
 impl Playing {
-    fn keep_except(&mut self, targets: &[String]) -> bool {
-        self.outputs.retain(|name| !targets.contains(name));
-        !self.outputs.is_empty()
-    }
-
-    fn advance(&mut self, until: &mut Option<Instant>) -> bool {
-        let live = advancing(&self.outputs);
+    fn advance(&mut self, outputs: &[String], until: &mut Option<Instant>) -> bool {
+        let live = advancing(outputs);
         if live.is_empty() {
             return true;
         }
@@ -435,7 +496,7 @@ impl Playing {
             match self.ring.next() {
                 Next::Waiting => return true,
                 Next::Ended => {
-                    hide(&self.outputs);
+                    hide(outputs);
                     return false;
                 }
                 Next::Frame(shot) => {
@@ -449,11 +510,7 @@ impl Playing {
         true
     }
 
-    fn start(path: PathBuf, mut outputs: Vec<String>) -> Option<Playing> {
-        outputs.retain(|name| crate::config::on(name).wallpaper_moving);
-        if outputs.is_empty() {
-            return None;
-        }
+    fn start(path: PathBuf) -> Option<Playing> {
         // A slow probe must not stall playback or replacement on another output.
         let ring = Arc::new(Ring::default());
         let decoding = ring.clone();
@@ -461,11 +518,7 @@ impl Playing {
             eprintln!("kanade: cannot start decoding the moving wallpaper: {error}");
             return None;
         }
-        Some(Playing {
-            outputs,
-            ring,
-            due: None,
-        })
+        Some(Playing { ring, due: None })
     }
 }
 
@@ -1567,14 +1620,20 @@ mod tests {
     #[test]
     fn replacing_one_output_keeps_its_peer_and_releases_the_last_decoder() {
         let ring = Arc::new(Ring::default());
-        let mut playing = Playing {
-            outputs: vec!["a".into(), "b".into()],
-            ring: ring.clone(),
-            due: None,
+        let mut assignments = Assignments::default();
+        assignments.set("movie".into(), Output::All);
+        let start = |path: PathBuf| {
+            (path == Path::new("movie")).then(|| Playing {
+                ring: ring.clone(),
+                due: None,
+            })
         };
+        let connected = ["a".into(), "b".into()];
+        assignments.reconcile(&connected, start);
         assert!(matches!(ring.next(), Next::Waiting));
-        assert!(playing.keep_except(&["b".into()]));
-        assert_eq!(playing.outputs, ["a"]);
+        assignments.set("still".into(), Output::Named("b".into()));
+        assignments.reconcile(&connected, start);
+        assert_eq!(assignments.all.as_ref().unwrap().outputs, ["a"]);
         assert!(!ring.stopped());
         let frame = || Shot {
             width: 1,
@@ -1583,11 +1642,48 @@ mod tests {
             delay: UNSET,
         };
         assert!(ring.push(frame()));
-        assert!(!playing.keep_except(&["a".into()]));
-        drop(playing);
+        assignments.set("still".into(), Output::Named("a".into()));
+        assignments.reconcile(&connected, start);
+        assert!(ring.stopped());
         assert!(matches!(ring.next(), Next::Ended));
         assert!(!ring.push(frame()));
         assert!(ring.state.locked().shots.is_empty());
+    }
+
+    #[test]
+    fn reconnect_restores_playback_and_respects_named_overrides() {
+        let mut assignments = Assignments::default();
+        assignments.set("movie".into(), Output::All);
+        assignments.set("still".into(), Output::Named("b".into()));
+        let start = |path: PathBuf| {
+            (path == Path::new("movie")).then(|| Playing {
+                ring: Arc::default(),
+                due: None,
+            })
+        };
+        let connected = ["a".into(), "b".into(), "c".into()];
+        assignments.reconcile(&connected[..2], start);
+        let original = assignments
+            .all
+            .as_ref()
+            .unwrap()
+            .playing
+            .as_ref()
+            .unwrap()
+            .ring
+            .clone();
+        assignments.reconcile(&connected, start);
+        let all = assignments.all.as_ref().unwrap();
+        assert_eq!(all.outputs, ["a", "c"]);
+        assert!(Arc::ptr_eq(&original, &all.playing.as_ref().unwrap().ring));
+        assignments.reconcile(&[], start);
+        assert!(original.stopped());
+        assignments.reconcile(&connected, start);
+        let all = assignments.all.as_ref().unwrap();
+        assert_eq!(all.outputs, ["a", "c"]);
+        assert!(!all.playing.as_ref().unwrap().ring.stopped());
+        assert_eq!(assignments.named["b"].outputs, ["b"]);
+        assert!(assignments.named["b"].playing.is_none());
     }
 
     // a file past the caps is refused rather than read

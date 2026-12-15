@@ -891,7 +891,7 @@ fn image(path: &Path) -> bool {
         return false;
     };
 
-    if name.starts_with('.') {
+    if name.starts_with('.') || name.to_ascii_lowercase().ends_with(".depth.png") {
         return false;
     }
 
@@ -1839,6 +1839,25 @@ mod tests {
 
         assert_eq!(pick(&images[1..2], &showing, 7), None);
         assert_eq!(pick(&[], &[], 7), None);
+    }
+
+    #[test]
+    fn picker_and_shuffle_skip_depth_sidecars() {
+        let directory = std::env::temp_dir().join(format!(
+            "kanade-depth-list-{}-{}",
+            std::process::id(),
+            RandomState::new().hash_one(())
+        ));
+        fs::create_dir(&directory).unwrap();
+        for name in ["ridge.jpg", "ridge.depth.png", "ridge.jpg.DePtH.PNG"] {
+            fs::write(directory.join(name), b"").unwrap();
+        }
+        let images = list(&directory);
+        fs::remove_dir_all(&directory).unwrap();
+        let showing = [directory.join("ridge.jpg")];
+        assert_eq!(images, showing);
+        assert_eq!(pick(&images, &showing, 0), None);
+        assert!(image(Path::new("ridge.depth.preview.PNG")));
     }
 
     // a listing offers a video as it offers an image, and still leaves hidden names out
