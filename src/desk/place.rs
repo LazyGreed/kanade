@@ -31,7 +31,8 @@ pub const BAR: f32 = 3.0;
 
 // what a drag is kept within: the output, and the Island's area on it while it shows there
 #[derive(Debug, Clone, Copy)]
-pub struct Room {
+pub struct Room<'a> {
+    pub peers: &'a [Rect],
     pub output: (f32, f32),
     pub island: Option<Rect>,
     // The fixed corner and natural height when pulling the opposite corner.
@@ -54,6 +55,7 @@ struct Moving {
     // Pointer position on the output at press time, independent of subsequent redraws.
     press: Point,
     to: Rect,
+    guides: Guides,
 }
 
 // the faces a pointer is moving, one per output; a Service, so a move on the wayland thread draws
@@ -94,7 +96,7 @@ impl Places {
         face: &'static str,
         drawn: Rect,
         stored: Option<Spot>,
-        room: Room,
+        room: Room<'_>,
         point: Point,
     ) {
         if self.cancelled.contains(monitor) {
@@ -115,6 +117,7 @@ impl Places {
                     held: true,
                     press: point,
                     to: drawn,
+                    guides: Guides::default(),
                 },
             );
 
@@ -122,12 +125,15 @@ impl Places {
         };
 
         let delta = (point.x - at.press.x, point.y - at.press.y);
-        let candidate = match room.resize {
-            None => shifted(at.from, delta, room.output),
-            Some((corner, height)) => resized(at.from, delta, corner, height, room.output),
-        };
-        let to = clear(candidate, room.island, room.output);
-        self.moving.insert(monitor.to_owned(), Moving { to, ..at });
+        let (to, guides) = room.align(at.from, delta);
+        self.moving
+            .insert(monitor.to_owned(), Moving { to, guides, ..at });
+    }
+
+    pub(super) fn guides(&self, monitor: &str, face: &str, stored: Option<Spot>) -> Option<Guides> {
+        self.moving(monitor)
+            .filter(|at| at.held && at.face == face && at.stored == stored)
+            .map(|at| at.guides)
     }
 
     // the pointer let go: the face stays where it is, and a drag it started is over
@@ -232,29 +238,93 @@ fn available(length: f32) -> f32 {
 
 const SNAP: f32 = 8.0;
 
-fn snap(value: f32, low: f32, high: f32) -> f32 {
-    if (value - low).abs() <= SNAP {
-        low
-    } else if (value - high).abs() <= SNAP {
-        high
-    } else {
-        value
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub(super) struct Guides {
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+}
+
+// Compare the moving edges with each other face's edges, and centers with centers.
+// During resize only the edge under the pointer can move.
+fn alignment(
+    start: f32,
+    end: f32,
+    change: f32,
+    fixed_start: Option<bool>,
+    length: f32,
+    peers: impl Iterator<Item = (f32, f32)>,
+) -> (f32, Option<f32>) {
+    let mut best = None;
+    let mut distance = if change == 0.0 { 0.0 } else { SNAP };
+    let mut consider = |source: f32, target: f32| {
+        let correction = target - (source + change);
+        if correction.abs() <= distance && (best.is_none() || correction.abs() < distance) {
+            distance = correction.abs();
+            best = Some((target - source, Some(target)));
+        }
+    };
+    let bounds = (inset(length), length - inset(length));
+    for (low, high) in std::iter::once(bounds).chain(peers) {
+        let middle = (low + high) / 2.0;
+        if fixed_start.is_none() {
+            consider((start + end) / 2.0, middle);
+        }
+        for target in [low, high, middle] {
+            if fixed_start != Some(true) {
+                consider(start, target);
+            }
+            if fixed_start != Some(false) {
+                consider(end, target);
+            }
+        }
+    }
+    best.unwrap_or((change, None))
+}
+
+impl Room<'_> {
+    fn align(self, from: Rect, delta: (f32, f32)) -> (Rect, Guides) {
+        let (dx, x) = alignment(
+            from.x,
+            from.right(),
+            delta.0,
+            self.resize.map(|(corner, _)| corner.left()),
+            self.output.0,
+            self.peers.iter().map(|r| (r.x, r.right())),
+        );
+        let (dy, y) = alignment(
+            from.y,
+            from.bottom(),
+            delta.1,
+            self.resize.map(|(corner, _)| corner.top()),
+            self.output.1,
+            self.peers.iter().map(|r| (r.y, r.bottom())),
+        );
+        let candidate = match self.resize {
+            None => shifted(from, (dx, dy), self.output),
+            Some((corner, height)) => resized(from, (dx, dy), corner, height, self.output),
+        };
+        let to = clear(candidate, self.island, self.output);
+        // Size limits and Island avoidance take priority. Never draw a missed guide.
+        let matches = |a: f32, b: f32, line: f32| {
+            [a, b, (a + b) / 2.0]
+                .into_iter()
+                .any(|v| (v - line).abs() < 0.01)
+        };
+        (
+            to,
+            Guides {
+                x: x.filter(|&v| matches(to.x, to.right(), v)),
+                y: y.filter(|&v| matches(to.y, to.bottom(), v)),
+            },
+        )
     }
 }
 
 pub fn shifted(from: Rect, delta: (f32, f32), output: (f32, f32)) -> Rect {
     on_output(
         Rect {
-            x: snap(
-                from.x + delta.0,
-                inset(output.0),
-                output.0 - inset(output.0) - from.width,
-            ),
-            y: snap(
-                from.y + delta.1,
-                inset(output.1),
-                output.1 - inset(output.1) - from.height,
-            ),
+            x: from.x + delta.0,
+            y: from.y + delta.1,
             ..from
         },
         output,
@@ -273,15 +343,8 @@ fn resized(
     natural_height: f32,
     output: (f32, f32),
 ) -> Rect {
-    let dimension = |size: f32, change: f32, natural: f32, room: f32| {
-        let proposed = size + change;
-        let snapped = if (proposed - room).abs() <= SNAP {
-            room
-        } else {
-            proposed
-        };
-        bounded(snapped, natural, room)
-    };
+    let dimension =
+        |size: f32, change: f32, natural: f32, room: f32| bounded(size + change, natural, room);
     let width = if corner.left() {
         dimension(
             from.width,
@@ -457,7 +520,7 @@ pub fn drag(
     face: &'static str,
     drawn: Rect,
     stored: Option<Spot>,
-    room: Room,
+    room: Room<'_>,
     point: Point,
 ) {
     Places::write().drag(monitor, face, drawn, stored, room, point);
@@ -572,8 +635,9 @@ mod tests {
     const MONITOR: &str = "eDP-1";
     const OTHER: &str = "HDMI-A-1";
 
-    fn room(island: Option<Rect>) -> Room {
+    fn room(island: Option<Rect>) -> Room<'static> {
         Room {
+            peers: &[],
             output: OUTPUT,
             island,
             resize: None,
@@ -610,6 +674,84 @@ mod tests {
                 x: point.0,
                 y: point.1,
             },
+        );
+    }
+
+    #[test]
+    fn move_snaps_to_centers_and_peer_edges_only_on_the_held_output() {
+        let mut places = Places::default();
+        let from = boxes(Corner::TopLeft)[0];
+        let peers = [Rect {
+            x: 1200.0,
+            y: 400.0,
+            ..from
+        }];
+        let room = Room {
+            peers: &peers,
+            ..room(None)
+        };
+        let mut drag = |point| places.drag(MONITOR, "clock", from, None, room, point);
+        drag(Point {
+            x: from.x,
+            y: from.y,
+        });
+        drag(Point { x: 755.0, y: 253.0 });
+        let to = places.moving(MONITOR).unwrap().to;
+        assert_eq!((to.x, to.bottom()), (750.0, 400.0));
+        assert_eq!(
+            places.guides(MONITOR, "clock", None),
+            Some(Guides {
+                x: Some(960.0),
+                y: Some(400.0)
+            })
+        );
+        assert_eq!(places.guides(OTHER, "clock", None), None);
+        assert_eq!(places.guides(MONITOR, "notes", None), None);
+        assert_eq!(places.let_go(MONITOR).unwrap().2, kept(to));
+        assert_eq!(places.guides(MONITOR, "clock", None), None);
+    }
+
+    #[test]
+    fn resize_snaps_the_pulled_edge_and_hides_unreachable_guides() {
+        let from = boxes(Corner::TopLeft)[0];
+        let peers = [Rect {
+            x: 570.0,
+            y: 140.0,
+            ..from
+        }];
+        let room = Room {
+            peers: &peers,
+            resize: Some((Corner::TopLeft, from.height)),
+            ..room(None)
+        };
+        let (to, guides) = room.align(from, (98.0, -55.0));
+        assert_eq!((to.x, to.y), (from.x, from.y));
+        assert_eq!(to.right(), 570.0);
+        assert_eq!(guides.x, Some(to.right()));
+        assert_eq!(to.height, 98.0);
+        assert_eq!(guides.y, None);
+        let (free, guides) = room.align(from, (111.0, 0.0));
+        assert_eq!(free.right(), 579.0);
+        assert_eq!(guides.x, None);
+    }
+
+    #[test]
+    fn island_clearance_removes_a_displaced_guide() {
+        let from = boxes(Corner::TopLeft)[0];
+        let island = Rect {
+            x: 700.0,
+            y: 0.0,
+            width: 520.0,
+            height: 80.0,
+        };
+        let (to, guides) = room(Some(island)).align(from, (700.0, 2.0));
+        assert_eq!((to.x, to.y), (750.0, 80.0));
+        assert_eq!(
+            guides,
+            Guides {
+                x: Some(960.0),
+                y: None
+            }
         );
     }
 
