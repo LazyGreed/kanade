@@ -1,4 +1,4 @@
-//! The Timer Surface: a countdown to start with a tile each (`PRESETS`) or a pomodoro, and while
+//! The Timer Surface: a preset, a custom countdown or a pomodoro, and while
 //! one runs its time left with Pause or Resume, Skip for a pomodoro, and Cancel. It asks the
 //! timer (`sources::timer`) as `kanade timer` does, so the island shows it at once. The arrows
 //! move a ring between the targets, Enter or Space presses it.
@@ -6,13 +6,16 @@
 use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
-use kanade_runtime::{Center, Key, Rectangle, Row};
+use kanade_runtime::ui::{Role, Semantics};
+use kanade_runtime::{Center, Column, Key, Rectangle, Row, Text, children};
 
 use super::pad::{self, Focus};
 use crate::icon::Icon;
 use crate::island::activity::{Countdown, Round};
 use crate::island::presentation::Surface;
+use crate::island::service::IslandService;
 use crate::sources::timer::{self, Lengths, Request};
+use crate::theme;
 
 const MINUTE: u64 = 60;
 
@@ -30,6 +33,11 @@ enum At {
     // the countdown of `PRESETS` at this place
     Preset(usize),
     Pomodoro,
+    Custom,
+    Less,
+    More,
+    Start,
+    Back,
     Pause,
     Resume,
     Skip,
@@ -44,9 +52,65 @@ impl Service for Focus<At> {
     fn listen() {}
 }
 
-// the targets: the tiles, or what a running timer takes; a pomodoro alone has Skip
-fn grid(running: Option<&(Countdown, Option<Round>)>) -> Vec<Vec<(At, f32)>> {
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Draft {
+    visit: u64,
+    minutes: Option<u64>,
+}
+
+impl Service for Draft {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    fn listen() {}
+}
+
+impl Draft {
+    fn for_visit(visit: u64) -> Self {
+        let draft = *Self::read();
+        if draft.visit == visit {
+            draft
+        } else {
+            Self {
+                visit,
+                minutes: None,
+            }
+        }
+    }
+
+    fn press(&mut self, at: At) -> Option<Request> {
+        match at {
+            At::Custom => self.minutes = Some(5),
+            At::Less => self.minutes = self.minutes.map(|m| (m - 1).max(1)),
+            At::More => self.minutes = self.minutes.map(|m| (m + 1).min(120)),
+            At::Back => self.minutes = None,
+            At::Start => {
+                return Some(Request::Start(Duration::from_secs(
+                    self.minutes.take()? * MINUTE,
+                )));
+            }
+            At::Preset(place) => {
+                return Some(Request::Start(Duration::from_secs(PRESETS[place].1)));
+            }
+            At::Pomodoro => return Some(Request::Pomodoro(Lengths::default())),
+            At::Pause => return Some(Request::Pause),
+            At::Resume => return Some(Request::Resume),
+            At::Skip => return Some(Request::Skip(None)),
+            At::Cancel => return Some(Request::Cancel),
+        }
+        None
+    }
+}
+
+fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<(At, f32)>> {
     let row: Vec<At> = match running {
+        None if editing => {
+            return vec![
+                vec![(At::Less, 0.25), (At::More, 0.75)],
+                vec![(At::Back, 0.25), (At::Start, 0.75)],
+            ];
+        }
         None => (0..PRESETS.len())
             .map(At::Preset)
             .chain([At::Pomodoro])
@@ -68,12 +132,16 @@ fn grid(running: Option<&(Countdown, Option<Round>)>) -> Vec<Vec<(At, f32)>> {
     };
     let count = row.len() as f32;
 
-    vec![
+    let mut rows = vec![
         row.into_iter()
             .enumerate()
             .map(|(index, at)| (at, (index as f32 + 0.5) / count))
             .collect(),
-    ]
+    ];
+    if running.is_none() {
+        rows.push(vec![(At::Custom, 0.5)]);
+    }
+    rows
 }
 
 /*
@@ -82,18 +150,40 @@ fn grid(running: Option<&(Countdown, Option<Round>)>) -> Vec<Vec<(At, f32)>> {
  */
 pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let running = timer::standing();
-    let grid = grid(running.as_ref());
+    let minutes = Draft::for_visit(visit).minutes;
+    let grid = grid(running.as_ref(), minutes.is_some());
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
         .flatten();
 
-    match running {
-        Some((countdown, round)) => pad::frame("Timer", reading(&countdown, round, ring)),
-        None => pad::frame("Timer", tiles(ring)),
+    match (running, minutes) {
+        (Some((countdown, round)), _) => pad::frame("Timer", reading(&countdown, round, ring)),
+        (None, Some(minutes)) => {
+            let line = format!("{minutes} min");
+            let duration = Rectangle::new()
+                .width(pad::WIDTH)
+                .height(pad::BODY - 2.0 * (pad::PILL + pad::PILL_GAP))
+                .align_child(Center, Center)
+                .semantics(|| Semantics::new(Role::Region, "duration").label(line.clone()))
+                .child(
+                    Text::new(line)
+                        .size(theme::text::TITLE_LARGE)
+                        .color(theme::island().on_surface),
+                );
+            let body = Column::new(children![
+                duration,
+                pills(&grid[0], ring),
+                pills(&grid[1], ring)
+            ])
+            .align(Center)
+            .gap(pad::PILL_GAP);
+            pad::frame("Custom timer", body)
+        }
+        (None, None) => pad::frame("Timer", tiles(ring, pills(&grid[1], ring))),
     }
 }
 
-fn tiles(ring: Option<At>) -> Rectangle {
+fn tiles(ring: Option<At>, custom: Row) -> Rectangle {
     let width = pad::tile_width(PRESETS.len() + 1);
 
     let mut row: Vec<Box<dyn kanade_runtime::Widget>> = PRESETS
@@ -122,7 +212,7 @@ fn tiles(ring: Option<At>) -> Rectangle {
         || click(At::Pomodoro),
     )));
 
-    pad::tiles(row)
+    pad::tiled(row, custom)
 }
 
 // the time left, then what the timer takes along the bottom
@@ -142,20 +232,7 @@ fn reading(
 
     let said = pad::reading(Icon::Stopwatch, line);
 
-    let pills = pad::pills(
-        grid(Some(&(*countdown, round)))
-            .remove(0)
-            .into_iter()
-            .map(|(at, _)| {
-                Box::new(pad::pill(
-                    node(at),
-                    label(at),
-                    ring == Some(at),
-                    move || click(at),
-                )) as _
-            })
-            .collect(),
-    );
+    let pills = pills(&grid(Some(&(*countdown, round)), false)[0], ring);
 
     let pills = if round.is_some() {
         Row::new(vec![Box::new(
@@ -172,11 +249,31 @@ fn reading(
     pad::stacked(said, pills)
 }
 
+fn pills(row: &[(At, f32)], ring: Option<At>) -> Row {
+    pad::pills(
+        row.iter()
+            .map(|&(at, _)| {
+                Box::new(pad::pill(
+                    node(at),
+                    label(at),
+                    ring == Some(at),
+                    move || click(at),
+                )) as _
+            })
+            .collect(),
+    )
+}
+
 // what `kanade ui` names its pill
 fn node(at: At) -> &'static str {
     match at {
         At::Preset(_) => "preset",
         At::Pomodoro => "pomodoro",
+        At::Custom => "custom",
+        At::Less => "decrease",
+        At::More => "increase",
+        At::Start => "start",
+        At::Back => "back",
         At::Pause => "pause",
         At::Resume => "resume",
         At::Skip => "skip",
@@ -188,6 +285,11 @@ fn label(at: At) -> &'static str {
     match at {
         At::Preset(place) => PRESETS[place].0,
         At::Pomodoro => "Pomodoro",
+        At::Custom => "Custom timer",
+        At::Less => "−1 min",
+        At::More => "+1 min",
+        At::Start => "Start",
+        At::Back => "Back",
         At::Pause => "Pause",
         At::Resume => "Resume",
         At::Skip => "Skip",
@@ -201,7 +303,10 @@ pub fn key(monitor: &str, key: Key) -> bool {
         monitor,
         Surface::Timer,
         key,
-        || grid(timer::standing().as_ref()),
+        || {
+            let draft = Draft::for_visit(IslandService::read().visit());
+            grid(timer::standing().as_ref(), draft.minutes.is_some())
+        },
         press,
     )
 }
@@ -215,22 +320,67 @@ fn click(at: At) {
  * ring goes to the first target of whatever it then shows, as Pause becomes Resume
  */
 fn press(focus: Focus<At>, at: At) -> Focus<At> {
-    let request = match at {
-        At::Preset(place) => Request::Start(Duration::from_secs(PRESETS[place].1)),
-        At::Pomodoro => Request::Pomodoro(Lengths::default()),
-        At::Pause => Request::Pause,
-        At::Resume => Request::Resume,
-        At::Skip => {
-            timer::request(Request::Skip(None));
+    let mut draft = Draft::for_visit(IslandService::read().visit());
+    let (focus, request) = activate(focus, &mut draft, at);
+    super::store(draft);
+    if let Some(request) = request {
+        timer::request(request);
+    }
+    focus
+}
 
-            return focus;
+fn activate(mut focus: Focus<At>, draft: &mut Draft, at: At) -> (Focus<At>, Option<Request>) {
+    if !matches!(at, At::Less | At::More | At::Skip) {
+        focus.ring = focus.ring.top();
+    }
+    (focus, draft.press(at))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_countdown_from_the_keyboard() {
+        let mut focus = Focus::<At>::default().of(1, true);
+        let mut draft = Draft::default();
+        let mut requests = Vec::new();
+        for key in [
+            Key::Down,
+            Key::Enter,
+            Key::Right,
+            Key::Space,
+            Key::Space,
+            Key::Down,
+            Key::Enter,
+        ] {
+            let (next, at) = focus
+                .step(key, &grid(None, draft.minutes.is_some()))
+                .unwrap();
+            focus = next;
+            if let Some(at) = at {
+                let (next, request) = activate(focus, &mut draft, at);
+                focus = next;
+                requests.extend(request);
+            }
         }
-        At::Cancel => Request::Cancel,
-    };
+        assert_eq!(requests, [Request::Start(Duration::from_secs(420))]);
+        assert_eq!(draft.minutes, None);
+    }
 
-    timer::request(request);
-
-    Focus {
-        ring: focus.ring.top(),
+    #[test]
+    fn custom_minutes_are_bounded_and_back_discards_them() {
+        let mut draft = Draft::default();
+        assert_eq!(draft.press(At::Custom), None);
+        for _ in 0..130 {
+            assert_eq!(draft.press(At::Less), None);
+        }
+        assert_eq!(draft.minutes, Some(1));
+        for _ in 0..130 {
+            assert_eq!(draft.press(At::More), None);
+        }
+        assert_eq!(draft.minutes, Some(120));
+        assert_eq!(draft.press(At::Back), None);
+        assert_eq!(draft.press(At::Start), None);
     }
 }
