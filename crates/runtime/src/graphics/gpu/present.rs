@@ -71,6 +71,9 @@ impl Gpu {
 
         // presenting attaches the frame to the wayland surface and commits it
         self.queue.present(frame);
+        if self.last_frame.is_none() {
+            super::flush::after_present(&self.device);
+        }
 
         self.last_frame = Some(fingerprint);
 
