@@ -27,7 +27,15 @@ const THUMB_STAYS: Duration = Duration::from_millis(700);
 // macOS Control Center glass capsule slider dimensions
 pub(crate) const CAPSULE_HEIGHT: f32 = 20.0;
 const CAPSULE_KNOB: f32 = 16.0;
-const CAPSULE_KNOB_INSET: f32 = (CAPSULE_HEIGHT - CAPSULE_KNOB) / 2.0;
+const CAPSULE_PRESS: Duration = Duration::from_millis(180);
+const CAPSULE_REST: f32 = 0.65;
+
+fn knob_size(thumb: f32, width: f32) -> f32 {
+    let travel = (CAPSULE_HEIGHT - CAPSULE_KNOB) / (1.0 - CAPSULE_REST);
+    (CAPSULE_KNOB + (clamp_fraction(thumb) - CAPSULE_REST) * travel)
+        .min(width.max(0.0))
+        .min(CAPSULE_HEIGHT)
+}
 
 // how long an asked level stands for the device's own
 const ASKED_FOR: Duration = Duration::from_millis(300);
@@ -142,6 +150,22 @@ impl Slider {
         held || hovered
     }
 
+    pub(super) fn thumb_target(self, ring: bool, since: Option<Instant>) -> f32 {
+        if let Some(since) = since
+            && ASKED.locked().as_ref().is_some_and(|asked| {
+                asked.slider == self && asked.at >= since && asked.at.elapsed() < CAPSULE_PRESS
+            })
+        {
+            // Wake for release even if focus or hover keeps the thumb visible.
+            request_frame();
+            1.0
+        } else if ring || *HOVERED.locked() == Some(self) {
+            CAPSULE_REST
+        } else {
+            0.0
+        }
+    }
+
     // 0 to 100, as the device last reported it; past 100 for an app amplified
     pub fn percent(self) -> u8 {
         match self {
@@ -220,10 +244,9 @@ impl Slider {
         fraction: f32,
         tone: Color,
         muted: bool,
-        ring: bool,
+        thumb: f32,
     ) -> Rectangle {
         let fraction = clamp_fraction(fraction);
-        let active = ring || self.is_active();
         let roles = theme::island();
         let fill_width = capsule_fill_width(width, fraction, CAPSULE_HEIGHT);
 
@@ -256,16 +279,17 @@ impl Slider {
         }
 
         // crisp subtle circular thumb cap at the fill edge while hovering, dragging, or focused
-        if active {
-            let knob_x = capsule_knob_x(width, fraction, CAPSULE_HEIGHT, CAPSULE_KNOB);
+        if thumb > 0.0 {
+            let knob = knob_size(thumb, width);
+            let knob_x = capsule_knob_x(width, fraction, CAPSULE_HEIGHT, knob);
 
             layers.push(Box::new(
                 Rectangle::new()
-                    .width(CAPSULE_KNOB)
-                    .height(CAPSULE_KNOB)
-                    .radius(CAPSULE_KNOB / 2.0)
-                    .fill(roles.on_surface)
-                    .translate(knob_x, CAPSULE_KNOB_INSET),
+                    .width(knob)
+                    .height(knob)
+                    .radius(knob / 2.0)
+                    .fill(theme::faded(roles.on_surface, thumb / CAPSULE_REST))
+                    .translate(knob_x, (CAPSULE_HEIGHT - knob) / 2.0),
             ));
         }
 
@@ -460,7 +484,7 @@ mod tests {
         let width = 300.0;
         let height = CAPSULE_HEIGHT;
         let knob = CAPSULE_KNOB;
-        let inset = CAPSULE_KNOB_INSET;
+        let inset = (height - knob) / 2.0;
 
         assert_eq!(capsule_fill_width(width, 0.0, height), 0.0);
         assert_eq!(capsule_fill_width(width, 1.0, height), width);
@@ -474,6 +498,25 @@ mod tests {
         assert!((knob_zero - inset).abs() < 1e-4);
         assert!(knob_low >= inset);
         assert!((knob_high - (width - knob - inset)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn capsule_press_grows_around_the_current_level_and_stays_inside() {
+        assert_eq!(knob_size(CAPSULE_REST, 300.0), CAPSULE_KNOB);
+        assert_eq!(knob_size(1.0, 300.0), CAPSULE_HEIGHT);
+        for width in [0.0, 8.0, CAPSULE_HEIGHT, 300.0] {
+            for phase in [f32::NAN, -1.0, 0.25, CAPSULE_REST, 1.0, 1.5] {
+                let knob = knob_size(phase, width);
+                for level in [0.0, 0.01, 0.5, 1.0] {
+                    let x = capsule_knob_x(width, level, CAPSULE_HEIGHT, knob);
+                    assert!(x >= 0.0 && x + knob <= width + 0.0001);
+                    if width >= CAPSULE_HEIGHT {
+                        let center = CAPSULE_HEIGHT / 2.0 + (width - CAPSULE_HEIGHT) * level;
+                        assert!((x + knob / 2.0 - center).abs() < 0.0001);
+                    }
+                }
+            }
+        }
     }
 
     #[test]
