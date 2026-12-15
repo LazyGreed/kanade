@@ -8,7 +8,7 @@ import runpy
 import subprocess as sp
 from tempfile import NamedTemporaryFile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 
 SCRIPT = Path(__file__).resolve().with_name('stress')
@@ -33,6 +33,52 @@ class StressTest(unittest.TestCase):
         self.assertFalse(ready(primary + second, False))
         self.assertFalse(ready(primary + second + second, True))
         self.assertFalse(ready(primary + second.replace('yes', 'no'), True))
+
+    def test_mixed_outputs_keep_warmup_and_idle_single_output(self):
+        exercise = stress['exercise']
+        for mixed in (False, True):
+            args = Mock(binary='kanade', mixed_outputs=mixed, rounds=2, rss_every=None,
+                        max_cpu=None, max_rss=None, max_growth=None, max_redraws=None,
+                        max_p95=None, max_gap_p95=None)
+            events = []
+
+            def run(command, **kwargs):
+                events.append(tuple(command))
+                return sp.CompletedProcess(command, 0, 'kanade, pid 32\n')
+
+            def idle(label, *args):
+                events.append((label,))
+                return 0, 1, 0, b'42'
+
+            with patch('subprocess.run', run), patch('time.sleep'), redirect_stdout(StringIO()), \
+                    patch.dict(exercise.__globals__, wait_for=lambda label, probe, shell: probe(),
+                               layers_ready=lambda data, extra: True, idle=idle,
+                               frames=lambda log: (1, [100]), active=lambda *args: 1):
+                exercise(args, {}, None, None, None, 0)
+            trace = [event for event in events if event not in [('umbriel', 'layers'), ('kanade', 'status')]]
+            default = ('umbriel', 'output-create', 'STRESS', '1024x768@60')
+            fast = (*default[:-1], '1024x768@120')
+            self.assertEqual([event for event in trace if event[:2] == default[:2]],
+                             [default, fast if mixed else default, default])
+            destroy = ('umbriel', 'output-destroy', 'STRESS')
+            self.assertEqual(trace.count(destroy), 3)
+            self.assertEqual(trace[trace.index(('baseline',)) + 1], fast if mixed else default)
+            self.assertEqual(trace[-1], ('final',))
+            scale = ('umbriel', 'config', 'set', 'output."STRESS".scale')
+            before = [trace[i - 1] for i, event in enumerate(trace) if event == destroy]
+            controls = ('kanade', 'controls', 'open')
+            self.assertEqual(before, [controls, (*scale, '1.25'), (*scale, '1.5')] if mixed else [controls] * 3)
+            if mixed:
+                self.assertEqual(trace[trace.index((*scale, '1.25')) - 1], controls)
+                self.assertEqual(trace[trace.index((*scale, '1.5')) - 1], ('kanade', 'calendar', 'open'))
+
+    def test_scale_failure_removes_output(self):
+        run = Mock(side_effect=[None, None, RuntimeError('scale failed'), None])
+        layers = Mock()
+        with self.assertRaisesRegex(RuntimeError, 'scale failed'):
+            stress['output_cycle'](run, layers, 'kanade', (120, '1.25', 'controls'))
+        self.assertEqual(run.call_args, call('umbriel', 'output-destroy', 'STRESS'))
+        self.assertEqual(layers.call_args_list, [call(True), call(False)])
 
     def test_frame_accounting(self):
         frames = stress['frames']
