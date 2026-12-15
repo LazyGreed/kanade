@@ -1,10 +1,10 @@
 //! The Calendar Surface: a month on the left and the agenda of the
 //! chosen day on the right, from the local calendars (`sources::calendar`). It opens only from IPC
 //! or a keybind, so it holds the keyboard: the arrow keys move the chosen day, by a day or a week,
-//! `n` and `p` turn to the next and the previous month, Home or `t` goes back to today, and Tab
-//! moves the ring into the agenda, where Up and Down walk its events, and back, and `a` types a new
-//! event for the chosen day into a file of its own; `e` or an event's Edit changes one
-//! added here, in place and keeping what its file holds, and holding `d` or its Remove removes it.
+//! PageDown or `n` advances a month, PageUp or `p` goes back a month, and Home or `t` returns to
+//! today. Tab or Shift+Tab switches between the grid and the agenda, where Up and Down walk its
+//! events. `a` types a new event for the chosen day into a file of its own. `e` or an event's Edit
+//! changes one added here in place, keeping what its file holds. Hold `d` or Remove to delete it.
 //! Weeks start on Monday. It says when there are no calendars, when the
 //! day has no events, and while the month's events are expanded, which is off the draw thread.
 
@@ -234,17 +234,17 @@ impl Browse {
             Key::Right => to(day.succ_opt()),
             Key::Up if !self.agenda => to(day.checked_sub_days(Days::new(7))),
             Key::Down if !self.agenda => to(day.checked_add_days(Days::new(7))),
-            Key::Character('n') => to(day.checked_add_months(Months::new(1))),
-            Key::Character('p') => to(day.checked_sub_months(Months::new(1))),
+            Key::PageDown | Key::Character('n') => to(day.checked_add_months(Months::new(1))),
+            Key::PageUp | Key::Character('p') => to(day.checked_sub_months(Months::new(1))),
             Key::Home | Key::Character('t') => to(Some(today)),
             Key::Up => Some(self.select(self.selected.saturating_sub(1), events)),
             Key::Down => Some(self.select(self.selected + 1, events)),
-            Key::Tab | Key::Enter | Key::Escape if self.agenda => Some(Browse {
+            Key::Tab | Key::BackTab | Key::Enter | Key::Escape if self.agenda => Some(Browse {
                 agenda: false,
                 ..self
             }),
             // an empty agenda has nothing to ring, but the key is still the Surface's
-            Key::Tab | Key::Enter => Some(Browse {
+            Key::Tab | Key::BackTab | Key::Enter => Some(Browse {
                 agenda: events > 0,
                 ..self.select(self.selected, events)
             }),
@@ -1776,7 +1776,7 @@ mod tests {
         let count = ROWS + 3;
         let browse = Browse::default().scrolled(1.0, count).scrolled(1.0, count);
         assert!(!browse.agenda);
-        for key in [Key::Tab, Key::Enter] {
+        for key in [Key::Tab, Key::BackTab, Key::Enter] {
             let focused = browse.step(key, today, count).unwrap();
             assert!(focused.agenda);
             assert_eq!((focused.first, focused.selected), (2, 2));
@@ -1784,6 +1784,24 @@ mod tests {
             assert_eq!(
                 browse.bounded(0).step(key, today, 0),
                 Some(Browse::default())
+            );
+        }
+    }
+
+    #[test]
+    fn paging_months_clamps_the_day_and_returns_to_the_grid() {
+        for (key, year, month, last) in [(Key::PageDown, 2024, 1, 29), (Key::PageUp, 2025, 3, 28)] {
+            let today = NaiveDate::from_ymd_opt(year, month, 31).unwrap();
+            let browse = Browse {
+                agenda: true,
+                ..Browse::default().scrolled(1.0, ROWS + 1)
+            };
+            assert_eq!(
+                browse.step(key, today, ROWS + 1),
+                Some(Browse {
+                    day: Some(NaiveDate::from_ymd_opt(year, 2, last).unwrap()),
+                    ..Browse::default()
+                })
             );
         }
     }
