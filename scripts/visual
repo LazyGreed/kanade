@@ -259,6 +259,15 @@ def check_picker(home, env, shell, cli, output):
             wait_for('source wallpaper', lambda: visible('navy'), shell)
 
 
+def prepare_audit(env, defaults):
+    # Suppress first-run downloads while keeping the wallpaper folder empty.
+    marker = Path(env['XDG_STATE_HOME']) / 'kanade/wallpaper-seed'
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.touch()
+    return defaults.replace('session = false', 'session = true').replace(
+        'weather = false', 'weather = true').replace('wallpaper = false', 'wallpaper = true')
+
+
 def capture(args):
     binary = args.binary.resolve(strict=True)
     args.output.mkdir(parents=True)
@@ -295,9 +304,7 @@ def capture(args):
                                 if panel:
                                     cli(surface, 'close')
                 if args.audit:
-                    # Empty wallpaper folder and no weather location keep fixtures local.
-                    modules = defaults.replace('session = false', 'session = true').replace(
-                        'weather = false', 'weather = true').replace('wallpaper = false', 'wallpaper = true')
+                    modules = prepare_audit(env, defaults)
                     for tone in ('dark', 'light'):
                         config.write_text(modules + 'screen-time = true\n[appearance]\n'
                                           f'finish = "mono"\ntone = "{tone}"\n')
