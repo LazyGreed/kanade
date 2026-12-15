@@ -53,6 +53,32 @@ class VisualTest(unittest.TestCase):
         self.assertIn('FAIL mono-dark-island.png: size changed', result.stderr)
         self.assertEqual(self.compare('--max-changed', 'nan').returncode, 2)
 
+    def test_audit_cases(self):
+        for tone in ('dark', 'light'):
+            cases = {surface for _, mode, surface in visual['AUDIT_CASES'] if mode == tone}
+            self.assertEqual(len(cases), 35)
+            self.assertTrue({'session', 'launcher-detached', 'weather', 'settings-health'} <= cases)
+        for folder in (self.baseline, self.actual):
+            for case in visual['AUDIT_CASES']:
+                Image.new('RGB', (10, 10)).save(folder / ('-'.join(case) + '.png'))
+        self.assertEqual(self.compare('--audit').returncode, 0)
+        (self.actual / 'audit-light-calendar.png').unlink()
+        result = self.compare('--audit')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL audit-light-calendar.png', result.stderr)
+
+    def test_audit_rejects_stale_panels(self):
+        def visible(surface, name, node):
+            return visual['audit_visible'](surface, {'windows': [{'name': name, 'nodes': [node]}]})
+
+        pad = {'id': 'island/pad', 'label': 'Session'}
+        self.assertTrue(visible('session', 'kanade', pad))
+        self.assertFalse(visible('timer', 'kanade', pad))
+        self.assertFalse(visible('launcher-detached', 'kanade', {'id': 'search'}))
+        tab = {'role': 'tab', 'id': 'motion', 'selected': True}
+        self.assertTrue(visible('settings-motion', 'settings', tab))
+        self.assertFalse(visible('settings-data', 'settings', tab))
+
     def test_motion(self):
         frames = [Image.new('RGB', (10, 10), (level, 0, 0)) for level in (0, 60, 120, 180)]
         moving = visual['moving']
