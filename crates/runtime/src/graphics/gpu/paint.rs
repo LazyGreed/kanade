@@ -9,10 +9,11 @@ use crate::graphics::renderer::Command;
 use crate::graphics::{Area, Corners, Transform};
 
 use super::Gpu;
-use super::bounds::Bounds;
+use super::bounds::{Bounds, GroupBounds};
 use super::convert::bezier;
 use super::quads::{Clip, Clips};
 use super::shade::Material;
+use super::texture;
 
 #[derive(Default)]
 struct Batch {
@@ -79,6 +80,7 @@ impl Gpu {
         for command in commands {
             match route(&command) {
                 Route::Canvas => {
+                    self.quads.group_bounds = None;
                     self.flush(scene, canvas);
 
                     self.change_canvas(command, canvas);
@@ -104,7 +106,10 @@ impl Gpu {
                     self.add_to_quads(command, clips, canvas);
                 }
 
-                Route::Vello => self.add_to_vello(scene, command, canvas, clips),
+                Route::Vello => {
+                    self.quads.group_bounds = None;
+                    self.add_to_vello(scene, command, canvas, clips);
+                }
             }
         }
     }
@@ -160,7 +165,15 @@ impl Gpu {
 
         let own = self.take_canvas(canvas.width(), canvas.height());
 
+        // A nested canvas replaces the parent's bounds, leaving the parent unscissored.
+        self.quads.group_bounds =
+            (clipped_to.is_none() && opacity.is_finite()).then(GroupBounds::new);
         self.run_clipped(commands, &own, clips);
+        let scissor = self
+            .quads
+            .group_bounds
+            .take()
+            .and_then(|bounds| bounds.scissor(canvas.width(), canvas.height()));
 
         if let Some((area, radius, transform)) = clipped_to
             && let Some(path) = area.trace(radius)
@@ -168,7 +181,14 @@ impl Gpu {
             self.trim(&own, &path, transform);
         }
 
-        self.lay(&own, canvas, opacity, false);
+        self.composite.run_scissored(
+            &self.device,
+            self.frame.acquire(&self.device),
+            &texture::view(&own),
+            &texture::view(canvas),
+            [opacity, 0.0, 0.0, 0.0],
+            scissor,
+        );
 
         self.give_back(own);
     }
