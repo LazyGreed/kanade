@@ -301,9 +301,18 @@ fn foot_matches_kitty_ansi_except_for_light_color7() {
 fn foot_include_respects_sections_comments_and_paths() {
     use std::os::unix::fs::symlink;
 
-    let root = env::temp_dir().join(format!("kanade-foot-{}", std::process::id()));
+    let pid = std::process::id();
+    let mut attempt = 0;
+    let root = loop {
+        let root = env::temp_dir().join(format!("kanade-foot-{pid}-{attempt}"));
+        match fs::create_dir(&root) {
+            Ok(()) => break root,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(err) => panic!("cannot create {}: {err}", root.display()),
+        }
+    };
     let dir = root.join("foot");
-    fs::create_dir_all(&dir).unwrap();
+    fs::create_dir(&dir).unwrap();
     let config = dir.join("foot.ini");
     let colors = dir.join("colors.ini");
     let included = || foot_included(&root, &colors).unwrap();
