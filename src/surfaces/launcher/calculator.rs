@@ -21,7 +21,7 @@ impl LauncherProvider for Calculator {
             fit: Fit::Answer,
             filler: false,
             title: value.clone(),
-            detail: String::from("Calculator"),
+            detail: String::from("Calculator · Enter to copy"),
             mark: Mark::Dots,
             action: Action::Copy(value),
         }]
