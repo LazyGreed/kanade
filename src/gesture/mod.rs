@@ -40,7 +40,6 @@ const TIMEOUT: Duration = Duration::from_secs(8);
 
 // how long the trail takes to fade once the stroke is over
 const FADE: Duration = Duration::from_millis(350);
-const FADE_REDUCED: Duration = Duration::from_millis(80);
 
 // a point nearer than this to the last one is not kept; a stroke keeps at most `MOST_POINTS`
 const STEP: f32 = 2.0;
@@ -366,11 +365,20 @@ fn expire(ticket: u64) {
     }
 }
 
-fn fade_length() -> Duration {
-    if config::get().island.motion == Motion::Reduced {
-        FADE_REDUCED
-    } else {
-        FADE
+fn fade_length(config: &config::Config) -> Duration {
+    config
+        .animation_timings()
+        .for_motion(config.animation_duration(FADE))
+}
+
+impl Fading {
+    fn level(&self, now: Instant) -> Option<f32> {
+        if now >= self.until {
+            return None;
+        }
+        let length = self.until.duration_since(self.from);
+        let left = self.until.duration_since(now);
+        Some(left.as_secs_f32() / length.as_secs_f32().max(f32::EPSILON))
     }
 }
 
@@ -383,7 +391,7 @@ fn fade(phase: &mut Phase, stroke: Vec<Point>) {
             monitor: drawing.monitor,
             stroke,
             from: now,
-            until: now + fade_length(),
+            until: now + fade_length(&config::get()),
         });
     }
 }
@@ -644,18 +652,11 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             Phase::Drawing(drawing) if drawing.monitor == monitor.name => {
                 Some((drawing.stroke.clone(), 1.0, Some(hint(drawing))))
             }
-            Phase::Fading(fading) if fading.monitor == monitor.name && now < fading.until => {
-                // a frame at a time while it fades, none after
-                request_frame();
-
-                let length = fading.until.saturating_duration_since(fading.from);
-                let left = fading.until.saturating_duration_since(now);
-
-                Some((
-                    fading.stroke.clone(),
-                    left.as_secs_f32() / length.as_secs_f32().max(f32::EPSILON),
-                    None,
-                ))
+            Phase::Fading(fading) if fading.monitor == monitor.name => {
+                fading.level(now).map(|level| {
+                    request_frame();
+                    (fading.stroke.clone(), level, None)
+                })
             }
             _ => None,
         }
@@ -769,7 +770,29 @@ fn scene(stroke: &[Point], level: f32, reduced: bool, hint: Option<String>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{Request, action, check};
+    use super::{Duration, Fading, Instant, Motion, Request, action, check, config, fade_length};
+
+    #[test]
+    fn trail_fade_scales_with_speed_and_settles_at_the_deadline() {
+        let from = Instant::now();
+        let mut config = config::Config::default();
+        for (speed, normal, reduced) in [(50, 700, 160), (100, 350, 80), (200, 175, 40)] {
+            config.animation_speed = speed;
+            for (motion, millis) in [(Motion::Spring, normal), (Motion::Reduced, reduced)] {
+                config.island.motion = motion;
+                let length = Duration::from_millis(millis);
+                let fading = Fading {
+                    monitor: String::new(),
+                    stroke: Vec::new(),
+                    from,
+                    until: from + fade_length(&config),
+                };
+                assert_eq!(fading.level(from), Some(1.0));
+                assert_eq!(fading.level(from + length / 2), Some(0.5));
+                assert_eq!(fading.level(from + length), None);
+            }
+        }
+    }
 
     #[test]
     fn trigger_requires_one_valid_name_and_an_unlocked_mapping() {
