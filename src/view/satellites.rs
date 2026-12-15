@@ -37,6 +37,14 @@ fn live_pulse(now: Instant) -> f32 {
     pulse_wave(elapsed)
 }
 
+fn mark_opacity(content: f32, shape: f32) -> f32 {
+    if shape > 0.0 && shape.is_finite() && content.is_finite() {
+        content.clamp(0.0, shape) / shape
+    } else {
+        0.0
+    }
+}
+
 // the Satellites, then the ones past the cap as one "+N"
 pub(super) fn satellites(
     satellites: &Satellites,
@@ -52,7 +60,7 @@ pub(super) fn satellites(
         .into_iter()
         .map(|shown| {
             let mark = match shown.mark {
-                Mark::Activity(activity) => satellite_mark(activity, output, now),
+                Mark::Activity(activity) => activity_mark(activity, output, now, shown.presence),
                 Mark::Overflow(count) => label(format!("+{count}"), theme::island().on_surface),
             };
             // The surrounding shape keeps its own fade while its mark clears the joining neck.
@@ -61,7 +69,7 @@ pub(super) fn satellites(
                     .width(mark.width())
                     .height(mark.height())
                     .child(mark)
-                    .opacity((shown.content_opacity / shown.opacity).clamp(0.0, 1.0)),
+                    .opacity(mark_opacity(shown.content_opacity, shown.opacity)),
             ) as Box<dyn Widget>;
             let at = geometry::satellite(body, hang, canvas, shown.slot, shown.presence);
 
@@ -119,6 +127,20 @@ pub(super) fn satellites(
  * rest their Kind
  */
 pub(super) fn satellite_mark(activity: &Activity, output: &str, now: Instant) -> Box<dyn Widget> {
+    activity_mark(activity, output, now, 1.0)
+}
+
+// A device glyph swells briefly in transit. Reduced motion snaps to either endpoint.
+fn device_size(presence: f32) -> f32 {
+    14.0 + 8.0 * presence * (1.0 - presence)
+}
+
+fn activity_mark(
+    activity: &Activity,
+    output: &str,
+    now: Instant,
+    presence: f32,
+) -> Box<dyn Widget> {
     match activity.detail() {
         // the mark of a paused recording is the pause, as a label that long would not fit
         Detail::Recording(Clip::Recording { paused: true, .. }) => {
@@ -126,20 +148,20 @@ pub(super) fn satellite_mark(activity: &Activity, output: &str, now: Instant) ->
         }
         Detail::Recording(_) => Box::new(
             Icon::Capture
-                .on(14.0, theme::signals().capture)
+                .on(device_size(presence), theme::signals().capture)
                 .opacity(live_pulse(now)),
         ),
         Detail::Caffeine(_) => Box::new(Icon::Cup.on(14.0, theme::signals().warning)),
         Detail::Dictation(_) => Box::new(
             Icon::Microphone
-                .on(14.0, theme::signals().privacy)
+                .on(device_size(presence), theme::signals().privacy)
                 .opacity(live_pulse(now)),
         ),
         Detail::Media(track) => Box::new(super::media::disc(track, output, 20.0, now)),
         Detail::Live(job) => super::live::satellite(job),
         Detail::NightLight(_) => Box::new(Icon::Sunset.on(14.0, theme::signals().warning)),
         Detail::ScreenTime(_) => Box::new(Icon::Stopwatch.draw(14.0)),
-        Detail::Hardware(event) => Box::new(mark(event.class).draw(14.0)),
+        Detail::Hardware(event) => Box::new(mark(event.class).draw(device_size(presence))),
         Detail::Reminder(reminder) => label(reminder.short.clone(), theme::island().on_surface),
         Detail::Battery(charge) => label(charge.percent.to_string(), charge_tone(charge)),
         Detail::Workspace(workspace) => {
@@ -229,6 +251,23 @@ pub(super) fn abbreviation(kind: Kind) -> &'static str {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn device_glyph_only_grows_between_snapped_positions() {
+        assert_eq!(device_size(0.0), 14.0);
+        assert_eq!(device_size(0.5), 16.0);
+        assert_eq!(device_size(1.0), 14.0);
+    }
+
+    #[test]
+    fn mark_fade_is_relative_to_the_shape_and_always_finite() {
+        assert_eq!(mark_opacity(0.25, 0.5), 0.5);
+        assert_eq!(mark_opacity(1.0, f32::MIN_POSITIVE), 1.0);
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(mark_opacity(0.0, invalid), 0.0);
+            assert_eq!(mark_opacity(invalid, 0.5), 0.0);
+        }
+    }
 
     #[test]
     fn pulse_wave_stays_within_subtle_breathing_bounds() {
