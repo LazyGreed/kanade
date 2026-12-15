@@ -467,6 +467,7 @@ fn route(stream: &Stream, devices: &[Device], expanded: bool, at: At, ring: bool
         ),
     };
     let disclosure = motion::sample(Control::Route(stream.node), f32::from(expanded));
+    let chevron = if expanded { Icon::Back } else { Icon::Forward };
     let title = route_title(stream);
     let leading = Rectangle::new()
         .width(BADGE + 20.0)
@@ -477,7 +478,7 @@ fn route(stream: &Stream, devices: &[Device], expanded: bool, at: At, ring: bool
         Box::new(leading),
         &title,
         Some((&destination, false)),
-        children![Icon::Forward.draw(16.0).rotate(90.0 * disclosure)],
+        children![chevron.draw(16.0).translate(-6.0 * disclosure, 0.0)],
         ring,
         Some(at),
     )
@@ -557,7 +558,6 @@ fn row(
                 ring,
                 Some(at),
             )
-            .opacity(0.25 + 0.75 * reveal)
             .semantics(|| {
                 Semantics::new(Role::Button, "destination")
                     .content(format!("{} · {name}", stream_title(stream)))
