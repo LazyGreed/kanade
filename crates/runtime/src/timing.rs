@@ -1,12 +1,33 @@
-use std::env;
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use std::{env, fmt};
 
 // KANADE_FRAMES=1 prints a line for every drawn frame, to find where frame time goes
 static ENABLED: LazyLock<bool> = LazyLock::new(|| env::var_os("KANADE_FRAMES").is_some());
 
 pub fn enabled() -> bool {
     *ENABLED
+}
+
+// These intervals can overlap redraw work. Keep them out of frame records.
+pub(crate) enum Pacing {
+    Callback(&'static str, Duration),
+    Retire(&'static str, Duration),
+}
+
+impl fmt::Display for Pacing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Callback(name, elapsed) => write!(
+                f,
+                "callback {name} request_to_dispatch_ns {}",
+                elapsed.as_nanos()
+            ),
+            Self::Retire(kind, elapsed) => {
+                write!(f, "retire {kind} wait_ns {}", elapsed.as_nanos())
+            }
+        }
+    }
 }
 
 // A configure or scale change can force a redraw while a callback is pending.
@@ -105,9 +126,24 @@ pub fn log(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+
+    #[test]
+    fn pacing_records_are_distinct_from_frame_work() {
+        let elapsed = Duration::from_nanos(12_345_678);
+        assert_eq!(
+            Pacing::Callback("dock", elapsed).to_string(),
+            "callback dock request_to_dispatch_ns 12345678"
+        );
+        assert_eq!(
+            Pacing::Retire("previous", elapsed).to_string(),
+            "retire previous wait_ns 12345678"
+        );
+        assert_eq!(
+            Pacing::Retire("drain", Duration::ZERO).to_string(),
+            "retire drain wait_ns 0"
+        );
+    }
 
     #[test]
     fn forced_redraws_preserve_the_callback_interval() {
