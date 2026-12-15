@@ -739,6 +739,11 @@ fn switch_fill(off: Color, on: Color, phase: f32) -> Color {
     theme::faded(theme::mix(off, on, phase), alpha / 255.0)
 }
 
+fn paper_ring(fill: Color, p: theme::Palette) -> bool {
+    let ground = theme::over(fill, p.paper);
+    theme::contrast(ground, p.paper) > theme::contrast(ground, p.cobalt)
+}
+
 fn switch_face(icon: Icon, off: Color, phase: f32) -> (Color, Rectangle, Color) {
     let roles = theme::island();
     let fill = switch_fill(off, roles.primary, phase);
@@ -766,7 +771,10 @@ fn round(item: Switch, ring: bool, opens: Option<At>, phase: f32) -> Rectangle {
         .radius(SWITCH / 2.0)
         .fill(fill)
         .align_child(Center, Center)
-        .focus_border(ring, item.on);
+        .focus_border(
+            ring,
+            ring && theme::paper().is_some_and(|p| paper_ring(fill, p)),
+        );
 
     if let Some(at) = opens {
         return round
@@ -905,7 +913,10 @@ fn switch(
         .radius(KNOB / 2.0)
         .fill(knob_fill)
         .align_child(Center, Center)
-        .focus_border(knob_ring, item.on)
+        .focus_border(
+            knob_ring,
+            knob_ring && theme::paper().is_some_and(|p| paper_ring(knob_fill, p)),
+        )
         .child(icon);
 
     let right = 10.0;
@@ -1940,6 +1951,26 @@ pub fn follow() {
 mod tests {
     use super::*;
     use crate::island::presentation::Input;
+
+    #[test]
+    fn paper_focus_follows_the_drawn_switch_fill_in_both_directions() {
+        use crate::look::Tone;
+        for tone in [Tone::Light, Tone::Dark] {
+            let p = theme::Palette::notebook(tone);
+            assert!(!paper_ring(p.inset, p));
+            assert!(paper_ring(p.cobalt, p));
+            assert!(!paper_ring(theme::faded(p.cobalt, 0.1), p));
+            for step in 0..=10 {
+                let fill = switch_fill(p.inset, p.cobalt, step as f32 / 10.0);
+                let (ring, other) = if paper_ring(fill, p) {
+                    (p.paper, p.cobalt)
+                } else {
+                    (p.cobalt, p.paper)
+                };
+                assert!(theme::contrast(fill, ring) >= theme::contrast(fill, other));
+            }
+        }
+    }
 
     #[test]
     fn switch_fill_preserves_translucent_endpoints() {
