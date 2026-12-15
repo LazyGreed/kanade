@@ -62,6 +62,9 @@ pub struct Settings {
     theme_pack: Option<theme_pack::Draft>,
     theme_error: Option<String>,
 
+    // Font and health workers may outlive the window that started them.
+    visit_generation: u64,
+
     // installed font families, listed off the draw thread
     fonts: Vec<String>,
     fonts_loaded: bool,
@@ -433,14 +436,7 @@ pub(crate) fn release_closed() {
     settings.theme_pack = None;
     settings.theme_error = None;
     TextInput::set_text(theme_pack::PATH, "");
-    settings.fonts = Vec::new();
-    settings.fonts_loaded = false;
-    settings.fonts_loading = false;
-    settings.fonts_error = None;
-    settings.font_page = None;
-    settings.health = Vec::new();
-    settings.health_loaded = false;
-    settings.health_loading = false;
+    settings.release_fonts_and_health();
     settings.login = None;
     settings.login_loading = false;
     settings.place.busy = None;
@@ -656,39 +652,58 @@ fn cancel_font_picker() {
     ring::focus_stop("font");
 }
 
-fn load_fonts() {
-    let start = {
-        let mut settings = Settings::write();
-        if settings.fonts_loading || (settings.fonts_loaded && settings.fonts_error.is_none()) {
-            false
-        } else {
-            settings.fonts_loading = true;
-            settings.fonts_error = None;
-            true
-        }
-    };
-    if !start {
-        return;
+impl Settings {
+    fn release_fonts_and_health(&mut self) {
+        self.visit_generation = self.visit_generation.wrapping_add(1);
+        self.fonts = Vec::new();
+        self.fonts_loaded = false;
+        self.fonts_loading = false;
+        self.fonts_error = None;
+        self.font_page = None;
+        self.health = Vec::new();
+        self.health_loaded = false;
+        self.health_loading = false;
     }
 
+    fn start_fonts(&mut self) -> Option<u64> {
+        if self.fonts_loading || (self.fonts_loaded && self.fonts_error.is_none()) {
+            return None;
+        }
+        self.fonts_loading = true;
+        self.fonts_error = None;
+        Some(self.visit_generation)
+    }
+
+    fn finish_fonts(&mut self, generation: u64, listed: Result<Vec<String>, String>) -> bool {
+        if generation != self.visit_generation {
+            return false;
+        }
+        self.fonts_loading = false;
+        self.fonts_loaded = true;
+        match listed {
+            Ok(families) => self.fonts = families,
+            Err(error) => self.fonts_error = Some(error),
+        }
+        true
+    }
+}
+
+fn load_fonts() {
+    let Some(generation) = Settings::write().start_fonts() else {
+        return;
+    };
+    let finish = move |listed| {
+        let mut settings = Settings::write();
+        if !settings.finish_fonts(generation, listed) {
+            settings.quiet();
+        }
+    };
     let worker = std::thread::Builder::new()
         .name(String::from("kanade-font-list"))
-        .spawn(|| {
-            let listed = fonts::installed();
-            let mut settings = Settings::write();
-            settings.fonts_loading = false;
-            settings.fonts_loaded = true;
-            match listed {
-                Ok(families) => settings.fonts = families,
-                Err(error) => settings.fonts_error = Some(error),
-            }
-        });
+        .spawn(move || finish(fonts::installed()));
 
     if let Err(error) = worker {
-        let mut settings = Settings::write();
-        settings.fonts_loading = false;
-        settings.fonts_loaded = true;
-        settings.fonts_error = Some(format!("Could not list fonts: {error}"));
+        finish(Err(format!("Could not list fonts: {error}")));
     }
 }
 
@@ -820,6 +835,25 @@ pub(crate) fn input(setting: &'static Setting) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn released_font_worker_cannot_fill_or_interrupt_a_new_visit() {
+        let mut settings = Settings::default();
+        let old = settings.start_fonts().unwrap();
+        assert!(settings.start_fonts().is_none());
+        settings.release_fonts_and_health();
+        assert!(!settings.finish_fonts(old, Ok(vec!["old".into()])));
+        assert!(settings.fonts.is_empty());
+        assert!(!settings.fonts_loaded);
+
+        let current = settings.start_fonts().unwrap();
+        assert!(!settings.finish_fonts(old, Err("stale".into())));
+        assert!(settings.fonts_loading);
+        assert!(settings.fonts_error.is_none());
+        assert!(settings.finish_fonts(current, Ok(vec!["current".into()])));
+        assert_eq!(settings.fonts, ["current"]);
+        assert!(settings.start_fonts().is_none());
+    }
 
     #[test]
     fn undo_sync_preserves_unrelated_text_drafts() {
