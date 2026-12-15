@@ -221,14 +221,59 @@ pub(crate) enum Icon {
 }
 
 // the icons drawn so far, by what tells their pixels apart, and each rasterized bitmap
-type Drawn = HashMap<(Icon, bool, [u8; 4], u32), Arc<Bitmap>>;
+type Key = (Icon, bool, [u8; 4], u32);
 
 const DRAWN_LIMIT: usize = 256;
+// Quick Settings uses up to 20 logical units. At 2x, 32 glyphs hold at most 200 KiB of RGBA.
+const RETAINED_LIMIT: usize = 32;
+const RETAINED_PIXELS: u32 = 40;
 
-static DRAWN: LazyLock<Mutex<Drawn>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+#[derive(Default)]
+struct Drawn {
+    entries: HashMap<Key, (Arc<Bitmap>, u64)>,
+    clock: u64,
+}
+
+impl Drawn {
+    fn get(&mut self, key: &Key) -> Option<Arc<Bitmap>> {
+        let (bitmap, last_used) = self.entries.get_mut(key)?;
+        self.clock += 1;
+        *last_used = self.clock;
+        Some(Arc::clone(bitmap))
+    }
+
+    fn insert(&mut self, key: Key, bitmap: Arc<Bitmap>) -> Arc<Bitmap> {
+        // Another window may have filled the miss while we rasterized outside the lock.
+        if let Some(existing) = self.get(&key) {
+            return existing;
+        }
+        if self.entries.len() >= DRAWN_LIMIT {
+            self.entries.clear();
+        }
+        self.clock += 1;
+        self.entries.insert(key, (Arc::clone(&bitmap), self.clock));
+        bitmap
+    }
+
+    fn trim(&mut self) {
+        self.entries.retain(|&(icon, _, ink, pixels), _| {
+            pixels <= RETAINED_PIXELS
+                && ink[3] == 255
+                && !matches!(icon, Icon::Speaker(_) | Icon::Signal(_))
+        });
+        if self.entries.len() > RETAINED_LIMIT {
+            let mut ages: Vec<_> = self.entries.values().map(|(_, used)| *used).collect();
+            let remove = ages.len() - RETAINED_LIMIT;
+            let cutoff = *ages.select_nth_unstable(remove).1;
+            self.entries.retain(|_, (_, used)| *used >= cutoff);
+        }
+    }
+}
+
+static DRAWN: LazyLock<Mutex<Drawn>> = LazyLock::new(|| Mutex::new(Drawn::default()));
 
 pub fn clear_cache() {
-    *DRAWN.locked() = HashMap::new();
+    DRAWN.locked().trim();
 }
 
 impl Icon {
@@ -278,20 +323,14 @@ impl Icon {
         let key = (self.drawn_as(), crossed, ink, pixels);
 
         if let Some(bitmap) = DRAWN.locked().get(&key) {
-            return Some(Arc::clone(bitmap));
+            return Some(bitmap);
         }
 
         let svg = key.0.svg(crossed, ink);
         let (width, height, rgba) = draw_svg(svg.as_bytes(), pixels as f32)?;
         let bitmap = Arc::new(Bitmap::from_rgba(width, height, rgba));
 
-        let mut drawn = DRAWN.locked();
-        if drawn.len() >= DRAWN_LIMIT && !drawn.contains_key(&key) {
-            drawn.clear();
-        }
-        drawn.insert(key, Arc::clone(&bitmap));
-
-        Some(bitmap)
+        Some(DRAWN.locked().insert(key, bitmap))
     }
 
     // one icon for every Speaker level that draws the same waves
@@ -406,4 +445,52 @@ fn content(svg: &'static str) -> &'static str {
     svg.strip_prefix(HEAD)
         .and_then(|svg| svg.strip_suffix(TAIL))
         .expect("an svg in icons/ opens with HEAD and closes with TAIL")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visit_reuses_only_matching_small_static_bitmaps() {
+        let mut drawn = Drawn::default();
+        let ink = [10, 20, 30, 255];
+        let key = (Icon::Bluetooth, false, ink, 40);
+        let original = drawn.insert(key, Arc::new(Bitmap::empty()));
+        for transient in [
+            (Icon::Bluetooth, false, ink, 41),
+            (Icon::Bluetooth, false, [10, 20, 30, 128], 40),
+            (Icon::Speaker(1), false, ink, 40),
+            (Icon::Signal(2), false, ink, 36),
+        ] {
+            drawn.insert(transient, Arc::new(Bitmap::empty()));
+        }
+
+        drawn.trim();
+        assert_eq!(drawn.entries.len(), 1);
+        assert!(Arc::ptr_eq(&original, &drawn.get(&key).unwrap()));
+        assert!(drawn.get(&(Icon::Bluetooth, true, ink, 40)).is_none());
+        assert!(drawn.get(&(Icon::Bluetooth, false, ink, 36)).is_none());
+        assert!(
+            drawn
+                .get(&(Icon::Bluetooth, false, [11, 20, 30, 255], 40))
+                .is_none()
+        );
+        let duplicate = drawn.insert(key, Arc::new(Bitmap::empty()));
+        assert!(Arc::ptr_eq(&original, &duplicate));
+    }
+
+    #[test]
+    fn visit_keeps_the_most_recently_used_icons_within_budget() {
+        let mut drawn = Drawn::default();
+        let key = |red| (Icon::Sun, false, [red, 0, 0, 255], 36);
+        for red in 0..=RETAINED_LIMIT as u8 {
+            drawn.insert(key(red), Arc::new(Bitmap::empty()));
+        }
+        let recent = drawn.get(&key(0)).unwrap();
+        drawn.trim();
+        assert_eq!(drawn.entries.len(), RETAINED_LIMIT);
+        assert!(Arc::ptr_eq(&recent, &drawn.get(&key(0)).unwrap()));
+        assert!(drawn.get(&key(1)).is_none());
+    }
 }

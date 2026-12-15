@@ -2,9 +2,10 @@
 // glass with overhead sheen, subtle outer separation, and fast single-IGN anti-banding dither.
 // The runtime gives uv (0 to 1 across the body), size in logical pixels and `values` (16 vec4s):
 //   values[0]: radius, translucent glass flag (1 when blurred), blur inset, united flag (1 when joined)
-//   values[1] to [3], only when values[0].w is 1, a body united with a second one, as the Island
+//   values[1], [2] and [3].xy, when values[0].w is 1, a body united with a second one, as the Island
 //   with the Dock, the whole rect being the two's bounds: the body's rect, the second
 //   rect, then the second's radius and the fillet radius
+//   values[3].z: standalone Dock tray clip coverage, independent of the join
 //   values[4]: the fill, plain rgba, reached ~72% of the way down
 //   values[5]: the fill at the top, lifted in OKLCH lightness for overhead sheen
 //   values[6]: the top specular lip, rgba softly blended along the upper 1 px rim
@@ -68,6 +69,12 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(0.0);
     }
 
+    // Match the tray's former clip without attenuating the rim twice.
+    var coverage = inside;
+    if values[3].z > 0.5 {
+        coverage *= clamp(0.5 - d / max(length(gradient), 1e-6), 0.0, 1.0);
+    }
+
     let base_fill = values[4];
     let effects = values[11];
     var fill = base_fill.rgb;
@@ -83,7 +90,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     if values[6].a == 0.0 && !glass {
         let rule = values[7];
         let band = smoothstep(-aa, aa, d + 1.0);
-        return vec4<f32>(mix(fill, rule.rgb, rule.a * band), base_fill.a * inside);
+        return vec4<f32>(mix(fill, rule.rgb, rule.a * band), base_fill.a * coverage);
     }
     var color = fill;
     if effects.w == 0.0 {
@@ -116,11 +123,11 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         let seal = 1.0 - smoothstep(inset, inset + 1.0, -d);
         alpha = mix(base_fill.a, 1.0, seal);
         let cutoff = values[9].rgb + (fill - base_fill.rgb);
-        color = mix(color, cutoff, seal / alpha);
+        color = mix(color, cutoff, seal / max(alpha, 1e-6));
     }
 
     let dither = (ign(uv * size) - 0.5) / 255.0;
     color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
 
-    return vec4<f32>(color, alpha * inside);
+    return vec4<f32>(color, alpha * coverage);
 }
