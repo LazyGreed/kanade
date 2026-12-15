@@ -1,4 +1,23 @@
-//! Selects the compositor whose IPC is reachable, preferring Umbriel when both are present.
+//! Full compositor integrations and workspace-only IPC adapters.
+
+pub(super) mod ipc;
+
+/// Workspace-only adapters keep Compositor::None for settings and capture.
+pub fn workspace_backend() -> Option<&'static str> {
+    ipc::backend().map(ipc::Backend::name)
+}
+
+/// Focus an existing Sway or Hyprland workspace by its published handle.
+/// IPC may block. Call on a worker thread.
+pub fn focus_workspace(id: u64) -> std::io::Result<super::niri::Acted> {
+    ipc::focus_workspace(id)
+}
+
+pub fn follow_workspaces() {
+    if let Some(backend) = ipc::backend() {
+        ipc::follow(backend);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Compositor {
@@ -40,6 +59,9 @@ impl Compositor {
 }
 
 pub fn active() -> Compositor {
+    if ipc::selected() {
+        return Compositor::None;
+    }
     if super::umbriel::is_active() {
         Compositor::Umbriel
     } else if super::niri::is_active() {
@@ -68,6 +90,9 @@ pub fn focused_output() -> Option<String> {
     match active() {
         Compositor::Umbriel => super::umbriel::Umbriel::read().seen.focused_output.clone(),
         Compositor::Niri => super::niri::Niri::read().seen.focused_output.clone(),
+        Compositor::None if workspace_backend().is_some() => {
+            super::niri::Niri::read().seen.focused_output.clone()
+        }
         Compositor::None => None,
     }
 }
@@ -90,6 +115,9 @@ fn watch(then: fn()) {
     match active() {
         Compositor::Umbriel => service::watch::<super::umbriel::Umbriel>(then),
         Compositor::Niri => service::watch::<super::niri::Niri>(then),
+        Compositor::None if workspace_backend().is_some() => {
+            service::watch::<super::niri::Niri>(then)
+        }
         Compositor::None => {}
     }
     then();
@@ -153,6 +181,8 @@ mod tests {
                     .env("NIRI_SOCKET", &niri)
                     .env("UMBRIEL_SOCKET", &umbriel)
                     .env("XDG_RUNTIME_DIR", &dir)
+                    .env_remove("SWAYSOCK")
+                    .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
                     .env("KANADE_TEST_COMPOSITOR", expected)
                     .status()
                     .unwrap()
@@ -215,6 +245,8 @@ mod tests {
                     .env("NIRI_SOCKET", &niri)
                     .env("UMBRIEL_SOCKET", &umbriel)
                     .env("XDG_RUNTIME_DIR", &dir)
+                    .env_remove("SWAYSOCK")
+                    .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
                     .env("KANADE_TEST_OVERVIEW", expected)
                     .status()
                     .unwrap()
@@ -307,6 +339,8 @@ mod tests {
                     .env("NIRI_SOCKET", &niri)
                     .env("UMBRIEL_SOCKET", &umbriel)
                     .env("XDG_RUNTIME_DIR", &dir)
+                    .env_remove("SWAYSOCK")
+                    .env_remove("HYPRLAND_INSTANCE_SIGNATURE")
                     .env("KANADE_TEST_FOCUS", expected)
                     .status()
                     .unwrap()

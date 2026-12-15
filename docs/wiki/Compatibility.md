@@ -6,7 +6,15 @@ Run `kanade doctor` in the session you want to check. Look for the `wayland: req
 |---|---|
 | [niri](Niri.md) | Window recording follows the window. Dynamic cast switching uses niri IPC. |
 | [Umbriel](Umbriel.md) | Window recording uses the initial rectangle. Moving the window leaves the recording area in place. |
-| Sway without either IPC backend | Window screenshots and recording are unavailable. Output screenshots use `grim` and fall back to the first monitor. Capture omits the focused-screen recording tile. |
+| Sway and Hyprland | Window screenshots and recording are unavailable. Output screenshots use `grim` and fall back to the first monitor. Capture omits the focused-screen recording tile. |
+
+## Sway and Hyprland workspaces
+
+Start Kanade inside the compositor session. Sway exposes `SWAYSOCK`. Hyprland uses `HYPRLAND_INSTANCE_SIGNATURE` and both sockets under `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/`. Reachable Umbriel and niri sockets take precedence.
+
+Open `kanade strip open` to see workspaces by output. Select a window to focus it. Drag a window to another workspace to move it or to the close zone to request closure. The Window surface also lets you move the focused window. The Dock lists running windows. Kanade clears the list on disconnect and retries the same socket paths. Restart Kanade if the compositor changes its socket path.
+
+The Strip lists windows in compositor order. It omits Sway’s scratchpad and Hyprland’s special workspaces. Column controls, tile rearrangement and workspace reordering are unavailable. Moves to named workspaces with command delimiters are refused. This integration does not add compositor settings or window capture.
 
 ## Headless smoke tests
 

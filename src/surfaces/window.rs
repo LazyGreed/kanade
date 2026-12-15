@@ -90,7 +90,11 @@ fn relevant_workspaces(
     filtered
 }
 
-fn grid(focused: Option<&FocusedWindow>, workspaces: &[WorkspaceInfo]) -> Vec<Vec<(At, f32)>> {
+fn grid(
+    focused: Option<&FocusedWindow>,
+    workspaces: &[WorkspaceInfo],
+    columns: bool,
+) -> Vec<Vec<(At, f32)>> {
     let overview = crate::modules::on("strip-surface").then(|| vec![(At::Overview, 0.5)]);
     if focused.is_none() {
         return overview.into_iter().collect();
@@ -106,17 +110,18 @@ fn grid(focused: Option<&FocusedWindow>, workspaces: &[WorkspaceInfo]) -> Vec<Ve
 
     let mut rows = Vec::new();
 
-    // Row 0: Column controls & Toggles
-    rows.push(spread(&[At::Consume, At::Expel, At::Maximize, At::Float]));
+    if columns {
+        // Row 0: Column controls & Toggles
+        rows.push(spread(&[At::Consume, At::Expel, At::Maximize, At::Float]));
 
-    // Row 1: Width Presets
-    rows.push(spread(&[
-        At::WidthThird,
-        At::WidthHalf,
-        At::WidthTwoThirds,
-        At::WidthPreset,
-    ]));
-
+        // Row 1: Width Presets
+        rows.push(spread(&[
+            At::WidthThird,
+            At::WidthHalf,
+            At::WidthTwoThirds,
+            At::WidthPreset,
+        ]));
+    }
     // Row 2: Workspace pills
     let ws_targets: Vec<At> = workspaces.iter().map(|ws| At::Workspace(ws.id)).collect();
 
@@ -164,6 +169,20 @@ fn act(at: At) {
         return;
     }
 
+    if crate::sources::compositor::workspace_backend().is_some() {
+        let At::Workspace(target) = at else { return };
+        let Some(id) = Niri::read().seen.focused_window.as_ref().map(|w| w.id) else {
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("window-move".into())
+            .spawn(move || {
+                if let Err(error) = niri::move_window_to_workspace(id, target) {
+                    eprintln!("window: {error}");
+                }
+            });
+        return;
+    }
     let niri = Niri::read();
     let Some(focused) = niri.seen.focused_window.as_ref() else {
         return;
@@ -227,7 +246,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
         monitor,
         Surface::Window,
         key,
-        || grid(focused.as_ref(), &workspaces),
+        || {
+            grid(
+                focused.as_ref(),
+                &workspaces,
+                crate::sources::compositor::workspace_backend().is_none(),
+            )
+        },
         |focus, at| {
             act(at);
             focus
@@ -444,7 +469,11 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         )
     };
 
-    let grid = grid(focused.as_ref(), &workspaces);
+    let grid = grid(
+        focused.as_ref(),
+        &workspaces,
+        crate::sources::compositor::workspace_backend().is_none(),
+    );
 
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
@@ -644,13 +673,13 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     .gap(6.0)
     .align(Center);
 
-    let body = Column::new(vec![
-        Box::new(row0),
-        Box::new(row1),
-        Box::new(workspace_section),
-    ])
-    .gap(10.0)
-    .align(Center);
+    let mut sections: Vec<Box<dyn Widget>> = Vec::new();
+    if crate::sources::compositor::workspace_backend().is_none() {
+        sections.push(Box::new(row0));
+        sections.push(Box::new(row1));
+    }
+    sections.push(Box::new(workspace_section));
+    let body = Column::new(sections).gap(10.0).align(Center);
 
     frame(
         header,
@@ -703,7 +732,14 @@ mod tests {
     fn focus_ring_step_navigation() {
         let window = test_window(2);
         let workspaces = test_workspaces();
-        let g = grid(Some(&window), &workspaces);
+        let g = grid(Some(&window), &workspaces, true);
+        let limited = grid(Some(&window), &workspaces, false);
+        assert!(
+            limited
+                .iter()
+                .flatten()
+                .all(|(at, _)| matches!(at, At::Workspace(_) | At::Overview))
+        );
 
         let focus = Focus::<At>::default().of(1, true);
         // Initially on first target
