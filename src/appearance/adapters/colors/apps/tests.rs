@@ -205,10 +205,8 @@ fn browser_defaults_to_selected_tone_and_scopes_overrides_to_chrome() {
 
 #[test]
 fn foot_matches_kitty_ansi_except_for_light_color7() {
-    let mut scheme = scheme();
-    scheme
-        .light
-        .insert("outline_variant".into(), "#c6c6c9".into());
+    let scheme = scheme();
+    let outline = &scheme.light["outline_variant"];
     let foot = foot_colors(&scheme, Tone::Light).unwrap();
     assert!(generated(&foot));
     assert_eq!(foot.matches(HEADER).count(), 1);
@@ -229,8 +227,8 @@ fn foot_matches_kitty_ansi_except_for_light_color7() {
             let group = if i < 8 { "regular" } else { "bright" };
             let hex = colors[format!("{group}{}", i % 8).as_str()];
             if tone == Tone::Light && i == 7 {
-                assert_eq!(hex, "c6c6c9");
-                assert!(kitty.contains("inactive_border_color #c6c6c9\n"));
+                assert_eq!(hex, &outline[1..]);
+                assert!(kitty.contains(&format!("inactive_border_color {outline}\n")));
                 assert!(kitty.contains("color7 #5f6165\n"));
             } else {
                 assert!(kitty.contains(&format!("color{i} #{hex}\n")));

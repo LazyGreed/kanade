@@ -306,6 +306,8 @@ pub const TERMINAL_HUES: [(&str, &str); 6] = [
     ("cyan", "#20c0c0"),
 ];
 
+pub(crate) const KITTY_LIGHT_ANSI_WHITE: &str = "#5f6165";
+
 // a glyph or a rim over the scene
 pub const ON_SCENE: Color = Color::rgb(255, 255, 255);
 
