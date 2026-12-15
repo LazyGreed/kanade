@@ -64,6 +64,21 @@ class ReopenTest(unittest.TestCase):
         with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, 'no Island submission intervals'):
             bench['report']('cold', 120, os.getpid(), [FIRST], 18, 18)
 
+    def test_split_submission_blocks_command_until_checked(self):
+        check = bench['check_before_command']
+        with TemporaryFile('w+') as log:
+            log.write(FIRST[:-5])
+            log.seek(0)
+            with self.assertRaisesRegex(RuntimeError, 'pending renderer log bytes before cold'):
+                check(log, 'cold')
+            position = log.tell()
+            log.seek(0, 2)
+            log.write(FIRST[-5:])
+            log.seek(position)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected Island submission before cold'):
+                check(log, 'cold')
+            check(log, 'cold')
+
     def test_stall_across_quiet_period_and_partial_record(self):
         now = 0
 
