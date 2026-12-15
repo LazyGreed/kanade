@@ -304,8 +304,9 @@ impl OpenWindow {
             if self.hidden_buffer.is_some() {
                 if let Some(gpu) = self.gpu.take() {
                     hidden_wait = gpu.retire_for_hidden_buffer();
+                    // Other windows may still draw with the shared renderer this turn.
+                    // The coalesced visit wake releases its pool and trims the heap once.
                     crate::memory::release_visit();
-                    crate::allocator::trim_heap();
                 }
 
                 if self.attach_hidden_buffer(size.0, size.1) {
