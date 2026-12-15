@@ -62,6 +62,7 @@ impl Service for Focus<At> {
 struct Draft {
     visit: u64,
     minutes: Option<u64>,
+    starting: bool,
 }
 
 impl Service for Draft {
@@ -73,16 +74,24 @@ impl Service for Draft {
 }
 
 impl Draft {
-    fn for_visit(visit: u64) -> Self {
-        let draft = *Self::read();
-        if draft.visit == visit {
-            draft
+    fn current(self, visit: u64, running: bool) -> Self {
+        if self.visit == visit && !running {
+            self
         } else {
             Self {
                 visit,
-                minutes: None,
+                ..Self::default()
             }
         }
+    }
+
+    fn for_visit(visit: u64, running: bool) -> Self {
+        let draft = *Self::read();
+        let current = draft.current(visit, running);
+        if running && draft.visit == visit && draft.minutes.is_some() {
+            super::store(current);
+        }
+        current
     }
 
     fn press(&mut self, at: At) -> Option<Request> {
@@ -91,10 +100,11 @@ impl Draft {
             At::Less => self.minutes = self.minutes.map(|m| (m - 1).max(1)),
             At::More => self.minutes = self.minutes.map(|m| (m + 1).min(120)),
             At::Back => self.minutes = None,
+            At::Start if self.starting => return None,
             At::Start => {
-                return Some(Request::Start(Duration::from_secs(
-                    self.minutes.take()? * MINUTE,
-                )));
+                let minutes = self.minutes?;
+                self.starting = true;
+                return Some(Request::Start(Duration::from_secs(minutes * MINUTE)));
             }
             At::Preset(place) => {
                 return Some(Request::Start(Duration::from_secs(PRESETS[place].1)));
@@ -105,6 +115,8 @@ impl Draft {
             At::Skip => return Some(Request::Skip(None)),
             At::Cancel => return Some(Request::Cancel),
         }
+        // Editing or leaving the draft allows a retry if the timer never published.
+        self.starting = false;
         None
     }
 }
@@ -157,7 +169,8 @@ fn grid(running: Option<&(Countdown, Option<Round>)>, editing: bool) -> Vec<Vec<
  */
 pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let running = timer::standing();
-    let minutes = Draft::for_visit(visit).minutes;
+    let draft = Draft::for_visit(visit, running.is_some());
+    let minutes = draft.minutes;
     let grid = grid(running.as_ref(), minutes.is_some());
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
@@ -166,7 +179,11 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     match (running, minutes) {
         (Some((countdown, round)), _) => pad::frame("Timer", reading(&countdown, round, ring)),
         (None, Some(minutes)) => {
-            let line = format!("{minutes} min");
+            let line = if draft.starting {
+                format!("Starting {minutes} min…")
+            } else {
+                format!("{minutes} min")
+            };
             let duration = Rectangle::new()
                 .width(pad::WIDTH)
                 .height(DURATION_HEIGHT)
@@ -322,8 +339,9 @@ pub fn key(monitor: &str, key: Key) -> bool {
         Surface::Timer,
         key,
         || {
-            let draft = Draft::for_visit(IslandService::read().visit());
-            grid(timer::standing().as_ref(), draft.minutes.is_some())
+            let running = timer::standing();
+            let draft = Draft::for_visit(IslandService::read().visit(), running.is_some());
+            grid(running.as_ref(), draft.minutes.is_some())
         },
         press,
     )
@@ -338,7 +356,12 @@ fn click(at: At) {
  * ring goes to the first target of whatever it then shows, as Pause becomes Resume
  */
 fn press(focus: Focus<At>, at: At) -> Focus<At> {
-    let mut draft = Draft::for_visit(IslandService::read().visit());
+    let running = timer::standing();
+    let mut draft = Draft::for_visit(IslandService::read().visit(), running.is_some());
+    // A queued click can belong to the frame before the timer published.
+    if super::grid::find(&grid(running.as_ref(), draft.minutes.is_some()), &at).is_none() {
+        return focus;
+    }
     let (focus, request) = activate(focus, &mut draft, at);
     super::store(draft);
     if let Some(request) = request {
@@ -348,7 +371,7 @@ fn press(focus: Focus<At>, at: At) -> Focus<At> {
 }
 
 fn activate(mut focus: Focus<At>, draft: &mut Draft, at: At) -> (Focus<At>, Option<Request>) {
-    if !matches!(at, At::Less | At::More | At::Skip) {
+    if !matches!(at, At::Less | At::More | At::Start | At::Skip) {
         focus.ring = focus.ring.top();
     }
     (focus, draft.press(at))
@@ -371,6 +394,8 @@ mod tests {
             Key::Space,
             Key::Down,
             Key::Enter,
+            Key::Enter,
+            Key::Space,
         ] {
             let (next, at) = focus
                 .step(key, &grid(None, draft.minutes.is_some()))
@@ -383,6 +408,41 @@ mod tests {
             }
         }
         assert_eq!(requests, [Request::Start(Duration::from_secs(420))]);
+        assert_eq!(draft.minutes, Some(7));
+        assert_eq!(focus.ring(&grid(None, true)), Some(At::Start));
+    }
+
+    #[test]
+    fn queued_start_is_ignored_before_and_after_publication() {
+        let mut draft = Draft {
+            visit: 1,
+            minutes: Some(7),
+            starting: false,
+        };
+        let focus = Focus::<At>::default();
+        let (focus, request) = activate(focus, &mut draft, At::Start);
+        assert_eq!(request, Some(Request::Start(Duration::from_secs(420))));
+        assert_eq!(activate(focus, &mut draft, At::Start).1, None);
+        assert!(draft.starting);
+        assert_eq!(draft.current(2, false).minutes, None);
+        draft = draft.current(1, true);
+        assert_eq!(draft.press(At::Start), None);
+        assert_eq!(draft.press(At::Cancel), Some(Request::Cancel));
+        assert_eq!(draft.current(1, false).minutes, None);
+    }
+
+    #[test]
+    fn editing_or_back_recovers_from_an_unpublished_start() {
+        let mut draft = Draft::default();
+        draft.press(At::Custom);
+        draft.press(At::Start);
+        draft.press(At::More);
+        assert_eq!(
+            draft.press(At::Start),
+            Some(Request::Start(Duration::from_secs(360)))
+        );
+        draft.press(At::Back);
+        assert!(!draft.starting);
         assert_eq!(draft.minutes, None);
     }
 
