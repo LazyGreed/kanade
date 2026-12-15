@@ -288,6 +288,10 @@ impl Pointer {
     // click
 
     pub fn press(&mut self) {
+        // Until the left grab ends, another button cannot replace its click owner.
+        if self.click_drag.is_some() {
+            return;
+        }
         self.file_press = None;
         self.pressed = self
             .find_topmost(|target| target.inert || target.handlers.click.is_some())
@@ -297,6 +301,9 @@ impl Pointer {
 
     // a click only counts when the button is let go over the widget it was pressed on
     pub fn release(&mut self, button: Button) -> bool {
+        if self.click_drag.is_some() && button != Button::Left {
+            return false;
+        }
         self.file_press = None;
         let Some(pressed) = self.pressed.take() else {
             return false;
@@ -562,6 +569,54 @@ mod tests {
         pointer.drag();
         pointer.stop_drag(true);
         assert!(!pointer.release(Button::Left));
+    }
+
+    #[test]
+    fn secondary_buttons_cannot_steal_a_left_click_drag() {
+        for secondary_first in [false, true] {
+            for consumed in [false, true] {
+                let mut pointer = Pointer::default();
+                let click = Handlers {
+                    click: Some(Rc::new(|_| {})),
+                    ..Handlers::default()
+                };
+                let body = Handlers {
+                    click_drag: Some(super::super::ClickDrag {
+                        start: Rc::new(|| {}),
+                        motion: Rc::new(|_, _| {}),
+                        end: Rc::new(move |released| {
+                            assert!(released);
+                            consumed
+                        }),
+                    }),
+                    ..click.clone()
+                };
+                pointer.set_targets(vec![
+                    Target::new(Area::new(0., 0., 50., 30.), body),
+                    Target::new(Area::new(0., 50., 50., 30.), click),
+                ]);
+                pointer.move_to(10., 10.);
+                pointer.press();
+                assert!(pointer.start_drag());
+                pointer.move_to(10., 60.);
+                pointer.press(); // right button over a different target
+                assert_eq!(pointer.pressed_index(), Some(0));
+                if secondary_first {
+                    assert!(!pointer.release(Button::Right));
+                    assert_eq!(pointer.pressed_index(), Some(0));
+                }
+                if !consumed {
+                    pointer.move_to(10., 10.);
+                }
+                assert!(pointer.stop_drag(true));
+                assert_eq!(pointer.release(Button::Left), !consumed);
+                if !secondary_first {
+                    assert!(!pointer.release(Button::Right));
+                }
+                pointer.press();
+                assert!(pointer.release(Button::Right));
+            }
+        }
     }
 
     #[test]

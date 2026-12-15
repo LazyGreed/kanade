@@ -3635,6 +3635,9 @@ mod tests {
         island.begin_pull(MONITOR);
         island.pull(MONITOR, 0.0, 72.0);
         island.end_pull(MONITOR, false, now);
+        let settled = now + ms(600);
+        assert!(island.settled(MONITOR, settled));
+        assert_eq!(island.shape(MONITOR, settled).height, height);
         assert!(island.end_pull(MONITOR, true, now));
         assert!(!island.expanded(MONITOR));
     }
