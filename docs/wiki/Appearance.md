@@ -14,6 +14,12 @@ Under **Shell**, set `opacity` to 50–100% and `radius` to 1–48 pixels, or us
 
 To save or share these choices, see [Presets](Presets.md).
 
+## Theme Studio
+
+Open **Appearance** in Settings. In **Theme Studio**, enter the path to a local [preset](Presets.md) such as `examples/community/dusk.toml` in the source tree. Press Enter or choose **Import theme**. Remove `appearance.app_overrides` from the file before importing.
+
+Review the listed settings and sample. To adjust the accent, surface, foreground or gradient end, choose a swatch or type a `#RRGGBB` value. Fix any errors to enable **Apply**. **Cancel** discards the draft. **Apply** saves the listed settings together, so **Undo** restores them in one step.
+
 ## Edit the palette
 
 In Settings, search for **palette**. Click a swatch or Tab to the strip and use the arrow keys. For an exact color, enter a value such as `#3264B2` and press Enter. Each change saves immediately. The sample shows the active shell colors, including contrast adjustments. Choose the **Custom** profile to see your own accent. Picking a custom color also sets the accent source to **Custom**.

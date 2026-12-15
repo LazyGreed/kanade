@@ -28,13 +28,13 @@ Leave titles off if you share your screen.
 
 ## Move a face
 
-Drag the faded bar on the edge facing away from the corner. Release to save the position for that output, or press Escape to put it back. The Desk keeps faces clear of the Island when space allows.
+Drag the faded bar on the inner edge to move a face. Drag the diagonal grip to resize it. Release to save the position and size for that output, or press Escape during the drag to cancel. The Desk keeps faces clear of the Island when space allows.
 
-To place a face by hand, set its top-left position in pixels from the output's top left. Faces without a position stack in `clock_corner`.
+To place a face by hand, set its top-left position in pixels from the output's top left. Add both `width` and `height` in whole pixels or omit both for the default size. Kanade limits the size to fit the output. Faces without a position stack in `clock_corner`.
 
 ```toml
 [desk.place]
-clock = { x = 48, y = 48 }
+clock = { x = 48, y = 48, width = 320, height = 160 }
 ```
 
 ## Take notes
