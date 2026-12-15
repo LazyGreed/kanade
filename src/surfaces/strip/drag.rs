@@ -5,6 +5,7 @@ use super::{At, IslandService, Seen, Surface, click, niri, seen, umbriel};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Stream {
     Niri(u64),
+    WorkspaceOnly(u64),
     Umbriel { active: Option<u64>, close: bool },
 }
 
@@ -28,7 +29,7 @@ impl Stream {
 
     fn moves(self, window: u64) -> bool {
         match self {
-            Self::Niri(_) => true,
+            Self::Niri(_) | Self::WorkspaceOnly(_) => true,
             Self::Umbriel { active, .. } => active == Some(window),
         }
     }
@@ -207,7 +208,8 @@ impl Source {
                 if crate::lock::holds() || !current() || !self.valid(&snapshot, target) {
                     return;
                 }
-                let Stream::Niri(stream) = self.session.stream else {
+                let (Stream::Niri(stream) | Stream::WorkspaceOnly(stream)) = self.session.stream
+                else {
                     let target = match target {
                         Target::Workspace(id) => umbriel::DropTarget::Workspace(id),
                         Target::Close => umbriel::DropTarget::Close,
@@ -224,7 +226,9 @@ impl Source {
                     return;
                 };
                 let result = match target {
-                    Target::Workspace(id) => niri::move_window_to_workspace(self.window, id),
+                    Target::Workspace(id) => {
+                        niri::move_dragged(stream, self.window, self.workspace, id, current)
+                    }
                     Target::Close => {
                         niri::close_dragged(stream, self.window, self.workspace, current)
                     }
@@ -492,6 +496,28 @@ mod tests {
         assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
         snapshot.windows.remove(0);
         assert!(!SOURCE.valid(&snapshot, Target::Workspace(301)));
+    }
+
+    #[test]
+    fn workspace_only_drag_allows_moves_and_close_but_no_local_drop() {
+        use super::super::tests::{info, window};
+        let mut source = SOURCE;
+        source.session.stream = Stream::WorkspaceOnly(8);
+        let mut snapshot = Seen {
+            stream: Some(source.session.stream),
+            workspaces: vec![info(103, 1), info(301, 2)],
+            windows: vec![window(712, 103, 1, 1, 600.0), window(808, 103, 2, 1, 600.0)],
+            ..Seen::default()
+        };
+        source.position = source.session.stream.position(&snapshot.windows[0]);
+        assert!(source.position.is_none());
+        assert!(source.valid(&snapshot, Target::Workspace(301)));
+        assert!(source.valid(&snapshot, Target::Close));
+        let tile = niri::Position::of(&snapshot.windows[1]).unwrap();
+        assert!(!source.valid(&snapshot, Target::Tile(tile)));
+        snapshot.stream = Some(Stream::WorkspaceOnly(9));
+        assert!(!source.valid(&snapshot, Target::Close));
+        assert!(!source.valid(&snapshot, Target::Workspace(301)));
     }
 
     #[test]

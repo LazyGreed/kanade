@@ -96,7 +96,7 @@ impl Source {
                 }
                 // ScreenshotWindow always changes the clipboard. Use the recorder's
                 // ledger and private per-window PipeWire node instead.
-                let cast = recording::Cast::open_checked(*window)
+                let cast = recording::Cast::open_checked(*window, || !job.active())
                     .inspect_err(|error| {
                         if error.stop_failed {
                             STOP_FAILED.store(true, Ordering::Relaxed);
@@ -473,8 +473,9 @@ mod tests {
         let now = now + LEASE;
         queue.publish(&job, Some(first.clone()), now);
         let refresh = now + REFRESH;
-        assert!(queue.next(refresh - TICK).is_none());
-        assert!(queue.request(source.clone(), Some(4), refresh).is_some());
+        let redraw = now + TICK;
+        assert!(queue.next(redraw).is_none());
+        assert!(queue.request(source.clone(), Some(4), redraw).is_some());
         assert_eq!(queue.next(refresh), Some(job.clone()));
         queue.publish(&job, Some(second.clone()), refresh);
         assert_eq!(Arc::strong_count(&first), 1);
