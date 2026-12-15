@@ -26,9 +26,13 @@ For other faces, turn on the corresponding module and set the key under `[desk]`
 
 Leave titles off if you share your screen.
 
-## Move a face
+## Arrange faces
 
-Drag the faded bar on the inner edge to move a face. Drag the diagonal grip to resize it. Release to save the position and size for that output, or press Escape during the drag to cancel. The Desk keeps faces clear of the Island when space allows.
+Drag the vertical bar on the inner edge to move a face. Drag the diagonal grip to resize it. An outline shows the box you’re changing. Guide lines appear when it snaps to an output margin, the center of the screen, or another built-in face’s edge or center. Drag more than eight logical pixels past a guide to pull free.
+
+Release to save the position and size for that output, or press Escape during the drag to cancel. The Desk keeps faces clear of the Island when space allows.
+
+Right-click either grip to hide or restore the background behind that face. Kanade remembers the choice separately for each output in `$XDG_STATE_HOME/kanade/desk-backgrounds.json` (normally `~/.local/state/kanade/desk-backgrounds.json`). Live plugin widgets have no background or grips and let clicks pass through.
 
 To place a face by hand, set its top-left position in pixels from the output's top left. Add both `width` and `height` in whole pixels or omit both for the default size. Kanade limits the size to fit the output. Faces without a position stack in `clock_corner`.
 
