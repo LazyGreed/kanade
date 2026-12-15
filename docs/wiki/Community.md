@@ -18,6 +18,16 @@ A theme is an [appearance preset](Presets.md). Import writes the listed preferen
 
 A widget is a snapshot. Import sends one [plugin v1](Plugins.md) `show` request to the running shell. Enable `live` and `desk` and leave room on the Desk. A duplicate ID or full Desk rejects the request. The reading example expires after 15 minutes. To remove it sooner, run `kanade activity plugin v1 widget remove org.example.reading`.
 
+## Theme Studio
+
+Open **Settings → Appearance → Theme Studio**. Choose **New theme** to copy your current global visual preferences, or enter a local file path and choose **Import theme**. Studio leaves application overrides out of new themes and refuses files containing `appearance.app_overrides`. Imported drafts keep only the preferences in the file and the edits you make.
+
+Pick swatches or type `#RRGGBB` to preview changes. Editing the accent switches a named profile to Custom and keeps its finish and corners. A scheduled profile can still override that accent. The contrast readout checks text against the surface and the gradient endpoint. Aim for at least 4.5:1 on both. Kanade can adjust the preview text for readability. The file keeps your chosen colors.
+
+- **Export** writes a named theme to a new file and leaves the draft open. Enter a name of up to 80 characters and a path in an existing directory outside Kanade’s configuration. Export never replaces an existing file.
+- **Apply** saves the draft preferences to Settings as one undoable change.
+- **Cancel** or **Esc** discards the draft. The source file and any exported copy stay untouched.
+
 ## Download a file
 
 Replace the example URL with a direct HTTPS link. Save outside the Kanade configuration directory so the shell cannot load a download as a configuration layer.
