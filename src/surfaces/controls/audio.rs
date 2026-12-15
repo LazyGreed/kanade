@@ -14,6 +14,7 @@ use crate::sources::pulse::Audio;
 use super::WIDTH;
 use super::focus::{Act, At, Focus, Subsurface};
 use super::list::{self, BADGE, GAP, ICON, ICON_GAP, ROW_INSET};
+use super::motion::{self, Control};
 use crate::icon::Icon;
 use crate::island::motion::{Mode, Spring};
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
@@ -371,12 +372,16 @@ pub fn sound(
         Box::new(list::ROOMY.state(icon, title, detail))
     } else {
         let defaults = Defaults::read();
+        let reveal = view
+            .picker
+            .map_or(0.0, |node| motion::sample(Control::Route(node), 1.0));
 
         Box::new(list::ROOMY.list(lines.len(), offset, |index| {
             let line = lines[index];
 
             Box::new(
-                row(line, &defaults, switching, ring == Some(&line.at())).identity(line.identity()),
+                row(line, &defaults, switching, ring == Some(&line.at()), reveal)
+                    .identity(line.identity()),
             )
         }))
     };
@@ -461,6 +466,7 @@ fn route(stream: &Stream, devices: &[Device], expanded: bool, at: At, ring: bool
             |device| format!("Default · {}", device.name),
         ),
     };
+    let disclosure = motion::sample(Control::Route(stream.node), f32::from(expanded));
     let title = route_title(stream);
     let leading = Rectangle::new()
         .width(BADGE + 20.0)
@@ -471,11 +477,7 @@ fn route(stream: &Stream, devices: &[Device], expanded: bool, at: At, ring: bool
         Box::new(leading),
         &title,
         Some((&destination, false)),
-        children![if expanded {
-            Icon::Back.draw(16.0)
-        } else {
-            Icon::Forward.draw(16.0)
-        }],
+        children![Icon::Forward.draw(16.0).rotate(90.0 * disclosure)],
         ring,
         Some(at),
     )
@@ -510,7 +512,13 @@ impl Defaults {
     }
 }
 
-fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rectangle {
+fn row(
+    line: Line,
+    defaults: &Defaults,
+    switching: Switching,
+    ring: bool,
+    reveal: f32,
+) -> Rectangle {
     let at = line.at();
 
     match line {
@@ -539,14 +547,17 @@ fn row(line: Line, defaults: &Defaults, switching: Switching, ring: bool) -> Rec
             if selected {
                 trailing.push(Box::new(Icon::Check.on(ICON, theme::island().primary)));
             }
+            // Slide the label inside its full, stationary hit target.
+            let indent = BADGE + 16.0 + 16.0 * reveal;
             list::row(
-                Box::new(Rectangle::new().width(BADGE + 32.0).height(BADGE)),
+                Box::new(Rectangle::new().width(indent).height(BADGE)),
                 name,
                 Some((&route_title(stream), false)),
                 trailing,
                 ring,
                 Some(at),
             )
+            .opacity(0.25 + 0.75 * reveal)
             .semantics(|| {
                 Semantics::new(Role::Button, "destination")
                     .content(format!("{} · {name}", stream_title(stream)))

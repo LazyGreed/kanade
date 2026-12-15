@@ -61,7 +61,10 @@ mod audio;
 mod bluetooth;
 mod focus;
 pub(super) mod list;
+mod motion;
 mod wifi;
+
+use motion::Control;
 
 // the content's width, which every row fills
 const WIDTH: f32 = geometry::CONTROLS.width - 2.0 * INSET;
@@ -104,6 +107,7 @@ const TRACK_INSET: f32 = (TRACK - TARGET) / 2.0;
  * only then does the ring show
  */
 pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectangle {
+    motion::begin(open.then_some(visit));
     let shape = geometry::CONTROLS;
     let focus = Focus::read().of(visit, held);
 
@@ -519,10 +523,16 @@ fn tile(
 
     let enabled = item.press.is_some();
     let tile = placed.tile;
-    let mut face = if placed.size == Size::Icon {
-        round(item, ring, opens)
+    let target = f32::from(item.on);
+    let phase = if enabled {
+        motion::sample(Control::Tile(tile), target)
     } else {
-        switch(item, width, knob, ring, opens)
+        target
+    };
+    let mut face = if placed.size == Size::Icon {
+        round(item, ring, opens, phase)
+    } else {
+        switch(item, width, knob, ring, opens, phase)
     }
     .identity(("quick-tile", tile.name()));
     if enabled {
@@ -723,14 +733,32 @@ fn focus() -> Switch {
     }
 }
 
-// a switch as a round button, filled while on, faded and not pressable while unavailable
-fn round(item: Switch, ring: bool, opens: Option<At>) -> Rectangle {
+fn switch_fill(off: Color, on: Color, phase: f32) -> Color {
+    // Mono containers are translucent. Mixing RGB alone turns them opaque even at rest.
+    let alpha = f32::from(off.alpha()) * (1.0 - phase) + f32::from(on.alpha()) * phase;
+    theme::faded(theme::mix(off, on, phase), alpha / 255.0)
+}
+
+fn switch_face(icon: Icon, off: Color, phase: f32) -> (Color, Rectangle, Color) {
     let roles = theme::island();
-    let (fill, ink) = if item.on {
-        (roles.primary, roles.on_primary)
+    let fill = switch_fill(off, roles.primary, phase);
+    let ground = theme::over(fill, roles.surface);
+    // Switch inks at the contrast crossover so the glyph never dissolves into its fill.
+    let ink = if phase == 1.0
+        || (phase > 0.0
+            && theme::contrast(ground, roles.on_primary)
+                > theme::contrast(ground, roles.on_surface_variant))
+    {
+        roles.on_primary
     } else {
-        (roles.surface_container, roles.on_surface_variant)
+        roles.on_surface_variant
     };
+    let emphasis = 4.0 * phase * (1.0 - phase);
+    (fill, icon.on(18.0, ink).scale(1.0 + 0.22 * emphasis), ink)
+}
+
+fn round(item: Switch, ring: bool, opens: Option<At>, phase: f32) -> Rectangle {
+    let (fill, icon, ink) = switch_face(item.icon, theme::island().surface_container, phase);
 
     let round = Rectangle::new()
         .width(SWITCH)
@@ -742,19 +770,13 @@ fn round(item: Switch, ring: bool, opens: Option<At>) -> Rectangle {
 
     if let Some(at) = opens {
         return round
-            .child(
-                Row::new(children![
-                    item.icon.on(18.0, ink),
-                    Icon::Forward.on(12.0, ink)
-                ])
-                .align(Center),
-            )
+            .child(Row::new(children![icon, Icon::Forward.on(12.0, ink)]).align(Center))
             .semantics(|| toggle(Role::Button, item.name, &item.status, item.on, false))
             .cursor(Cursor::Pointer)
             .on_click(super::on_left(move || click(Act::Press(at.clone()))));
     }
 
-    let round = round.child(item.icon.on(18.0, ink)).semantics(|| {
+    let round = round.child(icon).semantics(|| {
         toggle(
             Role::Toggle,
             item.name,
@@ -858,20 +880,24 @@ fn charge_limit() -> Option<Switch> {
  * its knob does, and the rest of it, a chevron at its end, presses `opens`, its sub-surface.
  * `knob_ring` and `ring` say the ring is on the knob or the whole of it
  */
-fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<At>) -> Rectangle {
+fn switch(
+    item: Switch,
+    width: f32,
+    knob_ring: bool,
+    ring: bool,
+    opens: Option<At>,
+    phase: f32,
+) -> Rectangle {
     let roles = theme::island();
-    let (fill, ink) = if item.on {
-        (roles.primary, roles.on_primary)
-    } else {
-        (roles.surface_container_high, roles.on_surface_variant)
-    };
+    let (fill, icon, _) = switch_face(item.icon, roles.surface_container_high, phase);
 
     // single crisp focus ring directly on the knob; gently tone a near-white active fill so the ring reads
-    let knob_fill = if item.on && knob_ring && theme::contrast(fill, roles.on_surface) < 1.5 {
-        theme::mix(fill, roles.surface, 0.22)
-    } else {
-        fill
-    };
+    let knob_fill =
+        if knob_ring && theme::contrast(theme::over(fill, roles.surface), roles.on_surface) < 1.5 {
+            switch_fill(fill, roles.surface, 0.22 * phase)
+        } else {
+            fill
+        };
 
     let knob = Rectangle::new()
         .width(KNOB)
@@ -880,7 +906,7 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .fill(knob_fill)
         .align_child(Center, Center)
         .focus_border(knob_ring, item.on)
-        .child(item.icon.on(18.0, ink));
+        .child(icon);
 
     let right = 10.0;
     // Start both labels at the same x, allowing for the split tile’s divider.
@@ -961,8 +987,11 @@ fn switch(item: Switch, width: f32, knob_ring: bool, ring: bool, opens: Option<A
         .height(SWITCH)
         .radius(theme::panel_radius(radius::CARD))
         .continuous()
-        .fill(if item.on && theme::paper().is_none() {
-            theme::over(theme::faded(roles.primary, 0.16), roles.surface_container)
+        .fill(if phase > 0.0 && theme::paper().is_none() {
+            theme::over(
+                theme::faded(roles.primary, 0.16 * phase),
+                roles.surface_container,
+            )
         } else {
             roles.surface_container
         })
@@ -1201,7 +1230,10 @@ fn level(
     let fraction = f32::from(percent.unwrap_or(0)) / 100.0;
 
     let capsule = match slider {
-        Some(slider) => slider.capsule(slider_width, fraction, tone, muted, ring),
+        Some(slider) => {
+            let thumb = motion::thumb(slider, ring);
+            slider.capsule(slider_width, fraction, tone, muted, thumb)
+        }
         None => Slider::disabled_capsule(slider_width).semantics(|| {
             Semantics::new(
                 Role::Slider,
@@ -1908,6 +1940,19 @@ pub fn follow() {
 mod tests {
     use super::*;
     use crate::island::presentation::Input;
+
+    #[test]
+    fn switch_fill_preserves_translucent_endpoints() {
+        for roles in [theme::ISLAND_DARK, theme::ISLAND_LIGHT] {
+            for off in [roles.surface_container, roles.surface_container_high] {
+                let on = roles.primary;
+                assert_eq!(switch_fill(off, on, 0.0), off);
+                assert_eq!(switch_fill(off, on, 1.0), on);
+                let middle = switch_fill(off, on, 0.5);
+                assert!(off.alpha() < middle.alpha() && middle.alpha() < on.alpha());
+            }
+        }
+    }
 
     #[test]
     fn vertical_spacing_preserves_room_for_targets() {
