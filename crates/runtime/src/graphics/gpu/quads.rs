@@ -4,8 +4,9 @@ mod draw;
 mod pipeline;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
-use vello::wgpu::{BindGroup, BindGroupLayout, RenderPipeline, Sampler};
+use vello::wgpu::{BindGroup, BindGroupLayout, Sampler};
 
 use super::atlas::Atlas;
 
@@ -38,9 +39,7 @@ struct Run {
  * it far faster as plain triangles than vello does as vector shapes
  */
 pub struct Quads {
-    pipeline: RenderPipeline,
-    transition_pipeline: RenderPipeline,
-    inputs: BindGroupLayout,
+    shared: Rc<QuadsShared>,
     picture_inputs: BindGroupLayout,
 
     sampler: Sampler,
@@ -49,9 +48,6 @@ pub struct Quads {
 
     // images already on the gpu, keyed by where the loaded image lives and whether mipmaps exist
     pictures: HashMap<usize, (bool, BindGroup, crate::diagnostics::Allocation)>,
-
-    // what quads that read no image bind in the image's place
-    blank: BindGroup,
 
     // every quad's numbers one after another, as quads.wgsl reads them
     waiting: Vec<f32>,

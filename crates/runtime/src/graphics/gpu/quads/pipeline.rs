@@ -1,4 +1,6 @@
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use vello::wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
@@ -18,7 +20,8 @@ use super::Quads;
 // stateless quad pipeline objects shared by every window on the device
 pub struct QuadsShared {
     pub pipeline: RenderPipeline,
-    pub transition_pipeline: RenderPipeline,
+    module: vello::wgpu::ShaderModule,
+    transition_pipeline: OnceCell<RenderPipeline>,
     pub inputs: BindGroupLayout,
     pub picture_inputs: BindGroupLayout,
     pub sampler: Sampler,
@@ -55,48 +58,7 @@ impl QuadsShared {
             ),
         });
 
-        // the canvas holds premultiplied colors, so the quads land on it the same way
-        let target = ColorTargetState {
-            format: TextureFormat::Rgba8Unorm,
-            blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            write_mask: ColorWrites::ALL,
-        };
-
-        let make_pipeline = |layout: &vello::wgpu::PipelineLayout, vertex, fragment| {
-            device.create_render_pipeline(&RenderPipelineDescriptor {
-                label: None,
-                layout: Some(layout),
-                vertex: VertexState {
-                    module: &module,
-                    entry_point: Some(vertex),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(FragmentState {
-                    module: &module,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(target.clone())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-
-        let pipeline = make_pipeline(&layout, "vertex", "fragment");
-        let transition_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("image transition"),
-            bind_group_layouts: &[Some(&inputs), Some(&picture_inputs), Some(&picture_inputs)],
-            immediate_size: 0,
-        });
-        let transition_pipeline = make_pipeline(
-            &transition_layout,
-            "transition_vertex",
-            "transition_fragment",
-        );
+        let pipeline = make_pipeline(device, &module, &layout, "vertex", "fragment");
 
         // smooth between pixels and between the prepared sizes
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -115,26 +77,82 @@ impl QuadsShared {
 
         Self {
             pipeline,
-            transition_pipeline,
+            module,
+            transition_pipeline: OnceCell::new(),
             inputs,
             picture_inputs,
             sampler,
             blank,
         }
     }
+
+    pub(super) fn transition_pipeline(&self, device: &Device) -> &RenderPipeline {
+        self.transition_pipeline.get_or_init(|| {
+            let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
+                label: Some("image transition"),
+                bind_group_layouts: &[
+                    Some(&self.inputs),
+                    Some(&self.picture_inputs),
+                    Some(&self.picture_inputs),
+                ],
+                immediate_size: 0,
+            });
+            make_pipeline(
+                device,
+                &self.module,
+                &layout,
+                "transition_vertex",
+                "transition_fragment",
+            )
+        })
+    }
+}
+
+fn make_pipeline(
+    device: &Device,
+    module: &vello::wgpu::ShaderModule,
+    layout: &vello::wgpu::PipelineLayout,
+    vertex: &str,
+    fragment: &str,
+) -> RenderPipeline {
+    // the canvas holds premultiplied colors, so the quads land on it the same way
+    let target = ColorTargetState {
+        format: TextureFormat::Rgba8Unorm,
+        blend: Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        write_mask: ColorWrites::ALL,
+    };
+
+    device.create_render_pipeline(&RenderPipelineDescriptor {
+        label: None,
+        layout: Some(layout),
+        vertex: VertexState {
+            module,
+            entry_point: Some(vertex),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(FragmentState {
+            module,
+            entry_point: Some(fragment),
+            compilation_options: Default::default(),
+            targets: &[Some(target)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 impl Quads {
-    pub fn new(device: &Device, shared: &QuadsShared) -> Self {
+    pub fn new(device: &Device, shared: &Rc<QuadsShared>) -> Self {
         Self {
-            pipeline: shared.pipeline.clone(),
-            transition_pipeline: shared.transition_pipeline.clone(),
-            inputs: shared.inputs.clone(),
+            shared: Rc::clone(shared),
             picture_inputs: shared.picture_inputs.clone(),
             sampler: shared.sampler.clone(),
             atlas: Atlas::new(device),
             pictures: HashMap::new(),
-            blank: shared.blank.clone(),
             waiting: Vec::new(),
             group_bounds: None,
             runs: Vec::new(),
@@ -213,4 +231,46 @@ fn sampler_entry() -> BindGroupLayoutEntry {
         ty: BindingType::Sampler(SamplerBindingType::Filtering),
         count: None,
     }
+}
+
+#[test]
+#[ignore = "requires a Vulkan adapter"]
+fn transition_pipeline_is_lazy_and_shared_across_windows() {
+    use crate::graphics::gpu::{FrameEncoder, shared, wait::wait};
+    use crate::graphics::{Area, Transform};
+    use crate::style::{Image, Picture};
+
+    let adapter = wait(shared::instance().request_adapter(&Default::default())).unwrap();
+    let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
+    let shared = Rc::new(QuadsShared::new(&device, &queue));
+    let mut first = Quads::new(&device, &shared);
+    let mut second = Quads::new(&device, &shared);
+    let canvas = texture::canvas(&device, 1, 1);
+    let mut frame = FrameEncoder::default();
+    let area = Area::new(0.0, 0.0, 1.0, 1.0);
+    let from = std::sync::Arc::new(Bitmap::empty());
+    first.picture(&device, &queue, &from, area, Default::default());
+    first.draw(&device, &queue, &canvas, &mut frame);
+    assert!(shared.transition_pipeline.get().is_none());
+
+    let image = Image::transition(from, Bitmap::empty().into(), "fade", 0.5, (0.5, 0.5));
+    let Some(Picture::Transition(transition)) = image.picture else {
+        panic!("expected a transition");
+    };
+    let mut draw = |window: &mut Quads| {
+        window.transition(
+            &device,
+            &queue,
+            transition.clone(),
+            area,
+            Default::default(),
+            Transform::IDENTITY,
+            Default::default(),
+        );
+        window.draw(&device, &queue, &canvas, &mut frame);
+        window.shared.transition_pipeline.get().unwrap().clone()
+    };
+    let pipeline = draw(&mut first);
+    assert_eq!(pipeline, draw(&mut second));
+    frame.flush(&device, &queue);
 }
