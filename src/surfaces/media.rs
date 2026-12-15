@@ -98,20 +98,9 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
     let width = shape.width - 2.0 * INSET;
 
     let deck = playback.shown.as_ref();
-    let scope = deck.filter(|_| open).map(|deck| {
-        let track = deck.track.target();
-        let mut hash = DefaultHasher::new();
-        (
-            monitor,
-            visit,
-            &deck.name,
-            &track.title,
-            &track.artist,
-            deck.timeline.length,
-        )
-            .hash(&mut hash);
-        hash.finish()
-    });
+    let scope = deck
+        .filter(|_| open)
+        .map(|deck| feedback_scope(monitor, visit, deck));
     FEEDBACK.with_borrow_mut(|feedback| feedback.begin(scope));
     let lyrics = deck.and_then(|d| lyrics_view(d, now));
     let (grid, chips) = grid(&playback, lyrics.as_ref());
@@ -561,6 +550,23 @@ fn chip_width(width: f32, slots: usize) -> f32 {
     ((width - CHIP_GAP * (slots - 1.0)) / slots).min(CHIP_WIDTH)
 }
 
+// A drag follows the widget identity across redraws. A new track needs a new press.
+fn feedback_scope(monitor: &str, visit: u64, deck: &Deck) -> u64 {
+    let track = deck.track.target();
+    let mut hash = DefaultHasher::new();
+    (
+        monitor,
+        visit,
+        &deck.name,
+        &deck.target,
+        &track.title,
+        &track.artist,
+        deck.timeline.length,
+    )
+        .hash(&mut hash);
+    hash.finish()
+}
+
 #[derive(Default)]
 struct Feedback {
     scope: Option<u64>,
@@ -685,7 +691,7 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
         return block;
     };
 
-    let (name, length) = (deck.name.clone(), deck.timeline.length);
+    let (target, length) = (deck.target.clone(), deck.timeline.length);
 
     block
         .identity(("media-timeline", scope))
@@ -702,7 +708,7 @@ fn timeline(deck: Option<&Deck>, accent: Color, width: f32, now: Instant, ring: 
         .on_drag(move |point| {
             crate::view::claim();
             hide();
-            media::seek(name.clone(), place(length, seek_fraction(point.x, inner)));
+            media::seek(target.clone(), place(length, seek_fraction(point.x, inner)));
         })
 }
 
@@ -1320,15 +1326,45 @@ mod tests {
 
     #[test]
     fn preview_uses_drag_coordinates_and_expires_on_track_change() {
+        use crate::island::fade::Dissolve;
+        use crate::sources::playback::{Timeline, Tint, TrackTarget};
+
+        let mut deck = Deck {
+            name: "mpv".into(),
+            target: TrackTarget {
+                owner: ":1.2".into(),
+                track_id: Some("/Track/0".into()),
+            },
+            track: Dissolve::new(Track::default(), Mode::Spring),
+            timeline: Timeline {
+                position: Duration::ZERO,
+                at: Instant::now(),
+                length: Duration::from_secs(120),
+                rate: 0.0,
+            },
+            lyric: None,
+            accent: Tint::new(None, Mode::Spring),
+            can_play: true,
+            can_pause: false,
+            can_previous: true,
+            can_next: true,
+            can_seek: true,
+        };
+        let scope = |deck: &Deck| Some(feedback_scope("monitor", 1, deck));
         let mut feedback = Feedback::default();
-        feedback.begin(Some(1));
+        feedback.begin(scope(&deck));
         feedback.preview = Some(seek_fraction(SIDE + 50.0, 200.0));
-        feedback.begin(Some(1));
+        deck.timeline.position = Duration::from_secs(72);
+        feedback.begin(scope(&deck));
         assert_eq!(feedback.preview, Some(0.25));
         assert_eq!(seek_fraction(0.0, 200.0), 0.0);
         assert_eq!(seek_fraction(300.0, 200.0), 1.0);
-        feedback.begin(Some(2));
+        deck.target.track_id = Some("/Track/1".into());
+        feedback.begin(scope(&deck));
         assert_eq!(feedback.preview, None);
+        let before = scope(&deck);
+        deck.target.owner = ":1.3".into();
+        assert_ne!(scope(&deck), before);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::bus::{Argument, Bus, SignalEvent, SignalGuard, Value};
 use kanade_runtime::service::Service;
 use kanade_runtime::{Color, MutexExt};
 
-use super::playback::{self, Deck, Keys, Playback, Remote, Timeline, Tint};
+use super::playback::{self, Deck, Keys, Playback, Remote, Timeline, Tint, TrackTarget};
 use crate::config;
 use crate::island::activity::{
     Activity, Detail, Id, Interrupt, Kind, Lifetime, Priority, Scope, Track,
@@ -127,6 +127,17 @@ struct Player {
 }
 
 impl Player {
+    fn target(&self) -> TrackTarget {
+        TrackTarget {
+            owner: self.owner.clone(),
+            track_id: self.track_id.clone(),
+        }
+    }
+
+    fn accepts_seek(&self, target: &TrackTarget) -> bool {
+        self.can_seek && self.owner == target.owner && self.track_id == target.track_id
+    }
+
     /*
      * from the Player interface's properties, read `at`; anything missing reads as empty, stopped,
      * or unable. MPRIS gives times in microseconds
@@ -484,7 +495,6 @@ struct Watcher {
 
     // what Playback holds, so a tick that changes nothing does not write
     published: Option<Playback>,
-    shown_owner: Option<String>,
 
     // when to ask the shown player where it is next
     tick: Option<Instant>,
@@ -506,7 +516,7 @@ impl Watcher {
     // A bus name can move directly to another owner without disappearing first.
     fn previous_deck(&self, name: &str, player: &Player) -> Option<&Deck> {
         let deck = self.published.as_ref()?.shown.as_ref()?;
-        (deck.name == name && self.shown_owner.as_deref()? == player.owner).then_some(deck)
+        (deck.name == name && deck.target.owner == player.owner).then_some(deck)
     }
 
     // writes what the open Surface shows when it changed, and times the next tick
@@ -549,6 +559,7 @@ impl Watcher {
 
             Deck {
                 name: name.clone(),
+                target: player.target(),
                 track,
                 timeline: player.timeline,
                 lyric,
@@ -561,7 +572,6 @@ impl Watcher {
             }
         });
 
-        self.shown_owner = shown.map(|(_, player)| player.owner.clone());
         if deck.is_none() {
             lyrics::stop();
         }
@@ -638,7 +648,6 @@ impl Watcher {
         self.page = None;
         self.tick = None;
         self.published = None;
-        self.shown_owner = None;
     }
 }
 
@@ -726,11 +735,10 @@ pub fn request(transport: Transport, later: Later) {
  * the place a press or drag along the timeline asked for, and whose player. A drag asks on every
  * move, so only the newest waits here and the follower seeks once per look
  */
-static SEEK: Mutex<Option<(String, Duration)>> = Mutex::new(None);
+static SEEK: Mutex<Option<(TrackTarget, Duration)>> = Mutex::new(None);
 
-// seeks `name` to `to`; as `control`, the bus is called on the follower
-pub fn seek(name: String, to: Duration) {
-    *SEEK.locked() = Some((name, to));
+pub fn seek(target: TrackTarget, to: Duration) {
+    *SEEK.locked() = Some((target, to));
     send(Event::Seek);
 }
 
@@ -906,7 +914,11 @@ fn follow_players(
                 // only the latest place asked for: a drag asks far faster than a player can seek
                 let asked = SEEK.locked().take();
 
-                if let Some((name, to)) = asked {
+                if let Some((target, to)) = asked
+                    && let Some((name, player)) = watcher.shown(players)
+                    && player.accepts_seek(&target)
+                {
+                    let name = name.clone();
                     set_position(bus, players, &name, to);
                     refresh(bus, players, &name);
                 }
@@ -1284,10 +1296,10 @@ mod tests {
         let mut p = player(&[], &[]);
         let mut watcher = Watcher::default();
         let motion = watcher.timings.motion;
-        watcher.shown_owner = Some(p.owner.clone());
         watcher.published = Some(Playback {
             shown: Some(Deck {
                 name: "mpv".into(),
+                target: p.target(),
                 track: Dissolve::new(Track::default(), motion),
                 timeline: p.timeline,
                 lyric: None,
@@ -1305,6 +1317,29 @@ mod tests {
         assert!(watcher.previous_deck("other", &p).is_none());
         p.owner = ":1.3".into();
         assert!(watcher.previous_deck("mpv", &p).is_none());
+    }
+
+    #[test]
+    fn queued_drag_cannot_seek_identical_metadata_on_another_track_or_owner() {
+        let mut p = player(
+            &[
+                ("CanControl", Value::Bool(true)),
+                ("CanSeek", Value::Bool(true)),
+            ],
+            &[
+                ("xesam:title", Value::Text("Repeat".into())),
+                ("mpris:length", Value::Number(60e6)),
+                ("mpris:trackid", Value::Text("/track/1".into())),
+            ],
+        );
+        let original = p.target();
+        assert!(p.accepts_seek(&original));
+        p.track_id = Some("/track/2".into());
+        assert_ne!(p.target(), original);
+        assert!(!p.accepts_seek(&original));
+        let replacement = p.target();
+        p.owner = ":1.3".into();
+        assert!(!p.accepts_seek(&replacement));
     }
 
     #[test]
