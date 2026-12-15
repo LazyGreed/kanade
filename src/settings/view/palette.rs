@@ -87,16 +87,40 @@ pub(super) fn sample() -> Box<dyn Widget> {
     )
 }
 
+fn text_contrast(ink: Color, surface: Color, end: Option<Color>) -> (String, bool) {
+    let ratio = theme::contrast(ink, surface);
+    let mut low = ratio < 4.5;
+    let mut label = format!("Text on surface {ratio:.2}:1");
+    if let Some(end) = end {
+        let ratio = theme::contrast(ink, end);
+        low |= ratio < 4.5;
+        label.push_str(&format!(" · Gradient end {ratio:.2}:1"));
+    }
+    if low {
+        label.push_str(" · Low contrast. Aim for 4.5:1 or higher.");
+    }
+    (label, low)
+}
+
 pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
     let mut items = children![section_heading("Theme Studio", roles)];
     let Some(draft) = &settings.theme_pack else {
         items.push(readonly(
-            "Enter a local theme file path to preview its colors before saving.".into(),
+            "Start from your current appearance or import a local theme file.".into(),
             roles,
         ));
+        let new = pill(
+            "New theme",
+            "New theme",
+            true,
+            true,
+            settings,
+            roles,
+            theme_pack::new_theme,
+        );
         let field = text_field(
             theme_pack::PATH,
-            (content() - 160.0).max(180.0),
+            (content() - 272.0).max(180.0),
             "/path/to/theme.toml",
             roles,
             |_| theme_pack::import(),
@@ -110,7 +134,7 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             roles,
             theme_pack::import,
         );
-        items.push(Box::new(flow(vec![field, import], content(), 8.0)));
+        items.push(Box::new(flow(vec![new, field, import], content(), 8.0)));
         if let Some(error) = &settings.theme_error {
             items.push(Box::new(notice(error, roles.warning)));
         }
@@ -140,19 +164,60 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
                         .height(48.0)
                         .align_child(Start, Center)
                         .child(
-                            Text::new(&draft.name)
-                                .size(theme::text::TITLE)
-                                .weight(theme::text::SEMIBOLD)
-                                .color(shell.on_surface)
-                                .elide()
+                            Text::new(if draft.name.trim().is_empty() {
+                                "Aa"
+                            } else {
+                                draft.name.as_str()
+                            })
+                            .size(theme::text::TITLE)
+                            .weight(theme::text::SEMIBOLD)
+                            .color(shell.on_surface)
+                            .elide()
                         ),
                 ])
                 .gap(theme::space::scaled_for(12.0, a))
                 .align(Center),
             ),
     ));
+    let end = a.gradient_end.as_deref().and_then(crate::appearance::hex);
+    if let Some(end) = end {
+        items.push(Box::new(
+            Rectangle::new()
+                .width(content())
+                .height(18.0)
+                .fill(kanade_runtime::Gradient::linear(
+                    a.gradient_angle as f32,
+                    [(0.0, shell.surface), (1.0, end)],
+                )),
+        ));
+    }
+    let requested = a
+        .foreground
+        .as_deref()
+        .and_then(crate::appearance::hex)
+        .unwrap_or(shell.on_surface);
+    let (mut contrast, low) = text_contrast(requested, shell.surface, end);
+    if requested != shell.on_surface {
+        contrast.push_str(&format!(
+            " Preview uses adjusted text at {:.2}:1 on the surface.",
+            theme::contrast(shell.on_surface, shell.surface)
+        ));
+    }
+    if low {
+        items.push(Box::new(notice(&contrast, roles.warning)));
+    } else {
+        items.push(readonly(contrast, roles));
+    }
+    if a.accent != crate::look::Accent::Custom
+        && draft.appearance.get("accent").and_then(Value::as_str) == Some("custom")
+    {
+        items.push(Box::new(notice(
+            "The active profile overrides the custom accent.",
+            roles.warning,
+        )));
+    }
     items.push(readonly(
-        "Preview only. Apply saves these settings together.".into(),
+        "Apply saves the draft to Settings. Export writes a separate file.".into(),
         roles,
     ));
     let cancel = pill(
@@ -174,19 +239,9 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
         theme_pack::apply,
     );
     items.push(Box::new(flow(vec![cancel, apply], content(), 8.0)));
-    for error in errors {
-        items.push(Box::new(notice(&error, roles.warning)));
+    for error in &errors {
+        items.push(Box::new(notice(error, roles.warning)));
     }
-    let summary = draft
-        .appearance
-        .iter()
-        .map(|(key, value)| {
-            let label = setting(&format!("appearance.{key}")).map_or(key.as_str(), |s| s.label);
-            format!("{label} {}", value_text(value))
-        })
-        .collect::<Vec<_>>()
-        .join(" · ");
-    items.push(readonly(summary, roles));
     for &(key, id) in theme_pack::FIELDS {
         let setting = setting(key).unwrap();
         let value = setting.kind.value(&preview);
@@ -199,6 +254,54 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             Some(id),
         ));
     }
+    items.push(Box::new(section_heading("Export theme", roles)));
+    items.push(input_field(
+        TextInput::new(theme_pack::NAME).on_change(theme_pack::rename),
+        theme_pack::NAME,
+        content(),
+        "Theme name",
+        roles,
+    ));
+    if !draft.valid_name() {
+        items.push(Box::new(notice(
+            "Enter a theme name of 1 to 80 characters on one line.",
+            roles.warning,
+        )));
+    }
+    let destination = input_field(
+        TextInput::new(theme_pack::DESTINATION)
+            .on_change(|_| Settings::write().theme_error = None)
+            .on_submit(|_| theme_pack::export()),
+        theme_pack::DESTINATION,
+        (content() - 120.0).max(180.0),
+        "/path/to/new-theme.toml",
+        roles,
+    );
+    let export = pill(
+        "Export theme",
+        "Export",
+        false,
+        errors.is_empty()
+            && draft.valid_name()
+            && !TextInput::text(theme_pack::DESTINATION).trim().is_empty(),
+        settings,
+        roles,
+        theme_pack::export,
+    );
+    items.push(Box::new(flow(vec![destination, export], content(), 8.0)));
+    if let Some(message) = &settings.theme_error {
+        items.push(Box::new(notice(message, roles.ink)));
+    }
+    let summary = draft
+        .appearance
+        .iter()
+        .map(|(key, value)| {
+            let label = setting(&format!("appearance.{key}")).map_or(key.as_str(), |s| s.label);
+            format!("{label} {}", value_text(value))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    items.push(readonly(summary, roles));
     items
 }
 
@@ -373,6 +476,35 @@ mod tests {
     }
 
     #[test]
+    fn editing_a_preset_accent_keeps_the_visible_finish_and_shape() {
+        let mut base = crate::config::Config::default();
+        base.appearance.profile = crate::look::Profile::Notebook;
+        let mut draft = theme_pack::Draft::current(&base);
+        let (before, _) = draft.preview(&base);
+        draft.edit(&base, edits(ACCENT, "#abcdef"));
+        let (after, errors) = draft.preview(&base);
+        assert!(errors.is_empty());
+        assert_eq!(after.appearance.accent, crate::look::Accent::Custom);
+        assert_eq!(after.appearance.finish, before.appearance.finish);
+        assert_eq!(after.appearance.shape, before.appearance.shape);
+        assert_eq!(base.appearance.profile, crate::look::Profile::Notebook);
+    }
+
+    #[test]
+    fn contrast_warns_about_requested_text_even_when_the_preview_repairs_it() {
+        let dark = Color::from("#000000");
+        let light = Color::from("#ffffff");
+        assert!(!text_contrast(light, dark, None).1);
+        assert!(text_contrast(light, dark, Some(light)).1);
+        let mut a = crate::config::Appearance::default();
+        a.foreground = Some("#000000".into());
+        a.surface = a.foreground.clone();
+        let shell = crate::appearance::active_roles(&a, a.tone);
+        assert!(text_contrast(dark, shell.surface, None).1);
+        assert!(!text_contrast(shell.on_surface, shell.surface, None).1);
+    }
+
+    #[test]
     fn preview_replaces_auto_saving_controls_and_blocks_invalid_colors() {
         let mut settings = Settings {
             page: "appearance",
@@ -383,6 +515,11 @@ mod tests {
             .find(|page| page.name == settings.page)
             .unwrap();
         let roles = Palette::notebook(crate::look::Tone::Dark);
+        ring::begin();
+        let _ = page_body(page, &settings, &roles);
+        assert!(ring::has_stop("pill New theme"));
+        assert!(ring::has_stop("pill Import theme"));
+        TextInput::set_text(theme_pack::DESTINATION, "copy.toml");
         settings.theme_pack = Some(
             theme_pack::Draft::load(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -393,6 +530,9 @@ mod tests {
         ring::begin();
         let _ = page_body(page, &settings, &roles);
         assert!(ring::has_stop("pill Apply theme"));
+        assert!(ring::has_stop("field Theme name"));
+        assert!(ring::has_stop("field Theme export path"));
+        assert!(ring::has_stop("pill Export theme"));
         assert!(ring::has_stop("pill Cancel theme"));
         assert!(!ring::has_stop("choice appearance.tone"));
         for &(key, id) in theme_pack::FIELDS {
@@ -408,6 +548,8 @@ mod tests {
         ring::begin();
         let _ = page_body(page, &settings, &roles);
         assert!(!ring::has_stop("pill Apply theme"));
+        assert!(!ring::has_stop("pill Export theme"));
+        TextInput::set_text(theme_pack::DESTINATION, "");
         assert!(ring::has_stop("pill Cancel theme"));
     }
 
