@@ -113,7 +113,7 @@ impl Spectrum {
             let a = f32::from(from[i]);
             (a + (f32::from(target[i]) - a) * t).round() as u8
         });
-        Some((bars, true))
+        Some((bars, bars != target))
     }
 }
 
@@ -381,22 +381,24 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
 
         let now = Instant::now();
 
-        let mut latest = None;
+        // A large PipeWire buffer can contain several FFT windows. Preserve short beats
+        // in earlier windows even when the last window has already decayed.
+        let mut peaks = None;
 
         if let Some(analyzer) = feed.analyzer.as_mut() {
             for sample in samples.as_chunks::<4>().0 {
                 let sample = f32::from_le_bytes(*sample);
 
                 if let Some(bars) = analyzer.push_sample(sample) {
-                    latest = Some(bars);
+                    peaks = Some(buffer_peaks(peaks, bars));
                 }
             }
         }
 
-        if latest.is_some() {
+        if peaks.is_some() {
             feed.last = Some(now);
         }
-        latest
+        peaks
             .filter(|bars| should_publish(feed.published, *bars, now))
             .inspect(|bars| feed.published = Some((*bars, now)))
     };
@@ -407,6 +409,10 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
         spectrum.from = spectrum.at(now).map(|(current, _)| (current, now));
         spectrum.bars = Some(bars);
     }
+}
+
+fn buffer_peaks(previous: Option<[u8; BARS]>, next: [u8; BARS]) -> [u8; BARS] {
+    previous.map_or(next, |last| std::array::from_fn(|i| last[i].max(next[i])))
 }
 
 // whether `next` differs visibly from `previous` (always settles cleanly to silence)
@@ -456,6 +462,29 @@ mod tests {
         assert_eq!(spectrum.at(now + BLEND), Some((target, false)));
         spectrum.from = Some((target, now));
         assert_eq!(spectrum.at(now), Some((target, false)));
+    }
+
+    #[test]
+    fn a_beat_in_the_first_window_survives_only_its_own_buffer() {
+        let beat = buffer_peaks(None, [100, 10, 15, 0]);
+        assert_eq!(
+            buffer_peaks(Some(beat), [45, 10, 20, 50]),
+            [100, 10, 20, 50]
+        );
+        assert_eq!(buffer_peaks(None, [0; BARS]), [0; BARS]);
+    }
+
+    #[test]
+    fn a_rounded_level_already_at_target_requests_no_more_frames() {
+        let now = Instant::now();
+        let spectrum = Spectrum {
+            bars: Some([2; BARS]),
+            from: Some(([0; BARS], now)),
+        };
+        assert_eq!(
+            spectrum.at(now + BLEND - Duration::from_millis(1)),
+            Some(([2; BARS], false))
+        );
     }
 
     #[test]

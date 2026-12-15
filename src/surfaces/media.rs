@@ -63,7 +63,7 @@ enum At {
     // a player's chip, by its bus name, and the one that turns to the page after
     Chip(String),
     More(usize),
-    Lyric(Duration),
+    Lyric(String, Duration),
     Timeline,
     Previous,
     Play,
@@ -102,8 +102,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
     let ring = ring.as_ref();
     let accent = deck.map_or(theme::island().on_surface, |deck| media_accent(deck, now));
 
-    // the dissolve and the tint are the follower's, so the Surface asks for frames until they rest
-    if deck.is_some_and(|deck| !deck.track.settled(now) || !deck.accent.settled(now)) {
+    if open && deck.is_some_and(|deck| !deck.track.settled(now) || !deck.accent.settled(now)) {
         request_frame();
     }
 
@@ -127,7 +126,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
             Column::new(children![
                 rise(
                     0,
-                    header(track, &playback, lyrics.as_ref(), width, now, ring)
+                    header(track, &playback, lyrics.as_ref(), width, now, ring, open)
                 ),
                 rise(
                     1,
@@ -150,6 +149,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
 fn lyrics_view(deck: &Deck, now: Instant) -> Option<View> {
     let track = deck.track.target();
     lyrics::view(
+        &deck.name,
         &track.title,
         &track.artist,
         deck.timeline.length,
@@ -157,11 +157,41 @@ fn lyrics_view(deck: &Deck, now: Instant) -> Option<View> {
     )
 }
 
-fn lyric_seek(can_seek: bool, length: Duration, at: Duration) -> Option<At> {
-    (can_seek && at < length).then_some(At::Lyric(at))
+fn lyric_seek(target: &str, can_seek: bool, length: Duration, at: Duration) -> Option<At> {
+    (can_seek && at < length).then(|| At::Lyric(target.to_owned(), at))
 }
 
-fn lyric_rows(view: &View, deck: &Deck, width: f32, now: Instant, ring: Option<&At>) -> Column {
+fn line_progress(view: &View, position: Duration, length: Duration, reduced: bool) -> Option<f32> {
+    let View::Lines {
+        rows,
+        active: Some(index),
+        end: Some(end),
+        ..
+    } = view
+    else {
+        return None;
+    };
+    if reduced {
+        return None;
+    }
+    let start = rows[*index].at;
+    let end = if length.is_zero() {
+        *end
+    } else {
+        (*end).min(length)
+    };
+    (start <= position && position < end)
+        .then(|| (position - start).as_secs_f32() / (end - start).as_secs_f32())
+}
+
+fn lyric_rows(
+    view: &View,
+    deck: &Deck,
+    width: f32,
+    now: Instant,
+    ring: Option<&At>,
+    open: bool,
+) -> Column {
     let muted = theme::island().on_surface_variant;
     match view {
         View::Status(message) => Column::new(children![
@@ -170,8 +200,34 @@ fn lyric_rows(view: &View, deck: &Deck, width: f32, now: Instant, ring: Option<&
                 .color(muted)
                 .elide()
         ]),
-        View::Lines { rows, active } => {
-            let accent = theme::paper().map_or_else(|| media_accent(deck, now), |p| p.link);
+        View::Lines {
+            rows,
+            active,
+            target,
+            ..
+        } => {
+            let roles = theme::island();
+            let accent = theme::readable_on(
+                theme::paper().map_or_else(|| media_accent(deck, now), |p| p.link),
+                roles.on_surface,
+                &[roles.surface],
+                crate::config::get().appearance.high_contrast,
+            );
+            let progress = line_progress(
+                view,
+                deck.timeline.position(now),
+                deck.timeline.length,
+                crate::config::get().island.motion == crate::island::motion::Mode::Reduced,
+            );
+            // The follower wakes at line boundaries. Only a moving underline needs frames in between.
+            if open
+                && progress.is_some()
+                && deck.track.target().playing
+                && deck.timeline.rate.is_finite()
+                && deck.timeline.rate > 0.0
+            {
+                request_frame();
+            }
             let lines = rows.iter().enumerate().map(|(index, line)| {
                 let current = *active == Some(index);
                 let text = Text::new(&line.text)
@@ -183,21 +239,44 @@ fn lyric_rows(view: &View, deck: &Deck, width: f32, now: Instant, ring: Option<&
                     })
                     .color(if current { accent } else { muted })
                     .elide();
+                let mut contents = children![
+                    Rectangle::new()
+                        .width(width)
+                        .height(19.0)
+                        .align_child(Start, Center)
+                        .child(text)
+                ];
+                if current && let Some(fraction) = progress {
+                    contents.push(Box::new(
+                        Rectangle::new()
+                            .width(width)
+                            .height(19.0)
+                            .align_child(Start, End)
+                            .child(
+                                Rectangle::new()
+                                    .width(width * fraction)
+                                    .height(1.0)
+                                    .fill(accent),
+                            ),
+                    ));
+                }
                 let row = Rectangle::new()
                     .width(width)
                     .height(19.0)
-                    .align_child(Start, Center)
-                    .child(text);
+                    .child(Stack::new(contents).width(width).height(19.0));
                 let at = line.at;
-                let row = if let Some(target) = lyric_seek(deck.can_seek, deck.timeline.length, at)
+                let row = if let Some(focus) =
+                    lyric_seek(target, deck.can_seek, deck.timeline.length, at)
                 {
-                    let name = deck.name.clone();
-                    row.border_if(ring == Some(&target))
+                    let target = target.clone();
+                    row.border_if(ring == Some(&focus))
                         .cursor(Cursor::Pointer)
                         .semantics(|| {
                             Semantics::new(Role::Button, format!("Seek to {}", clock(at)))
+                                .content(&line.text)
+                                .selected(current)
                         })
-                        .on_click(pointed(move || media::seek(name.clone(), at)))
+                        .on_click(pointed(move || media::seek_lyric(target.clone(), at)))
                 } else {
                     row
                 };
@@ -216,6 +295,7 @@ fn header(
     width: f32,
     now: Instant,
     ring: Option<&At>,
+    open: bool,
 ) -> Row {
     let deck = playback.shown.as_ref();
     let words = width - ART - GAP;
@@ -255,7 +335,7 @@ fn header(
         };
         Column::new(children![
             caption.width(available).height(18.0),
-            lyric_rows(view, deck, available, now, ring)
+            lyric_rows(view, deck, available, now, ring, open)
         ])
     } else {
         Column::new(children![title.size(theme::text::TITLE), artist]).gap(3.0)
@@ -606,7 +686,7 @@ fn controls(
             button(
                 glyph,
                 PLAY,
-                Some(media_action()),
+                Some(media_action(accent)),
                 control,
                 ring == Some(&At::Play),
             )
@@ -706,13 +786,22 @@ fn media_accent(deck: &Deck, now: Instant) -> Color {
     }
 }
 
-fn media_action() -> (Color, Color) {
+fn media_action(accent: Color) -> (Color, Color) {
     if let Some(p) = theme::paper() {
         (p.ink, p.paper)
     } else {
         let roles = theme::island();
-        (roles.primary, roles.on_primary)
+        if theme::finish() == crate::look::Finish::Blur {
+            artwork_action(roles, accent, crate::config::get().appearance.high_contrast)
+        } else {
+            (roles.primary, roles.on_primary)
+        }
     }
+}
+
+fn artwork_action(roles: theme::ThemeRoles, accent: Color, high_contrast: bool) -> (Color, Color) {
+    let fill = theme::readable_on(accent, roles.on_surface, &[roles.surface], high_contrast);
+    (fill, roles.surface)
 }
 
 // Fade disabled controls without putting the whole button on a separate canvas.
@@ -845,9 +934,17 @@ fn grid(playback: &Playback, lyrics: Option<&View>) -> (Vec<Vec<(At, f32)>>, usi
     let deck = playback.shown.as_ref();
     let mut rows = Vec::new();
 
-    if let (Some(deck), Some(View::Lines { rows: lines, .. })) = (deck, lyrics) {
+    if let (
+        Some(deck),
+        Some(View::Lines {
+            rows: lines,
+            target,
+            ..
+        }),
+    ) = (deck, lyrics)
+    {
         for line in lines {
-            if let Some(target) = lyric_seek(deck.can_seek, deck.timeline.length, line.at) {
+            if let Some(target) = lyric_seek(target, deck.can_seek, deck.timeline.length, line.at) {
                 rows.push(vec![(target, 0.5)]);
             }
         }
@@ -1036,11 +1133,9 @@ fn press(monitor: &str, deck: Option<&Deck>, act: Act) {
             }
         }
         Act::Press(At::Controls) => crate::view::open(monitor, Surface::Controls, false),
-        Act::Press(At::Lyric(at)) => {
-            if let Some(deck) =
-                deck.filter(|d| lyric_seek(d.can_seek, d.timeline.length, at).is_some())
-            {
-                media::seek(deck.name.clone(), at);
+        Act::Press(At::Lyric(target, at)) => {
+            if deck.is_some_and(|d| d.can_seek && at < d.timeline.length) {
+                media::seek_lyric(target, at);
             }
         }
         Act::Press(At::Timeline) => {}
@@ -1160,18 +1255,67 @@ mod tests {
     }
 
     #[test]
+    fn artwork_ink_keeps_contrast_in_both_tones() {
+        for roles in [theme::ISLAND_DARK, theme::ISLAND_LIGHT] {
+            for (high, minimum) in [(false, 4.5), (true, 7.0)] {
+                for accent in [roles.surface, roles.on_surface, Color::rgb(140, 90, 190)] {
+                    let (fill, ink) = artwork_action(roles, accent, high);
+                    assert!(theme::contrast(fill, ink) >= minimum);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lyric_progress_follows_seeks_and_stops_at_the_boundary() {
+        let seconds = Duration::from_secs;
+        let view = View::Lines {
+            rows: vec![lyrics::Line {
+                at: seconds(1),
+                text: "line".into(),
+            }],
+            active: Some(0),
+            end: Some(seconds(5)),
+            target: "song".into(),
+        };
+        let at = |position| line_progress(&view, seconds(position), seconds(10), false);
+        assert_eq!(at(3), Some(0.5));
+        assert_eq!(at(1), Some(0.0));
+        assert_eq!(at(0), None);
+        assert_eq!(at(5), None);
+        assert_eq!(line_progress(&view, seconds(2), seconds(2), false), None);
+        assert_eq!(line_progress(&view, seconds(2), seconds(10), true), None);
+    }
+
+    #[test]
+    fn lyric_focus_cannot_seek_another_track_with_the_same_stamp() {
+        let stamp = Duration::from_secs(3);
+        let focus = Focus::<At>::default().of(1, true);
+        let rows = |track: &str| {
+            vec![
+                vec![(At::Lyric(track.into(), stamp), 0.5)],
+                vec![(At::Timeline, 0.5)],
+            ]
+        };
+        let (focus, _) = step(focus, Key::Up, &rows("one"), 1).unwrap();
+        assert_eq!(focus.ring.on(&rows("two"), 1), None);
+        // Lost focus falls back to the timeline, where Space does nothing.
+        assert_eq!(step(focus, Key::Space, &rows("two"), 1), None);
+    }
+
+    #[test]
     fn lyrics_seek_only_valid_timestamps_on_seekable_players() {
         let length = Duration::from_secs(60);
         let stamp = Duration::from_millis(12_345);
-        assert_eq!(lyric_seek(false, length, stamp), None);
-        assert_eq!(lyric_seek(true, length, length), None);
-        assert_eq!(lyric_seek(true, Duration::ZERO, stamp), None);
-        let target = lyric_seek(true, length, stamp).unwrap();
+        assert_eq!(lyric_seek("track", false, length, stamp), None);
+        assert_eq!(lyric_seek("track", true, length, length), None);
+        assert_eq!(lyric_seek("track", true, Duration::ZERO, stamp), None);
+        let target = lyric_seek("track", true, length, stamp).unwrap();
         let rows = vec![vec![(target, 0.5)], vec![(At::Timeline, 0.5)]];
         let focus = Focus::<At>::default().of(1, true);
         let (focus, _) = step(focus, Key::Up, &rows, 1).unwrap();
         let (_, act) = step(focus, Key::Enter, &rows, 1).unwrap();
-        assert_eq!(act, Some(Act::Press(At::Lyric(stamp))));
+        assert_eq!(act, Some(Act::Press(At::Lyric("track".into(), stamp))));
     }
 
     #[test]

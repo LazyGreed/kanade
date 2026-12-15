@@ -308,6 +308,7 @@ enum Event {
     // a place on the timeline asked for, left in `SEEK`
     Seek,
     LockSeek(Instant, Duration),
+    LyricSeek(String, Duration),
 }
 
 // what `kanade media` asks of the player the island follows
@@ -483,6 +484,7 @@ struct Watcher {
 
     // what Playback holds, so a tick that changes nothing does not write
     published: Option<Playback>,
+    shown_owner: Option<String>,
 
     // when to ask the shown player where it is next
     tick: Option<Instant>,
@@ -501,6 +503,12 @@ impl Watcher {
             .or_else(|| players.open.first_key_value())
     }
 
+    // A bus name can move directly to another owner without disappearing first.
+    fn previous_deck(&self, name: &str, player: &Player) -> Option<&Deck> {
+        let deck = self.published.as_ref()?.shown.as_ref()?;
+        (deck.name == name && self.shown_owner.as_deref()? == player.owner).then_some(deck)
+    }
+
     // writes what the open Surface shows when it changed, and times the next tick
     fn show(&mut self, players: &Players, watching: bool, now: Instant) {
         if !watching {
@@ -509,22 +517,19 @@ impl Watcher {
         }
 
         self.timings = IslandService::read().timings();
-        let last = self
-            .published
-            .as_ref()
-            .and_then(|published| published.shown.clone());
+        let shown = self.shown(players);
 
         // when the shown lyric line changes, if it will
         let mut line_in = None;
 
-        let deck = self.shown(players).map(|(name, player)| {
+        let deck = shown.map(|(name, player)| {
             let seen = Seen::of(name, player);
             let accent = seen.track.accent.map(|(r, g, b)| Color::rgb(r, g, b));
 
             // a track shown before dissolves to this one, a Surface just opened shows it at once
-            let (track, tint) = match last {
+            let (track, tint) = match self.previous_deck(name, player) {
                 Some(last) => {
-                    let (mut track, mut tint) = (last.track, last.accent);
+                    let (mut track, mut tint) = (last.track.clone(), last.accent);
 
                     let response = self.timings.for_motion(self.timings.track_change());
                     track.to(seen.track, response, now);
@@ -532,13 +537,13 @@ impl Watcher {
 
                     (track, tint)
                 }
-                None => (
+                _ => (
                     Dissolve::new(seen.track, self.timings.motion),
                     Tint::new(accent, self.timings.motion),
                 ),
             };
 
-            let (lyric, next_line) = lyric(player, now);
+            let (lyric, next_line) = lyric(name, player, now);
 
             line_in = next_line;
 
@@ -556,6 +561,7 @@ impl Watcher {
             }
         });
 
+        self.shown_owner = shown.map(|(_, player)| player.owner.clone());
         if deck.is_none() {
             lyrics::stop();
         }
@@ -632,6 +638,7 @@ impl Watcher {
         self.page = None;
         self.tick = None;
         self.published = None;
+        self.shown_owner = None;
     }
 }
 
@@ -639,7 +646,7 @@ impl Watcher {
  * the lyric line of the shown player's track, and when the next one starts. Lyrics are asked for
  * only here, while the Surface that shows them is open, and looked up only while the track plays
  */
-fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
+fn lyric(name: &str, player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
     let mode = config::get().lyrics;
 
     if mode == LyricsSource::Off {
@@ -647,14 +654,7 @@ fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
         return (None, None);
     }
 
-    let wanted = lyrics::Wanted::new(
-        mode,
-        &player.url,
-        &player.title,
-        &player.artist,
-        &player.album,
-        player.timeline.length,
-    );
+    let wanted = lyric_request(name, player, mode);
     lyrics::want(&wanted, player.status == Status::Playing);
 
     let shown = lyrics::line(&wanted, player.timeline.position(now));
@@ -666,6 +666,26 @@ fn lyric(player: &Player, now: Instant) -> (Option<String>, Option<Instant>) {
         .and_then(|until| playback::until(now, until, player.timeline.rate));
 
     (shown.text, next)
+}
+
+fn lyric_request(name: &str, player: &Player, mode: LyricsSource) -> lyrics::Wanted {
+    lyrics::Wanted::new(
+        mode,
+        &player.url,
+        &player.title,
+        &player.artist,
+        &player.album,
+        player.timeline.length,
+    )
+    .bind(
+        name,
+        &player.owner,
+        player.track_id.as_deref().unwrap_or_default(),
+    )
+}
+
+pub fn seek_lyric(target: String, to: Duration) {
+    send(Event::LyricSeek(target, to));
 }
 
 // the lyrics worker found (or gave up on) the shown track: the Surface shows what it found
@@ -759,7 +779,7 @@ pub fn follow() {
 
         for name in names(bus) {
             if let Some(owner) = owner(bus, &name) {
-                players.open.insert(name.clone(), read(bus, &name, &owner));
+                players.open.insert(name, read(bus, &owner));
             }
         }
 
@@ -799,7 +819,7 @@ fn follow_players(
                 let mut open = BTreeMap::new();
                 for name in names(bus) {
                     if let Some(owner) = owner(bus, &name) {
-                        open.insert(name.clone(), read(bus, &name, &owner));
+                        open.insert(name, read(bus, &owner));
                     }
                 }
                 players.open = open;
@@ -825,7 +845,7 @@ fn follow_players(
                 name,
                 owner: Some(owner),
             }) => {
-                let player = read(bus, &name, &owner);
+                let player = read(bus, &owner);
                 players.open.insert(name, player);
             }
             Ok(Event::Changed { owner }) => {
@@ -864,6 +884,20 @@ fn follow_players(
                     && player.can_seek
                     && player.timeline.at == at
                 {
+                    set_position(bus, players, &name, to);
+                    refresh(bus, players, &name);
+                }
+            }
+            Ok(Event::LyricSeek(target, to)) => {
+                let mode = config::get().lyrics;
+                if mode != LyricsSource::Off
+                    && watching()
+                    && let Some((name, player)) = watcher.shown(players)
+                    && player.can_seek
+                    && to < player.timeline.length
+                    && lyric_request(name, player, mode).target == target
+                {
+                    let name = name.clone();
                     set_position(bus, players, &name, to);
                     refresh(bus, players, &name);
                 }
@@ -1081,27 +1115,30 @@ fn owner(bus: Bus, name: &str) -> Option<String> {
     Some(owner.text().to_owned()).filter(|owner| !owner.is_empty())
 }
 
-fn read(bus: Bus, name: &str, owner: &str) -> Player {
-    let identity = get_all(bus, name, ROOT);
+fn read(bus: Bus, owner: &str) -> Player {
+    let identity = get_all(bus, owner, ROOT);
 
     Player::of(
         owner,
         identity.get("Identity").text(),
-        &get_all(bus, name, PLAYER),
+        &get_all(bus, owner, PLAYER),
         Instant::now(),
     )
 }
 
 // an open player read again, keeping who it is
 fn refresh(bus: Bus, players: &mut Players, name: &str) {
-    let Some(player) = players.open.get(name) else {
+    refresh_with(players, name, |owner| get_all(bus, owner, PLAYER));
+}
+
+fn refresh_with(players: &mut Players, name: &str, fetch: impl FnOnce(&str) -> Value) {
+    let Some(player) = players.open.get_mut(name) else {
         return;
     };
 
-    let properties = get_all(bus, name, PLAYER);
-    let player = Player::of(&player.owner, &player.identity, &properties, Instant::now());
-
-    players.open.insert(name.to_owned(), player);
+    // The well-known name may already belong to a replacement while its signal is queued.
+    let properties = fetch(&player.owner);
+    *player = Player::of(&player.owner, &player.identity, &properties, Instant::now());
 }
 
 /*
@@ -1121,7 +1158,7 @@ fn set_position(bus: Bus, players: &Players, name: &str, to: Duration) {
     let micros = i64::try_from(to.as_micros()).unwrap_or(i64::MAX);
 
     bus.call(
-        name,
+        &player.owner,
         PATH,
         PLAYER,
         "SetPosition",
@@ -1211,6 +1248,81 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn refresh_keeps_track_and_art_with_the_observed_owner_until_replacement_is_processed() {
+        let name = "org.mpris.MediaPlayer2.mpv";
+        let mut players = Players::default();
+        players.open.insert(name.into(), player(&[], &[]));
+
+        refresh_with(&mut players, name, |destination| {
+            let track = match destination {
+                ":1.2" => "/original",
+                ":1.3" => "/replacement",
+                other if other == name => "/replacement",
+                _ => panic!("unexpected destination {destination}"),
+            };
+            let metadata = BTreeMap::from([
+                ("mpris:trackid".into(), Value::Text(track.into())),
+                (
+                    "mpris:artUrl".into(),
+                    Value::Text(format!("file://{track}.png")),
+                ),
+            ]);
+            Value::Map(BTreeMap::from([("Metadata".into(), Value::Map(metadata))]))
+        });
+
+        let refreshed = &players.open[name];
+        assert_eq!(refreshed.owner, ":1.2");
+        assert_eq!(refreshed.track_id.as_deref(), Some("/original"));
+        assert_eq!(refreshed.art_url, "file:///original.png");
+    }
+
+    #[test]
+    fn artwork_transitions_never_follow_a_replacement_owner() {
+        let mut p = player(&[], &[]);
+        let mut watcher = Watcher::default();
+        let motion = watcher.timings.motion;
+        watcher.shown_owner = Some(p.owner.clone());
+        watcher.published = Some(Playback {
+            shown: Some(Deck {
+                name: "mpv".into(),
+                track: Dissolve::new(Track::default(), motion),
+                timeline: p.timeline,
+                lyric: None,
+                accent: Tint::new(None, motion),
+                can_play: false,
+                can_pause: false,
+                can_previous: false,
+                can_next: false,
+                can_seek: false,
+            }),
+            ..Playback::default()
+        });
+
+        assert!(watcher.previous_deck("mpv", &p).is_some());
+        assert!(watcher.previous_deck("other", &p).is_none());
+        p.owner = ":1.3".into();
+        assert!(watcher.previous_deck("mpv", &p).is_none());
+    }
+
+    #[test]
+    fn lyric_targets_survive_polls_but_never_follow_another_player_or_track() {
+        let mut p = player(&[], &[]);
+        let target = |name: &str, p: &Player| lyric_request(name, p, LyricsSource::Local).target;
+        let first = target("mpv", &p);
+        p.timeline.position = Duration::from_secs(5);
+        assert_eq!(target("mpv", &p), first);
+        assert_ne!(target("other", &p), first);
+        p.owner = ":1.3".into();
+        assert_ne!(target("mpv", &p), first);
+        let second = target("mpv", &p);
+        p.track_id = Some("/new".into());
+        assert_ne!(target("mpv", &p), second);
+        let third = target("mpv", &p);
+        p.url = "file:///other.flac".into();
+        assert_ne!(target("mpv", &p), third);
     }
 
     // a player may say any text for a track id, and the bus layer panics on a bad path
