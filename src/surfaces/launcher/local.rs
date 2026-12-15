@@ -1,24 +1,51 @@
-//! Recent files join ordinary results. Clipboard history requires an explicit search.
+//! Recent and local files join ordinary results. Clipboard history requires an explicit search.
 
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 
+use super::apps::Apps;
+use super::calculator::Calculator;
+use super::destinations;
 use super::provider::{self, Action, Answer, Fit, LauncherProvider, Mark};
 use crate::icon::Icon;
 use crate::modules;
+use crate::sources::apps::App;
 use crate::sources::clipboard::{Clipboard, Entry};
 use crate::sources::shelf::{Recent, Shelf};
 use crate::surfaces::clipboard;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Scope<'a> {
+    Apps(&'a str),
+    Settings(&'a str),
+    Calculate(&'a str),
+    Recent(&'a str),
     Files(&'a str),
     Clips(&'a str),
 }
 
 impl<'a> Scope<'a> {
     pub(super) fn parse(query: &'a str) -> Option<Self> {
-        let (prefix, term) = query.trim().split_once(':')?;
-        if prefix.eq_ignore_ascii_case("clip") {
+        let query = query.trim();
+        if let Some(sum) = query.strip_prefix('=') {
+            return Some(Self::Calculate(sum.trim()));
+        }
+        let (prefix, term) = query.split_once(':')?;
+        if prefix.eq_ignore_ascii_case("apps") {
+            Some(Self::Apps(term.trim()))
+        } else if prefix.eq_ignore_ascii_case("settings") {
+            Some(Self::Settings(term.trim()))
+        } else if prefix.eq_ignore_ascii_case("recent") {
+            Some(Self::Recent(term.trim()))
+        } else if prefix.eq_ignore_ascii_case("clip") {
             Some(Self::Clips(term.trim()))
         } else if prefix.eq_ignore_ascii_case("files") {
             Some(Self::Files(term.trim()))
@@ -27,9 +54,15 @@ impl<'a> Scope<'a> {
         }
     }
 
-    pub(super) fn answers(&self) -> Vec<Answer> {
+    pub(super) fn answers(&self, apps: &[App]) -> Vec<Answer> {
         match *self {
-            Self::Files(term) if modules::on("files-surface") => {
+            Self::Apps(term) => provider::ranked(&[&Apps(apps)], term),
+            Self::Settings(term) if modules::on("settings") => {
+                provider::ordered(destinations::settings_matches(term), term)
+            }
+            Self::Calculate(term) => Calculator.find(term),
+            Self::Files(term) if !term.is_empty() && modules::on("files-surface") => combined(term),
+            Self::Recent(term) | Self::Files(term) if modules::on("files-surface") => {
                 provider::ordered(files(&Shelf::read().files, term), term)
             }
             Self::Clips(term) if !term.is_empty() && modules::on("clipboard-surface") => {
@@ -41,8 +74,13 @@ impl<'a> Scope<'a> {
 
     pub(super) fn empty(&self) -> &'static str {
         match self {
-            Self::Files(_) if !modules::on("files-surface") => "Files disabled",
-            Self::Files(_) => "No matching recent files",
+            Self::Apps(_) => "No matching apps",
+            Self::Settings(_) if !modules::on("settings") => "Settings disabled",
+            Self::Settings(_) => "No matching settings",
+            Self::Calculate(_) => "Try = 12 * 8 or = 5 km to m",
+            Self::Files(_) | Self::Recent(_) if !modules::on("files-surface") => "Files disabled",
+            Self::Files("") | Self::Recent(_) => "No matching recent files",
+            Self::Files(_) => "No matching files",
             Self::Clips(_) if !modules::on("clipboard-surface") => "Clipboard disabled",
             Self::Clips("") => "Type a clipboard search after clip:",
             Self::Clips(_) => "No matching clipboard entries",
@@ -57,13 +95,100 @@ impl LauncherProvider for Files {
         if query.chars().nth(1).is_none() || !modules::on("files-surface") {
             return Vec::new();
         }
-        files(&Shelf::read().files, query)
+        combined(query)
     }
 }
 
+// Keep one in-memory snapshot. Filesystem calls only happen on the scan worker.
+#[derive(Default, Clone, PartialEq)]
+pub(super) struct LocalFiles(Vec<Recent>);
+
+impl Service for LocalFiles {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn listen() {}
+}
+
+pub(super) fn opened(visit: u64) {
+    static ASKED: Mutex<Option<u64>> = Mutex::new(None);
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if ASKED.locked().replace(visit) == Some(visit) || BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("launcher-files".into())
+        .spawn(|| {
+            let files = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| scan(&home))
+                .unwrap_or_default();
+            *LocalFiles::write() = LocalFiles(files);
+            BUSY.store(false, Ordering::Release);
+        });
+    if started.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
+
+fn scan(home: &Path) -> Vec<Recent> {
+    let mut found = Vec::new();
+    for folder in ["Documents", "Desktop", "Downloads"] {
+        let dir = home.join(folder);
+        if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.take(256).flatten() {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with('.')
+                || name.chars().any(char::is_control)
+                || !entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                continue;
+            }
+            found.push(Recent {
+                path: entry.path(),
+                name,
+                folder: format!("~/{folder}"),
+                modified: 0,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+fn combined(term: &str) -> Vec<Answer> {
+    let shelf = Shelf::read();
+    let local = LocalFiles::read();
+    merged(&shelf.files, &local.0, term)
+}
+
+fn merged(recent: &[Recent], local: &[Recent], term: &str) -> Vec<Answer> {
+    let known: HashSet<_> = recent.iter().map(|file| &file.path).collect();
+    let mut answers = files(recent, term);
+    answers.extend(matching(
+        local.iter().filter(|file| !known.contains(&file.path)),
+        term,
+        "Local",
+    ));
+    let mut answers = provider::ordered(answers, term);
+    answers.truncate(64);
+    answers
+}
+
 fn files(recent: &[Recent], term: &str) -> Vec<Answer> {
-    recent
-        .iter()
+    matching(recent.iter(), term, "Recent")
+}
+
+fn matching<'a>(items: impl Iterator<Item = &'a Recent>, term: &str, kind: &str) -> Vec<Answer> {
+    items
         .filter_map(|file| {
             let path = file.path.to_str().filter(|path| path.starts_with('/'))?;
             // A filename can match by initials even when no literal term occurs in the path.
@@ -73,7 +198,7 @@ fn files(recent: &[Recent], term: &str) -> Vec<Answer> {
                 fit,
                 filler: false,
                 title: file.name.clone(),
-                detail: format!("File · {}", file.folder),
+                detail: format!("{kind} · {}", file.folder),
                 mark: Mark::Icon(Icon::Text),
                 action: Action::File(path.to_owned()),
             })
@@ -104,7 +229,6 @@ fn clips(entries: &[Entry], term: &str) -> Vec<Answer> {
 mod tests {
     use super::*;
     use crate::sources::clipboard::Content;
-    use kanade_runtime::MutexExt;
 
     #[test]
     fn history_requires_a_scope_and_search_text() {
@@ -112,7 +236,49 @@ mod tests {
             assert_eq!(Scope::parse(query), None);
         }
         assert_eq!(Scope::parse(" CLIP: a:b "), Some(Scope::Clips("a:b")));
-        assert!(Scope::parse("clip: ").unwrap().answers().is_empty());
+        assert!(Scope::parse("clip: ").unwrap().answers(&[]).is_empty());
+    }
+
+    #[test]
+    fn scan_skips_hidden_files_symlinks_and_subdirectories() {
+        use std::os::unix::fs::symlink;
+        let home =
+            std::env::temp_dir().join(format!("kanade-launcher-scan-{}", std::process::id()));
+        fs::create_dir(&home).unwrap();
+        let docs = home.join("Documents");
+        fs::create_dir(&docs).unwrap();
+        fs::create_dir(docs.join("nested")).unwrap();
+        for name in ["report.pdf", ".hidden", "nested/other.pdf"] {
+            fs::write(docs.join(name), []).unwrap();
+        }
+        symlink(docs.join("report.pdf"), docs.join("link")).unwrap();
+        symlink(&docs, home.join("Desktop")).unwrap();
+        let found = scan(&home);
+        fs::remove_dir_all(&home).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, docs.join("report.pdf"));
+    }
+
+    #[test]
+    fn local_and_recent_matches_share_rank_and_deduplicate_by_path() {
+        let file = |name: &str, folder: &str| Recent {
+            name: name.into(),
+            folder: folder.into(),
+            path: format!("/{folder}/{name}").into(),
+            modified: 0,
+        };
+        let recent = [file("report.pdf", "Desktop")];
+        let local = [
+            recent[0].clone(),
+            file("report", "Documents"),
+            file("report.pdf", "Downloads"),
+        ];
+        let ranked = merged(&recent, &local, "report");
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].action, Action::File("/Documents/report".into()));
+        assert_eq!(ranked[1].detail, "Recent · Desktop");
+        assert_eq!(ranked[2].detail, "Local · Downloads");
+        assert!(merged(&recent, &local, "missing").is_empty());
     }
 
     #[test]
