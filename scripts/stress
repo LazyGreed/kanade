@@ -86,8 +86,21 @@ def layers_ready(layers, extra):
                       and row[3] == 'yes') == outputs for name in ('kanade', 'kanade-dock'))
 
 
-def frames(log):
-    redraws, work, _ = perf['measurements'](log)
+def complete_lines(log, *, before=None):
+    # stderr can still be writing a frame record when we reach EOF.
+    while True:
+        position = log.tell()
+        line = log.readline()
+        if not line.endswith('\n'):
+            log.seek(position)
+            if line and before is not None:
+                raise RuntimeError(f'pending renderer log bytes before {before}')
+            return
+        yield line
+
+
+def frames(log, *, before=None):
+    redraws, work, _ = perf['measurements'](complete_lines(log, before=before))
     return redraws, work
 
 
@@ -98,7 +111,7 @@ def transition(log):
     last = None
     lines = []
     while time.monotonic() < deadline:
-        batch = log.readlines()
+        batch = list(complete_lines(log))
         lines.extend(batch)
         if any(line.startswith('frame kanade ') for line in batch):
             last = time.monotonic()
@@ -117,7 +130,7 @@ def active(run, log, binary):
     # bridge the pauses between CLI commands or mix in hotplug redraws.
     for surface in ('controls', 'calendar', 'notifications'):
         for action in ('open', 'close'):
-            frames(log)
+            frames(log, before=f'{surface} {action}')
             run(binary, surface, action)
             _, submitted, intervals = transition(log)
             if not intervals:
@@ -132,7 +145,7 @@ def active(run, log, binary):
 
 def idle(label, pid, log, seconds):
     time.sleep(1)
-    frames(log)
+    frames(log, before=label)
     start, identity, ticks, _ = perf['sample'](pid)
     time.sleep(seconds)
     end, current, total, pages = perf['sample'](pid)

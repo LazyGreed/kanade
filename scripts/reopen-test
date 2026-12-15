@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Check reopening measurements without a compositor."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import os
+from pathlib import Path
+import runpy
+from tempfile import TemporaryDirectory, TemporaryFile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+
+bench = runpy.run_path(str(Path(__file__).with_name('reopen')))
+FIRST = 'frame kanade 1x1 gap 1500 submitted true work_ns 12000000\n'
+SECOND = 'frame kanade 1x1 gap 4.0 submitted true work_ns 1000000\n'
+
+
+class ReopenTest(unittest.TestCase):
+    def test_cold_readouts(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            env = bench['setup'](home)
+            config = tomllib.loads((home / 'config/kanade/config.toml').read_text())
+            self.assertEqual(config['dock']['pinned'], [])
+            self.assertTrue(config['modules']['audio'])
+            self.assertTrue(config['modules']['brightness'])
+            self.assertEqual(config['brightness']['backend'], 'backlight')
+            self.assertEqual(config['appearance'], dict(finish='paper', tone='light', sync=False))
+            self.assertEqual(env['PULSE_SERVER'], f'unix:{home}/absent')
+            self.assertEqual(env['PIPEWIRE_RUNTIME_DIR'], directory)
+            command = bench['renderer_command'](home, 'kanade')
+            index = command.index('--ro-bind')
+            self.assertEqual(command[index+1:index+3], [home / 'backlight', '/sys/class/backlight'])
+            device = home / 'backlight/fixture'
+            self.assertEqual(int((device / 'brightness').read_text()), 65)
+            self.assertEqual(int((device / 'max_brightness').read_text()), 100)
+
+    def test_single_current_mode(self):
+        mode = dict(width=1280, height=720, current=True, refresh_mhz=144000)
+        output = dict(name='HEADLESS-1', enabled=True, modes=[mode])
+        check = bench['check_output']
+        check([output], 144)
+        with self.assertRaises(RuntimeError):
+            check([output], 120)
+        with self.assertRaises(RuntimeError):
+            check([output, output], 144)
+
+    def test_each_round_starts_collapsed_and_switches_directly(self):
+        steps = list(bench['steps'](2))
+        commands = [(surface, action) for _, surface, action in steps]
+        visit = [('controls', 'open'), ('controls', 'close')]
+        self.assertEqual(commands, visit + (visit + [('calendar', 'open')] + visit) * 2)
+
+    def test_first_work_and_skipped_gap_but_no_idle_or_dock(self):
+        lines = [FIRST, 'frame kanade-dock 1x1 gap 500 submitted true work_ns 90000000\n',
+                 'frame kanade 1x1 gap 4.0 submitted false work_ns 10\n', SECOND]
+        for hz, misses in [(120, 0), (144, 1)]:
+            with redirect_stdout(StringIO()) as output:
+                bench['report']('cold', hz, os.getpid(), lines, 18, 25)
+            self.assertIn('redraws=3 submitted=2 first_work_ms=12.000 peak_work_ms=12.000', output.getvalue())
+            self.assertIn(f'work_misses=1 gaps=1 peak_gap_ms=8.0 gap_misses={misses}', output.getvalue())
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, 'no Island submission intervals'):
+            bench['report']('cold', 120, os.getpid(), [FIRST], 18, 18)
+
+    def test_split_submission_blocks_command_until_checked(self):
+        check = bench['check_before_command']
+        with TemporaryFile('w+') as log:
+            log.write(FIRST[:-5])
+            log.seek(0)
+            with self.assertRaisesRegex(RuntimeError, 'pending renderer log bytes before cold'):
+                check(log, 'cold')
+            position = log.tell()
+            log.seek(0, 2)
+            log.write(FIRST[-5:])
+            log.seek(position)
+            with self.assertRaisesRegex(RuntimeError, 'unexpected Island submission before cold'):
+                check(log, 'cold')
+            check(log, 'cold')
+
+    def test_stall_across_quiet_period_and_partial_record(self):
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with TemporaryFile('w+') as log, patch('time.monotonic', lambda: now), patch('time.sleep', sleep):
+            log.write(FIRST + SECOND[:10])
+            log.seek(0)
+            barriers = 0
+
+            def barrier():
+                nonlocal barriers
+                barriers += 1
+                if barriers == 1:
+                    sleep(0.6)
+                    position = log.tell()
+                    log.seek(0, 2)
+                    log.write(SECOND[10:])
+                    log.seek(position)
+
+            lines, first, last = bench['observe'](log, 0, barrier)
+            self.assertEqual(lines, [FIRST, SECOND])
+            self.assertEqual(first, 0)
+            self.assertGreaterEqual(last, 750)
+            self.assertEqual(barriers, 2)
+
+    def test_pause_after_delayed_first_submission(self):
+        now = 0.7
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - seconds < 1 <= now:
+                position = log.tell()
+                log.seek(0, 2)
+                log.write(SECOND)
+                log.seek(position)
+
+        with TemporaryFile('w+') as log, patch('time.monotonic', lambda: now), patch('time.sleep', sleep):
+            log.write(FIRST)
+            log.seek(0)
+            lines, first, last = bench['observe'](log, 0, lambda: None)
+            self.assertEqual(lines, [FIRST, SECOND])
+            self.assertEqual(first, 700)
+            self.assertGreaterEqual(last, 1000)
+            self.assertGreaterEqual(now, 1.15)
+
+    def test_no_submission_times_out(self):
+        with patch('time.monotonic', side_effect=[1, 1, 11]), patch('time.sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'did not submit'):
+                bench['observe'](StringIO(FIRST.replace('true', 'false')), 0, lambda: None)
+
+
+if __name__ == '__main__':
+    unittest.main()

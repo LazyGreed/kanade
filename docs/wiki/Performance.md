@@ -45,6 +45,24 @@ After the rounds, the script measures six interactions on one output with motion
 
 With dbus-python and PyGObject, the script also simulates logind sleep and wake on a private bus and checks that Kanade reacquires its sleep inhibitor. A **SKIP** means that check did not run. Run [scripts/stress-test](../../scripts/stress-test) to test the measurements and failure handling without a compositor.
 
+## Compare Quick Settings reopen paths
+
+Use the stress script’s prerequisites, Bubblewrap (`bwrap`) with user namespaces and a release build. [scripts/reopen](../../scripts/reopen) starts a fresh temporary home and private bus with motion enabled. It verifies that Umbriel reports one 1280×720 headless output at the requested refresh rate.
+
+```sh
+scripts/reopen target/release/kanade --hz 120 --rounds 5
+scripts/reopen target/release/kanade --hz 144 --rounds 5
+scripts/reopen-test
+```
+
+The session uses light Paper with appearance sync off. The Dock starts without pinned apps so its icons do not warm the renderer. Quick Settings shows both numeric readouts. Volume defaults to 0 with Pulse pointed at an absent private socket. Bubblewrap mounts a read-only fixture at `/sys/class/backlight` for 65% brightness. The script sends no level changes.
+
+`startup` covers shell launch. `cold` is the first Quick Settings visit in that process. OS caches remain intact. Each round opens Quick Settings after collapse (`reopen`), collapses it again, opens Calendar (`calendar`), switches directly to Quick Settings (`switch`) and closes it. Compare matching round numbers on the same machine and build profile.
+
+The first and last observed times run from process or CLI launch to the poll that sees each Island submission. These upper bounds include process startup and scheduling. The script polls every millisecond for at least 400 ms after the first observed submission to cover the opening animation. It also requires 150 ms without Island redraws and checks renderer status for work still in progress. Neither wait counts toward the last submission time unless more frames arrive. A delayed callback can outlast that check, and an unrelated Island update during a transition can extend it.
+
+Work includes the first submitted redraw and reports each transition’s peak. Gaps start fresh per command and include intervening skipped redraws. Misses compare CPU work and redraw intervals to the configured period. Headless timing cannot establish physical presentation. RSS is a renderer snapshot. Baseline and final idle rows count all windows over three seconds after one second to settle.
+
 ## Check a budget
 
 For idle checks add `--max-cpu` in percent or `--max-rss` in MiB. For frames add `--hz 120 --max-misses 2` to allow two overruns at 120 Hz. With `--hz` alone the CPU allowance is zero. Add `--max-gap-misses 2` to allow up to two long gaps separately. This check requires measured intervals. Exit 1 means a budget was exceeded, exit 2 means invalid arguments or unavailable measurements.

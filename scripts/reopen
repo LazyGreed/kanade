@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Compare Quick Settings after collapse and directly from Calendar under Umbriel.
+
+scripts/reopen target/release/kanade --hz 120 --rounds 5
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess as sp
+import sys
+from tempfile import TemporaryDirectory
+import time
+
+
+stress = runpy.run_path(str(Path(__file__).with_name('stress')))
+smoke = stress['smoke']
+perf = stress['perf']
+complete_lines = stress['complete_lines']
+service = smoke['service']
+wait_for = smoke['wait_for']
+
+
+def setup(home):
+    env = smoke['setup'](home, 'umbriel')
+    # A disconnected Pulse client still supplies the numeric default volume.
+    env.update(KANADE_FRAMES='1', KANADE_REDUCED_MOTION='0',
+               PULSE_SERVER=f'unix:{home}/absent', PIPEWIRE_RUNTIME_DIR=str(home))
+    settings = home / 'config/kanade/config.toml'
+    config = settings.read_text()
+    # Smoke's pinned apps warm the renderer before the first controls visit.
+    for key, value in [('pinned', '[]'), ('audio', 'true'), ('brightness', 'true')]:
+        original, = (line for line in config.splitlines() if line.startswith(f'{key} = '))
+        config = config.replace(original, f'{key} = {value}')
+    settings.write_text(config + '''[appearance]
+finish = "paper"
+tone = "light"
+sync = false
+[brightness]
+backend = "backlight"
+''')
+    device = home / 'backlight/fixture'
+    device.mkdir(parents=True)
+    (device / 'brightness').write_text('65\n')
+    (device / 'max_brightness').write_text('100\n')
+    return env
+
+
+def renderer_command(home, binary):
+    return ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--dev-bind', '/dev/dri', '/dev/dri',
+            '--ro-bind', home / 'backlight', '/sys/class/backlight', '--', binary]
+
+
+def check_output(outputs, hz):
+    if len(outputs) != 1 or outputs[0]['name'] != 'HEADLESS-1' or not outputs[0]['enabled']:
+        raise RuntimeError('expected only HEADLESS-1 enabled')
+    modes = [(m['width'], m['height'], m['refresh_mhz']) for m in outputs[0]['modes'] if m['current']]
+    if modes != [(1280, 720, hz * 1000)]:
+        raise RuntimeError(f'unexpected current modes {modes}')
+
+
+def steps(rounds):
+    yield 'cold', 'controls', 'open'
+    yield 'collapse', 'controls', 'close'
+    for i in range(1, rounds + 1):
+        yield f'reopen-{i}', 'controls', 'open'
+        yield f'collapse-{i}', 'controls', 'close'
+        yield f'calendar-{i}', 'calendar', 'open'
+        yield f'switch-{i}', 'controls', 'open'
+        yield f'close-{i}', 'controls', 'close'
+
+
+def check_before_command(log, label):
+    if perf['measurements'](complete_lines(log), 'kanade')[1]:
+        raise RuntimeError(f'unexpected Island submission before {label}')
+    if log.tell() != os.fstat(log.fileno()).st_size:
+        raise RuntimeError(f'pending renderer log bytes before {label}')
+
+
+def observe(log, start, barrier):
+    lines = []
+    first = last = quiet_since = None
+    while time.monotonic() - start < 10:
+        batch = list(complete_lines(log))
+        lines.extend(batch)
+        for name, _, work in perf['records'](batch):
+            if name == 'kanade':
+                quiet_since = time.monotonic()
+                if work is not None:
+                    last = quiet_since
+                    if first is None:
+                        first = last
+        # Keep watching through the full opening animation, even after an early pause.
+        if first is not None and time.monotonic() >= max(first + 0.4, quiet_since + 0.15):
+            # A slow draw can block the event loop for longer than the quiet period.
+            barrier()
+            if log.tell() == os.fstat(log.fileno()).st_size:
+                return lines, (first - start) * 1000, (last - start) * 1000
+        time.sleep(0.001)
+    raise RuntimeError('Island did not submit and settle within 10 seconds')
+
+
+def report(label, hz, pid, lines, first, last):
+    redraws, work, gaps = perf['measurements'](lines, 'kanade')
+    if not work:
+        raise RuntimeError(f'{label}: no Island submissions')
+    first_work = next(ns for name, _, ns in perf['records'](lines) if name == 'kanade' and ns is not None)
+    rss = perf['sample'](pid)[3] * os.sysconf('SC_PAGE_SIZE') / 2**20
+    print(f'{label} first_observed_ms={first:.3f} last_observed_ms={last:.3f} '
+          f'redraws={redraws} submitted={len(work)} first_work_ms={first_work/1e6:.3f} '
+          f'peak_work_ms={work[-1]/1e6:.3f} '
+          f'p95_work_ms={perf["percentile"](work, 95):.3f} '
+          f'work_misses={sum(ns * hz > 1e9 for ns in work)} gaps={len(gaps)} '
+          f'peak_gap_ms={gaps[-1]/1e6 if gaps else "unavailable"} '
+          f'gap_misses={sum(ns * hz > 1e9 for ns in gaps) if gaps else "unavailable"} '
+          f'rss_mib={rss:.3f}', flush=True)
+    if label != 'startup' and not gaps:
+        raise RuntimeError(f'{label}: no Island submission intervals')
+
+
+def exercise(args, env, shell, log, launched):
+    def status():
+        result = sp.run([args.binary, 'status'], env=env, timeout=10, text=True, capture_output=True)
+        return result.stdout.splitlines() if result.returncode == 0 else []
+
+    def check_renderer():
+        stress['renderer'](status(), pid)
+
+    startup = observe(log, launched, lambda: wait_for('Kanade status', status, shell))
+    pid = stress['renderer'](status())
+    report('startup', args.hz, pid, *startup)
+    wait_for('Island and Dock', lambda: stress['layers_ready'](
+        sp.check_output(['umbriel', 'layers'], env=env, timeout=10, text=True), False), shell)
+    stress['idle']('baseline', pid, log, 3)
+    for label, surface, action in steps(args.rounds):
+        check_before_command(log, label)
+        start = time.monotonic()
+        with sp.Popen([args.binary, surface, action], env=env, stdout=sp.DEVNULL) as command:
+            try:
+                def barrier():
+                    if command.wait(timeout=10):
+                        raise RuntimeError(f'{surface} {action} failed')
+                    check_renderer()
+
+                sample = observe(log, start, barrier)
+            finally:
+                if command.poll() is None:
+                    command.kill()
+        report(label, args.hz, pid, *sample)
+    stress['idle']('final', pid, log, 3)
+    check_renderer()
+    stress['frames'](log)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('binary', type=Path)
+    parser.add_argument('--hz', type=int, choices=(120, 144), default=120)
+    parser.add_argument('--rounds', type=int, default=5)
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error('rounds must be positive')
+    args.binary = args.binary.resolve(strict=True)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    with TemporaryDirectory(prefix='kanade-reopen-') as directory:
+        home = Path(directory).resolve()
+        env = setup(home)
+        config = home / 'compositor.conf'
+        with config.open('a') as file:
+            file.write(f'[output."HEADLESS-1"]\nmode = "1280x720@{args.hz}"\n')
+        with service(['dbus-daemon', '--nofork', f'--config-file={home}/bus.conf'], env) as bus:
+            wait_for('private bus', (home / 'bus').is_socket, bus)
+            with service(['umbriel', '-c', config], env) as wm:
+                env['WAYLAND_DISPLAY'] = wait_for('Wayland socket', lambda: next(
+                    (p.name for p in home.glob('wayland-*') if p.is_socket()), None), wm)
+                outputs = sp.check_output(['umbriel', 'outputs', '--json'], env=env, timeout=10)
+                check_output(json.loads(outputs), args.hz)
+                print(f'HEADLESS-1 1280x720 hz={args.hz} rounds={args.rounds} window=kanade', flush=True)
+                path = home / 'renderer.log'
+                with path.open('w') as output, path.open(errors='replace') as log:
+                    launched = time.monotonic()
+                    with sp.Popen(renderer_command(home, args.binary), env=env, stdout=output, stderr=output,
+                                  start_new_session=True) as shell:
+                        try:
+                            exercise(args, env, shell, log, launched)
+                        finally:
+                            try:
+                                os.killpg(shell.pid, signal.SIGTERM)
+                                shell.wait(timeout=4)
+                            except sp.TimeoutExpired:
+                                os.killpg(shell.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, sp.SubprocessError) as error:
+        sys.exit(f'FAIL {error}')
