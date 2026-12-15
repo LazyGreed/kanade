@@ -140,10 +140,7 @@ impl State {
         let rules = self.rules.as_ref()?;
         let mut now = Snapshot::default();
         if modules::on("battery") {
-            let level = *BatteryLevel::read();
-            if !level.charging {
-                now.battery = level.percent;
-            }
+            now.battery = BatteryLevel::read().draining_percent();
         }
         now.casting = modules::on("privacy") && Privacy::read().casting();
         let (app, output) = focus();

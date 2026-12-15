@@ -53,12 +53,17 @@ const POWER_SUPPLIES: &str = "/sys/class/power_supply";
 pub struct BatteryLevel {
     pub percent: Option<u8>,
     pub charging: bool,
+    pub draining: bool,
 }
 
 impl BatteryLevel {
     // whether the machine has a battery now: a desktop's Rest has none to show, a hot-plugged one shows
     pub fn present(self) -> bool {
         self.percent.is_some()
+    }
+
+    pub fn draining_percent(self) -> Option<u8> {
+        self.percent.filter(|_| self.draining)
     }
 }
 
@@ -67,6 +72,7 @@ impl From<Reading> for BatteryLevel {
         BatteryLevel {
             percent: reading.present.then_some(reading.percent).flatten(),
             charging: reading.charging,
+            draining: reading.draining,
         }
     }
 }
@@ -725,6 +731,16 @@ mod tests {
         let unsure = Reading::of(&[cell("Unknown", Some(3), None)]);
         assert!(!unsure.draining);
         assert_eq!(charge(None, unsure, AT), None);
+    }
+
+    #[test]
+    fn battery_automation_requires_confirmed_discharge() {
+        let unknown = BatteryLevel::from(Reading::of(&[cell("Unknown", Some(3), None)]));
+        assert_eq!(unknown.percent, Some(3));
+        assert!(!unknown.charging);
+        assert_eq!(unknown.draining_percent(), None);
+        assert_eq!(BatteryLevel::from(draining(3)).draining_percent(), Some(3));
+        assert_eq!(BatteryLevel::from(plugged(3)).draining_percent(), None);
     }
 
     #[test]
