@@ -81,6 +81,12 @@ impl Backend {
         stream.set_write_timeout(Some(TIMEOUT))?;
         Ok(stream)
     }
+    fn uses_lua(&self, peer: UCred) -> io::Result<bool> {
+        match self {
+            Self::Hyprland(_) => hyprland::uses_lua(self.socket(peer)?),
+            Self::Sway(_) => Ok(false),
+        }
+    }
     fn snapshot(&self, peer: UCred) -> io::Result<Seen> {
         match self {
             Self::Sway(_) => sway::snapshot(self.socket(peer)?),
@@ -200,6 +206,7 @@ fn complete(seen: &mut Seen) {
 
 struct Session {
     stream: u64,
+    revision: u64,
     peer: UCred,
     handles: Handles,
     seen: Seen,
@@ -237,7 +244,8 @@ pub(crate) fn follow(backend: &Backend) {
     loop {
         let started = Instant::now();
         let _ = listen(backend);
-        if SESSION.locked().take().is_some() {
+        SESSION.locked().take();
+        if Niri::read().connected {
             *Niri::write() = Niri::default();
             niri::publish_workspace_windows(None);
         }
@@ -250,41 +258,84 @@ fn listen(backend: &Backend) -> io::Result<()> {
     if matches!(backend, Backend::Sway(_)) {
         sway::subscribe(&mut events)?;
     }
-    let mut events = BufReader::new(events);
     let stream = fresh();
+    *SESSION.locked() = Some(Session {
+        stream,
+        revision: fresh(),
+        peer,
+        handles: Handles::default(),
+        seen: Seen::default(),
+    });
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::scope(|scope| {
+        scope.spawn(|| drain(backend, &events, &SESSION, tx));
+        let mut initial = true;
+        let result = loop {
+            match refresh(&SESSION, || backend.snapshot(peer), initial) {
+                Err(e) => break Err(e),
+                Ok(Some(seen)) => {
+                    initial = false;
+                    *Niri::write() = Niri {
+                        stream_id: stream,
+                        connected: true,
+                        seen: seen.clone(),
+                    };
+                    niri::publish_workspace_windows(Some(&seen.windows));
+                }
+                Ok(None) => {}
+            }
+            if rx.recv().is_err() {
+                break Err(stale());
+            }
+        };
+        // Wake a blocked reader on snapshot failure before joining it.
+        let _ = events.shutdown(std::net::Shutdown::Both);
+        result
+    })
+}
+
+fn drain(
+    backend: &Backend,
+    events: &UnixStream,
+    session: &Mutex<Option<Session>>,
+    tx: std::sync::mpsc::SyncSender<()>,
+) {
+    let mut reader = BufReader::new(events);
     loop {
-        let mut seen = backend.snapshot(peer)?;
-        let mut handles = SESSION
-            .locked()
-            .as_ref()
-            .filter(|s| s.stream == stream)
-            .map(|s| s.handles.clone())
-            .unwrap_or_default();
-        handles.bind(&mut seen);
-        complete(&mut seen);
-        if !SESSION
-            .locked()
-            .as_ref()
-            .is_some_and(|old| old.stream == stream && old.seen == seen)
-        {
-            *SESSION.locked() = Some(Session {
-                stream,
-                peer,
-                handles,
-                seen: seen.clone(),
-            });
-            *Niri::write() = Niri {
-                stream_id: stream,
-                connected: true,
-                seen: seen.clone(),
-            };
-            niri::publish_workspace_windows(Some(&seen.windows));
+        let event = match backend {
+            Backend::Sway(_) => sway::event(&mut reader),
+            Backend::Hyprland(_) => hyprland::event(&mut reader, session),
+        };
+        if event.is_err() {
+            session.locked().take();
+            return;
         }
-        match backend {
-            Backend::Sway(_) => sway::event(&mut events)?,
-            Backend::Hyprland(_) => hyprland::event(&mut events, &SESSION)?,
-        }
+        // Coalesce refreshes, never block lifecycle events behind snapshot I/O.
+        let _ = tx.try_send(());
     }
+}
+
+fn refresh(
+    session: &Mutex<Option<Session>>,
+    snapshot: impl FnOnce() -> io::Result<Seen>,
+    initial: bool,
+) -> io::Result<Option<Seen>> {
+    let (revision, mut handles) = {
+        let state = session.locked();
+        let s = state.as_ref().ok_or_else(stale)?;
+        (s.revision, s.handles.clone())
+    };
+    let mut seen = snapshot()?;
+    handles.bind(&mut seen);
+    complete(&mut seen);
+    let mut state = session.locked();
+    let s = state.as_mut().ok_or_else(stale)?;
+    if s.revision != revision || (!initial && s.seen == seen) {
+        return Ok(None);
+    }
+    s.handles = handles;
+    s.seen = seen.clone();
+    Ok(Some(seen))
 }
 
 #[derive(Clone, Copy)]
@@ -296,7 +347,7 @@ pub(crate) enum Action {
 }
 pub(crate) fn focus_workspace(id: u64) -> io::Result<Acted> {
     let backend = backend().ok_or_else(unsupported)?;
-    let (peer, stream, raw) = {
+    let (peer, revision, raw) = {
         let state = SESSION.locked();
         let session = state.as_ref().ok_or_else(stale)?;
         let raw = session
@@ -305,8 +356,9 @@ pub(crate) fn focus_workspace(id: u64) -> io::Result<Acted> {
             .iter()
             .find_map(|(raw, handle)| (*handle == id).then_some(*raw))
             .ok_or_else(stale)?;
-        (session.peer, session.stream, raw)
+        (session.peer, session.revision, raw)
     };
+    let lua = backend.uses_lua(peer)?;
     let now = backend.snapshot(peer)?;
     let workspace = now
         .workspaces
@@ -318,14 +370,14 @@ pub(crate) fn focus_workspace(id: u64) -> io::Result<Acted> {
         || !SESSION
             .locked()
             .as_ref()
-            .is_some_and(|s| s.stream == stream && s.handles.workspaces.get(&raw) == Some(&id))
+            .is_some_and(|s| s.revision == revision && s.handles.workspaces.get(&raw) == Some(&id))
     {
         return Err(stale());
     }
     match backend {
         Backend::Sway(_) => sway::send(socket, raw, Action::FocusWorkspace, Some(workspace)),
         Backend::Hyprland(_) => {
-            hyprland::send(socket, raw, Action::FocusWorkspace, Some(workspace))
+            hyprland::send(socket, raw, Action::FocusWorkspace, Some(workspace), lua)
         }
     }
 }
@@ -351,7 +403,7 @@ pub(crate) fn dispatch(
     current: impl Fn() -> bool,
 ) -> io::Result<Acted> {
     let backend = backend().ok_or_else(unsupported)?;
-    let (peer, stream, mut handles, source) = {
+    let (peer, stream, revision, mut handles, source) = {
         let state = SESSION.locked();
         let session = state.as_ref().ok_or_else(stale)?;
         let source = session
@@ -367,10 +419,12 @@ pub(crate) fn dispatch(
         (
             session.peer,
             session.stream,
+            session.revision,
             session.handles.clone(),
             source,
         )
     };
+    let lua = backend.uses_lua(peer)?;
     let mut now = backend.snapshot(peer)?;
     let raw = now
         .windows
@@ -403,12 +457,12 @@ pub(crate) fn dispatch(
         || !SESSION
             .locked()
             .as_ref()
-            .is_some_and(|s| s.confirms(stream, raw, id, source, target))
+            .is_some_and(|s| s.revision == revision && s.confirms(stream, raw, id, source, target))
     {
         return Err(stale());
     }
     match backend {
         Backend::Sway(_) => sway::send(socket, raw, action, destination.as_ref()),
-        Backend::Hyprland(_) => hyprland::send(socket, raw, action, destination.as_ref()),
+        Backend::Hyprland(_) => hyprland::send(socket, raw, action, destination.as_ref(), lua),
     }
 }

@@ -34,24 +34,18 @@ pub(super) fn event(reader: &mut impl BufRead, session: &Mutex<Option<Session>>)
         match kind {
             "closewindow" => {
                 if let Some(id) = address(data) {
-                    session
-                        .locked()
-                        .as_mut()
-                        .ok_or_else(stale)?
-                        .handles
-                        .windows
-                        .remove(&id);
+                    let mut state = session.locked();
+                    let s = state.as_mut().ok_or_else(stale)?;
+                    s.handles.windows.remove(&id);
+                    s.revision = fresh();
                 }
             }
             "destroyworkspacev2" => {
                 if let Some(id) = data.split(',').next().and_then(|id| id.parse::<i64>().ok()) {
-                    session
-                        .locked()
-                        .as_mut()
-                        .ok_or_else(stale)?
-                        .handles
-                        .workspaces
-                        .remove(&(id as u64));
+                    let mut state = session.locked();
+                    let s = state.as_mut().ok_or_else(stale)?;
+                    s.handles.workspaces.remove(&(id as u64));
+                    s.revision = fresh();
                 }
             }
             "activelayout" | "submap" | "screencast" | "openlayer" | "closelayer" => continue,
@@ -133,9 +127,16 @@ fn parse(monitors: &Json, spaces: &Json, clients: &Json, active: &Json) -> io::R
     }
     Ok(seen)
 }
-fn command(id: u64, action: Action, dest: Option<&WorkspaceInfo>) -> io::Result<String> {
+pub(super) fn uses_lua(socket: UnixStream) -> io::Result<bool> {
+    let status = request(socket, "j/status")?;
+    // Older Hyprland releases return plain text for an unknown command.
+    Ok(serde_json::from_slice::<Json>(&status).is_ok_and(|s| s["configProvider"] == "lua"))
+}
+fn command(id: u64, action: Action, dest: Option<&WorkspaceInfo>, lua: bool) -> io::Result<String> {
     let selector = format!("address:0x{id:x}");
     let op = match action {
+        Action::Focus if lua => format!(r#"hl.dsp.focus({{window="{selector}"}})"#),
+        Action::Close if lua => format!(r#"hl.dsp.window.close({{window="{selector}"}})"#),
         Action::Focus => format!("focuswindow {selector}"),
         Action::Close => format!("closewindow {selector}"),
         Action::Move(_) | Action::FocusWorkspace => {
@@ -151,12 +152,19 @@ fn command(id: u64, action: Action, dest: Option<&WorkspaceInfo>) -> io::Result<
                 {
                     return Err(unsupported());
                 }
-                format!("name:{name}")
+                if lua {
+                    format!(r#""name:{name}""#)
+                } else {
+                    format!("name:{name}")
+                }
             };
-            if matches!(action, Action::FocusWorkspace) {
-                format!("workspace {target}")
-            } else {
-                format!("movetoworkspacesilent {target},{selector}")
+            match (lua, matches!(action, Action::FocusWorkspace)) {
+                (true, true) => format!("hl.dsp.focus({{workspace={target}}})"),
+                (true, false) => format!(
+                    r#"hl.dsp.window.move({{window="{selector}",workspace={target},follow=false}})"#
+                ),
+                (false, true) => format!("workspace {target}"),
+                (false, false) => format!("movetoworkspacesilent {target},{selector}"),
             }
         }
     };
@@ -167,8 +175,9 @@ pub(super) fn send(
     id: u64,
     action: Action,
     dest: Option<&WorkspaceInfo>,
+    lua: bool,
 ) -> io::Result<Acted> {
-    let command = command(id, action, dest)?;
+    let command = command(id, action, dest, lua)?;
     match request(socket, &command) {
         Ok(reply) if reply.trim_ascii() == b"ok" => Ok(Acted::Done),
         Ok(_) => Err(io::Error::other("Hyprland refused window action")),
@@ -180,12 +189,103 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn lua_dispatch_uses_explicit_targets() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server.write_all(br#"{"configProvider":"lua"}"#).unwrap();
+        server.shutdown(std::net::Shutdown::Write).unwrap();
+        assert!(uses_lua(client).unwrap());
+        let mut query = [0; 8];
+        server.read_exact(&mut query).unwrap();
+        assert_eq!(&query, b"j/status");
+        assert_eq!(
+            command(0xabc, Action::Focus, None, true).unwrap(),
+            r#"/dispatch hl.dsp.focus({window="address:0xabc"})"#
+        );
+        assert_eq!(
+            command(0xabc, Action::Close, None, true).unwrap(),
+            r#"/dispatch hl.dsp.window.close({window="address:0xabc"})"#
+        );
+        let mut seen = parse(
+            &json!([{"name":"DP"}]),
+            &json!([{"id":3,"name":"3","monitor":"DP"}]),
+            &json!([]),
+            &json!({}),
+        )
+        .unwrap();
+        let ws = &mut seen.workspaces[0];
+        assert_eq!(
+            command(3, Action::FocusWorkspace, Some(ws), true).unwrap(),
+            "/dispatch hl.dsp.focus({workspace=3})"
+        );
+        assert_eq!(
+            command(0xabc, Action::Move(3), Some(ws), true).unwrap(),
+            r#"/dispatch hl.dsp.window.move({window="address:0xabc",workspace=3,follow=false})"#
+        );
+        ws.id = (-1i64) as u64;
+        ws.name = Some(r#"notes"})"#.into());
+        assert!(command(0xabc, Action::Move(3), Some(ws), true).is_err());
+    }
+
+    #[test]
+    fn queued_close_invalidates_dispatch_and_discards_in_flight_refresh() {
+        let raw = parse(
+            &json!([{"name":"DP"}]),
+            &json!([{"id":1,"name":"1","monitor":"DP"}]),
+            &json!([{"address":"0xabc","workspace":{"id":1}}]),
+            &json!({}),
+        )
+        .unwrap();
+        let (events, writer) = UnixStream::pair().unwrap();
+        let session = Mutex::new(Some(Session {
+            stream: 42,
+            revision: fresh(),
+            peer: socket_peercred(&events).unwrap(),
+            handles: Handles::default(),
+            seen: Seen::default(),
+        }));
+        let first = refresh(&session, || Ok(raw.clone()), true)
+            .unwrap()
+            .unwrap();
+        let id = first.windows[0].id;
+        let source = first.workspaces[0].id;
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        std::thread::scope(|scope| {
+            let mut writer = writer;
+            scope.spawn(|| drain(&Backend::Hyprland(PathBuf::new()), &events, &session, tx));
+            let delayed = refresh(
+                &session,
+                || {
+                    writer.write_all(b"activewindow>>foot,term\nclosewindow>>abc\n")?;
+                    rx.recv_timeout(TIMEOUT).unwrap();
+                    rx.recv_timeout(TIMEOUT).unwrap();
+                    assert!(
+                        !session
+                            .locked()
+                            .as_ref()
+                            .unwrap()
+                            .confirms(42, 0xabc, id, source, None)
+                    );
+                    let mut replacement = raw.clone();
+                    replacement.windows[0].title = "replacement".into();
+                    Ok(replacement)
+                },
+                false,
+            )
+            .unwrap();
+            assert!(delayed.is_none());
+            let next = refresh(&session, || Ok(raw), false).unwrap().unwrap();
+            assert_ne!(next.windows[0].id, id);
+            assert_eq!(next.workspaces, first.workspaces);
+        });
+    }
+
+    #[test]
     fn address_reuse_does_not_revive_old_handles() {
         let raw=parse(&json!([{"name":"DP-2","focused":true,"activeWorkspace":{"id":-1337}}]),&json!([{"id":-1337,"name":"notes","monitor":"DP-2"},{"id":-99,"name":"special:term","monitor":"DP-2"}]),&json!([{"address":"0xabc","workspace":{"id":-1337},"class":"foot","size":[800,600]},{"address":"0x123","workspace":{"id":-99}}]),&json!({"address":"0xabc"})).unwrap();
         assert_eq!(raw.windows.len(), 1);
         assert!(raw.windows[0].is_focused);
         assert_eq!(
-            command(0xabc, Action::Move(1), Some(&raw.workspaces[0])).unwrap(),
+            command(0xabc, Action::Move(1), Some(&raw.workspaces[0]), false).unwrap(),
             "/dispatch movetoworkspacesilent name:notes,address:0xabc"
         );
         let mut handles = Handles::default();
@@ -199,6 +299,7 @@ mod tests {
         let (socket, _other) = UnixStream::pair().unwrap();
         let session = Mutex::new(Some(Session {
             stream: 42,
+            revision: fresh(),
             peer: socket_peercred(&socket).unwrap(),
             handles,
             seen: first.clone(),
