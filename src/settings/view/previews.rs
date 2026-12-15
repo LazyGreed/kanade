@@ -4,7 +4,7 @@ use crate::config::{Appearance, Config, Transition};
 use crate::island::motion::Mode;
 use crate::look::{Corners, Finish, LockBackdrop, LockMedia, Tone};
 use kanade_runtime::{Bitmap, Image};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 #[derive(PartialEq)]
@@ -30,10 +30,17 @@ struct LockSample {
     avatar: bool,
 }
 
+thread_local! {
+    static LAST_LOCK: RefCell<Option<(LockSample, Arc<Bitmap>)>> = const { RefCell::new(None) };
+    static LANDSCAPES: RefCell<Option<[Arc<Bitmap>; 2]>> = const { RefCell::new(None) };
+}
+
+pub(in crate::settings) fn release_previews() {
+    LAST_LOCK.take();
+    LANDSCAPES.take();
+}
+
 fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
-    thread_local! {
-        static LAST: RefCell<Option<(LockSample, Arc<Bitmap>)>> = const { RefCell::new(None) };
-    }
     // The file snapshot has the lock choices, but omits profile, scheduled tone and contrast resolution.
     let live = crate::config::get();
     let a = &live.appearance;
@@ -58,7 +65,7 @@ fn lock_bitmap(config: &Config) -> Option<Arc<Bitmap>> {
         blur: a.blur_enabled,
         avatar: config.lock_avatar,
     };
-    LAST.with_borrow_mut(|last| {
+    LAST_LOCK.with_borrow_mut(|last| {
         if let Some((sample, bitmap)) = last
             && *sample == key
         {
@@ -189,8 +196,33 @@ fn landscape(tone: Tone) -> Arc<Bitmap> {
     Arc::new(Bitmap::from_rgba(W, H, pixels))
 }
 
-static LANDSCAPES: LazyLock<[Arc<Bitmap>; 2]> =
-    LazyLock::new(|| [landscape(Tone::Light), landscape(Tone::Dark)]);
+fn landscapes() -> [Arc<Bitmap>; 2] {
+    LANDSCAPES.with_borrow_mut(|cache| {
+        cache
+            .get_or_insert_with(|| [landscape(Tone::Light), landscape(Tone::Dark)])
+            .clone()
+    })
+}
+
+#[test]
+fn releasing_previews_drops_cached_pixels_and_allows_reopening() {
+    let cfg = Config::default();
+    let lock = Arc::downgrade(&lock_bitmap(&cfg).unwrap());
+    let pair = landscapes().each_ref().map(Arc::downgrade);
+    assert!(lock.upgrade().is_some());
+    for (cached, current) in pair.iter().zip(landscapes()) {
+        assert!(Arc::ptr_eq(&cached.upgrade().unwrap(), &current));
+    }
+
+    release_previews();
+    assert!(lock.upgrade().is_none());
+    assert!(pair.iter().all(|bitmap| bitmap.upgrade().is_none()));
+    release_previews();
+
+    assert!(lock_bitmap(&cfg).is_some());
+    let [light, dark] = landscapes();
+    assert!(light.pixels != dark.pixels);
+}
 
 #[derive(Default)]
 struct Playback {
@@ -247,14 +279,13 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
         if progress < 1.0 {
             kanade_runtime::request_frame();
         }
-        let from = usize::from(player.reverse);
-        let image = Image::transition(
-            Arc::clone(&LANDSCAPES[from]),
-            Arc::clone(&LANDSCAPES[1 - from]),
-            kind,
-            progress,
-            (0.5, 0.5),
-        );
+        let [light, dark] = landscapes();
+        let (from, to) = if player.reverse {
+            (dark, light)
+        } else {
+            (light, dark)
+        };
+        let image = Image::transition(from, to, kind, progress, (0.5, 0.5));
         (image, kind)
     });
     let replay = text_button(
@@ -361,7 +392,6 @@ fn chooser_exposes_all_transitions_and_replay() {
     for kind in ["liquid", "ink", "pixelate", "burn", "depth"] {
         assert!(options.names.contains(&kind));
     }
-    assert!(LANDSCAPES[0].pixels != LANDSCAPES[1].pixels);
     let mut settings = Settings::default();
     let roles = Palette::notebook(Tone::Dark);
     for &kind in options.names {
