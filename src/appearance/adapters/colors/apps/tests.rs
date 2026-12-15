@@ -138,7 +138,7 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
             sync(&root, Themes::new(&scheme, tone, "")).unwrap();
             let roles = scheme.roles(tone);
             let gtk = render(GTK, roles).unwrap();
-            let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
+            let kitty = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
             let qt = render(QT, roles).unwrap();
             let browser = fs::read_to_string(root.join("kanade/browser.css")).unwrap();
             let selected = browser.split_once("prefers-color-scheme:").unwrap().0;
@@ -204,15 +204,18 @@ fn browser_defaults_to_selected_tone_and_scopes_overrides_to_chrome() {
 }
 
 #[test]
-fn foot_uses_kitty_ansi_without_hex_prefixes() {
-    let scheme = scheme();
+fn foot_matches_kitty_ansi_except_for_light_color7() {
+    let mut scheme = scheme();
+    scheme
+        .light
+        .insert("outline_variant".into(), "#c6c6c9".into());
     let foot = foot_colors(&scheme, Tone::Light).unwrap();
     assert!(generated(&foot));
     assert_eq!(foot.matches(HEADER).count(), 1);
     let (_, palettes) = foot.split_once("[colors-dark]\n").unwrap();
     let (dark, light) = palettes.split_once("[colors-light]\n").unwrap();
     for (tone, palette) in [(Tone::Dark, dark), (Tone::Light, light)] {
-        let kitty = render(KITTY, &terminal_roles(&scheme, tone).unwrap()).unwrap();
+        let kitty = render(KITTY, &kitty_roles(&scheme, tone).unwrap()).unwrap();
         let colors: BTreeMap<_, _> = palette
             .lines()
             .map(|line| line.split_once('=').unwrap())
@@ -225,7 +228,13 @@ fn foot_uses_kitty_ansi_without_hex_prefixes() {
         for i in 0..16 {
             let group = if i < 8 { "regular" } else { "bright" };
             let hex = colors[format!("{group}{}", i % 8).as_str()];
-            assert!(kitty.contains(&format!("color{i} #{hex}\n")));
+            if tone == Tone::Light && i == 7 {
+                assert_eq!(hex, "c6c6c9");
+                assert!(kitty.contains("inactive_border_color #c6c6c9\n"));
+                assert!(kitty.contains("color7 #5f6165\n"));
+            } else {
+                assert!(kitty.contains(&format!("color{i} #{hex}\n")));
+            }
         }
     }
 }
