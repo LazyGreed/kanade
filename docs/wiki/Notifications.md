@@ -27,7 +27,7 @@ Expand a stack first. Choose **Snooze 10m** to hide one card and its banner for 
 
 Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Snooze timers live in memory and end when Kanade exits.
 
-To dismiss one card, drag its picture or text left or right at least 64 logical pixels and release inside the window. Drag back before releasing to cancel. A swipe never dismisses a whole stack.
+Drag a card’s picture or text left or right until **Dismiss** appears, then release inside the window. Move at least 64 logical pixels horizontally and at least twice as far sideways as vertically. Drag back until the label disappears to cancel. A swipe never dismisses a whole stack.
 
 ## Filter by app
 
@@ -55,6 +55,8 @@ Use the app name shown on the card. Matching ignores case. The first matching [r
 Expand a stack to see each card's controls. A card shows up to three action buttons supplied by the app. Activating the card body runs its default action or dismisses the card if there is no default.
 
 If the app supports inline replies, click the reply field or focus it and press Enter. Type your reply and press Enter to send it to the app. Blank replies are ignored.
+
+If an app replaces a card, Kanade ignores actions, replies and dismissals aimed at the old version. If the selected card disappears or changes, the first activation key can reveal the new selection. Check the focus ring before pressing again.
 
 ## Do Not Disturb
 
