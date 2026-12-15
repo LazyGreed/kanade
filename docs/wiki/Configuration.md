@@ -331,6 +331,8 @@ critical = 10
 critical_action = "none"
 
 [media]
+# Album artwork in the full media player
+artwork_shape = "theme"
 # what moves beside a playing track
 visualizer = "bars"
 # the current line of a playing track's synced lyrics on the Media Surface, from a .lrc file beside a local track, or also from LRCLIB, which is told the track's title, artist, album and length
@@ -405,6 +407,8 @@ tiles = ["wifi", "bluetooth", "caffeine", "dnd", "night-light", "focus"]
 [wallpaper]
 # the images the Wallpapers Surface shows, else ~/Pictures/Wallpapers; an empty folder is filled once from the Favorites list at https://github.com/ItsTerm1n4l/Wallpapers
 # directory = "~/Pictures/Wallpapers"
+# Thumbnail size in the wallpaper picker
+density = "balanced"
 # Local TOML file listing wallpaper collections
 # collections = "~/Pictures/collections.toml"
 # on, a wallpaper picked in the shell (the Wallpapers Surface, `kanade wallpaper shuffle`) is set on that monitor alone; off, on every monitor. `kanade wallpaper set --output` names one either way
@@ -433,6 +437,8 @@ style = "island"
 # quicklinks = [{ title = "GitHub", url = "https://github.com" }, { argv = ["kitty", "-e", "vim", "~/notes.md"], title = "Notes" }, { argv = ["lookup"], passes_query = true, title = "Look up" }]
 
 [calendar]
+# Start each calendar row on Monday or Sunday
+week_start = "monday"
 # iCalendar (.ics) files and directories of them, read recursively, else $XDG_DATA_HOME/calendars
 # paths = ["~/.local/share/calendars", "~/Documents/holidays.ics"]
 # minutes before a timed event with no reminders of its own to remind of it, 0 for none, min 0-10080

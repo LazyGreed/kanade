@@ -28,6 +28,36 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn surface_choices_round_trip_and_reject_unknown_values() {
+    for (key, default, choices) in [
+        (
+            "wallpaper.density",
+            "balanced",
+            &["compact", "balanced", "large"][..],
+        ),
+        ("calendar.week_start", "monday", &["monday", "sunday"]),
+        (
+            "media.artwork_shape",
+            "theme",
+            &["theme", "square", "rounded", "circle"],
+        ),
+    ] {
+        let kind = &setting(key).unwrap().kind;
+        assert_eq!(kind.value(&Config::default()), Some(Value::from(default)));
+        for choice in choices {
+            let value = Value::from(*choice);
+            let (cfg, problems) = layers(
+                &[&format!("{key} = {value}"), &format!("{key} = 'invalid'")],
+                MIGRATIONS,
+            );
+            assert!(problems[0].is_empty(), "{problems:?}");
+            assert_eq!(problems[1].len(), 1);
+            assert_eq!(kind.value(&cfg), Some(value));
+        }
+    }
+}
+
+#[test]
 fn desktop_effects_are_opt_in() {
     let effects = |cfg: &Config| {
         [
@@ -580,6 +610,7 @@ fn every_key_is_in_the_registry() {
             "battery.low",
             "battery.critical",
             "battery.critical_action",
+            "media.artwork_shape",
             "media.visualizer",
             "media.lyrics",
             "timer.pomodoro.work",
@@ -608,6 +639,7 @@ fn every_key_is_in_the_registry() {
             "desk.place",
             "controls.tiles",
             "wallpaper.directory",
+            "wallpaper.density",
             "wallpaper.collections",
             "wallpaper.per_monitor",
             "wallpaper.transition",
@@ -620,6 +652,7 @@ fn every_key_is_in_the_registry() {
             "launcher.commands",
             "launcher.style",
             "launcher.quicklinks",
+            "calendar.week_start",
             "calendar.paths",
             "calendar.reminder",
             "calendar.subscriptions",

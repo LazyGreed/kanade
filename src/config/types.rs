@@ -51,6 +51,7 @@ pub struct Config {
     // `wallpaper.directory`: where the Launcher finds wallpapers, else ~/Pictures/Wallpapers
     pub wallpapers: Option<String>,
     pub wallpaper_collections: Option<String>,
+    pub wallpaper_density: &'static str,
 
     // `wallpaper.transition` and `wallpaper.transition_duration`: how awww moves to a new wallpaper
     pub transition: Transition,
@@ -68,6 +69,7 @@ pub struct Config {
     // `calendar.paths`: the iCalendar files and directories the calendar reads, else the default
     // directory
     pub calendars: Vec<String>,
+    pub week_start: &'static str,
 
     // `calendar.reminder`: minutes before an event without alarms of its own that it is reminded
     // of, 0 for none
@@ -119,6 +121,7 @@ pub struct Config {
 
     // `media.visualizer`
     pub visualizer: Visualizer,
+    pub artwork_shape: &'static str,
 
     // `media.lyrics`
     pub lyrics: LyricsSource,
@@ -678,6 +681,7 @@ impl Default for Config {
             pinned: Vec::new(),
             wallpapers: None,
             wallpaper_collections: None,
+            wallpaper_density: "balanced",
             transition: Transition::default(),
             wallpaper_per_monitor: true,
             wallpaper_moving: false,
@@ -685,6 +689,7 @@ impl Default for Config {
             wallpaper_gradient: false,
             wallpaper_glow: false,
             calendars: Vec::new(),
+            week_start: "monday",
             reminder: 0,
             subscriptions: Vec::new(),
             subscription_interval: 60,
@@ -712,6 +717,7 @@ impl Default for Config {
             rest: Rest::default(),
             bar: Bar::default(),
             visualizer: Visualizer::default(),
+            artwork_shape: "theme",
             lyrics: LyricsSource::default(),
             ui_describe: UiDescribe::default(),
             lock_backdrop: LockBackdrop::default(),
