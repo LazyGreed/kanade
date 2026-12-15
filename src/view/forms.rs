@@ -711,17 +711,12 @@ fn lead_tile((icon, ink): Lead, side: f32, radius: f32) -> Box<dyn Widget> {
 
 // an action, run on a left click before the click reaches the island
 pub(super) fn action_pill(action: &Action, pills: &Pills) -> Rectangle {
-    pill(action, pills, false, f32::INFINITY)
+    pill(action, pills, f32::INFINITY)
 }
 
 // as `action_pill`, at most `most` wide, its label cut with an ellipsis to fit
 pub(super) fn capped_pill(action: &Action, pills: &Pills, most: f32) -> Rectangle {
-    pill(action, pills, false, most)
-}
-
-// the one action among several the form is for, filled in the island's ink
-pub(super) fn main_pill(action: &Action, pills: &Pills) -> Rectangle {
-    pill(action, pills, true, f32::INFINITY)
+    pill(action, pills, most)
 }
 
 // a pill's label, in the ink it is drawn in
@@ -740,13 +735,9 @@ pub(super) fn pill_width(action: &Action) -> f32 {
     }
 }
 
-fn pill(action: &Action, pills: &Pills, main: bool, most: f32) -> Rectangle {
+fn pill(action: &Action, pills: &Pills, most: f32) -> Rectangle {
     let island = theme::island();
-    let (fill, ink) = if main {
-        (island.primary, island.on_primary)
-    } else {
-        (island.surface_container_high, island.on_surface)
-    };
+    let (fill, ink) = (island.surface_container_high, island.on_surface);
     let width = pill_width(action);
     let (label, width) = if width > most {
         (pill_label(action, ink).elide(), most)
@@ -767,7 +758,7 @@ fn icon_pill(action: &Action, pills: &Pills, icon: Icon) -> Rectangle {
     .child(icon.on(14.0, island.on_surface))
 }
 
-fn pill_button(action: &Action, pills: &Pills, width: f32, fill: Color) -> Rectangle {
+pub(super) fn pill_button(action: &Action, pills: &Pills, width: f32, fill: Color) -> Rectangle {
     let (key, subject, act) = (action.key.clone(), pills.subject.to_owned(), pills.act);
 
     Rectangle::new()
