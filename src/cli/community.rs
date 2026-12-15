@@ -1,4 +1,4 @@
-//! Shared files contain either a preset or one passive plugin v1 snapshot.
+//! Shared files carry appearance preferences and passive plugin v1 snapshots.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -6,7 +6,7 @@ use std::time::Duration;
 use toml::{Table, Value};
 use ureq::{Agent, http::Uri};
 
-use super::{keyed, preset};
+use super::{Reply, keyed, preset};
 use crate::sources::{body, live};
 
 fn field(widget: &Table, key: &str, limit: usize) -> Result<String, String> {
@@ -27,6 +27,10 @@ fn arguments(document: &Table) -> Result<Vec<String>, String> {
         .get("widget")
         .and_then(Value::as_table)
         .ok_or("expected [widget]")?;
+    widget_arguments(widget)
+}
+
+fn widget_arguments(widget: &Table) -> Result<Vec<String>, String> {
     for key in widget.keys() {
         if !matches!(
             key.as_str(),
@@ -86,8 +90,79 @@ impl crate::settings::theme_pack::Draft {
     }
 }
 
+struct Pack<'a> {
+    widgets: Vec<(&'a str, Vec<String>)>,
+    theme: Option<Table>,
+}
+
+impl<'a> Pack<'a> {
+    fn checked(document: &'a Table) -> Result<Self, String> {
+        preset::check_header(document)?;
+        for key in document.keys() {
+            if !matches!(key.as_str(), "version" | "name" | "widgets" | "appearance") {
+                return Err(format!("unknown pack field {key:?}"));
+            }
+        }
+        let entries = document
+            .get("widgets")
+            .and_then(Value::as_array)
+            .filter(|entries| (1..=3).contains(&entries.len()))
+            .ok_or("expected 1 to 3 [[widgets]] entries")?;
+        let mut widgets = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let number = index + 1;
+            let widget = entry
+                .as_table()
+                .ok_or_else(|| format!("widget {number}: expected a table"))?;
+            let args = widget_arguments(widget).map_err(|why| format!("widget {number}: {why}"))?;
+            let id = widget["id"].as_str().unwrap();
+            if widgets.iter().any(|(previous, _)| *previous == id) {
+                return Err(format!("duplicate widget ID {id}"));
+            }
+            widgets.push((id, args));
+        }
+        let theme = if document.contains_key("appearance") {
+            let mut theme = document.clone();
+            theme.remove("widgets");
+            crate::settings::theme_pack::Draft::from_theme(&theme)?;
+            Some(theme)
+        } else {
+            None
+        };
+        Ok(Self { widgets, theme })
+    }
+
+    // The Desk cannot reserve slots. Defer persistent settings until all shows succeed.
+    fn apply(
+        &self,
+        mut send: impl FnMut(&[String]) -> Result<Reply, String>,
+        save_theme: impl FnOnce(&Table) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let total = self.widgets.len();
+        for (shown, (id, args)) in self.widgets.iter().enumerate() {
+            let problem = match send(args) {
+                Ok(Reply::Done(_)) => continue,
+                Ok(Reply::Refused(why)) => why,
+                Ok(Reply::Unknown(why)) | Err(why) => format!("outcome uncertain: {why}"),
+            };
+            return Err(format!(
+                "pack stopped at {id}: {problem}. {shown} of {total} widgets confirmed. Settings unchanged."
+            ));
+        }
+        let mut result = format!("Desk widgets accepted: {total}.\n");
+        if let Some(theme) = &self.theme {
+            let message = save_theme(theme)
+                .map_err(|why| format!("{total} widgets accepted, but theme failed: {why}"))?;
+            result.push_str(&message);
+        }
+        Ok(result)
+    }
+}
+
 fn checked_text(document: &Table) -> Result<String, String> {
-    if document.contains_key("widget") {
+    if document.contains_key("widgets") {
+        Pack::checked(document)?;
+    } else if document.contains_key("widget") {
         arguments(document)?;
     } else {
         preset::checked(document)?;
@@ -101,6 +176,9 @@ pub(super) fn inspect(path: &str) -> Result<String, String> {
 
 pub(super) fn import(path: &str) -> ExitCode {
     match preset::load(path) {
+        Ok(document) if document.contains_key("widgets") => {
+            keyed(Pack::checked(&document).and_then(|pack| pack.apply(super::call, preset::apply)))
+        }
         Ok(document) if document.contains_key("widget") => match arguments(&document) {
             Ok(args) => super::run(&args),
             Err(error) => keyed(Err(error)),
@@ -190,6 +268,104 @@ pub(super) fn download(url: &str, path: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const STUDY: &str = include_str!("../../examples/community/study.toml");
+
+    #[test]
+    fn pack_round_trip_sends_only_show_then_saves_appearance() {
+        let exported = inspect(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/community/study.toml"
+        ))
+        .unwrap();
+        let document = preset::read(exported.as_bytes()).unwrap();
+        assert_eq!(document, STUDY.parse::<Table>().unwrap());
+        let pack = Pack::checked(&document).unwrap();
+        let mut sent = Vec::new();
+        let report = pack
+            .apply(
+                |args| {
+                    let words: Vec<_> = args.iter().map(String::as_str).collect();
+                    assert_eq!(&words[..5], ["activity", "plugin", "v1", "widget", "show"]);
+                    assert!(super::super::parse(&words).is_ok());
+                    sent.push(args[5].clone());
+                    Ok(Reply::Done(String::new()))
+                },
+                |theme| {
+                    assert_eq!(
+                        preset::checked(theme).unwrap(),
+                        document["appearance"].as_table().unwrap()
+                    );
+                    Ok("saved".into())
+                },
+            )
+            .unwrap();
+        assert_eq!(sent, ["org.example.study.book", "org.example.study.notes"]);
+        assert!(report.ends_with("saved"));
+    }
+
+    #[test]
+    fn pack_rejects_invalid_members_before_dispatch() {
+        for source in [
+            STUDY.replace("version = 1", "version = 2"),
+            STUDY.replace("Study desk", " "),
+            STUDY.replace("study.notes", "study.book"),
+            STUDY.replace("600", "0"),
+            STUDY.replace("noise = 4", "noise = 101"),
+            STUDY.replace("noise = 4", "app_overrides = 'foot=dark'"),
+            format!("command='run'\n{STUDY}"),
+            format!("{STUDY}command='run'"),
+            format!("{STUDY}[widget]\nid='extra'"),
+            "version=1\nname='A'\nwidgets=[]".into(),
+            "version=1\nname='A'\nwidgets=[1]".into(),
+            format!(
+                "{STUDY}[[widgets]]\nid='c'\nseconds=1\ntext='c'\n[[widgets]]\nid='d'\nseconds=1\ntext='d'"
+            ),
+        ] {
+            let document = preset::read(source.as_bytes()).unwrap();
+            assert!(checked_text(&document).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn failed_show_stops_import_and_skips_settings() {
+        let document = STUDY.parse::<Table>().unwrap();
+        let pack = Pack::checked(&document).unwrap();
+        let error = pack
+            .apply(
+                |args| {
+                    if args[5].ends_with("book") {
+                        Ok(Reply::Done(String::new()))
+                    } else {
+                        Ok(Reply::Refused("Desk full".into()))
+                    }
+                },
+                |_| panic!("unexpected settings write"),
+            )
+            .unwrap_err();
+        assert!(error.contains("org.example.study.notes: Desk full"));
+        assert!(error.contains("1 of 2"));
+        let error = pack
+            .apply(
+                |_| Ok(Reply::Done(String::new())),
+                |_| Err("read only".into()),
+            )
+            .unwrap_err();
+        assert!(error.contains("2 widgets accepted, but theme failed: read only"));
+    }
+
+    #[test]
+    fn widgets_without_theme_never_write_settings() {
+        let mut document = STUDY.parse::<Table>().unwrap();
+        document.remove("appearance");
+        Pack::checked(&document)
+            .unwrap()
+            .apply(
+                |_| Ok(Reply::Done(String::new())),
+                |_| panic!("unexpected settings write"),
+            )
+            .unwrap();
+    }
 
     #[test]
     fn studio_refuses_non_theme_and_invalid_preferences() {

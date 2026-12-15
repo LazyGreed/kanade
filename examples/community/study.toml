@@ -1,0 +1,19 @@
+version = 1
+name = "Study desk"
+
+[appearance]
+tone = "dark"
+noise = 4
+
+[[widgets]]
+id = "org.example.study.book"
+seconds = 900
+text = "Reading"
+value = "Chapter 3 of 5"
+percent = 60
+
+[[widgets]]
+id = "org.example.study.notes"
+seconds = 600
+text = "Notes"
+value = "Review chapter 2"
