@@ -732,7 +732,9 @@ impl State {
         }
 
         // a password refused since the last scene shakes the field
-        if self.refused.is_some_and(|refused| scene.refused > refused) {
+        if scene.refused == 0 {
+            self.shake = None;
+        } else if self.refused.is_some_and(|refused| scene.refused > refused) {
             self.shake = Some(Instant::now());
         }
         self.refused = Some(scene.refused);
