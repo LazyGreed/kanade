@@ -117,7 +117,7 @@ fn peek_lines(change: Change) -> Column {
  */
 #[derive(Clone, Copy)]
 pub(crate) struct Change<'a> {
-    from: Option<&'a Track>,
+    from: &'a [(Track, f32)],
     to: &'a Track,
     rise: f32,
     bars: Option<[u8; spectrum::BARS]>,
@@ -131,13 +131,13 @@ impl<'a> Change<'a> {
             .flatten();
         match dissolve.filter(|dissolve| dissolve.target().in_place(to)) {
             Some(dissolve) => Self {
-                from: dissolve.from(now),
+                from: dissolve.layers(now),
                 to,
                 rise: dissolve.rise(now),
                 bars,
             },
             None => Self {
-                from: None,
+                from: &[],
                 to,
                 rise: 1.0,
                 bars,
@@ -153,17 +153,26 @@ impl<'a> Change<'a> {
             .opacity(self.rise)
             .child(cover(self.to, side, radius, zoom(self.bars)));
 
-        let layers = match self.from {
-            Some(from) => children![art(from, side, radius), to],
-            None => children![to],
-        };
+        let mut layers: Vec<Box<dyn Widget>> = Vec::with_capacity(self.from.len() + 1);
+        for (track, opacity) in self.from {
+            layers.push(Box::new(
+                Rectangle::new()
+                    .width(side)
+                    .height(side)
+                    .opacity(*opacity)
+                    .child(art(track, side, radius)),
+            ));
+        }
+        layers.push(Box::new(to));
 
         Stack::new(layers).width(side).height(side)
     }
 
     // what one line shows and how strongly; a line both tracks share stays as it is
     fn text(self, line: fn(&Track) -> &str) -> (&'a str, f32) {
-        let from = self.from.map(line).filter(|&from| from != line(self.to));
+        let from = self.from.iter().fold(None, |shown, (track, rise)| {
+            Some(swap(shown, line(track), *rise))
+        });
 
         swap(from, line(self.to), self.rise)
     }
@@ -509,13 +518,49 @@ mod tests {
         };
         for bars in [None, Some([10, 40, 70, 100]), Some([0; 4])] {
             let change = Change {
-                from: None,
+                from: &[],
                 to: &track,
                 rise: 1.0,
                 bars,
             };
             let row = state(change, Color::rgb(255, 255, 255));
             assert_eq!(Widget::height(&row), Size::Fixed(TALL));
+        }
+    }
+
+    #[test]
+    fn a_third_track_keeps_both_covers_and_the_displayed_line() {
+        let song = |title: &str| Track {
+            title: title.into(),
+            artist: "Artist".into(),
+            art: Some(title.into()),
+            ..Track::default()
+        };
+        let start = Instant::now();
+        let response = Duration::from_millis(100);
+        for elapsed in [49, 51] {
+            let mut track = Dissolve::new(song("A"), Mode::Reduced);
+            track.to(song("B"), response, start);
+            let now = start + Duration::from_millis(elapsed);
+            let before = Change::of(track.target(), Some(&track), now);
+            let rise = before.rise;
+            let (title, opacity) = before.text(|track| &track.title);
+            assert_eq!(title, if elapsed < 50 { "A" } else { "B" });
+            assert!(opacity > 0.0 && opacity < 0.1);
+
+            track.to(song("C"), response, now);
+            let after = Change::of(track.target(), Some(&track), now);
+            assert_eq!(after.from, &[(song("A"), 1.0), (song("B"), rise)]);
+            assert_eq!(after.rise, 0.0);
+            assert_eq!(
+                after.text(|track| &track.title),
+                (if elapsed < 50 { "A" } else { "B" }, opacity)
+            );
+            assert_eq!(after.text(|track| &track.artist), ("Artist", 1.0));
+
+            let end = Change::of(track.target(), Some(&track), now + response);
+            assert!(end.from.is_empty());
+            assert_eq!(end.text(|track| &track.title), ("C", 1.0));
         }
     }
 
