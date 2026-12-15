@@ -1,8 +1,13 @@
 //! Playback and recording share a row model for painting, navigation and scrolling.
 
+use std::time::{Duration, Instant};
+
 use kanade_runtime::service::Service as _;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Cursor, End, Parent, Rectangle, Row, Text, Widget, children};
+use kanade_runtime::{
+    Center, Column, Cursor, End, Parent, Rectangle, Row, Stack, Text, Widget, children, clock,
+    request_frame,
+};
 
 use crate::sources::pulse::Audio;
 
@@ -10,6 +15,7 @@ use super::WIDTH;
 use super::focus::{Act, At, Focus, Subsurface};
 use super::list::{self, BADGE, GAP, ICON, ICON_GAP, ROW_INSET};
 use crate::icon::Icon;
+use crate::island::motion::{Mode, Spring};
 use crate::sources::audio::{Device, Direction, Level, Mixer, Node, Stream, Switching};
 use crate::surfaces::Outline;
 use crate::surfaces::slider::Slider;
@@ -63,14 +69,37 @@ pub struct View {
     pub playback_apps: bool,
     pub recording_apps: bool,
     pub picker: Option<Node>,
+    pub(super) slide: Option<Spring<1>>,
 }
 pub const PLAYBACK: View = View {
     direction: Direction::Output,
     playback_apps: false,
     recording_apps: false,
     picker: None,
+    slide: None,
 };
 impl View {
+    fn select(&mut self, direction: Direction, now: Instant, mode: Mode, response: Duration) {
+        if self.direction == direction {
+            return;
+        }
+        let slide = self
+            .slide
+            .get_or_insert_with(|| Spring::new([position(self.direction)], mode));
+        slide.aim([position(direction)], response, mode, now);
+        self.direction = direction;
+    }
+
+    fn indicator(&self, now: Instant, mode: Mode) -> (f32, bool) {
+        if let Some(slide) = &self.slide
+            && mode != Mode::Reduced
+            && !slide.settled_in(mode, now)
+        {
+            return (slide.at_in(mode, now)[0].clamp(0.0, SEGMENT), true);
+        }
+        (position(self.direction), false)
+    }
+
     fn apps_only(self) -> bool {
         if self.direction == Direction::Output {
             self.playback_apps
@@ -85,7 +114,15 @@ pub fn press(mut focus: Focus, at: At, mixer: &Mixer) -> Focus {
         return focus;
     };
     match at {
-        At::Tab(direction) => view.direction = direction,
+        At::Tab(direction) => {
+            let config = crate::config::get();
+            view.select(
+                direction,
+                clock::now(),
+                config.island.motion,
+                config.animation_duration(Duration::from_millis(95)),
+            );
+        }
         At::AppsOnly => match view.direction {
             Direction::Output => view.playback_apps = !view.playback_apps,
             Direction::Input => view.recording_apps = !view.recording_apps,
@@ -164,35 +201,126 @@ fn lines(mixer: &Mixer, view: View) -> Vec<Line<'_>> {
     lines
 }
 
-fn tab(direction: Direction, view: View, ring: Option<&At>) -> Rectangle {
+const FILTER: f32 = 104.0;
+const HEADER_GAP: f32 = 6.0;
+const SEGMENT: f32 = (WIDTH - list::HEADER - FILTER - 2.0 * HEADER_GAP) / 2.0;
+const COUNT: f32 = 30.0;
+const COUNT_GAP: f32 = 5.0;
+
+fn position(direction: Direction) -> f32 {
+    match direction {
+        Direction::Output => 0.0,
+        Direction::Input => SEGMENT,
+    }
+}
+
+fn counts(mixer: &Mixer) -> (usize, usize) {
+    let playback = mixer.streams.iter().filter(|s| s.plays).count();
+    (playback, mixer.streams.len() - playback)
+}
+
+fn count_label(count: usize) -> String {
+    if count > 99 {
+        "99+".into()
+    } else {
+        count.to_string()
+    }
+}
+
+fn count_text(count: usize) -> Text {
+    Text::new(count_label(count))
+        .size(11.0)
+        .weight(theme::text::SEMIBOLD)
+        .tabular()
+}
+
+fn tab(direction: Direction, active: bool, count: usize, ring: Option<&At>) -> Rectangle {
     let (id, title) = match direction {
         Direction::Output => ("playback", "Playback"),
         Direction::Input => ("recording", "Recording"),
     };
-    let active = view.direction == direction;
     let roles = theme::island();
     let at = At::Tab(direction);
+    let (fill, ink) = if active {
+        (roles.primary, roles.on_primary)
+    } else {
+        (roles.surface_container_high, roles.on_surface_variant)
+    };
+    let badge = Rectangle::new()
+        .width(COUNT)
+        .height(16.0)
+        .radius(theme::panel_radius(8.0))
+        .fill(fill)
+        .align_child(Center, Center)
+        .child(count_text(count).color(ink));
     Rectangle::new()
-        .width((WIDTH - list::HEADER - 104.0 - 18.0) / 2.0)
+        .width(SEGMENT)
         .height(list::HEADER)
         .radius(theme::panel_radius(list::HEADER / 2.0))
-        .fill(if active {
-            roles.primary
-        } else {
-            roles.surface_container
-        })
         .align_child(Center, Center)
-        .focus_border(ring == Some(&at), active)
-        .child(list::label(title).color(if active {
-            roles.on_primary
-        } else {
-            roles.on_surface
-        }))
+        .focus_border(ring == Some(&at), false)
+        .child(
+            Row::new(children![
+                list::label(title).color(if active {
+                    roles.on_surface
+                } else {
+                    roles.on_surface_variant
+                }),
+                badge
+            ])
+            .gap(COUNT_GAP)
+            .align(Center),
+        )
         .cursor(Cursor::Pointer)
-        .semantics(|| Semantics::new(Role::Tab, id).label(title).selected(active))
+        .semantics(|| {
+            let unit = if count == 1 { "stream" } else { "streams" };
+            Semantics::new(Role::Tab, id)
+                .label(format!("{title}, {count} {unit}"))
+                .selected(active)
+                .focused(ring == Some(&at))
+        })
         .on_click(super::super::on_left(move || {
             super::click(Act::Press(at.clone()))
         }))
+}
+
+fn tabs(mixer: &Mixer, view: View, ring: Option<&At>) -> Rectangle {
+    let roles = theme::island();
+    let (playback, recording) = counts(mixer);
+    let (x, moving) = view.indicator(clock::now(), crate::config::get().island.motion);
+    if moving {
+        request_frame();
+    }
+    let indicator = Rectangle::new()
+        .width(SEGMENT - 4.0)
+        .height(list::HEADER - 4.0)
+        .radius(theme::panel_radius(list::HEADER / 2.0 - 2.0))
+        .fill(theme::mix(roles.surface_container, roles.primary, 0.22))
+        .translate(x + 2.0, 2.0);
+    let buttons = Row::new(children![
+        tab(
+            Direction::Output,
+            view.direction == Direction::Output,
+            playback,
+            ring
+        ),
+        tab(
+            Direction::Input,
+            view.direction == Direction::Input,
+            recording,
+            ring
+        )
+    ]);
+    Rectangle::new()
+        .width(2.0 * SEGMENT)
+        .height(list::HEADER)
+        .radius(theme::panel_radius(list::HEADER / 2.0))
+        .fill(roles.surface_container)
+        .child(
+            Stack::new(children![indicator, buttons])
+                .width(2.0 * SEGMENT)
+                .height(list::HEADER),
+        )
 }
 
 // its targets, one a row
@@ -257,17 +385,25 @@ pub fn sound(
     let (fill, ink) = if apps_only {
         (roles.primary, roles.on_primary)
     } else {
-        (roles.surface_container_high, roles.on_surface)
+        (roles.surface_container, roles.on_surface)
     };
     let mut parts = children![list::label("Apps only").color(ink)];
     if apps_only {
         parts.insert(0, Box::new(Icon::Check.on(14.0, ink)));
     }
     let filter = Rectangle::new()
-        .width(104.0)
+        .width(FILTER)
         .height(list::HEADER)
         .radius(theme::panel_radius(list::HEADER / 2.0))
         .fill(fill)
+        .border(
+            1.0,
+            if apps_only {
+                roles.primary
+            } else {
+                roles.outline
+            },
+        )
         .focus_border(ring == Some(&At::AppsOnly), apps_only)
         .align_child(Center, Center)
         .child(Row::new(parts).gap(4.0).align(Center))
@@ -282,11 +418,10 @@ pub fn sound(
         }));
     let header = Row::new(children![
         list::back(ring == Some(&At::Back)),
-        tab(Direction::Output, view, ring),
-        tab(Direction::Input, view, ring),
+        tabs(mixer, view, ring),
         filter
     ])
-    .gap(6.0)
+    .gap(HEADER_GAP)
     .align(Center);
     Column::new(vec![Box::new(header) as Box<dyn Widget>, list])
         .width(WIDTH)
@@ -602,7 +737,87 @@ fn device(
 mod tests {
     use super::*;
 
-    use kanade_runtime::Key;
+    use kanade_runtime::{Key, Size};
+
+    #[test]
+    fn mixer_shortcuts_reveal_the_tab_and_clear_scrolled_routes() {
+        for sub in [
+            None,
+            Some(Subsurface::Wifi),
+            Some(Subsurface::Bluetooth),
+            Some(Subsurface::Focus),
+        ] {
+            let mut focus = Focus::default().of(1, true);
+            focus.sub = sub;
+            let grid = focus.grid(vec![], false);
+            for digit in ['1', '2'] {
+                assert!(focus.clone().step(Key::Shortcut(digit), &grid).is_none());
+            }
+        }
+        let mut focus = Focus::default().of(1, false).enter(Subsurface::Audio(View {
+            picker: Some(Node::of(1)),
+            playback_apps: true,
+            ..PLAYBACK
+        }));
+        let grid = focus.grid(vec![], false);
+        for key in [Key::Character('1'), Key::Character('2'), Key::Shortcut('3')] {
+            assert!(focus.clone().step(key, &grid).is_none());
+        }
+        for (digit, direction) in [('2', Direction::Input), ('1', Direction::Output)] {
+            focus.offset = 100.0;
+            let (next, action) = focus.step(Key::Shortcut(digit), &grid).unwrap();
+            assert_eq!(action, Some(Act::Press(At::Tab(direction))));
+            focus = super::super::act(next, action.unwrap(), 1);
+            assert_eq!(focus.offset, 0.0);
+            assert_eq!(focus.ring(&grid), Some(At::Tab(direction)));
+            let Some(Subsurface::Audio(view)) = focus.sub else {
+                panic!()
+            };
+            assert_eq!(view.direction, direction);
+            assert_eq!(view.picker, None);
+            assert_eq!(view.apps_only(), direction == Direction::Output);
+        }
+    }
+
+    #[test]
+    fn header_fits_both_counts_and_the_checked_filter() {
+        assert_eq!(list::HEADER + 2.0 * (HEADER_GAP + SEGMENT) + FILTER, WIDTH);
+        let width = |text: Text| match text.width() {
+            Size::Fixed(value) => value.ceil(),
+            _ => panic!("expected a measured label"),
+        };
+        for title in ["Playback", "Recording"] {
+            assert!(width(list::label(title)) + COUNT_GAP + COUNT + 12.0 <= SEGMENT);
+        }
+        assert!(width(list::label("Apps only")) + 14.0 + 4.0 + 12.0 <= FILTER);
+        for count in [0, 1, 88, 99, 100, usize::MAX] {
+            assert!(width(count_text(count)) + 4.0 <= COUNT);
+        }
+        assert_eq!(count_label(0), "0");
+        assert_eq!(count_label(99), "99");
+        assert_eq!(count_label(100), "99+");
+        assert_eq!(count_label(usize::MAX), "99+");
+    }
+
+    #[test]
+    fn indicator_reverses_in_place_and_stops_requesting_frames() {
+        let start = Instant::now();
+        let response = Duration::from_millis(95);
+        let mut view = PLAYBACK;
+        assert_eq!(view.indicator(start, Mode::Spring), (0.0, false));
+        view.select(Direction::Input, start, Mode::Spring, response);
+        let now = start + Duration::from_millis(40);
+        let (x, moving) = view.indicator(now, Mode::Spring);
+        assert!(moving && x > 0.0 && x < SEGMENT);
+        assert_eq!(view.indicator(now, Mode::Reduced), (SEGMENT, false));
+        view.select(Direction::Output, now, Mode::Spring, response);
+        assert_eq!(view.indicator(now, Mode::Spring), (x, true));
+        let end = now + Duration::from_millis(300);
+        assert_eq!(view.indicator(end, Mode::Spring), (0.0, false));
+        view.select(Direction::Input, end, Mode::Reduced, response);
+        assert_eq!(view.indicator(end, Mode::Reduced), (SEGMENT, false));
+        assert_eq!(view.indicator(end, Mode::Spring), (SEGMENT, false));
+    }
 
     #[test]
     fn scrolled_routes_keep_direction_and_app_without_repeating_the_stream_title() {
@@ -687,12 +902,20 @@ mod tests {
         };
         assert!(!recording.apps_only());
         assert!(rows(&mixer, recording).is_empty());
+        let Some(Subsurface::Audio(playback)) =
+            press(focus, At::Tab(Direction::Output), &mixer).sub
+        else {
+            panic!()
+        };
         assert_eq!(
-            press(focus, At::Tab(Direction::Output), &mixer).sub,
-            Some(Subsurface::Audio(View {
+            View {
+                slide: None,
+                ..playback
+            },
+            View {
                 playback_apps: true,
                 ..PLAYBACK
-            }))
+            }
         );
     }
 
@@ -709,10 +932,10 @@ mod tests {
             },
             target: None,
         };
-        let mut mixer = Mixer {
-            streams: vec![stream(1, true), stream(2, true)],
-            ..Mixer::default()
-        };
+        let mut mixer = Mixer::default();
+        assert_eq!(counts(&mixer), (0, 0));
+        mixer.streams = vec![stream(1, true), stream(2, true), stream(3, false)];
+        assert_eq!(counts(&mixer), (2, 1));
         let view = View {
             playback_apps: true,
             ..PLAYBACK
@@ -725,6 +948,7 @@ mod tests {
         let grid = focus.grid(rows(&mixer, view), false);
         assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(2))));
         mixer.streams.remove(0);
+        assert_eq!(counts(&mixer), (1, 1));
         let grid = focus.grid(rows(&mixer, view), false);
         let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
         assert_eq!(action, None);
