@@ -21,12 +21,15 @@ pub fn find<A: PartialEq>(grid: &[Vec<(A, f32)>], at: &A) -> Option<Place> {
 
 /*
  * the place a key moves to, none for a key that does not move or a move that stays put. Up and Down
- * go to the target in the next row nearest across, Home and End to the first and last. Tab reads
- * on, row by row, and wraps to the first after the last; it is always taken, even when that is
- * where the ring already is, so it still shows a hidden ring
+ * go to the target in the next row nearest across, Home and End to the first and last. Tab and
+ * Shift+Tab cycle row by row in opposite directions. Both show a hidden ring even on a lone target.
  */
 pub fn moved<A>(place: Place, key: Key, grid: &[Vec<(A, f32)>]) -> Option<Place> {
     let nearest = |row: usize| nearest(place, row, grid);
+    let last_in = |row: usize| Place {
+        row,
+        column: grid[row].len() - 1,
+    };
 
     let to = match key {
         Key::Up => nearest(place.row.checked_sub(1)?)?,
@@ -48,18 +51,16 @@ pub fn moved<A>(place: Place, key: Key, grid: &[Vec<(A, f32)>]) -> Option<Place>
             column: 0,
         },
         Key::Tab | Key::Home => Place { row: 0, column: 0 },
-        Key::End => {
-            let row = grid.len() - 1;
-
-            Place {
-                row,
-                column: grid[row].len() - 1,
-            }
-        }
+        Key::BackTab if place.column > 0 => Place {
+            column: place.column - 1,
+            ..place
+        },
+        Key::BackTab if place.row > 0 => last_in(place.row - 1),
+        Key::BackTab | Key::End => last_in(grid.len() - 1),
         _ => return None,
     };
 
-    (key == Key::Tab || to != place).then_some(to)
+    (matches!(key, Key::Tab | Key::BackTab) || to != place).then_some(to)
 }
 
 // the target in `row` nearest across to `place`, as Up and Down take it
@@ -106,7 +107,21 @@ mod tests {
         let place = Place { row: 0, column: 0 };
 
         assert_eq!(moved(place, Key::Tab, &grid), Some(place));
+        assert_eq!(moved(place, Key::BackTab, &grid), Some(place));
         assert_eq!(moved(place, Key::Right, &grid), None);
+    }
+
+    #[test]
+    fn back_tab_reverses_tab_across_uneven_rows_and_wraps() {
+        let grid = vec![vec![((), 0.5)], vec![((), 0.25), ((), 0.75)]];
+        let first = Place { row: 0, column: 0 };
+        let last = Place { row: 1, column: 1 };
+
+        assert_eq!(moved(first, Key::BackTab, &grid), Some(last));
+        for place in [first, Place { row: 1, column: 0 }, last] {
+            let next = moved(place, Key::Tab, &grid).unwrap();
+            assert_eq!(moved(next, Key::BackTab, &grid), Some(place));
+        }
     }
 
     // a page moves a screenful of rows in the key's direction, stops at either end rather than
