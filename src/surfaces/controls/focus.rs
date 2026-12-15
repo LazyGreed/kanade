@@ -411,6 +411,19 @@ impl Focus {
      * pressed that the ring was not seen on
      */
     pub fn step(self, key: Key, grid: &[Vec<(At, f32)>]) -> Option<(Focus, Option<Act>)> {
+        if matches!(self.sub, Some(Subsurface::Audio(_)))
+            && let Key::Shortcut(digit @ ('1' | '2')) = key
+        {
+            let direction = if digit == '1' {
+                Direction::Output
+            } else {
+                Direction::Input
+            };
+            let mut focus = self;
+            focus.ring.shown = true;
+            return Some((focus, Some(Act::Press(At::Tab(direction)))));
+        }
+
         if let Some(Subsurface::Password { .. }) = self.sub {
             return self.typed(key);
         }
