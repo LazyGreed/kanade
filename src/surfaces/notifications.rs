@@ -1408,10 +1408,10 @@ fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Rectangle {
     let roles = theme::island();
     let cue = Rectangle::new()
         .width(shift.abs())
+        .height(height)
         .clip()
         .radius(radius::TILE)
         .fill(theme::faded(roles.primary, if ready { 0.24 } else { 0.12 }))
-        .height(height)
         .translate(if shift < 0.0 { width + shift } else { 0.0 }, 0.0)
         .align_child(Center, Center);
     let cue = if ready {
@@ -2110,6 +2110,7 @@ impl Focus {
         if !self.ring.shown || (lost && press.is_some()) {
             self.ring.shown = true;
             self.ring = self.ring.onto(at);
+            self.offset = reveal(self.offset.clamp(0.0, most(shapes)), shapes, place.row);
 
             return Some((self, None));
         }
@@ -2727,16 +2728,27 @@ mod tests {
                 ..Focus::default()
             };
             cards[1].version += 1;
-            let mut other = message(3, false);
-            other.app = "Chat".into();
-            let rows = rows_of(&[other, cards[0].clone(), cards[1].clone()], &open);
+            let mut updated: Vec<_> = (3..19)
+                .map(|id| {
+                    let mut other = message(id, false);
+                    other.app = format!("Chat {id}");
+                    other
+                })
+                .collect();
+            let row = updated.len();
+            updated.extend(cards.iter().cloned());
+            let rows = rows_of(&updated, &open);
             let shapes: Vec<_> = rows.iter().map(Entry::shape).collect();
             let (focus, press) = focus.step(Key::Enter, &rows, &shapes).unwrap();
             assert_eq!(press, None);
             assert_eq!(
                 At::place(focus.ring.at, &shapes, false),
-                Place { row: 1, column: 2 }
+                Place { row, column: 2 }
             );
+            let top = super::top(&shapes, row);
+            assert!(top > super::room());
+            assert!(focus.offset <= top);
+            assert!(focus.offset + super::room() >= top + shapes[row].height());
             assert_eq!(
                 focus.step(Key::Backspace, &rows, &shapes).unwrap().1,
                 Some(Press::DismissAll(vec![cards[0].key(), cards[1].key()]))
