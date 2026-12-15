@@ -159,8 +159,10 @@ mod tests {
     fn speed_scales_interrupted_fades_without_restarting_settled_outputs() {
         for (speed, millis) in [(50, 480), (100, 240), (200, 120)] {
             let mut outputs = HashMap::new();
-            let mut config = Config::default();
-            config.animation_speed = speed;
+            let mut config = Config {
+                animation_speed: speed,
+                ..Config::default()
+            };
             let start = Instant::now();
             let duration = Duration::from_millis(millis);
             let half = start + duration / 2;
