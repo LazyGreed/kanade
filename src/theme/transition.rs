@@ -27,6 +27,7 @@ struct Fade {
     from: ThemeRoles,
     to: ThemeRoles,
     start: Instant,
+    duration: Duration,
 }
 
 fn sample(
@@ -47,15 +48,16 @@ fn sample(
                 from: target,
                 to: target,
                 start: now,
+                duration: Duration::ZERO,
             },
         );
         return (target, false);
     };
     let elapsed = now.saturating_duration_since(fade.start);
-    let shown = if elapsed >= FADE || fade.from == fade.to {
+    let shown = if elapsed >= fade.duration || fade.from == fade.to {
         fade.to
     } else {
-        let t = elapsed.as_secs_f32() / FADE.as_secs_f32();
+        let t = elapsed.as_secs_f32() / fade.duration.as_secs_f32();
         blend(fade.from, fade.to, t * t * (3.0 - 2.0 * t))
     };
     if fade.to != target {
@@ -63,6 +65,7 @@ fn sample(
             from: shown,
             to: target,
             start: now,
+            duration: config.animation_duration(FADE),
         };
     }
     (shown, shown != target)
@@ -150,6 +153,28 @@ mod tests {
         assert_eq!(draw("b", LIGHT, half), (LIGHT, false));
         assert_eq!(draw("a", DARK, half), (mid, true));
         assert_eq!(draw("a", DARK, half + FADE), (DARK, false));
+    }
+
+    #[test]
+    fn speed_scales_interrupted_fades_without_restarting_settled_outputs() {
+        for (speed, millis) in [(50, 480), (100, 240), (200, 120)] {
+            let mut outputs = HashMap::new();
+            let mut config = Config::default();
+            config.animation_speed = speed;
+            let start = Instant::now();
+            let duration = Duration::from_millis(millis);
+            let half = start + duration / 2;
+            let mid = blend(DARK, LIGHT, 0.5);
+            let mut draw = |target, now| sample(&mut outputs, "a", &config, target, now);
+            assert_eq!(draw(DARK, start), (DARK, false));
+            assert_eq!(draw(LIGHT, start), (DARK, true));
+            assert_eq!(draw(DARK, half), (mid, true));
+            assert_eq!(draw(DARK, start + duration), (blend(mid, DARK, 0.5), true));
+            let end = half + duration;
+            assert_eq!(draw(DARK, end), (DARK, false));
+            config.animation_speed = 50;
+            assert_eq!(sample(&mut outputs, "a", &config, DARK, end), (DARK, false));
+        }
     }
 
     #[test]
