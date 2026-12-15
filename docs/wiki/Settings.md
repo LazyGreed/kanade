@@ -1,6 +1,6 @@
 # Settings
 
-Run `kanade settings open` to return to the last page. Search for an option and use Inspect to find its [configuration key](Configuration.md). For example, if you want to silence one app, open Notifications directly.
+Run `kanade settings open` to return to the last page. Search for an option and use **Technical details** to find its [configuration key](Configuration.md). For example, if you want to silence one app, open Notifications directly.
 
 ```sh
 kanade settings open notifications
@@ -8,7 +8,7 @@ kanade settings open displays
 kanade settings open compositor
 ```
 
-Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Try `transparency` or `appearance.finish`. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Tab reaches inline controls.
+Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Results update as you type. Try `tone dark` to combine words or `appearance.finish` to find a key. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Escape in search clears the query. Tab reaches inline controls and links to individual settings. Search for `lock.clock_size` to adjust the clock alongside the lock screen preview.
 
 Run `kanade settings open appearance`. Under **Tone and schedule**, choose when to change [profiles and tones](Appearance.md#automatic-tone). **Shell** controls corners, opacity and blur. **Type and size** adjusts spacing. **Desktop** syncs [icons and cursors](Icons.md). See [Umbriel](Umbriel.md#blur-behind-kanade) for per-surface blur.
 
@@ -20,6 +20,14 @@ Search for **palette** to [edit colors and gradients](Appearance.md#edit-the-pal
 | Compositor options and shortcuts | Save writes staged changes. Discard drops them. |
 | Recommended compositor rules | Each switch writes immediately. |
 | Monitor settings | A live trial starts immediately. Keep saves the changes. |
+
+## Reset and undo
+
+**Reset** removes one override from Kanade’s settings file. The value in your own configuration takes effect again, or Kanade uses its default if you haven’t set one. Edge and alignment have separate reset buttons. Use **Technical details** to check where a value comes from.
+
+Use **Undo** to reverse the last saved change, including a reset. A group of settings saved together counts as one change. For Kanade settings, press Ctrl+Z outside text fields when the shortcut appears in the footer. You can undo earlier changes until you close the window. If another edit changed a value since you saved it, Undo skips that group and explains why in the footer. Compositor edits have their own Save, Discard and Undo controls.
+
+## Health
 
 Open Health and press Check again for the same diagnostics as `kanade doctor`. The checks report problems without changing your system.
 

@@ -150,30 +150,11 @@ impl Settings {
 
     // whether the settings file sets the key at `path`
     fn set_here(&self, path: &[String]) -> bool {
-        let [first, rest @ ..] = path else {
-            return false;
-        };
-
-        let mut value = self.file.get(first);
-        for key in rest {
-            value = value.and_then(|value| value.get(key));
-        }
-
-        value.is_some()
+        file::at(&self.file, path).is_some()
     }
 
-    // whether the user config files set the key at `path`
     fn set_in_config(&self, path: &[String]) -> bool {
-        let [first, rest @ ..] = path else {
-            return false;
-        };
-
-        let mut value = self.config.get(first);
-        for key in rest {
-            value = value.and_then(|value| value.get(key));
-        }
-
-        value.is_some()
+        file::at(&self.config, path).is_some()
     }
 
     pub(crate) fn origin(&self, key: &str) -> Origin {
@@ -493,74 +474,92 @@ pub(crate) fn change(path: Vec<String>, value: Option<Value>) {
 
 // writes every key in one write or none, as one change Undo takes back whole
 pub(crate) fn change_all(changes: Vec<file::Entry>) {
-    match file::set_all(changes, &[]) {
-        Ok(replaced) => {
-            let changed = replaced.iter().any(|each| each.was != each.now);
-            written(None, changed.then_some(replaced));
+    save(changes, &[]);
+}
+
+fn reset_override(path: Vec<String>, displayed: Value) {
+    save(vec![(path.clone(), None)], &[(path, Some(displayed))]);
+}
+
+fn save(changes: Vec<file::Entry>, expected: &[file::Entry]) {
+    match file::set_all(changes, expected) {
+        Ok(mut replaced) => {
+            replaced.retain(|each| each.was != each.now);
+            refresh();
+            Settings::write().refused = None;
+            if !replaced.is_empty() {
+                sync_changed(&replaced);
+                Settings::write().history.push(replaced);
+            }
         }
-        Err(refusal) => written(Some(format!("Not saved: {}", refusal.why)), None),
+        Err(refusal) => {
+            refresh();
+            Settings::write().refused = Some(format!("Not saved: {}", refusal.why));
+        }
     }
 }
 
-/*
- * writes back what the last change replaced, if the file still holds what it wrote; one edited
- * since, by hand or `kanade module`, is left as it is and its Undo dropped. A write that failed
- * for another reason, as a file that does not read, keeps its Undo for when that is mended
- */
+fn inverse(last: &[file::Replaced]) -> (Vec<file::Entry>, Vec<file::Entry>) {
+    last.iter()
+        .rev()
+        .filter(|each| each.was != each.now)
+        .map(|each| {
+            (
+                (each.path.clone(), each.was.clone()),
+                (each.path.clone(), each.now.clone()),
+            )
+        })
+        .unzip()
+}
+
 pub(crate) fn undo() {
-    let (back, expected): (Vec<file::Entry>, Vec<file::Entry>) = {
-        let settings = Settings::read();
-        let Some(last) = settings.history.last() else {
+    // A place lookup can append another change while the file is being written.
+    let (index, last) = {
+        let mut settings = Settings::write();
+        let Some(last) = settings.history.pop() else {
             return;
         };
-
-        (
-            last.iter()
-                .rev()
-                .map(|each| (each.path.clone(), each.was.clone()))
-                .collect(),
-            last.iter()
-                .map(|each| (each.path.clone(), each.now.clone()))
-                .collect(),
-        )
+        (settings.history.len(), last)
     };
-
-    let refusal = file::set_all(back, &expected).err();
-
-    // what the place finder said it set is no longer so
-    Settings::write().place.said = None;
-
-    // dropped on success too; the file has it back
-    if refusal.as_ref().is_none_or(|refusal| refusal.stale) {
-        Settings::write().history.pop();
+    let (back, expected) = inverse(&last);
+    let result = file::set_all(back, &expected);
+    refresh();
+    match result {
+        Ok(replaced) => {
+            Settings::write().refused = None;
+            sync_changed(&replaced);
+            if replaced
+                .iter()
+                .any(|each| each.path.first().is_some_and(|key| key == "sddm"))
+            {
+                login::load();
+            }
+        }
+        Err(refusal) => {
+            let mut settings = Settings::write();
+            settings.refused = Some(format!("Not undone: {}", refusal.why));
+            if !refusal.stale {
+                settings.history.insert(index, last);
+            }
+        }
     }
-
-    written(
-        refusal.map(|refusal| format!("Not undone: {}", refusal.why)),
-        None,
-    );
 }
 
-// the files read again after a write, keeping a change for Undo
-fn written(refused: Option<String>, change: Option<Vec<file::Replaced>>) {
-    refresh();
-
-    let ok = refused.is_none();
-    let touched: Option<Vec<Vec<String>>> = change.as_ref().map(|list| {
-        list.iter()
-            .filter(|each| each.was != each.now)
-            .map(|each| each.path.clone())
-            .collect()
-    });
+fn sync_changed(changes: &[file::Replaced]) {
+    let paths: Vec<_> = changes.iter().map(|each| each.path.clone()).collect();
+    if paths
+        .iter()
+        .any(|p| p.first().is_some_and(|key| key == "weather"))
     {
-        let mut settings = Settings::write();
-        settings.refused = refused;
-        settings.history.extend(change);
+        Settings::write().place.said = None;
     }
-
-    if ok {
-        reset_inputs(touched.as_deref());
+    if paths
+        .iter()
+        .any(|p| matches!(p.as_slice(), [group, key] if group == "notifications" && key == "rules"))
+    {
+        Settings::write().rule = None;
     }
+    reset_inputs(Some(&paths));
 }
 
 // writes the key at `path` to the settings file, as a change in the window does, for `kanade module`
@@ -717,7 +716,7 @@ pub(crate) fn path(key: &str, entry: Option<&str>) -> Vec<String> {
 
 /*
  * Reset only inputs for keys changed by a write, preserving other half-typed values. `None` resets
- * all inputs (opening or Undo); `Some` names replaced keys, and an unchanged write resets none.
+ * all inputs on opening; `Some` names replaced keys, and an unchanged write resets none.
  */
 fn reset_inputs(changed: Option<&[Vec<String>]>) {
     let read = {
@@ -728,7 +727,7 @@ fn reset_inputs(changed: Option<&[Vec<String>]>) {
         None => true,
         Some(paths) => paths
             .iter()
-            .any(|path| path.len() == 2 && path.join(".") == key),
+            .any(|path| path.iter().map(String::as_str).eq(key.split('.'))),
     };
 
     for setting in modules::ALL.iter().flat_map(|module| module.settings) {
@@ -767,6 +766,7 @@ fn reset_inputs(changed: Option<&[Vec<String>]>) {
             | Kind::Paths(_)
             | Kind::Urls(_)
             | Kind::AppIds(_)
+            | Kind::Rules(_)
             | Kind::Gestures(_)
             | Kind::Tiles(_) => String::new(),
             _ => continue,
@@ -820,6 +820,20 @@ pub(crate) fn input(setting: &'static Setting) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_sync_preserves_unrelated_text_drafts() {
+        let draft = input(config::setting("weather.place").unwrap());
+        let before = TextInput::text(draft);
+        TextInput::set_text(draft, "unfinished location");
+        sync_changed(&[file::Replaced {
+            path: path("lock.clock_size", None),
+            was: Some(Value::Integer(80)),
+            now: None,
+        }]);
+        assert_eq!(TextInput::text(draft), "unfinished location");
+        TextInput::set_text(draft, &before);
+    }
 
     #[test]
     fn origin_distinguishes_settings_override_config_file_and_default() {

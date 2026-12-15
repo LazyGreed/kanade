@@ -175,7 +175,7 @@ fn replace(
 }
 
 // what `table` holds at `path`
-fn at<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a Value> {
+pub(super) fn at<'a>(table: &'a toml::Table, path: &[String]) -> Option<&'a Value> {
     let [first, rest @ ..] = path else {
         return None;
     };
@@ -649,6 +649,31 @@ mod tests {
             ],
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn reset_and_undo_guard_only_the_values_they_change() {
+        let below = Config::default();
+        let old = "[island]\nalign = 'right'\n[timings]\nhover = 100\n";
+        let align = path("island.align");
+        let expected = [(align.clone(), Some(Value::String("right".into())))];
+        assert!(holds(old, &expected).is_ok());
+        assert!(holds(&old.replace("right", "left"), &expected).is_err());
+        let (reset, replaced) = change(
+            old,
+            &below,
+            vec![(align.clone(), None), (path("clock"), None)],
+        )
+        .unwrap();
+        assert!(at(&body(&reset), &align).is_none());
+        let (restore, guard) = crate::settings::inverse(&replaced);
+        assert_eq!(guard, vec![(align.clone(), None)]);
+        assert!(holds(old, &guard).is_err());
+        let edited = set(&reset, &below, "timings.hover", "110").unwrap();
+        assert!(holds(&edited, &guard).is_ok());
+        let (restored, _) = change(&edited, &below, restore).unwrap();
+        assert!(holds(&restored, &expected).is_ok());
+        assert_eq!(body(&restored)["timings"]["hover"].as_integer(), Some(110));
     }
 
     // a write that expects what the file no longer holds, as an Undo after another edit, is refused
