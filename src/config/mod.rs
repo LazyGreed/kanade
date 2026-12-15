@@ -60,6 +60,7 @@ use crate::tiles::{self, Placed};
 
 mod automation;
 mod check;
+pub(crate) mod context;
 mod parse;
 mod runtime;
 mod settings;
