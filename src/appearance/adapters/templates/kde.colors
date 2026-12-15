@@ -1,6 +1,6 @@
 # Kanade appearance sync: wallpaper colors through Matugen, rewritten on each change
 # KDE apps outside Plasma (Dolphin, Kate, Okular) take this scheme instead of Breeze, through
-# kdeglobals' [UiSettings] ColorScheme=Kanade; positive and neutral stay Breeze's green and orange
+# kdeglobals' [UiSettings] ColorScheme=Kanade; positive and neutral start from Breeze green and orange
 
 [ColorEffects:Disabled]
 Color=56,56,56
@@ -27,13 +27,13 @@ BackgroundAlternate={{surface_container_highest}}
 BackgroundNormal={{surface_container_high}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:Complementary]
@@ -41,13 +41,13 @@ BackgroundAlternate={{surface_container_low}}
 BackgroundNormal={{surface_container_lowest}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:Header]
@@ -55,13 +55,13 @@ BackgroundAlternate={{surface_container_high}}
 BackgroundNormal={{surface_container}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:Header][Inactive]
@@ -69,13 +69,13 @@ BackgroundAlternate={{surface_container}}
 BackgroundNormal={{surface}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:Selection]
@@ -97,13 +97,13 @@ BackgroundAlternate={{surface_container_high}}
 BackgroundNormal={{surface_container_highest}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:View]
@@ -111,13 +111,13 @@ BackgroundAlternate={{surface_container}}
 BackgroundNormal={{surface_container_low}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [Colors:Window]
@@ -125,13 +125,13 @@ BackgroundAlternate={{surface_container}}
 BackgroundNormal={{surface}}
 DecorationFocus={{primary}}
 DecorationHover={{primary}}
-ForegroundActive={{primary}}
+ForegroundActive={{primary_text}}
 ForegroundInactive={{on_surface_variant}}
-ForegroundLink={{primary}}
+ForegroundLink={{primary_text}}
 ForegroundNegative={{error}}
-ForegroundNeutral=#f67400
+ForegroundNeutral={{breeze_neutral}}
 ForegroundNormal={{on_surface}}
-ForegroundPositive=#27ae60
+ForegroundPositive={{breeze_positive}}
 ForegroundVisited={{tertiary}}
 
 [General]
