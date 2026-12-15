@@ -183,7 +183,7 @@ fn stream_title(stream: &Stream) -> String {
 // The stream can scroll out of view while its route remains visible.
 fn route_title(stream: &Stream) -> String {
     let kind = if stream.plays { "Output" } else { "Mic" };
-    format!("{kind} · {}", stream_title(stream))
+    format!("{kind} · {}", stream.app)
 }
 
 fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
@@ -219,7 +219,7 @@ fn route(stream: &Stream, devices: &[Device], at: At, ring: bool) -> Rectangle {
     .semantics(|| {
         Semantics::new(Role::Button, "route")
             .label(action)
-            .content(format!("{title} · {destination}"))
+            .content(format!("{} · {destination}", stream_title(stream)))
     })
 }
 
@@ -337,7 +337,10 @@ fn level(
             .elide()
     ];
     if muted {
-        words.push(Box::new(list::label("Muted")));
+        words.insert(
+            0,
+            Box::new(list::label("Muted").color(theme::signals().critical)),
+        );
     }
 
     let fraction = (f32::from(volume) / 100.0).min(1.0);
@@ -448,7 +451,7 @@ mod tests {
     use kanade_runtime::Key;
 
     #[test]
-    fn scrolled_routes_keep_direction_app_and_distinct_stream_title() {
+    fn scrolled_routes_keep_direction_and_app_without_repeating_the_stream_title() {
         let mut stream = Stream {
             node: Node::of(1),
             app: "LibreWolf".into(),
@@ -460,7 +463,8 @@ mod tests {
             },
             target: Some(Node::of(2)),
         };
-        assert_eq!(route_title(&stream), "Output · LibreWolf · Concert");
+        assert_eq!(route_title(&stream), "Output · LibreWolf");
+        assert_eq!(stream_title(&stream), "LibreWolf · Concert");
         stream.plays = false;
         stream.title = Some(stream.app.clone());
         assert_eq!(route_title(&stream), "Mic · LibreWolf");

@@ -397,6 +397,29 @@ fn account_ink_preserves_uniform_art_and_shades_only_busy_backgrounds() {
 }
 
 #[test]
+fn uniform_clock_background_uses_contrasting_ink_without_a_halo() {
+    let mut image = Pixmap::new(640, 800).unwrap();
+    for (background, expected) in [
+        (tiny_skia::Color::BLACK, 255),
+        (tiny_skia::Color::WHITE, 0),
+        (tiny_skia::Color::from_rgba8(167, 186, 198, 255), 0),
+    ] {
+        for tone in [0, 255] {
+            image.fill(background);
+            let original = image.clone();
+            scrim(
+                &mut image,
+                Color::rgba(tone, tone, tone, 160),
+                1.0,
+                Placement::Auto,
+            );
+            assert!(image.data() == original.data());
+            assert_eq!(clock_ink(&image, 320.0, 180.0).red, expected);
+        }
+    }
+}
+
+#[test]
 fn wallpaper_fades_follow_the_clock_without_banding_the_landscape() {
     for (placement, x) in [
         (Placement::Left, 480),
@@ -406,12 +429,17 @@ fn wallpaper_fades_follow_the_clock_without_banding_the_landscape() {
         for scale in [0.5, 1.0] {
             let mut image = Pixmap::new((1920.0 * scale) as u32, (1080.0 * scale) as u32).unwrap();
             image.fill(tiny_skia::Color::BLACK);
+            // A bright detail away from the center still needs protection.
+            let detail = (270.0 * scale) as usize * image.width() as usize
+                + ((x + 110) as f32 * scale) as usize;
+            image.pixels_mut()[detail] = tiny_skia::Color::WHITE.to_color_u8().premultiply();
             scrim(
                 &mut image,
                 Color::rgba(255, 255, 255, 160),
                 scale,
                 placement,
             );
+            assert_eq!(clock_ink(&image, x as f32 * scale, 284.0 * scale).red, 0);
             let red = |x: i32, y: i32| {
                 image
                     .pixel((x as f32 * scale) as u32, (y as f32 * scale) as u32)
