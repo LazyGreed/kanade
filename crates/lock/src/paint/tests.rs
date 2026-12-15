@@ -187,7 +187,7 @@ fn clock_depth_and_backdrop_motion_keep_the_sign_in_area_opaque_and_still() {
         };
         assert!(plain.data() == render_frame(&sample, None, depth).data());
         let mut mask = tiny_skia::Mask::new(640, 800).unwrap();
-        for row in mask.data_mut().chunks_exact_mut(640) {
+        for row in mask.data_mut().as_chunks_mut::<640>().0 {
             row[..320].fill(255);
         }
         let layered = render_subject(&sample, None, depth, Some(&mask));
