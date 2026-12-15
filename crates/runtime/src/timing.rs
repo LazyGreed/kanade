@@ -1,12 +1,33 @@
-use std::env;
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+use std::{env, fmt};
 
 // KANADE_FRAMES=1 prints a line for every drawn frame, to find where frame time goes
 static ENABLED: LazyLock<bool> = LazyLock::new(|| env::var_os("KANADE_FRAMES").is_some());
 
 pub fn enabled() -> bool {
     *ENABLED
+}
+
+// These intervals can overlap redraw work. Keep them out of frame records.
+pub(crate) enum Pacing {
+    Callback(&'static str, Duration),
+    Retire(&'static str, Duration),
+}
+
+impl fmt::Display for Pacing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Callback(name, elapsed) => write!(
+                f,
+                "callback {name} request_to_dispatch_ns {}",
+                elapsed.as_nanos()
+            ),
+            Self::Retire(kind, elapsed) => {
+                write!(f, "retire {kind} wait_ns {}", elapsed.as_nanos())
+            }
+        }
+    }
 }
 
 // A configure or scale change can force a redraw while a callback is pending.
@@ -34,6 +55,7 @@ pub struct Timing {
     pub viewed: Instant,
     pub drawn: Instant,
     pub presented: Instant,
+    pub hidden_wait: Option<Duration>,
 }
 
 impl Timing {
@@ -49,7 +71,18 @@ impl Timing {
 
     #[inline]
     pub fn gpu_ms(&self) -> f32 {
-        millis(self.drawn, self.presented)
+        self.presented
+            .saturating_duration_since(self.drawn)
+            .saturating_sub(self.hidden_wait.unwrap_or_default())
+            .as_secs_f32()
+            * 1000.0
+    }
+
+    fn work_ns(&self) -> u128 {
+        self.presented
+            .saturating_duration_since(self.started)
+            .saturating_sub(self.hidden_wait.unwrap_or_default())
+            .as_nanos()
     }
 
     #[allow(dead_code)]
@@ -87,6 +120,10 @@ pub fn log(
         return;
     }
 
+    // Add this wait to work_ns to recover elapsed frame time.
+    if let Some(wait) = timing.hidden_wait {
+        eprintln!("{}", Pacing::Retire("hidden_in_frame", wait));
+    }
     let gap = gap_ms(last, timing.started);
 
     eprintln!(
@@ -99,15 +136,30 @@ pub fn log(
             .saturating_duration_since(timing.started)
             .as_nanos(),
         gpu.map_or(0, crate::graphics::Gpu::spare_bytes),
-        timing.presented.duration_since(timing.started).as_nanos(),
+        timing.work_ns(),
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
+
+    #[test]
+    fn pacing_records_are_distinct_from_frame_work() {
+        let elapsed = Duration::from_nanos(12_345_678);
+        assert_eq!(
+            Pacing::Callback("dock", elapsed).to_string(),
+            "callback dock request_to_dispatch_ns 12345678"
+        );
+        assert_eq!(
+            Pacing::Retire("previous", elapsed).to_string(),
+            "retire previous wait_ns 12345678"
+        );
+        assert_eq!(
+            Pacing::Retire("drain", Duration::ZERO).to_string(),
+            "retire drain wait_ns 0"
+        );
+    }
 
     #[test]
     fn forced_redraws_preserve_the_callback_interval() {
@@ -132,6 +184,22 @@ mod tests {
     }
 
     #[test]
+    fn transparent_buffer_wait_is_in_wall_time_only() {
+        let started = Instant::now();
+        let timing = Timing {
+            started,
+            target: started,
+            viewed: started + Duration::from_millis(1),
+            drawn: started + Duration::from_millis(3),
+            presented: started + Duration::from_millis(12),
+            hidden_wait: Some(Duration::from_millis(8)),
+        };
+        assert!((timing.gpu_ms() - 1.0).abs() < 0.01);
+        assert_eq!(timing.work_ns(), 4_000_000);
+        assert!((timing.total_ms() - 12.0).abs() < 0.01);
+    }
+
+    #[test]
     fn timing_steps_and_gap_measure_milliseconds_safely() {
         let base = Instant::now();
         let timing = Timing {
@@ -140,11 +208,13 @@ mod tests {
             viewed: base + Duration::from_micros(1_500),
             drawn: base + Duration::from_micros(4_000),
             presented: base + Duration::from_micros(6_500),
+            hidden_wait: None,
         };
 
         assert!((timing.view_ms() - 1.5).abs() < 0.01);
         assert!((timing.draw_ms() - 2.5).abs() < 0.01);
         assert!((timing.gpu_ms() - 2.5).abs() < 0.01);
+        assert_eq!(timing.work_ns(), 6_500_000);
         assert!((timing.total_ms() - 6.5).abs() < 0.01);
 
         assert_eq!(gap_ms(None, base), 0.0);
