@@ -23,6 +23,36 @@ service = smoke['service']
 wait_for = smoke['wait_for']
 
 
+def setup(home):
+    env = smoke['setup'](home, 'umbriel')
+    # A disconnected Pulse client still supplies the numeric default volume.
+    env.update(KANADE_FRAMES='1', KANADE_REDUCED_MOTION='0',
+               PULSE_SERVER=f'unix:{home}/absent', PIPEWIRE_RUNTIME_DIR=str(home))
+    settings = home / 'config/kanade/config.toml'
+    config = settings.read_text()
+    # Smoke's pinned apps warm the renderer before the first controls visit.
+    for key, value in [('pinned', '[]'), ('audio', 'true'), ('brightness', 'true')]:
+        original, = (line for line in config.splitlines() if line.startswith(f'{key} = '))
+        config = config.replace(original, f'{key} = {value}')
+    settings.write_text(config + '''[appearance]
+finish = "paper"
+tone = "light"
+sync = false
+[brightness]
+backend = "backlight"
+''')
+    device = home / 'backlight/fixture'
+    device.mkdir(parents=True)
+    (device / 'brightness').write_text('65\n')
+    (device / 'max_brightness').write_text('100\n')
+    return env
+
+
+def renderer_command(home, binary):
+    return ['bwrap', '--bind', '/', '/', '--dev', '/dev', '--dev-bind', '/dev/dri', '/dev/dri',
+            '--ro-bind', home / 'backlight', '/sys/class/backlight', '--', binary]
+
+
 def check_output(outputs, hz):
     if len(outputs) != 1 or outputs[0]['name'] != 'HEADLESS-1' or not outputs[0]['enabled']:
         raise RuntimeError('expected only HEADLESS-1 enabled')
@@ -66,7 +96,8 @@ def observe(log, start, barrier):
                     last = quiet_since
                     if first is None:
                         first = last
-        if first is not None and time.monotonic() - quiet_since >= 0.15:
+        # Keep watching through the full opening animation, even after an early pause.
+        if first is not None and time.monotonic() >= max(first + 0.4, quiet_since + 0.15):
             # A slow draw can block the event loop for longer than the quiet period.
             barrier()
             if log.tell() == os.fstat(log.fileno()).st_size:
@@ -140,8 +171,7 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with TemporaryDirectory(prefix='kanade-reopen-') as directory:
         home = Path(directory).resolve()
-        env = smoke['setup'](home, 'umbriel')
-        env.update(KANADE_FRAMES='1', KANADE_REDUCED_MOTION='0')
+        env = setup(home)
         config = home / 'compositor.conf'
         with config.open('a') as file:
             file.write(f'[output."HEADLESS-1"]\nmode = "1280x720@{args.hz}"\n')
@@ -156,7 +186,7 @@ def main():
                 path = home / 'renderer.log'
                 with path.open('w') as output, path.open(errors='replace') as log:
                     launched = time.monotonic()
-                    with sp.Popen([args.binary], env=env, stdout=output, stderr=output,
+                    with sp.Popen(renderer_command(home, args.binary), env=env, stdout=output, stderr=output,
                                   start_new_session=True) as shell:
                         try:
                             exercise(args, env, shell, log, launched)

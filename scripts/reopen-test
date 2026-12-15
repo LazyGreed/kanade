@@ -6,7 +6,8 @@ from io import StringIO
 import os
 from pathlib import Path
 import runpy
-from tempfile import TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,25 @@ SECOND = 'frame kanade 1x1 gap 4.0 submitted true work_ns 1000000\n'
 
 
 class ReopenTest(unittest.TestCase):
+    def test_cold_readouts(self):
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            env = bench['setup'](home)
+            config = tomllib.loads((home / 'config/kanade/config.toml').read_text())
+            self.assertEqual(config['dock']['pinned'], [])
+            self.assertTrue(config['modules']['audio'])
+            self.assertTrue(config['modules']['brightness'])
+            self.assertEqual(config['brightness']['backend'], 'backlight')
+            self.assertEqual(config['appearance'], dict(finish='paper', tone='light', sync=False))
+            self.assertEqual(env['PULSE_SERVER'], f'unix:{home}/absent')
+            self.assertEqual(env['PIPEWIRE_RUNTIME_DIR'], directory)
+            command = bench['renderer_command'](home, 'kanade')
+            index = command.index('--ro-bind')
+            self.assertEqual(command[index+1:index+3], [home / 'backlight', '/sys/class/backlight'])
+            device = home / 'backlight/fixture'
+            self.assertEqual(int((device / 'brightness').read_text()), 65)
+            self.assertEqual(int((device / 'max_brightness').read_text()), 100)
+
     def test_single_current_mode(self):
         mode = dict(width=1280, height=720, current=True, refresh_mhz=144000)
         output = dict(name='HEADLESS-1', enabled=True, modes=[mode])
@@ -71,6 +91,27 @@ class ReopenTest(unittest.TestCase):
             self.assertEqual(first, 0)
             self.assertGreaterEqual(last, 750)
             self.assertEqual(barriers, 2)
+
+    def test_pause_after_delayed_first_submission(self):
+        now = 0.7
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+            if now - seconds < 1 <= now:
+                position = log.tell()
+                log.seek(0, 2)
+                log.write(SECOND)
+                log.seek(position)
+
+        with TemporaryFile('w+') as log, patch('time.monotonic', lambda: now), patch('time.sleep', sleep):
+            log.write(FIRST)
+            log.seek(0)
+            lines, first, last = bench['observe'](log, 0, lambda: None)
+            self.assertEqual(lines, [FIRST, SECOND])
+            self.assertEqual(first, 700)
+            self.assertGreaterEqual(last, 1000)
+            self.assertGreaterEqual(now, 1.15)
 
     def test_no_submission_times_out(self):
         with patch('time.monotonic', side_effect=[1, 1, 11]), patch('time.sleep'):
