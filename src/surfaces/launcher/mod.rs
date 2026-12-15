@@ -224,6 +224,7 @@ struct Highlight {
     visit: u64,
     query: String,
     action: Action,
+    numbered: Vec<Action>,
 }
 
 impl Highlight {
@@ -236,6 +237,12 @@ impl Highlight {
             visit: search.visit,
             query: search.query.clone(),
             action: row.action.clone(),
+            numbered: found
+                .answers
+                .iter()
+                .take(9)
+                .map(|row| row.action.clone())
+                .collect(),
         })
     }
 }
@@ -629,15 +636,30 @@ impl Search {
         self
     }
 
-    fn can_activate(&self, found: &Found, displayed: Option<&Highlight>) -> bool {
-        let expected = self.selected_action.as_ref().or_else(|| {
-            displayed
-                .filter(|shown| shown.visit == self.visit && shown.query == self.query)
-                .map(|shown| &shown.action)
-        });
-        found
+    fn guarded_intent(
+        &self,
+        intent: Intent,
+        found: &Found,
+        displayed: Option<&Highlight>,
+    ) -> Intent {
+        let shown =
+            displayed.filter(|shown| shown.visit == self.visit && shown.query == self.query);
+        let expected = match intent {
+            Intent::At(at) => shown.and_then(|shown| shown.numbered.get(at)),
+            Intent::Selected | Intent::Panel => self
+                .selected_action
+                .as_ref()
+                .or_else(|| shown.map(|shown| &shown.action)),
+            _ => return intent,
+        };
+        if found
             .get(self.selected)
             .is_some_and(|row| Some(&row.action) == expected)
+        {
+            intent
+        } else {
+            Intent::Idle
+        }
     }
 
     fn follow_selection(mut self, found: &Found, layout: &Layout) -> Self {
@@ -1848,19 +1870,17 @@ fn typed(monitor: &str, visit: u64, rec: Rec, key: Key) -> bool {
     let search = search.follow_selection(&found, &layout);
     let navigating =
         search.panel.is_none() && matches!(key, Key::Up | Key::Down | Key::Tab | Key::BackTab);
-    let Some((mut search, mut intent)) = search.step(key, &layout) else {
+    let Some((mut search, requested)) = search.step(key, &layout) else {
         return false;
     };
-    if navigating || matches!(intent, Intent::At(_)) {
+    let intent = search.guarded_intent(requested, &found, DISPLAYED.locked().as_ref());
+    if intent != requested {
+        // A refresh changed the target. Wait for the replacement to draw.
+        search.selected_action = None;
+    } else if navigating || matches!(intent, Intent::At(_)) {
         search.selected_action = found.get(search.selected).map(|row| row.action.clone());
     } else if matches!(key, Key::Backspace | Key::Delete) {
         search.selected_action = None;
-    } else if matches!(intent, Intent::Selected | Intent::Panel)
-        && !search.can_activate(&found, DISPLAYED.locked().as_ref())
-    {
-        // A refresh changed the target. Wait for the replacement to draw.
-        search.selected_action = None;
-        intent = Intent::Idle;
     }
 
     let query = search.query.clone();
@@ -2884,7 +2904,10 @@ mod tests {
         let search = Search::begin(7).pasted("file").unwrap();
         let original = Found::ranked(vec![answer("file-old")]);
         let shown = Highlight::shown(&search, &original);
-        assert!(search.can_activate(&original, shown.as_ref()));
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &original, shown.as_ref()),
+            Intent::Selected
+        );
 
         let refreshed = Found::ranked(vec![answer("file-new"), answer("file-old")]);
         let layout = refreshed.layout();
@@ -2893,9 +2916,37 @@ mod tests {
             .step(Key::Enter, &layout)
             .unwrap();
         assert_eq!(intent, Intent::Selected);
-        assert!(!search.can_activate(&refreshed, shown.as_ref()));
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &refreshed, shown.as_ref()),
+            Intent::Idle
+        );
         let redrawn = Highlight::shown(&search, &refreshed);
-        assert!(search.can_activate(&refreshed, redrawn.as_ref()));
+        assert_eq!(
+            search.guarded_intent(Intent::Selected, &refreshed, redrawn.as_ref()),
+            Intent::Selected
+        );
+    }
+
+    #[test]
+    fn ctrl_one_waits_for_a_refreshed_first_row_to_draw() {
+        let search = Search::begin(7).pasted("file").unwrap();
+        let original = Found::ranked(vec![answer("file-old")]);
+        let shown = Highlight::shown(&search, &original);
+        let refreshed = Found::ranked(vec![answer("file-new"), answer("file-old")]);
+        let layout = refreshed.layout();
+        let (search, intent) = search.step(Key::Shortcut('1'), &layout).unwrap();
+        assert_eq!(intent, Intent::At(0));
+        assert_eq!(
+            search.guarded_intent(intent, &refreshed, shown.as_ref()),
+            Intent::Idle
+        );
+
+        let redrawn = Highlight::shown(&search, &refreshed);
+        let (search, intent) = search.step(Key::Shortcut('1'), &layout).unwrap();
+        assert_eq!(
+            search.guarded_intent(intent, &refreshed, redrawn.as_ref()),
+            Intent::At(0)
+        );
     }
 
     #[test]
@@ -2903,17 +2954,20 @@ mod tests {
         let search = Search::begin(7).pasted("file").unwrap();
         let found = Found::ranked(vec![answer("files")]);
         let shown = Highlight::shown(&search, &found);
-        assert!(
-            !Search::begin(8)
-                .pasted("file")
-                .unwrap()
-                .can_activate(&found, shown.as_ref())
+        assert_eq!(
+            Search::begin(8).pasted("file").unwrap().guarded_intent(
+                Intent::Selected,
+                &found,
+                shown.as_ref()
+            ),
+            Intent::Idle
         );
-        assert!(
-            !search
+        assert_eq!(
+            search
                 .pasted("s")
                 .unwrap()
-                .can_activate(&found, shown.as_ref())
+                .guarded_intent(Intent::Selected, &found, shown.as_ref()),
+            Intent::Idle
         );
     }
 
