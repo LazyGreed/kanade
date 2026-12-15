@@ -75,6 +75,13 @@ impl OpenWindow {
 
         // whether a layer change still needs a commit, which only the frame below would make
         let changed = self.update_surface(&content);
+        let shown = self.shown(&content);
+        if !shown {
+            // Hidden layers have no replacement frame to retire their handlers.
+            // Keep on_lost until the compositor delivers keyboard leave.
+            self.pointer.set_targets(Vec::new());
+            self.on_key = None;
+        }
 
         // 0 until the compositor configures the window, and again while it is hidden
         if self.width == 0 || self.height == 0 {
@@ -84,7 +91,6 @@ impl OpenWindow {
             if changed {
                 self.role.commit();
                 crate::graphics::after_frame();
-                crate::memory::note_drawn();
             }
 
             return;
@@ -94,7 +100,7 @@ impl OpenWindow {
          * a hidden window can still be configured, by a layer surface the compositor resized while
          * it is unmapped; presenting a buffer then shows it again, so its view says first
          */
-        if !self.shown(&content) {
+        if !shown {
             self.frame_clock.reset();
             clock::clear();
 
@@ -142,6 +148,13 @@ impl OpenWindow {
         let drawn = Instant::now();
 
         let presented = self.present(frame.renderer);
+        // A final callback can have the same pixels as its predecessor. Retire
+        // burst capacity even when that frame was skipped.
+        if !self.frame_requested
+            && let Some(gpu) = &mut self.gpu
+        {
+            gpu.settle_spares();
+        }
 
         // the frame's predicted instant is done; what follows measures real time
         clock::clear();
@@ -157,9 +170,6 @@ impl OpenWindow {
 
         if presented {
             crate::graphics::after_frame();
-
-            // the trim runs on the next wake, after this frame returns and its tree is dropped
-            crate::memory::note_drawn();
         }
 
         let timing = Timing {

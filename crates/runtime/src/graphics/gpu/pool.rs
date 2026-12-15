@@ -9,6 +9,14 @@ use super::{Gpu, texture};
 // then a group canvas if it fits. Independent quotas prevent per-pass eviction churn.
 const MAX_SPARE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SPARE_SCRATCH: usize = 4;
+// Between animations keep at most one HD canvas and small scratch buckets.
+const SETTLED_BYTES: u64 = 8 * 1024 * 1024;
+
+fn settled_budget(canvas: u64) -> (usize, u64) {
+    let keep = usize::from(canvas > 0 && canvas <= SETTLED_BYTES);
+    let scratch = SETTLED_BYTES - canvas * keep as u64;
+    (keep, scratch.min(canvas))
+}
 
 pub(super) struct Spare {
     texture: Texture,
@@ -98,6 +106,23 @@ impl Gpu {
         self.spare.retain_mut(|s| std::mem::take(&mut s.fresh));
     }
 
+    pub(crate) fn settle_spares(&mut self) {
+        let (mut canvases, mut scratch) =
+            settled_budget(bytes(self.config.width, self.config.height));
+        self.spare.retain(|spare| {
+            let texture = &spare.texture;
+            if texture.usage() == texture::CANVAS {
+                return std::mem::take(&mut canvases) != 0;
+            }
+            let size = bytes(texture.width(), texture.height());
+            if size > scratch {
+                return false;
+            }
+            scratch -= size;
+            true
+        });
+    }
+
     pub(crate) fn spare_bytes(&self) -> u64 {
         self.spare
             .iter()
@@ -110,10 +135,15 @@ impl Gpu {
             .retain(|s| s.texture.width() == width && s.texture.height() == height);
     }
 
-    // drop retained spares on visit collapse so device.poll can reclaim GPU device memory
+    // The compositor keeps the presented buffer. Discard intermediate scenes and
+    // glyphs here even when the next draw would skip an identical fingerprint.
     pub(crate) fn release_spares(&mut self) {
-        self.spare.clear();
-        self.spare.shrink_to_fit();
+        self.spare = Vec::new();
+        self.painted = Vec::new();
+        self.forget_cold();
+        self.images.shrink_to_fit();
+        self.shown.shrink_to_fit();
+        self.drawn.shrink_to_fit();
     }
 
     fn take(&mut self, width: u32, height: u32, usage: TextureUsages) -> Option<Texture> {
@@ -158,7 +188,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn idle_textures_fit_the_budget_at_every_scale() {
+    fn settled_frames_keep_at_most_one_canvas_and_eight_mib_per_window() {
+        let hd = bytes(1920, 1080);
+        assert_eq!(settled_budget(hd), (1, SETTLED_BYTES - hd));
+        assert_eq!(settled_budget(SETTLED_BYTES), (1, 0));
+        assert_eq!(settled_budget(SETTLED_BYTES + 1), (0, SETTLED_BYTES));
+        for size in [0, 1, hd, SETTLED_BYTES, SETTLED_BYTES + 1, u64::MAX] {
+            let (count, scratch) = settled_budget(size);
+            assert!(count <= 1);
+            assert!(count as u64 * size + scratch <= SETTLED_BYTES);
+        }
+    }
+
+    #[test]
+    fn active_textures_fit_the_budget_at_every_scale() {
         let hd = bytes(1920, 1080);
         let uhd = bytes(3840, 2160);
         assert_eq!(budget(hd), (2, hd));
