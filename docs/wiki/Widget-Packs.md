@@ -1,0 +1,31 @@
+# Widget packs
+
+A pack combines up to three temporary [Desk widgets](Plugins.md) with an optional appearance preset. Try [Study desk](../../examples/community/study.toml) from the repository root. Inspection checks the whole file and prints TOML without applying anything.
+
+```sh
+kanade community inspect examples/community/study.toml
+```
+
+To import the example, start Kanade with `live` and `desk` enabled and leave two widget slots free. The example sets a dark tone and noise level 4. Those settings persist after the widgets expire.
+
+```sh
+kanade community import examples/community/study.toml
+```
+
+## Make and export a pack
+
+Edit a copy of the example. Keep the file within 16 KiB of UTF-8 TOML. Use `version = 1` and a nonblank, single-line `name` of up to 80 characters. Supply one to three `[[widgets]]` tables. Each takes the same fields as a [community widget](Community.md), with a unique plugin ID. Use whole seconds from 1 to 3600 and a nonempty label of up to 48 characters. Optional fields are `value` (up to 24 characters) and `percent` (an integer from 0 to 100).
+
+Omit `[appearance]` to leave Settings alone. Otherwise list only the [preset preferences](Presets.md) you want to change. Packs reject `app_overrides`, unknown fields and commands. Keep each widget inline in the file. Kanade does not load other files on its behalf.
+
+Export a validated copy without comments by redirecting inspection output. Use a fresh destination outside the config directory. The shell opens the output file before validation, so share it only if the command succeeds.
+
+```sh
+kanade community inspect examples/community/study.toml > study-share.toml
+```
+
+## If an import stops
+
+A validation error leaves the Desk and Settings untouched. After validation, Kanade sends one `show` request per widget in file order. It stops on the first failure and reports the affected ID and the number confirmed. A missing reply can leave the last request's outcome uncertain. A full Desk or existing ID can cause a refusal.
+
+Kanade writes the theme only after every widget succeeds. If this write fails, the widgets remain. Earlier successful requests also remain after a later refusal. Wait for expiry or remove widgets you created before retrying. For example, remove the first study widget with `kanade activity plugin v1 widget remove org.example.study.book`.
