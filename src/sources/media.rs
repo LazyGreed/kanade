@@ -10,6 +10,7 @@
 //! `Control`s, so the bus is only ever called from this thread.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -126,11 +127,36 @@ struct Player {
     can_seek: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct PeekTarget {
+    track: TrackTarget,
+    fallback: Option<u64>,
+}
+
 impl Player {
     fn target(&self) -> TrackTarget {
         TrackTarget {
             owner: self.owner.clone(),
             track_id: self.track_id.clone(),
+        }
+    }
+
+    fn peek_target(&self) -> PeekTarget {
+        let fallback = self.track_id.is_none().then(|| {
+            let mut hash = DefaultHasher::new();
+            (
+                &self.url,
+                &self.title,
+                &self.artist,
+                &self.album,
+                self.timeline.length,
+            )
+                .hash(&mut hash);
+            hash.finish()
+        });
+        PeekTarget {
+            track: self.target(),
+            fallback,
         }
     }
 
@@ -147,8 +173,8 @@ impl Player {
         ]
     }
 
-    fn accepts_peek(&self, target: &TrackTarget, control: &Control) -> bool {
-        self.target() == *target && self.peek_buttons().iter().flatten().any(|c| c == control)
+    fn accepts_peek(&self, target: &PeekTarget, control: &Control) -> bool {
+        self.peek_target() == *target && self.peek_buttons().iter().flatten().any(|c| c == control)
     }
 
     fn accepts_seek(&self, target: &TrackTarget) -> bool {
@@ -329,7 +355,7 @@ enum Event {
 
     // pressed on the Media Surface
     Control(Control),
-    Peek(TrackTarget, Control),
+    Peek(PeekTarget, Control),
 
     // `kanade media`, answered once the player has been asked
     Transport(Transport, Later),
@@ -968,7 +994,7 @@ fn follow_players(
 
 // The expanded deck may follow a different player and stops updating when closed.
 #[derive(Default, PartialEq)]
-struct Peek(Option<(Track, TrackTarget, [Option<Control>; 3])>);
+struct Peek(Option<(Track, PeekTarget, [Option<Control>; 3])>);
 
 impl Service for Peek {
     fn new() -> Self {
@@ -978,20 +1004,24 @@ impl Service for Peek {
     fn listen() {}
 }
 
-pub(crate) fn peek(track: &Track) -> Option<(TrackTarget, [Option<Control>; 3])> {
+pub(crate) fn peek(track: &Track) -> Option<(PeekTarget, [Option<Control>; 3])> {
     let peek = Peek::read();
     let (shown, target, buttons) = peek.0.as_ref()?;
     (shown == track).then(|| (target.clone(), buttons.clone()))
 }
 
-pub(crate) fn press(target: TrackTarget, control: Control) {
+pub(crate) fn press(target: PeekTarget, control: Control) {
     send(Event::Peek(target, control));
 }
 
 fn publish(players: &Players, chosen: Option<&Seen>) {
     let peek = chosen.and_then(|seen| {
         let player = players.open.get(&seen.key)?;
-        Some((seen.track.clone(), player.target(), player.peek_buttons()))
+        Some((
+            seen.track.clone(),
+            player.peek_target(),
+            player.peek_buttons(),
+        ))
     });
     if Peek::read().0 != peek {
         Peek::write().0 = peek;
@@ -1324,14 +1354,14 @@ mod tests {
         let mut player = player(&[], &[]);
         player.can_next = true;
         player.can_play = true;
-        let target = player.target();
-        let play = Control::Play(target.owner.clone());
+        let target = player.peek_target();
+        let play = Control::Play(player.owner.clone());
         assert_eq!(
             player.peek_buttons(),
             [
                 None,
                 Some(play.clone()),
-                Some(Control::Next(target.owner.clone()))
+                Some(Control::Next(player.owner.clone()))
             ]
         );
         assert!(player.accepts_peek(&target, &play));
@@ -1339,13 +1369,30 @@ mod tests {
         assert!(!player.accepts_peek(&target, &play));
         assert_eq!(player.peek_buttons()[1], None);
         player.can_pause = true;
-        let pause = Control::Pause(target.owner.clone());
+        let pause = Control::Pause(player.owner.clone());
         assert!(player.accepts_peek(&target, &pause));
         player.track_id = Some("/replacement".into());
         assert!(!player.accepts_peek(&target, &pause));
         player.track_id = None;
         player.owner = ":1.3".into();
         assert!(!player.accepts_peek(&target, &pause));
+    }
+
+    #[test]
+    fn peek_rejects_a_press_after_track_replacement_without_mpris_ids() {
+        let mut player = player(&[], &[]);
+        player.can_next = true;
+        player.title = "First".into();
+        let next = Control::Next(player.owner.clone());
+        let pressed = player.peek_target();
+        assert_eq!(player.track_id, None);
+        player.timeline.position = Duration::from_secs(1);
+        assert!(player.accepts_peek(&pressed, &next));
+
+        player.title = "Second".into();
+        assert_ne!(pressed, player.peek_target());
+        assert!(!player.accepts_peek(&pressed, &next));
+        assert!(player.accepts_peek(&player.peek_target(), &next));
     }
 
     #[test]
