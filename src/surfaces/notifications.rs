@@ -9,6 +9,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -484,7 +485,13 @@ fn listed(cards: &[Shape]) -> f32 {
  */
 pub fn fit() {
     let _ordered = super::fitting();
-    let visit = IslandService::read().visit();
+    let (visit, _output) = {
+        let island = IslandService::read();
+        (
+            island.visit(),
+            island.expanded_on().map(theme::Output::enter),
+        )
+    };
     let focus = Focus::read().of(visit, false);
 
     /*
@@ -523,7 +530,21 @@ pub fn start() {
     service::watch::<Notifications>(fit);
     service::watch::<Daemon>(fit);
     service::watch::<Focus>(fit);
+    service::watch::<crate::config::Reloads>(fit);
+    service::watch::<IslandService>(fit_on_open);
     fit();
+}
+
+// The cached height can predate the choice of output. Refit once per opening.
+fn fit_on_open() {
+    static VISIT: AtomicU64 = AtomicU64::new(0);
+    let island = IslandService::read();
+    if island.surface() == Some(Surface::Notifications)
+        && VISIT.swap(island.visit(), Ordering::Relaxed) != island.visit()
+    {
+        drop(island);
+        fit();
+    }
 }
 
 // the top of the card in `row`
@@ -825,6 +846,11 @@ fn rows_of(cards: &[Card], open: &[u64]) -> Vec<Entry> {
 
 // newest first
 fn cards() -> Vec<Card> {
+    #[cfg(test)]
+    if let Some(history) = tests::HISTORY.get() {
+        return history.clone();
+    }
+
     let notifications = Notifications::read();
 
     let mut cards: Vec<Card> = notifications
@@ -2089,6 +2115,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
         TextInput::blur();
     }
 
+    let _output = theme::Output::enter(monitor);
     let Some((focus, press)) = focus.step(key, &cards, &shapes) else {
         return false;
     };
@@ -2276,6 +2303,7 @@ fn run(monitor: &str, press: Press) {
 
 // down scrolls further down the list
 fn wheel(monitor: &str, lines: f32) {
+    let _output = theme::Output::enter(monitor);
     let mut focus = focus(monitor);
 
     let shapes: Vec<Shape> = rows(&focus).iter().map(Entry::shape).collect();
@@ -2604,6 +2632,83 @@ mod tests {
             reply: None,
             received: SystemTime::UNIX_EPOCH,
         }
+    }
+
+    pub(super) static HISTORY: std::sync::OnceLock<Vec<super::Card>> = std::sync::OnceLock::new();
+
+    #[test]
+    fn output_spacing_follows_open_reload_and_input() {
+        use super::{Daemon, Focus, IslandService, Surface, key, wheel};
+        use crate::config;
+        use kanade_runtime::service::{self, Service};
+        use std::time::Instant;
+
+        // Isolate the installed config and notification history from other tests.
+        const CHILD: &str = "KANADE_TEST_NOTIFICATION_SPACING";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "surfaces::notifications::tests::output_spacing_follows_open_reload_and_input",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let configure = |spacing| {
+            let mut cfg = config::Config::default();
+            let table = format!("[output.panel.appearance]\nspacing={spacing}")
+                .parse()
+                .unwrap();
+            assert!(config::apply_table(&mut cfg, &table).is_empty());
+            config::install(cfg);
+            config::announce();
+            service::derive();
+        };
+        configure(80);
+        crate::modules::resolve_fixture(&config::get());
+        HISTORY.get_or_init(|| {
+            (1..=16)
+                .map(|id| {
+                    let mut card = message(id, id <= 2);
+                    card.app = format!("Mail {id}");
+                    card
+                })
+                .collect()
+        });
+        super::start();
+        service::derive();
+        IslandService::write().open("panel", Surface::Notifications, Instant::now());
+        service::derive();
+        let height = || {
+            IslandService::read()
+                .shape("panel", Instant::now() + Duration::from_secs(5))
+                .height
+        };
+        assert_eq!(height(), super::asks(&[]) - 4.0);
+
+        *Daemon::write() = Daemon::Running;
+        assert!(key("panel", Key::Shortcut('k')));
+        service::derive();
+        let shapes = super::shapes(&super::cards(), &[]);
+        let short = super::asks(&shapes[..2]);
+        assert_eq!(height(), short - 6.0);
+        configure(120);
+        assert_eq!(height(), short + 6.0);
+
+        assert!(key("panel", Key::Shortcut('k')));
+        service::derive();
+        let global = super::most(&shapes);
+        wheel("panel", 1000.0);
+        assert_eq!(Focus::read().offset, global + 28.0);
+        wheel("panel", -1000.0);
+        for _ in 0..16 {
+            assert!(key("panel", Key::Down));
+        }
+        assert_eq!(Focus::read().offset, global + 28.0);
     }
 
     #[test]
