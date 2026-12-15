@@ -39,7 +39,7 @@ class StressTest(unittest.TestCase):
         for mixed in (False, True):
             args = Mock(binary='kanade', mixed_outputs=mixed, rounds=2, rss_every=None,
                         max_cpu=None, max_rss=None, max_growth=None, max_redraws=None,
-                        max_p95=None, max_gap_p95=None)
+                        max_p95=None, max_gap_p95=None, max_fd_growth=None, max_thread_growth=None)
             events = []
 
             def run(command, **kwargs):
@@ -48,7 +48,7 @@ class StressTest(unittest.TestCase):
 
             def idle(label, *args):
                 events.append((label,))
-                return 0, 1, 0, b'42'
+                return 0, 1, 0, b'42', (None, None)
 
             with patch('subprocess.run', run), patch('time.sleep'), redirect_stdout(StringIO()), \
                     patch.dict(exercise.__globals__, wait_for=lambda label, probe, shell: probe(),
@@ -116,6 +116,43 @@ class StressTest(unittest.TestCase):
                 stress['idle']('baseline', 32, log, 1)
         self.assertEqual(log.tell(), 0)
 
+    def test_idle_proc_counts(self):
+        sample = Mock(side_effect=[(0, b'42', 0, 1), (1, b'42', 0, 1)])
+        output = StringIO()
+        with patch.dict(stress['perf'], sample=sample), patch('time.sleep'), redirect_stdout(output), \
+                patch('os.listdir', side_effect=[PermissionError(), ['32', '33']]) as listing:
+            result = stress['idle']('baseline', 32, StringIO(), 1)
+        self.assertEqual(listing.call_args_list, [call('/proc/32/fd'), call('/proc/32/task')])
+        self.assertEqual(result[-1], (None, 2))
+        self.assertIn('fds=unavailable threads=2', output.getvalue())
+
+    def test_settled_growth_budgets(self):
+        exercise = stress['exercise']
+        args = Mock(binary='kanade', mixed_outputs=False, rounds=1, rss_every=None,
+                    max_cpu=None, max_rss=None, max_growth=None, max_redraws=None,
+                    max_p95=None, max_gap_p95=None, max_fd_growth=2, max_thread_growth=0)
+
+        def check(final):
+            idle = Mock(side_effect=[(0, 1, 0, b'42', resources) for resources in [(5, 3), final]])
+            output = StringIO()
+            with patch('subprocess.run', return_value=sp.CompletedProcess([], 0, 'kanade, pid 32')), \
+                    patch('time.sleep'), redirect_stdout(output), \
+                    patch.dict(exercise.__globals__, wait_for=lambda label, probe, shell: probe(),
+                               layers_ready=lambda *args: True, output_cycle=Mock(), idle=idle,
+                               frames=lambda log: (1, [100]), active=lambda *args: 1):
+                exercise(args, {}, None, None, None, 0)
+            return output.getvalue()
+
+        self.assertIn('fds=+2 threads=-1', check((7, 2)))
+        with self.assertRaisesRegex(RuntimeError, 'fd_growth .* exceeds 2'):
+            check((8, 3))
+        with self.assertRaisesRegex(RuntimeError, 'thread_growth .* exceeds 0'):
+            check((7, 4))
+        with self.assertRaisesRegex(RuntimeError, 'fd_growth unavailable'):
+            check((None, 3))
+        args.max_fd_growth = None
+        self.assertIn('fds=unavailable threads=+0', check((None, 3)))
+
     def test_late_rss_growth(self):
         for late in (0, 8):
             log = StringIO()
@@ -133,15 +170,17 @@ class StressTest(unittest.TestCase):
                 log.seek(position)
 
             with patch.dict(stress['perf'], sample=sample), patch('os.sysconf', return_value=4096), \
-                    redirect_stdout(output):
+                    patch.dict(stress['stress_rounds'].__globals__, counts=Mock(
+                        side_effect=[(5, 3)] * 7 + [(7, 2)])), redirect_stdout(output):
                 stress['stress_rounds'](cycle, 32, b'42', 400, 50)
             self.assertEqual(output.getvalue().count('checkpoint '), 8)
-            self.assertIn(f'late_growth from_pairs=1500 to_pairs=2000 rss_mib=+{late}.000',
+            self.assertIn(f'late_growth from_pairs=1500 to_pairs=2000 rss_mib=+{late}.000 fds=+2 threads=-1',
                           output.getvalue())
             self.assertEqual(stress['frames'](log), (400, [800] * 400))
 
     def test_checkpoint_rejects_reused_pid(self):
-        with patch.dict(stress['perf'], sample=lambda pid: (0, b'43', 0, 1)):
+        with patch.dict(stress['perf'], sample=lambda pid: (0, b'43', 0, 1)), \
+                patch('os.listdir', side_effect=FileNotFoundError()):
             stress['stress_rounds'](lambda: None, 32, b'42', 1, None)
             with self.assertRaisesRegex(RuntimeError, 'renderer PID changed'):
                 stress['stress_rounds'](lambda: None, 32, b'42', 1, 50)
@@ -203,7 +242,8 @@ class StressTest(unittest.TestCase):
 
     def test_invalid_budgets(self):
         for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--rss-every', '0'),
-                              ('--max-growth', 'nan')]:
+                              ('--max-growth', 'nan'), ('--max-fd-growth', '-1'),
+                              ('--max-thread-growth', '0.5')]:
             result = sp.run([SCRIPT, option, value], capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 2, result.stderr)
 

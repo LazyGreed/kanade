@@ -144,11 +144,37 @@ def active(run, log, binary):
     return perf['percentile'](gaps, 95)
 
 
+def proc_count(pid, directory):
+    try:
+        return len(os.listdir(f'/proc/{pid}/{directory}'))
+    except OSError:
+        return None
+
+
+def counts(pid):
+    return proc_count(pid, 'fd'), proc_count(pid, 'task')
+
+
+def growth_counts(current, baseline):
+    return tuple(end - start if None not in (start, end) else None
+                 for end, start in zip(current, baseline))
+
+
+def format_counts(values, signed=False):
+    def display(value):
+        if value is None:
+            return 'unavailable'
+        return f'{value:+d}' if signed else str(value)
+
+    return f'fds={display(values[0])} threads={display(values[1])}'
+
+
 def idle(label, pid, log, seconds, expected=None):
     time.sleep(1)
     frames(log, before=label)
     start, identity, ticks, _ = perf['sample'](pid)
     time.sleep(seconds)
+    resources = counts(pid)
     end, current, total, pages = perf['sample'](pid)
     if identity != current or total < ticks or (expected is not None and identity != expected):
         raise RuntimeError('renderer PID changed')
@@ -157,8 +183,9 @@ def idle(label, pid, log, seconds, expected=None):
     rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
     rate = redraws / (end - start)
     print(f'{label} idle_s={end-start:.3f} cpu_pct={cpu:.3f} rss_mib={rss:.3f} '
-          f'redraws={redraws} redraws_s={rate:.3f} submitted={len(work)}', flush=True)
-    return cpu, rss, rate, identity
+          f'redraws={redraws} redraws_s={rate:.3f} submitted={len(work)} '
+          f'{format_counts(resources)}', flush=True)
+    return cpu, rss, rate, identity, resources
 
 
 def stress_rounds(cycle, pid, identity, rounds, every):
@@ -169,17 +196,20 @@ def stress_rounds(cycle, pid, identity, rounds, every):
         cycle()
         if every is None or (number % every and number not in (start, rounds)):
             continue
+        resources = counts(pid)
         _, current, _, pages = perf['sample'](pid)
         if current != identity:
             raise RuntimeError('renderer PID changed')
         rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
         pairs = number * len(SURFACES)
-        print(f'checkpoint rounds={number} open_close_pairs={pairs} rss_mib={rss:.3f}', flush=True)
+        print(f'checkpoint rounds={number} open_close_pairs={pairs} rss_mib={rss:.3f} '
+              f'{format_counts(resources)}', flush=True)
         if number == start:
-            initial = rss
+            initial = rss, resources
         if number == rounds and initial is not None:
             print(f'late_growth from_pairs={start * len(SURFACES)} to_pairs={pairs} '
-                  f'rss_mib={rss-initial:+.3f}', flush=True)
+                  f'rss_mib={rss-initial[0]:+.3f} '
+                  f'{format_counts(growth_counts(resources, initial[1]), signed=True)}', flush=True)
 
 
 def renderer(status, expected=None):
@@ -240,7 +270,7 @@ def exercise(args, env, shell, log, login, launched):
     print(f'renderer_pid={pid}', flush=True)
     layers(False)
     cycle()  # Warm renderer caches before measuring growth.
-    base_cpu, base_rss, base_rate, identity = idle('baseline', pid, log, args.seconds)
+    base_cpu, base_rss, base_rate, identity, baseline = idle('baseline', pid, log, args.seconds)
     if args.mixed_outputs:
         print('mixed_outputs controls=120Hz@1.25 calendar=60Hz@1.5')
     stress_rounds(lambda: cycle(args.mixed_outputs), pid, identity, args.rounds, args.rss_every)
@@ -252,10 +282,11 @@ def exercise(args, env, shell, log, login, launched):
     print(f'rounds={args.rounds} open_close_pairs={len(SURFACES)*args.rounds} '
           f'redraws={redraws} submitted={len(work)} p95_work_ms={p95:.3f}')
     gap_p95 = active(run, log, args.binary)
-    cpu, rss, rate, _ = idle('final', pid, log, args.seconds, identity)
+    cpu, rss, rate, _, settled = idle('final', pid, log, args.seconds, identity)
+    deltas = growth_counts(settled, baseline)
     growth = rss - base_rss
     print(f'growth cpu_points={cpu-base_cpu:+.3f} rss_mib={growth:+.3f} '
-          f'redraws_s={rate-base_rate:+.3f}')
+          f'redraws_s={rate-base_rate:+.3f} {format_counts(deltas, signed=True)}')
     if login is not None:
         held = 'sleep: delay inhibitor held'
         wait_for(held, lambda: held in status(), shell)
@@ -266,9 +297,14 @@ def exercise(args, env, shell, log, login, launched):
     renderer(status(), pid)
     frames(log)
     for name, value in [('cpu', cpu), ('rss', rss), ('growth', growth),
-                        ('redraws', rate), ('p95', p95), ('gap_p95', gap_p95)]:
+                        ('redraws', rate), ('p95', p95), ('gap_p95', gap_p95),
+                        ('fd_growth', deltas[0]), ('thread_growth', deltas[1])]:
         limit = getattr(args, 'max_' + name)
-        if limit is not None and value > limit:
+        if limit is None:
+            continue
+        if value is None:
+            raise RuntimeError(f'{name} unavailable for renderer {pid}, check procfs access')
+        if value > limit:
             raise RuntimeError(f'{name} {value:.6f} exceeds {limit}')
 
 
@@ -279,7 +315,10 @@ def main():
     parser.add_argument('--mixed-outputs', action='store_true',
                         help='alternate 120/60 Hz and 1.25/1.5 scale, removing the output with controls or calendar open')
     parser.add_argument('--rss-every', type=int, metavar='N',
-                        help='sample RSS every N rounds and at 75%% and 100%% of the run')
+                        help='sample RSS, file descriptors and threads every N rounds and at 75%% and 100%% of the run')
+    for name in ('fd', 'thread'):
+        parser.add_argument(f'--max-{name}-growth', type=int, metavar='COUNT',
+                            help=f'maximum {name} count increase from warm baseline to final idle')
     parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
     for name, unit in [('cpu', 'PERCENT'), ('rss', 'MIB'), ('growth', 'MIB'),
                        ('redraws', 'PER_SECOND'), ('p95', 'MS'), ('gap-p95', 'MS')]:
@@ -289,6 +328,8 @@ def main():
         parser.error('rounds and seconds must be positive')
     if args.rss_every is not None and args.rss_every < 1:
         parser.error('RSS interval must be positive')
+    if any(limit is not None and limit < 0 for limit in (args.max_fd_growth, args.max_thread_growth)):
+        parser.error('growth counts must be nonnegative')
     args.binary = args.binary.resolve(strict=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with TemporaryDirectory(prefix='kanade-stress-') as directory:
