@@ -33,46 +33,74 @@ fn hex(c: Color) -> String {
 
 fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearance, tone: Tone) {
     let p = Palette::from_roles(shell, tone, a.high_contrast);
-    let high = shell.track();
-    let highest = mix(high, p.ink, 0.05);
+    // Mid-tone custom surfaces can leave no room to raise a background toward
+    // the text. Limit that step before choosing a common ink for all clients.
+    let ink = readable_on(
+        p.ink,
+        theme::contrasting_ink(p.paper),
+        &[p.paper],
+        a.high_contrast,
+    );
+    let ground = |color| readable_on(color, p.paper, &[ink], a.high_contrast);
+    let inset = ground(p.inset);
+    let low = ground(mix(p.paper, inset, 0.5));
+    let high = ground(shell.track());
+    let highest = ground(mix(high, ink, 0.05));
+    let hover = ground(shell.hover());
     let (dim, bright) = match tone {
         Tone::Dark => (p.paper, highest),
         Tone::Light => (highest, p.paper),
     };
     let shadow = theme::SEMANTIC.island_surface;
-    let readable = |color| {
-        readable_on(
-            color,
-            p.ink,
-            &[p.paper, p.inset, high, highest],
-            a.high_contrast,
-        )
-    };
+    let grounds = [p.paper, low, inset, high, highest, hover];
+    let readable = |color| readable_on(color, ink, &grounds, a.high_contrast);
+    let on_paper = |color| readable_on(color, ink, &[p.paper], a.high_contrast);
+    let primary = on_paper(shell.primary);
+    let variant = readable(p.graphite);
+    let edge = shell.edge();
     for (key, color) in [
         ("surface", p.paper),
-        ("on_surface", p.ink),
+        ("on_surface", ink),
         ("surface_variant", high),
-        ("on_surface_variant", readable(p.graphite)),
+        ("on_surface_variant", variant),
+        ("primary_text", readable(primary)),
+        ("disabled_text", readable(edge)),
+        ("breeze_neutral", readable(theme::BREEZE_NEUTRAL)),
+        ("breeze_positive", readable(theme::BREEZE_POSITIVE)),
         ("surface_dim", dim),
         ("surface_bright", bright),
         ("surface_container_lowest", p.paper),
-        ("surface_container_low", mix(p.paper, p.inset, 0.5)),
-        ("surface_container", p.inset),
+        ("surface_container_low", low),
+        ("surface_container", inset),
         ("surface_container_high", high),
         ("surface_container_highest", highest),
-        ("outline", shell.edge()),
+        ("outline", edge),
         ("outline_variant", p.rule),
-        ("hover", shell.hover()),
-        ("on_hover", p.ink),
+        ("hover", hover),
+        ("on_hover", ink),
         ("shadow", shadow),
         ("scrim", shadow),
     ] {
         roles.insert(key.to_owned(), hex(color));
     }
 
+    // ANSI grays double as text. Keep the original border and surface roles intact.
+    let (black, white, bright_white) = match tone {
+        Tone::Dark => (highest, variant, ink),
+        Tone::Light => (variant, p.rule, highest),
+    };
+    for (name, color) in [
+        ("ansi_black", black),
+        ("ansi_bright_black", edge),
+        ("ansi_white", white),
+        ("ansi_bright_white", bright_white),
+    ] {
+        roles.insert(name.into(), hex(on_paper(color)));
+    }
+
     // Keep selection backgrounds subdued and reserve warning and error hues for signals.
     for (name, color, on) in [
-        ("primary", shell.primary, shell.on_primary),
+        ("primary", primary, shell.on_primary),
         (
             "secondary",
             readable(mix(p.graphite, p.cobalt, 0.35)),
@@ -81,13 +109,14 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
         ("tertiary", readable(p.warning), p.paper),
         ("error", readable(p.critical), p.paper),
     ] {
-        let container = mix(p.paper, color, 0.18);
+        let container = ground(mix(p.paper, color, 0.18));
+        let on = readable_on(on, p.paper, &[color], a.high_contrast);
         roles.insert(name.to_owned(), hex(color));
         roles.insert(format!("on_{name}"), hex(on));
         roles.insert(format!("{name}_container"), hex(container));
         roles.insert(
             format!("on_{name}_container"),
-            hex(readable_on(color, p.ink, &[container], a.high_contrast)),
+            hex(readable_on(color, ink, &[container], a.high_contrast)),
         );
     }
     for (name, seed) in theme::TERMINAL_HUES {
@@ -98,16 +127,19 @@ fn expand(roles: &mut BTreeMap<String, String>, shell: ThemeRoles, a: &Appearanc
             .map(String::as_str)
             .and_then(matugen::hex)
             .unwrap_or_else(|| matugen::hex(seed).expect("terminal hue"));
-        let normal = readable_on(base, p.ink, &[p.paper], a.high_contrast);
+        let normal = on_paper(base);
         let strong = roles
             .get(&bright)
             .and_then(|s| matugen::hex(s))
-            .unwrap_or_else(|| mix(normal, p.ink, 0.32));
+            .unwrap_or_else(|| mix(normal, ink, 0.32));
+        let strong = on_paper(strong);
         roles.insert(key, hex(normal));
-        roles.insert(
-            bright,
-            hex(readable_on(strong, p.ink, &[p.paper], a.high_contrast)),
-        );
+        roles.insert(bright, hex(strong));
+        let ansi = match tone {
+            Tone::Dark => strong,
+            Tone::Light => normal,
+        };
+        roles.insert(format!("ansi_bright_{name}"), hex(ansi));
     }
     roles.insert("kanade_finish".into(), a.finish.name().into());
     roles.insert(
@@ -196,9 +228,63 @@ mod tests {
                     ] {
                         for field in template.split("{{").skip(1) {
                             let (key, _) = field.split_once("}}").unwrap();
-                            assert!(key.starts_with("ansi_") || roles.contains_key(key), "{key}");
+                            assert!(roles.contains_key(key), "{key}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn client_text_survives_reversed_and_mid_tone_surfaces() {
+        let mut a = Appearance::default();
+        a.accent = Accent::Custom;
+        for surface in ["#101010", "#757575", "#777777", "#fafafa"] {
+            a.surface = Some(surface.into());
+            a.foreground = a.surface.clone();
+            a.custom_accent = a.surface.clone();
+            let output = scheme(&a, None, None);
+            for roles in [&output.dark, &output.light] {
+                assert_eq!(roles["surface"], surface);
+                let check = |fg: &str, bg: &str| {
+                    let color = |key: &str| matugen::hex(&roles[key]).unwrap();
+                    assert!(
+                        theme::contrast(color(fg), color(bg)) >= 4.5,
+                        "{surface} {fg} on {bg}"
+                    );
+                };
+                for bg in [
+                    "surface",
+                    "surface_container_low",
+                    "surface_container",
+                    "surface_container_high",
+                    "surface_container_highest",
+                    "hover",
+                ] {
+                    for fg in [
+                        "on_surface",
+                        "on_surface_variant",
+                        "primary_text",
+                        "disabled_text",
+                        "breeze_positive",
+                        "breeze_neutral",
+                        "error",
+                        "tertiary",
+                    ] {
+                        check(fg, bg);
+                    }
+                }
+                for bg in [
+                    "primary",
+                    "primary_container",
+                    "secondary_container",
+                    "hover",
+                ] {
+                    check(&format!("on_{bg}"), bg);
+                }
+                for key in roles.keys().filter(|key| key.starts_with("ansi_")) {
+                    check(key, "surface");
                 }
             }
         }
