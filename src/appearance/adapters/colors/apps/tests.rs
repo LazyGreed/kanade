@@ -298,6 +298,68 @@ fn foot_matches_kitty_ansi_except_for_light_color7() {
 }
 
 #[test]
+fn foot_include_respects_sections_comments_and_paths() {
+    use std::os::unix::fs::symlink;
+
+    let pid = std::process::id();
+    let mut attempt = 0;
+    let root = loop {
+        let root = env::temp_dir().join(format!("kanade-foot-{pid}-{attempt}"));
+        match fs::create_dir(&root) {
+            Ok(()) => break root,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+            Err(err) => panic!("cannot create {}: {err}", root.display()),
+        }
+    };
+    let dir = root.join("foot");
+    fs::create_dir(&dir).unwrap();
+    let config = dir.join("foot.ini");
+    let colors = dir.join("colors.ini");
+    let included = || foot_included(&root, &colors).unwrap();
+    assert!(!included());
+    let path = colors.display();
+    for text in [
+        format!("# include={path}"),
+        format!("[main]\n[colors-dark]\ninclude={path}"),
+        format!("include={path}.bak # unrelated"),
+        format!("include={path}/."),
+        "include=colors.ini".into(),
+    ] {
+        fs::write(&config, &text).unwrap();
+        assert!(!included(), "{text}");
+    }
+    for text in [
+        format!("include = {path} # palette"),
+        format!("[colors-dark]\n[main] # reopened\ninclude={path}"),
+        format!("include={}/../foot/./colors.ini", dir.display()),
+    ] {
+        fs::write(&config, &text).unwrap();
+        assert!(included(), "{text}");
+    }
+    if let Some(home) = super::super::super::home_dir() {
+        fs::write(
+            &config,
+            "[main]\ninclude=~/.config/./foot/colors.ini # palette",
+        )
+        .unwrap();
+        assert!(foot_included(&root, &home.join(".config/foot/colors.ini")).unwrap());
+    }
+    fs::create_dir_all(root.join("elsewhere/sub")).unwrap();
+    symlink(root.join("elsewhere/sub"), dir.join("link")).unwrap();
+    fs::write(
+        &config,
+        format!("include={}/link/../colors.ini", dir.display()),
+    )
+    .unwrap();
+    assert!(!included());
+    assert!(!colors.exists());
+    fs::remove_file(&config).unwrap();
+    symlink(&colors, &config).unwrap();
+    assert!(foot_included(&root, &colors).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     let root = env::temp_dir().join(format!("kanade-apps-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
