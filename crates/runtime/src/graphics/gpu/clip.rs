@@ -65,6 +65,6 @@ impl Gpu {
             &outside,
         );
 
-        self.erase_covered(&scene, canvas, 1.0);
+        self.erase_covered(&scene, canvas, 1.0, "trim");
     }
 }

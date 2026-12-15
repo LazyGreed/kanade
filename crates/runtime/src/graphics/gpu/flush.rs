@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::time::Instant;
 
 use vello::peniko;
 use vello::wgpu::{Device, Texture};
@@ -57,7 +58,7 @@ impl Gpu {
 
         if self.draws_alone(scene) {
             PATHS.with_borrow_mut(|paths| {
-                let paths = paths.get_or_insert_with(|| renderer(&self.device));
+                let paths = paths.get_or_insert_with(|| renderer(&self.device, "paths"));
 
                 paths
                     .render_to_texture(&self.device, &self.queue, scene, &target, &params)
@@ -67,7 +68,7 @@ impl Gpu {
             // ensure the shared renderer exists before `keep_atlas` marks images/glyphs dirty on it
             {
                 let mut vello = self.vello.borrow_mut();
-                vello.get_or_insert_with(|| renderer(&self.device));
+                vello.get_or_insert_with(|| renderer(&self.device, "shared"));
             }
 
             // the atlas is dropped when the shared renderer is dropped (shared.rs)
@@ -123,13 +124,18 @@ fn resolves_no_resources(scene: &Scene) -> bool {
 }
 
 // the options the shared renderer is made with (shared.rs), so a scene draws alike either way
-fn renderer(device: &Device) -> Renderer {
+fn renderer(device: &Device, kind: &str) -> Renderer {
     let options = RendererOptions {
         antialiasing_support: AaSupport::area_only(),
         ..RendererOptions::default()
     };
 
-    Renderer::new(device, options).expect("failed to start vello")
+    let start = crate::timing::enabled().then(Instant::now);
+    let renderer = Renderer::new(device, options).expect("failed to start vello");
+    if let Some(start) = start {
+        eprintln!("gpu vello {kind} init_ns {}", start.elapsed().as_nanos());
+    }
+    renderer
 }
 
 #[cfg(test)]
