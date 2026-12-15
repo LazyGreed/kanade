@@ -57,7 +57,7 @@ pub(crate) fn trim_caches() {
 
 const POOL_IDLE: Duration = Duration::from_secs(3);
 
-pub(crate) type PoolTimer = Box<dyn FnMut(Option<Instant>)>;
+pub(crate) type PoolTimer = Box<dyn FnOnce()>;
 
 // The two Vello renderers share a lifetime on the UI thread. Only a visit trim
 // arms eviction. Subsequent draws move that one deadline until rendering stops.
@@ -70,9 +70,14 @@ struct PoolIdle {
 impl PoolIdle {
     fn used(&mut self, now: Instant) {
         self.deadline = Some(now + POOL_IDLE);
-        if let Some(update) = &mut self.timer {
-            update(self.deadline);
+    }
+
+    fn timeout(&mut self, now: Instant) -> Option<Instant> {
+        if let Some(deadline) = self.deadline.filter(|deadline| *deadline > now) {
+            return Some(deadline);
         }
+        self.timer = None;
+        None
     }
 
     fn arm(&mut self, schedule: impl FnOnce(Instant) -> PoolTimer) {
@@ -85,8 +90,8 @@ impl PoolIdle {
 
     fn released(&mut self) {
         self.deadline = None;
-        if let Some(mut cancel) = self.timer.take() {
-            cancel(None);
+        if let Some(cancel) = self.timer.take() {
+            cancel();
         }
     }
 }
@@ -108,8 +113,8 @@ pub(crate) fn defer_pool_release(schedule: impl FnOnce(Instant) -> PoolTimer) {
 }
 
 // The loop removes the expired source itself. Only explicit teardown cancels it.
-pub(crate) fn pool_timeout() {
-    POOL.with_borrow_mut(|pool| pool.timer = None);
+pub(crate) fn pool_timeout(now: Instant) -> Option<Instant> {
+    POOL.with_borrow_mut(|pool| pool.timeout(now))
 }
 
 #[cfg(test)]
@@ -126,6 +131,7 @@ pub(crate) fn trim_if_due() -> bool {
 #[cfg(test)]
 mod pool_tests {
     use super::*;
+    use std::cell::Cell;
     use std::rc::Rc;
 
     #[test]
@@ -134,34 +140,50 @@ mod pool_tests {
         pool.arm(|_| panic!("no renderer to evict"));
         let start = Instant::now();
         pool.used(start);
-        let updates = Rc::new(RefCell::new(Vec::new()));
+        let cancelled = Rc::new(Cell::new(0));
         pool.arm(|deadline| {
             assert_eq!(deadline, start + Duration::from_secs(3));
-            let updates = Rc::clone(&updates);
-            Box::new(move |next| updates.borrow_mut().push(next))
+            let cancelled = Rc::clone(&cancelled);
+            Box::new(move || cancelled.set(cancelled.get() + 1))
         });
         for second in 1..=10 {
             let now = start + Duration::from_secs(second);
             pool.used(now);
-            assert_eq!(updates.borrow()[second as usize - 1], Some(now + POOL_IDLE));
+            assert_eq!(pool.deadline, Some(now + POOL_IDLE));
+            assert_eq!(cancelled.get(), 0);
             pool.arm(|_| panic!("duplicate timer"));
         }
         pool.released();
         pool.released();
-        assert_eq!(updates.borrow().len(), 11);
-        assert_eq!(updates.borrow().last(), Some(&None));
+        assert_eq!(cancelled.get(), 1);
         pool.arm(|_| panic!("explicit teardown left a deadline"));
+    }
+
+    #[test]
+    fn hiding_one_window_does_not_evict_another_windows_active_pool() {
+        let mut pool = PoolIdle::default();
+        let start = Instant::now();
+        pool.used(start);
+        pool.arm(|_| Box::new(|| panic!("idle timeout cancelled explicitly")));
+        let next_draw = start + Duration::from_secs(2);
+        pool.used(next_draw);
+        pool.arm(|_| panic!("second hide registered another timer"));
+        assert_eq!(pool.timeout(start + POOL_IDLE), Some(next_draw + POOL_IDLE));
+        assert!(pool.timer.is_some());
+        assert_eq!(pool.timeout(next_draw + POOL_IDLE), None);
+        assert!(pool.timer.is_none());
+        pool.released();
     }
 
     #[test]
     fn expiration_disarms_until_another_visit_trim() {
         pool_used();
-        defer_pool_release(|_| Box::new(|_| panic!("expired timer was updated")));
-        pool_timeout();
+        defer_pool_release(|_| Box::new(|| panic!("expired timer was cancelled")));
+        assert_eq!(pool_timeout(Instant::now() + POOL_IDLE), None);
         pool_released();
         pool_used();
         POOL.with_borrow(|pool| assert!(pool.timer.is_none()));
-        defer_pool_release(|_| Box::new(|next| assert!(next.is_none())));
+        defer_pool_release(|_| Box::new(|| {}));
         POOL.with_borrow(|pool| assert!(pool.timer.is_some()));
         pool_released();
     }

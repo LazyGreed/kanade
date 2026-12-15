@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use smithay_client_toolkit::reexports::calloop::{
-    Dispatcher, LoopHandle,
+    LoopHandle,
     ping::make_ping,
     timer::{TimeoutAction, Timer},
 };
@@ -42,28 +42,21 @@ fn pool_timer(
     handle: &LoopHandle<'static, WaylandState>,
     deadline: Instant,
 ) -> crate::memory::PoolTimer {
-    let timer = Dispatcher::new(Timer::from_deadline(deadline), |_, _, _| {
-        crate::memory::pool_timeout();
-        crate::graphics::release_pool();
-        crate::allocator::trim_heap();
-        TimeoutAction::Drop
-    });
-    let mut token = handle
-        .register_dispatcher(timer.clone())
+    let timer = Timer::from_deadline(deadline);
+    let token = handle
+        .insert_source(timer, |_, _, _| {
+            if let Some(deadline) = crate::memory::pool_timeout(Instant::now()) {
+                return TimeoutAction::ToInstant(deadline);
+            }
+            crate::graphics::release_pool();
+            crate::allocator::trim_heap();
+            TimeoutAction::Drop
+        })
         .expect("failed to insert renderer idle timer");
     let handle = handle.downgrade();
-    Box::new(move |deadline| {
-        let Some(handle) = handle.upgrade() else {
-            return;
-        };
-        // A timeout already queued in this dispatch must not see the new deadline.
-        // Reuse the dispatcher with a fresh registration token.
-        handle.remove(token);
-        if let Some(deadline) = deadline {
-            timer.as_source_mut().set_deadline(deadline);
-            token = handle
-                .register_dispatcher(timer.clone())
-                .expect("failed to move renderer idle timer");
+    Box::new(move || {
+        if let Some(handle) = handle.upgrade() {
+            handle.remove(token);
         }
     })
 }
