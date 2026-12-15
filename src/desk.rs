@@ -12,6 +12,7 @@
 //! shows. A note being typed and a face held by its handle take their keys first, and
 //! the ring takes none of them.
 
+mod backgrounds;
 pub mod notes;
 pub mod place;
 mod ring;
@@ -228,7 +229,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     let heights: Vec<f32> = faces.iter().map(|(_, height, _)| *height).collect();
     let stacked = place::stack(corner, &heights, output, WIDTH);
-    let (rects, moving) = {
+    let (rects, preview) = {
         let places = Places::read();
 
         let rects = faces
@@ -241,8 +242,15 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             })
             .collect::<Vec<Rect>>();
 
-        (rects, place::keyboard(&monitor.name))
+        let preview = faces.iter().zip(&rects).find_map(|((name, _, _), &rect)| {
+            let stored = config.desk_place.get(*name).copied();
+            places
+                .guides(&monitor.name, name, stored)
+                .map(|guides| (rect, guides))
+        });
+        (rects, preview)
     };
+    let moving = place::keyboard(&monitor.name);
     let mut areas: Vec<InputArea> = Vec::new();
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
@@ -254,7 +262,9 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         layers.push(Box::new(widget_face(widget, rect)));
     }
 
-    for ((name, height, face), rect) in faces.into_iter().zip(rects) {
+    let backgrounds = backgrounds::Backgrounds::read();
+    for (index, (name, height, face)) in faces.into_iter().enumerate() {
+        let rect = rects[index];
         let stored = config.desk_place.get(name).copied();
         let content = content_box(rect, corner);
         if content.width <= 0.0 {
@@ -276,7 +286,11 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .scale(scale)
             .clip()
             .child(face);
-        let mut parts: Vec<Box<dyn Widget>> = vec![backing(rect), Box::new(body)];
+        let mut parts: Vec<Box<dyn Widget>> = Vec::new();
+        if backgrounds.visible(&monitor.name, name) {
+            parts.push(backing(rect));
+        }
+        parts.push(Box::new(body));
         for (handle, resize) in [
             (place::handle(rect, corner), None),
             (place::resize_handle(rect, corner), Some((corner, height))),
@@ -288,11 +302,12 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 rect,
                 monitor,
                 stored,
-                place::Room {
-                    output,
-                    island: None,
-                    resize,
-                },
+                resize,
+                rects
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &r)| (i != index).then_some(r))
+                    .collect(),
             )));
         }
         if name == "notes" {
@@ -312,6 +327,9 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         ));
     }
 
+    if let Some((rect, guides)) = preview {
+        draw_guides(&mut layers, rect, guides, output);
+    }
     let mut window = shell(corner);
 
     window = window.input_region(areas);
@@ -408,6 +426,43 @@ fn island_area(monitor: &Monitor) -> Option<Rect> {
     Some(geometry::placed(body, hang, canvas, output))
 }
 
+// These layers have no pointer targets or input regions. The dark stroke keeps the
+// white hairline visible even against a light wallpaper.
+fn draw_guides(
+    layers: &mut Vec<Box<dyn Widget>>,
+    rect: Rect,
+    guides: place::Guides,
+    output: (f32, f32),
+) {
+    for (weight, ink) in [(3.0, theme::DESK_BACKING), (1.0, theme::ON_SCENE)] {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(rect.width)
+                .height(rect.height)
+                .translate(rect.x, rect.y)
+                .border(weight, ink),
+        ));
+        if let Some(x) = guides.x {
+            layers.push(Box::new(
+                Rectangle::new()
+                    .width(weight)
+                    .height(output.1)
+                    .translate(x - weight / 2.0, 0.0)
+                    .fill(ink),
+            ));
+        }
+        if let Some(y) = guides.y {
+            layers.push(Box::new(
+                Rectangle::new()
+                    .width(output.0)
+                    .height(weight)
+                    .translate(0.0, y - weight / 2.0)
+                    .fill(ink),
+            ));
+        }
+    }
+}
+
 // Reserve the grip strip on the side opposite the text and transport controls.
 fn content_box(rect: Rect, corner: Corner) -> Rect {
     let strip = if rect.height < 3.0 * place::HANDLE {
@@ -438,13 +493,15 @@ fn grip(
     rect: Rect,
     monitor: &Monitor,
     stored: Option<Spot>,
-    room: place::Room,
+    resize: Option<(Corner, f32)>,
+    peers: Vec<Rect>,
 ) -> Rectangle {
     let name = monitor.name.clone();
     let under = name.clone();
     let let_go = name.clone();
     let screen = monitor.clone();
-    let (cursor, angle, action) = match room.resize {
+    let toggle = name.clone();
+    let (cursor, angle, action) = match resize {
         None => (Cursor::Grab, 0.0, "move"),
         Some((Corner::TopLeft, _)) => (Cursor::ResizeBottomRight, 45.0, "resize"),
         Some((Corner::TopRight, _)) => (Cursor::ResizeBottomLeft, -45.0, "resize"),
@@ -467,14 +524,20 @@ fn grip(
         .semantics(move || Semantics::new(Role::Button, format!("{action} {face}")))
         .align_child(Center, Center)
         // a press on the handle is the handle's, not the card's: it starts nothing being typed
-        .on_click(|_| {})
+        .on_click(move |button| {
+            if button == Button::Right {
+                backgrounds::toggle(toggle.clone(), face);
+            }
+        })
         .on_hover(move |inside| place::hover(&under, inside))
         .on_drag(move |mut point| {
             // where the Island stands now, read only while a drag is on: the window itself reads
             // no Island, so an Island morph does not draw the Desk again
             let room = place::Room {
                 island: island_area(&screen),
-                ..room
+                output: (screen.width.max(1) as f32, screen.height.max(1) as f32),
+                peers: &peers,
+                resize,
             };
             point.x += handle.x;
             point.y += handle.y;
@@ -712,8 +775,6 @@ fn widget_face(widget: live::DeskWidget, rect: Rect) -> Rectangle {
         .width(rect.width - 2.0 * BACKING_INSET)
         .height(rect.height - 2.0 * BACKING_INSET)
         .translate(rect.x + BACKING_INSET, rect.y + BACKING_INSET)
-        .radius(BACKING_RADIUS)
-        .fill(theme::DESK_BACKING)
         .clip()
         .align_child(Center, Center)
         .child(Column::new(rows).width(width).gap(3.0))
