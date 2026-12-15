@@ -116,6 +116,22 @@ struct Prepared {
     subject: Option<tiny_skia::Mask>,
 }
 
+fn cache_backdrop(
+    asked: &mut HashMap<String, Key>,
+    cache: &mut HashMap<String, (Key, Prepared)>,
+    output: String,
+    key: Key,
+    prepared: Prepared,
+) {
+    let Some(request) = asked.get(&output) else {
+        return;
+    };
+    if request == &key {
+        asked.remove(&output);
+    }
+    cache.insert(output, (key, prepared));
+}
+
 fn prepared_for<'a>(
     cached: Option<&'a (Key, Prepared)>,
     mask: Option<&Image>,
@@ -904,10 +920,7 @@ impl State {
             } => {
                 match prepared {
                     Some(prepared) => {
-                        if self.asked.get(&output) == Some(&key) {
-                            self.asked.remove(&output);
-                        }
-                        self.prepared.insert(output, (key, prepared));
+                        cache_backdrop(&mut self.asked, &mut self.prepared, output, key, prepared);
                     }
                     // stays asked, so it is not asked again until the backdrop or size changes
                     None => {
@@ -1749,6 +1762,53 @@ smithay_client_toolkit::delegate_dispatch2!(State);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_backdrops_leave_detached_outputs_and_newer_requests_alone() {
+        let key = Key {
+            backdrop: Backdrop::Solid(crate::Color::rgba(0, 0, 0, 255)),
+            mask: None,
+            placement: crate::Placement::Auto,
+            size: (1, 1),
+            scale: 1.0,
+        };
+        let prepared = || Prepared {
+            background: Pixmap::new(1, 1).unwrap(),
+            subject: None,
+        };
+        let mut asked = HashMap::from([
+            ("gone".to_owned(), key.clone()),
+            ("live".to_owned(), key.clone()),
+        ]);
+        let mut cache = HashMap::new();
+        asked.remove("gone");
+        cache_backdrop(
+            &mut asked,
+            &mut cache,
+            "gone".into(),
+            key.clone(),
+            prepared(),
+        );
+        assert!(!asked.contains_key("gone"));
+        assert!(!cache.contains_key("gone"));
+
+        let newer = Key {
+            scale: 2.0,
+            ..key.clone()
+        };
+        asked.insert("live".into(), newer.clone());
+        cache_backdrop(&mut asked, &mut cache, "live".into(), key, prepared());
+        assert_eq!(asked.get("live"), Some(&newer));
+        cache_backdrop(
+            &mut asked,
+            &mut cache,
+            "live".into(),
+            newer.clone(),
+            prepared(),
+        );
+        assert!(asked.is_empty());
+        assert_eq!(cache["live"].0, newer);
+    }
 
     #[test]
     fn pending_or_failed_tone_change_never_reuses_the_previous_backdrop() {
