@@ -465,7 +465,13 @@ impl Body {
             .filter(|settle| settle.at <= now)
             .map_or(&self.axes, |settle| &settle.axes)
     }
+
     pub fn at(&self, now: Instant) -> [f32; 3] {
+        // A fractional spring tail would round the input area outward by a pixel.
+        if self.settled(now) {
+            return self.target();
+        }
+
         std::array::from_fn(|i| self.axes(now)[i].at_in(self.mode, now)[0])
     }
 
@@ -590,6 +596,23 @@ mod tests {
             assert!(body.settled(now + ms(120)));
             assert_eq!(body.progress(now + ms(120)), 1.0);
         }
+    }
+
+    #[test]
+    fn a_settled_body_shows_the_exact_target_before_the_axis_finishes() {
+        let start = Instant::now();
+        let target = [220.0, 38.0, 19.0];
+        let mut body = Body::new([220.0, 39.0, 19.0], Mode::Spring);
+        body.to(target, ms(120), start);
+
+        let before = start + ms(119);
+        assert!(!body.settled(before));
+        assert_eq!(body.at(before)[1], body.axes[1].at(before)[0]);
+
+        let rest = start + ms(120);
+        assert!(body.settled(rest));
+        assert!(body.axes[1].at(rest)[0] > target[1]);
+        assert_eq!(body.at(rest), target);
     }
 
     #[test]
