@@ -952,6 +952,10 @@ pub(crate) fn readable_on(
         .unwrap_or(ink)
 }
 
+pub(crate) const fn maximum_contrast_pair() -> (Color, Color) {
+    (BLACK, WHITE)
+}
+
 pub(crate) fn contrasting_ink(surface: Color) -> Color {
     if luminance(surface) > 0.18 {
         BLACK
