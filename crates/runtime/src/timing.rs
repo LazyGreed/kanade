@@ -78,6 +78,13 @@ impl Timing {
             * 1000.0
     }
 
+    fn work_ns(&self) -> u128 {
+        self.presented
+            .saturating_duration_since(self.started)
+            .saturating_sub(self.hidden_wait.unwrap_or_default())
+            .as_nanos()
+    }
+
     #[allow(dead_code)]
     #[inline]
     pub fn total_ms(&self) -> f32 {
@@ -113,7 +120,7 @@ pub fn log(
         return;
     }
 
-    // work_ns includes the blocking wait. Only the GPU phase excludes it.
+    // Add this wait to work_ns to recover elapsed frame time.
     if let Some(wait) = timing.hidden_wait {
         eprintln!("{}", Pacing::Retire("hidden_in_frame", wait));
     }
@@ -129,7 +136,7 @@ pub fn log(
             .saturating_duration_since(timing.started)
             .as_nanos(),
         gpu.map_or(0, crate::graphics::Gpu::spare_bytes),
-        timing.presented.duration_since(timing.started).as_nanos(),
+        timing.work_ns(),
     );
 }
 
@@ -188,6 +195,7 @@ mod tests {
             hidden_wait: Some(Duration::from_millis(8)),
         };
         assert!((timing.gpu_ms() - 1.0).abs() < 0.01);
+        assert_eq!(timing.work_ns(), 4_000_000);
         assert!((timing.total_ms() - 12.0).abs() < 0.01);
     }
 
@@ -206,6 +214,7 @@ mod tests {
         assert!((timing.view_ms() - 1.5).abs() < 0.01);
         assert!((timing.draw_ms() - 2.5).abs() < 0.01);
         assert!((timing.gpu_ms() - 2.5).abs() < 0.01);
+        assert_eq!(timing.work_ns(), 6_500_000);
         assert!((timing.total_ms() - 6.5).abs() < 0.01);
 
         assert_eq!(gap_ms(None, base), 0.0);
