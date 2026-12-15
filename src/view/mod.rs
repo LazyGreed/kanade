@@ -290,6 +290,12 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
             Presentation::Expanded(Surface::Auth | Surface::Session)
         )
         && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
+    if kanade_runtime::visibility_only() {
+        return LayerWindow::new()
+            .width(WindowSize::Full)
+            .height(WindowSize::Full)
+            .visible(active);
+    }
     let name = monitor.name.clone();
     let hovered = name.clone();
     let visit = island.visit();
@@ -392,6 +398,40 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
 
     let now = clock::now();
     let _on = shape::On::take(monitor);
+    let content = island.content(&monitor.name, now);
+
+    let presentation = island.presentation(&monitor.name);
+    let session = session_opacity(presentation, &content);
+
+    /*
+     * a fullscreen window covers the Island, which there waits on the Overlay layer, hidden, as niri
+     * would send it frames only about once a second under the window: the OSD, or a Surface opened
+     * from a keybind, then shows over the window at once. The overview draws the Top
+     * layer over every window
+     */
+    let covered = covered(monitor, || island.overview());
+    let frame = island.frame(&monitor.name, now);
+    // the OSD's own: Transient, so a debug post of any Feedback cannot hold it over the window;
+    // suppressed when floats() suppresses the OSD over a Peek, Surface, or uncovered Banner
+    let feedback = frame.primary.as_ref().is_some_and(|primary| {
+        primary.priority() == Priority::Feedback
+            && matches!(primary.lifetime(), Lifetime::Transient(_))
+    }) && !island.floats(&monitor.name, &frame);
+    let settled = island.settled(&monitor.name, now);
+    let raised = raise(
+        &monitor.name,
+        covered && (feedback || island.expanded(&monitor.name)),
+        settled,
+    );
+
+    // Probes only decide whether hiding needs an immediate commit. The session
+    // layer owns the whole output even during the outgoing fade.
+    if kanade_runtime::visibility_only() {
+        return LayerWindow::new()
+            .width(WindowSize::Full)
+            .height(WindowSize::Full)
+            .visible(session.is_some() || !covered || raised);
+    }
 
     let keyboard = island.keyboard(&monitor.name);
     let files_open = island.presentation(&monitor.name) == Presentation::Expanded(Surface::Files);
@@ -425,13 +465,10 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         edge_offset,
     };
 
-    let content = island.content(&monitor.name, now);
-
     /*
      * the bar, if `bar.on` draws one here, stretches the pose as its content arrives; the spring
      * stays the Island's own, so the bar grows out of the pill with the morph
      */
-    let presentation = island.presentation(&monitor.name);
     let arrived = content
         .iter()
         .flatten()
@@ -443,32 +480,12 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         })
         .map_or(0.0, |(_, opacity)| *opacity);
 
-    /*
-     * a fullscreen window covers the Island, which there waits on the Overlay layer, hidden, as niri
-     * would send it frames only about once a second under the window: the OSD, or a Surface opened
-     * from a keybind, then shows over the window at once. The overview draws the Top
-     * layer over every window
-     */
-    let covered = covered(monitor, || island.overview());
-    let frame = island.frame(&monitor.name, now);
-    // the OSD's own: Transient, so a debug post of any Feedback cannot hold it over the window;
-    // suppressed when floats() suppresses the OSD over a Peek, Surface, or uncovered Banner
-    let feedback = frame.primary.as_ref().is_some_and(|primary| {
-        primary.priority() == Priority::Feedback
-            && matches!(primary.lifetime(), Lifetime::Transient(_))
-    }) && !island.floats(&monitor.name, &frame);
-    let raised = raise(
-        &monitor.name,
-        covered && (feedback || island.expanded(&monitor.name)),
-        island.settled(&monitor.name, now),
-    );
-
     // the spring is ours, so the view asks for frames until it rests
-    if !island.settled(&monitor.name, now) {
+    if !settled {
         request_frame();
     }
 
-    if let Some(opacity) = session_opacity(presentation, &content) {
+    if let Some(opacity) = session {
         let open = presentation == Presentation::Expanded(Surface::Session);
         let _entrance = Entrance::take(island.arrival(&monitor.name, now), opacity);
         let menu = surfaces::session::surface(
