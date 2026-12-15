@@ -28,10 +28,12 @@ Weather shows only the temperature in `weather.units`. The Weather module must b
 
 These switches under `[lock]` are off by default.
 
-- `depth = true` adds a raised edge to the clock digits.
+- `depth = true` lets a wallpaper subject cover the bottom fifth of each row of clock digits.
 - `animated = true` moves a band of accent color across the backdrop. The wallpaper itself stays still.
 - `spectrum = true` shows audio levels while the visible player is playing. The bars reflect the default PipeWire output. Setting `media = "off"` hides the player and bars.
 
-[Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) keeps clock depth but disables the moving color and spectrum. Settings shows a still sample of the effects.
+To mark a foreground subject, save a transparent PNG beside your wallpaper. For `ridge.jpg`, use `ridge.jpg.depth.png` with the same pixel dimensions. Leave the sky transparent and the ridge opaque. Only alpha matters. Kanade crops the two images together and keeps the date and AM/PM visible. If the mask is missing, unreadable, fully opaque or the wrong size, the clock stays unobstructed. A solid backdrop has no depth effect.
+
+[Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) keeps clock depth but disables the moving color and spectrum. Settings uses sample hills and a matching mask for its still preview.
 
 After the compositor confirms the unlock, a tint fades away over 240 milliseconds. Reduced motion skips the fade.

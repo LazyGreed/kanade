@@ -140,6 +140,27 @@ impl Picture {
     }
 }
 
+// Keep only the coverage. Restoring the prepared wallpaper preserves its shade and opacity.
+pub(crate) fn subject(
+    wallpaper: &Pixmap,
+    mask: &Picture,
+    (width, height): (u32, u32),
+) -> Option<tiny_skia::Mask> {
+    if (mask.width, mask.height) != (wallpaper.width(), wallpaper.height()) {
+        return None;
+    }
+    let mask = mask.pixmap()?;
+    if !mask.pixels().iter().any(|p| p.alpha() == 0) || !mask.pixels().iter().any(|p| p.alpha() > 0)
+    {
+        return None;
+    }
+    let covered = cover(&mask, width, height)?;
+    Some(tiny_skia::Mask::from_pixmap(
+        covered.as_ref(),
+        tiny_skia::MaskType::Alpha,
+    ))
+}
+
 // `picture` scaled to cover `width` by `height`, its middle kept
 pub(crate) fn cover(picture: &Pixmap, width: u32, height: u32) -> Option<Pixmap> {
     let ratio =
@@ -358,6 +379,26 @@ mod tests {
         }
         .pixmap()
         .unwrap()
+    }
+
+    #[test]
+    fn subject_uses_the_same_center_crop_and_requires_a_cutout() {
+        let wallpaper = solid(4, 2, [0, 0, 0, 255]);
+        let mut mask = Picture {
+            width: 4,
+            height: 2,
+            rgba: vec![255; 32],
+        };
+        assert!(subject(&wallpaper, &mask, (2, 2)).is_none());
+        mask.rgba[7] = 0;
+        mask.rgba[11] = 128;
+        assert_eq!(
+            subject(&wallpaper, &mask, (2, 2)).unwrap().data(),
+            [0, 128, 255, 255]
+        );
+        mask.width = 2;
+        mask.height = 4;
+        assert!(subject(&wallpaper, &mask, (2, 2)).is_none());
     }
 
     // nothing under the lock surface shows through a wallpaper's see-through parts

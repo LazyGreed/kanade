@@ -51,6 +51,15 @@ fn render(scene: &Scene, wallpaper: Option<&Pixmap>) -> Pixmap {
 }
 
 fn render_frame(scene: &Scene, wallpaper: Option<&Pixmap>, effects: Frame) -> Pixmap {
+    render_subject(scene, wallpaper, effects, None)
+}
+
+fn render_subject(
+    scene: &Scene,
+    wallpaper: Option<&Pixmap>,
+    effects: Frame,
+    subject: Option<&tiny_skia::Mask>,
+) -> Pixmap {
     let size = (640, 800);
     let prepared = picture::prepare(
         &scene.backdrop,
@@ -75,6 +84,7 @@ fn render_frame(scene: &Scene, wallpaper: Option<&Pixmap>, effects: Frame) -> Pi
         position: None,
         faces: Some(&faces),
         prepared: Some(&prepared),
+        subject,
         face: None,
         field: Field {
             typed: 4,
@@ -126,6 +136,7 @@ fn lock_preview_matches_the_prepared_lock_frame() {
                 position: None,
                 faces: Some(&faces),
                 prepared: Some(&prepared),
+                subject: None,
                 face: None,
                 field: Field {
                     typed: 0,
@@ -170,16 +181,36 @@ fn clock_depth_and_backdrop_motion_keep_the_sign_in_area_opaque_and_still() {
     ] {
         sample.preferences.clock_layout = layout;
         let plain = render(&sample, None);
-        let raised = render_frame(
-            &sample,
-            None,
-            Frame {
-                depth: true,
-                ..Frame::default()
-            },
+        let depth = Frame {
+            depth: true,
+            ..Frame::default()
+        };
+        assert!(plain.data() == render_frame(&sample, None, depth).data());
+        let mut mask = tiny_skia::Mask::new(640, 800).unwrap();
+        for row in mask.data_mut().chunks_exact_mut(640) {
+            row[..320].fill(255);
+        }
+        let layered = render_subject(&sample, None, depth, Some(&mask));
+        assert!(plain.data()[player..] == layered.data()[player..]);
+        let mut hidden = 0;
+        for (i, (a, b)) in plain.pixels().iter().zip(layered.pixels()).enumerate() {
+            if a != b {
+                assert!(i % 640 < 320);
+                let y = i / 640;
+                let in_lower_digits = match layout {
+                    ClockLayout::Classic => (200..245).contains(&y),
+                    ClockLayout::Compact => (145..170).contains(&y),
+                    ClockLayout::Stacked => (173..199).contains(&y) || (226..251).contains(&y),
+                };
+                assert!(in_lower_digits, "{layout:?} at y={y}");
+                assert_eq!(*b, plain.pixel(0, 0).unwrap());
+                hidden += 1;
+            }
+        }
+        assert!(hidden > 0);
+        assert!(
+            plain.data() == render_subject(&sample, None, Frame::default(), Some(&mask)).data()
         );
-        assert!(plain.data()[..player] != raised.data()[..player]);
-        assert!(plain.data()[player..] == raised.data()[player..]);
     }
     for wallpaper in [None, Pixmap::new(1, 1)] {
         let draw = |phase| {
@@ -198,6 +229,16 @@ fn clock_depth_and_backdrop_motion_keep_the_sign_in_area_opaque_and_still() {
         assert!(start.data()[field..] == later.data()[field..]);
         assert!(later.pixels().iter().all(|p| p.alpha() == 255));
     }
+}
+
+#[test]
+fn refusal_motion_settles_within_the_field_margin() {
+    assert_eq!(shaken(0.0), Some(0.0));
+    assert!(shaken(0.045).unwrap() > shaken(0.225).unwrap());
+    for ms in 0..360 {
+        assert!(shaken(ms as f32 / 1000.0).unwrap().abs() <= SHAKE);
+    }
+    assert_eq!(shaken(0.36), None);
 }
 
 #[test]
@@ -261,6 +302,7 @@ fn compact_password_hint_leaves_the_layout_and_caps_lock_clear() {
             position: None,
             faces: Some(&faces),
             prepared: None,
+            subject: None,
             face: None,
             field: Field {
                 typed: 0,

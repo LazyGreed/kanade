@@ -58,17 +58,27 @@ impl Palette {
         }
         let (fonts, faces) = embedded_faces()?;
         let scale = height as f32 / 800.0;
+        let mut subject = None;
         let prepared = match &backdrop {
             Backdrop::Solid(_) => None,
             Backdrop::Wallpaper { otherwise, .. } => {
                 let mut hills = tiny_skia::Pixmap::new(240, 150)?;
                 hills.fill(otherwise.skia());
+                let mut mask = tiny_skia::Pixmap::new(240, 150)?;
                 for (x, y, radius, ink) in [
-                    (180., 173., 125., self.muted),
-                    (39., 205., 118., self.action),
+                    (183., 103., 76., self.muted),
+                    (43., 103., 75., self.action),
+                    (130., 65., 39., self.action),
                 ] {
                     let path = tiny_skia::PathBuilder::from_circle(x, y, radius)?;
                     let mut paint = tiny_skia::Paint::default();
+                    mask.fill_path(
+                        &path,
+                        &paint,
+                        tiny_skia::FillRule::Winding,
+                        tiny_skia::Transform::identity(),
+                        None,
+                    );
                     paint.set_color(ink.faded(0.45).skia());
                     hills.fill_path(
                         &path,
@@ -76,6 +86,17 @@ impl Palette {
                         tiny_skia::FillRule::Winding,
                         tiny_skia::Transform::identity(),
                         None,
+                    );
+                }
+                if effects.depth {
+                    subject = crate::picture::subject(
+                        &hills,
+                        &Picture {
+                            width: mask.width(),
+                            height: mask.height(),
+                            rgba: mask.take(),
+                        },
+                        (width, height),
                     );
                 }
                 Some(crate::picture::prepare(
@@ -118,6 +139,7 @@ impl Palette {
             position: None,
             faces: Some(&faces),
             prepared: prepared.as_ref(),
+            subject: subject.as_ref(),
             face: None,
             field: Field {
                 typed: 0,
