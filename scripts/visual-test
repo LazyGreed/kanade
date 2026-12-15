@@ -54,6 +54,15 @@ class VisualTest(unittest.TestCase):
         self.assertIn('FAIL mono-dark-island.png: size changed', result.stderr)
         self.assertEqual(self.compare('--max-changed', 'nan').returncode, 2)
 
+    def test_audit_skips_wallpaper_downloads(self):
+        home = self.actual.parent
+        env = visual['smoke']['setup'](home, 'sway')
+        defaults = (home / 'config/kanade/config.toml').read_text()
+        modules = visual['prepare_audit'](env, defaults)
+        self.assertIn('wallpaper = true', modules)
+        self.assertTrue((home / 'state/kanade/wallpaper-seed').is_file())
+        self.assertFalse(any((home / 'Pictures/Wallpapers').glob('*')))
+
     def test_audit_cases(self):
         for tone in ('dark', 'light'):
             cases = {surface for _, mode, surface in visual['AUDIT_CASES'] if mode == tone}
