@@ -57,6 +57,19 @@ class StressTest(unittest.TestCase):
                 self.assertEqual(stress['frames'](log), (1, [400]))
                 self.assertEqual(stress['frames'](log), (0, []))
 
+    def test_active_rejects_split_frame_before_command(self):
+        log = StringIO('frame kanade 1x1 gap 800 submitted tr')
+        with self.assertRaisesRegex(RuntimeError, 'pending renderer log bytes before controls open'):
+            stress['active'](lambda *args: self.fail('command started'), log, 'kanade')
+        self.assertEqual(log.tell(), 0)
+
+    def test_idle_rejects_split_frame_before_sampling(self):
+        log = StringIO('frame kanade 1x1 gap 800 submitted tr')
+        with patch('time.sleep'), patch.dict(stress['perf'], sample=lambda pid: self.fail('sample started')):
+            with self.assertRaisesRegex(RuntimeError, 'pending renderer log bytes before baseline'):
+                stress['idle']('baseline', 32, log, 1)
+        self.assertEqual(log.tell(), 0)
+
     def test_gaps_between_submissions(self):
         log = StringIO('frame kanade 1x1 gap 900 submitted true work_ns 7000000\n'
                        'frame dock 1x1 gap 1 submitted true work_ns 2\n'
