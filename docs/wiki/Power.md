@@ -10,6 +10,12 @@ Run `kanade session menu` to open the full-screen menu on the focused monitor. C
 
 See [Session and power](CLI.md#session-and-power) for commands and refusal handling.
 
+## Battery and app activity
+
+While discharging, Controls prefers UPower’s time to empty. If it is unavailable, Kanade divides remaining energy (Wh) by the current discharge rate (W). The estimate changes with load and stays hidden without usable data.
+
+Enable `desk.resources` to see the busiest matched app alongside CPU and RAM. Kanade samples up to 64 app scopes in your systemd user `app.slice` every ten seconds and matches scopes to open desktop apps. App CPU is a proxy for activity. A full logical CPU reads 100%, and multiple cores can exceed that. It does not measure app watts. The app label stays hidden until two samples show at least 1% CPU.
+
 ## After waking
 
 With the lock module enabled, Kanade checks with logind if the wake signal goes missing. It waits for logind to confirm that sleep has ended before treating the session as awake. Run `kanade status` to check whether Kanade holds the delay inhibitor for the next suspend.
