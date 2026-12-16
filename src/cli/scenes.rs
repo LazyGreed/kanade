@@ -214,6 +214,39 @@ impl Desktop {
         Ok(steps)
     }
 
+    fn organize(&self, steps: &mut Vec<Step>) -> Result<(), String> {
+        let mut targets = std::collections::HashMap::new();
+        let mut saved = std::collections::HashSet::new();
+        for step in steps.iter() {
+            let p = &step.placement;
+            saved.insert(p["window"].to_string());
+            let target = targets
+                .entry(label(&p["app"])?.to_owned())
+                .or_insert_with(|| Some(p["workspace"].clone()));
+            if target.as_ref() != Some(&p["workspace"]) {
+                *target = None;
+            }
+        }
+        for window in &self.windows {
+            let Some(app) = window["app_id"].as_str() else {
+                continue;
+            };
+            let Some(Some(target)) = targets.get(app) else {
+                continue;
+            };
+            if saved.contains(&window["id"].to_string()) || self.source(window).is_null() {
+                continue;
+            }
+            let placement = self.placement(window, target)?;
+            self.check(&placement)?;
+            steps.push(Step {
+                placement,
+                from: self.source(window).clone(),
+            });
+        }
+        Ok(())
+    }
+
     // Umbriel moves the focused window. Verify both focus reports after the focus request.
     fn confirm_focus(&self, step: &Step) -> Result<(), String> {
         let window = self.check(&step.placement)?;
@@ -285,14 +318,16 @@ impl Step {
 }
 
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
-    let [verb @ ("save" | "preview" | "restore"), name] = args else {
-        return Err("usage: kanade scene save|preview|restore <name>".into());
+    let (verb, name, preview) = match args {
+        [verb @ ("save" | "preview" | "restore" | "organize"), name] => (*verb, *name, *verb != "restore"),
+        ["organize", name, "--apply"] => ("organize", *name, false),
+        _ => return Err("usage: kanade scene save|preview|restore <name> or kanade scene organize <name> [--apply] (preview by default)".into()),
     };
     let file = path(name)?;
     let backend = compositor::active();
     let session = session(backend)?;
     let desktop = Desktop::query(backend, &session)?;
-    if *verb == "save" {
+    if verb == "save" {
         let scene = desktop.capture(&session)?;
         let bytes = scene.to_string();
         if bytes.len() as u64 > LIMIT {
@@ -312,10 +347,11 @@ pub(super) fn run(args: &[&str]) -> Result<String, String> {
         return Err("scene exceeds 256 KiB".into());
     }
     let scene = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-    let steps = desktop.plan(&scene, &session)?;
-    apply(&steps, *verb == "preview", |step| {
-        step.restore(backend, &session)
-    })
+    let mut steps = desktop.plan(&scene, &session)?;
+    if verb == "organize" {
+        desktop.organize(&mut steps)?;
+    }
+    apply(&steps, preview, |step| step.restore(backend, &session))
 }
 
 fn apply(

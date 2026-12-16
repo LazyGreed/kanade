@@ -83,6 +83,41 @@ fn preview_is_read_only_and_restore_skips_unchanged_windows() {
 }
 
 #[test]
+fn organize_only_adds_exact_matches_with_one_destination() {
+    let mut desktop = niri_desktop();
+    let session = json!([1]);
+    let split = desktop.capture(&session).unwrap();
+    desktop.windows[1]["workspace_id"] = json!(9);
+    let together = desktop.capture(&session).unwrap();
+    desktop.windows.extend([
+        json!({"id":4,"workspace_id":8,"app_id":"foot","title":"private"}),
+        json!({"id":5,"workspace_id":8,"app_id":"Foot"}),
+    ]);
+    let mut steps = desktop.plan(&split, &session).unwrap();
+    desktop.organize(&mut steps).unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1].placement["workspace"], 8);
+
+    let mut steps = desktop.plan(&together, &session).unwrap();
+    desktop.organize(&mut steps).unwrap();
+    assert_eq!(steps.len(), 3);
+    let report = apply(&steps, true, |_| panic!("preview moved a window")).unwrap();
+    assert!(report.ends_with("move \"foot\" (4) to \"DP-1\" workspace 9\n"));
+    assert!(!report.contains("private"));
+    let mut moved = Vec::new();
+    apply(&steps, false, |step| {
+        moved.push(step.placement["window"].clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(moved, vec![json!(4)]);
+
+    desktop.windows[3]["workspace_id"] = json!(99);
+    let mut steps = desktop.plan(&together, &session).unwrap();
+    assert!(desktop.organize(&mut steps).is_err());
+}
+
+#[test]
 fn failed_restore_reports_prior_moves_and_stops() {
     let mut desktop = niri_desktop();
     desktop.windows[2]["app_id"] = json!("editor");
