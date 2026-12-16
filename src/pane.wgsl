@@ -15,6 +15,7 @@
 //   values[9]: opaque glass color at the blur cutoff
 //   values[10]: gradient endpoint
 //   values[11]: projection per logical pixel (xy), grain amplitude, effects enabled
+//   values[12]: saturated raised tint (rgb), cutoff blend amount used by the host
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it, so a body at rest draws no frames of its own.
@@ -87,8 +88,8 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             fill = clamp(fill + vec3<f32>(grain), vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
-    // Flat finishes skip lighting and dither. Only Paper draws a one-pixel rule.
-    if values[6].a == 0.0 && !glass {
+    // Flat finishes and unavailable blur keep just the outline rule.
+    if !glass {
         let rule = values[7];
         let band = smoothstep(-aa, aa, d + 1.0);
         return vec4<f32>(mix(fill, rule.rgb, rule.a * band), base_fill.a * coverage);
@@ -98,45 +99,35 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         color = mix(values[5].rgb, fill, smoothstep(0.0, 0.72, uv.y));
     }
 
-    // Subtle overhead sheen near the top edge on translucent glass; opaque finishes stay calm.
-    if effects.w == 0.0 && (glass || base_fill.a < 0.95) {
-        let sheen = (1.0 - smoothstep(0.0, 0.35, uv.y)) * 0.04;
-        color = mix(color, vec3<f32>(1.0), sheen);
-    }
+    // Cover the compositor's stepped blur boundary before lighting the bevel.
+    let inset = values[0].z;
+    let seal = 1.0 - smoothstep(inset, inset + 1.0, -d);
+    let alpha = mix(base_fill.a, 1.0, seal);
+    let cutoff = saturate(values[9].rgb + (fill - base_fill.rgb));
+    color = mix(color, cutoff, seal / max(alpha, 1e-6));
 
-    // Single 1 px luminous inner rim + subtle top-edge highlight, reusing `aa` with no extra SDF.
+    // The outline gradient also follows the concave fillet of a joined pane.
+    let balance = values[3].w;
+    let normal = gradient / max(width, 1e-6);
+    let light = normalize(vec2<f32>(-0.45 + 0.32 * balance, -0.89));
+    let facing = dot(normal, light);
+    let lit = max(facing, 0.0);
+    let shade = max(-facing, 0.0);
     let rim_band = inside * smoothstep(-aa, aa, d + 1.0);
-    let top_edge = 1.0 - smoothstep(0.0, min(radius + 2.0, size.y * 0.35), uv.y * size.y);
     let rim = values[7];
     let edge = values[6];
-    color = mix(color, rim.rgb, rim.a * rim_band * (0.45 + 0.55 * top_edge));
-    color = mix(color, edge.rgb, edge.a * 0.45 * rim_band * top_edge);
-
-    // Whisper-subtle outer dark separation along the outermost half-pixel without boosting opacity.
     let outer = values[8];
-    let outer_hair = inside * smoothstep(-aa, aa, d + 0.5);
-    color = mix(color, outer.rgb, outer.a * outer_hair);
 
-    var alpha = base_fill.a;
-    if glass {
-        // Cover the compositor's stepped blur boundary, then fade inward in premultiplied space.
-        let inset = values[0].z;
-        let seal = 1.0 - smoothstep(inset, inset + 1.0, -d);
-        alpha = mix(base_fill.a, 1.0, seal);
-        let cutoff = values[9].rgb + (fill - base_fill.rgb);
-        color = mix(color, cutoff, seal / max(alpha, 1e-6));
-        if effects.w == 0.0 {
-            // Shade the lower bevel across the seal without drawing another rim.
-            let lower = smoothstep(0.65, 1.0, uv.y) * (1.0 - smoothstep(0.0, 6.0, -d));
-            color = mix(color, outer.rgb, outer.a * lower);
-        }
-    }
-
-    // Keep the correction visible across the opaque blur seal, inside the same rim.
-    let balance = values[3].w;
-    let light = select(outer.rgb, edge.rgb, balance > 0.0);
-    let weight = select(1.0 - top_edge, top_edge, balance > 0.0);
-    color = mix(color, light, 0.08 * abs(balance) * rim_band * (0.4 + 0.6 * weight));
+    // Simulate light bending into a tinted band just inside the lip. The
+    // opposite side picks up more color. No background pixels are sampled.
+    let depth = 1.0 - smoothstep(0.5, clamp(min_dim * 0.14, 2.0, 6.0), -d);
+    let tint = saturate(values[12].rgb + (fill - base_fill.rgb));
+    color = mix(color, tint, depth * (1.0 - rim_band) * (0.22 + 0.4 * shade));
+    color = mix(color, outer.rgb, depth * shade * (outer.a + 0.08 * max(-balance, 0.0)));
+    color = mix(color, rim.rgb, rim_band * rim.a * (0.22 + 0.38 * lit));
+    let specular = lit * lit * lit * (0.32 + 0.18 * max(balance, 0.0));
+    color = mix(color, edge.rgb, edge.a * rim_band * specular);
+    color = mix(color, outer.rgb, outer.a * inside * smoothstep(-aa, aa, d + 0.5));
 
     let dither = (ign(uv * size) - 0.5) / 255.0;
     color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
