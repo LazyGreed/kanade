@@ -110,6 +110,15 @@ fn text_contrast(ink: Color, surface: Color, end: Option<Color>) -> (String, boo
     (label, low)
 }
 
+fn swatch_hex(color: Color) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        color.red(),
+        color.green(),
+        color.blue()
+    )
+}
+
 fn gallery(
     drafts: &[theme_pack::Draft],
     source: &'static str,
@@ -127,18 +136,39 @@ fn gallery(
         .map(|(index, draft)| {
             let (preview, _) = draft.preview(&settings.read);
             let scene = previews::StudioPreview::new(&preview.appearance);
-            let sample = sample_on(scene.shell, theme::roles(), scene.pane(88.0, 36.0));
+            let shell = scene.shell;
+            let sample = sample_on(shell, shell, scene.pane(88.0, 36.0));
+            let detail = format!(
+                "{} · {} · {}",
+                humanized(preview.appearance.tone.name()),
+                preview.appearance.finish.name(),
+                swatch_hex(shell.primary)
+            );
             let name = draft.name.clone();
+            let colors = format!(
+                "{}, accent {}, surface {}, text {}",
+                preview.appearance.tone.name(),
+                swatch_hex(shell.primary),
+                swatch_hex(shell.surface),
+                swatch_hex(shell.on_surface)
+            );
             let control = Rectangle::new()
                 .width(width)
-                .height(52.0)
+                .height(64.0)
                 .padding(8.0)
                 .semantics(move || {
-                    Semantics::new(
+                    let button = Semantics::new(
                         Role::Button,
                         format!("Preview {source} theme {}", index + 1),
-                    )
-                    .content(name.clone())
+                    );
+                    if source == "bundled" {
+                        button
+                            .label(format!("Preview {name}"))
+                            .content(colors.clone())
+                    } else {
+                        // Local file content must respect the runtime’s privacy mode.
+                        button.content(format!("{name}, {colors}"))
+                    }
                 })
                 .child(
                     Row::new(vec![
@@ -146,13 +176,22 @@ fn gallery(
                         Box::new(
                             Rectangle::new()
                                 .width(width - 116.0)
-                                .height(36.0)
+                                .height(48.0)
                                 .align_child(Start, Center)
                                 .child(
-                                    Text::new(draft.name.clone())
-                                        .size(theme::text::BODY)
-                                        .color(roles.ink)
-                                        .elide(),
+                                    Column::new(children![
+                                        Text::new(draft.name.clone())
+                                            .size(theme::text::BODY)
+                                            .weight(theme::text::SEMIBOLD)
+                                            .color(roles.ink)
+                                            .elide(),
+                                        Text::new(detail)
+                                            .size(theme::text::LABEL)
+                                            .color(roles.graphite)
+                                            .elide(),
+                                    ])
+                                    .width(width - 116.0)
+                                    .gap(2.0),
                                 ),
                         ),
                     ])
@@ -177,9 +216,14 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     let mut items = children![section_heading("Theme Studio", roles)];
     let Some(draft) = &settings.theme_pack else {
         items.push(readonly(
-            "Select a theme to preview it. Browse folder uses the themes folder in Kanade’s config directory when the path is blank.".into(),
+            "Choose a theme to preview. Apply saves your changes. Cancel discards them.".into(),
             roles,
         ));
+        let themes = theme_pack::Gallery::read();
+        items.push(Box::new(section_heading("Featured themes", roles)));
+        items.push(gallery(&themes.bundled, "bundled", settings, roles));
+        items.push(Box::new(section_heading("Local themes", roles)));
+        items.push(readonly("Leave the path blank and choose Browse folder to see themes in Kanade’s config directory (kanade/themes).".into(), roles));
         let new = pill(
             "New theme",
             "New theme",
@@ -209,7 +253,7 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             "Browse folder",
             "Browse folder",
             false,
-            true,
+            !themes.busy(settings),
             settings,
             roles,
             theme_pack::browse,
@@ -222,15 +266,14 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
         if let Some(error) = &settings.theme_error {
             items.push(Box::new(notice(error, roles.warning)));
         }
-        let themes = theme_pack::Gallery::read();
-        if let Some((drafts, status)) = themes.local(settings) {
+        if themes.busy(settings) {
+            items.push(readonly("Looking for local themes…".into(), roles));
+        } else if let Some((drafts, status)) = themes.local(settings) {
             items.push(readonly(status.to_owned(), roles));
             if !drafts.is_empty() {
                 items.push(gallery(drafts, "local", settings, roles));
             }
         }
-        items.push(Box::new(section_heading("Bundled themes", roles)));
-        items.push(gallery(&themes.bundled, "bundled", settings, roles));
         return items;
     };
 
@@ -273,7 +316,8 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
         )));
     }
     items.push(readonly(
-        "Apply saves the draft to Settings. Export writes a separate file.".into(),
+        "Apply saves the draft to Settings. Cancel discards it. Export writes a separate file."
+            .into(),
         roles,
     ));
     let cancel = pill(
@@ -518,6 +562,11 @@ mod tests {
                 (path("appearance.gradient_angle", None), None),
             ]
         );
+    }
+
+    #[test]
+    fn gallery_color_labels_preserve_channel_order_and_leading_zeroes() {
+        assert_eq!(swatch_hex(Color::from("#01ab23")), "#01AB23");
     }
 
     #[test]
