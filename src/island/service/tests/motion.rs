@@ -387,6 +387,16 @@ fn a_size_reaim_uses_the_reloaded_motion_mode() {
     assert_eq!(island.shape(MONITOR, now + ms(2000)).height, 350.0);
 }
 
+fn during_fade_in(island: &IslandService, start: Instant, target: Presentation) -> Instant {
+    (0..400)
+        .map(|step| start + ms(step))
+        .find(|at| {
+            matches!(presentations(island, *at)[..], [(shown, opacity)]
+                if shown == target && (0.1..0.9).contains(&opacity))
+        })
+        .expect("target should be partially visible during the handoff")
+}
+
 #[test]
 fn playback_update_during_collapse_keeps_only_the_same_cover() {
     let now = Instant::now();
@@ -402,24 +412,22 @@ fn playback_update_during_collapse_keeps_only_the_same_cover() {
     let start = now + ms(1000);
     island.input(MONITOR, Input::Collapse, start);
     assert_eq!(island.presentation(MONITOR), Presentation::Peek);
-    let gap = (0..400)
-        .map(|step| start + ms(step))
-        .find(|at| island.content(MONITOR, *at) == [None, None])
-        .unwrap();
+    let at = during_fade_in(&island, start, Presentation::Peek);
+    let before = presentations(&island, at);
     track.playing = false;
-    island.post(media().with_detail(Detail::Media(track.clone())), gap);
-    assert_eq!(island.content(MONITOR, gap), [None, None]);
+    island.post(media().with_detail(Detail::Media(track.clone())), at);
+    assert_eq!(presentations(&island, at), before);
     assert_eq!(
-        island.media_peek(MONITOR, gap),
+        island.media_peek(MONITOR, at),
         Some(&(media().id().clone(), track.clone()))
     );
     track.art = Some("replacement".into());
-    island.post(media().with_detail(Detail::Media(track)), gap);
-    assert!(island.media_peek(MONITOR, gap).is_none());
+    island.post(media().with_detail(Detail::Media(track)), at);
+    assert!(island.media_peek(MONITOR, at).is_none());
 }
 
 #[test]
-fn media_cover_survives_the_empty_handoff_and_stops_on_interruption() {
+fn media_cover_survives_the_handoff_and_stops_on_interruption() {
     let now = Instant::now();
     let mut island = IslandService::new();
     let track = Track {
@@ -431,17 +439,14 @@ fn media_cover_survives_the_empty_handoff_and_stops_on_interruption() {
     let start = now + ms(1000);
     assert_eq!(island.shape(MONITOR, start).width, geometry::PEEK.width);
     island.input(MONITOR, Input::Click(Segment::Primary), start);
-    let gap = (0..400)
-        .map(|step| start + ms(step))
-        .find(|at| island.content(MONITOR, *at) == [None, None])
-        .unwrap();
+    let at = during_fade_in(&island, start, Presentation::Expanded(Surface::Media));
     assert_eq!(
-        island.media_peek(MONITOR, gap),
+        island.media_peek(MONITOR, at),
         Some(&(media().id().clone(), track))
     );
     assert!(island.media_peek(MONITOR, start + ms(2000)).is_none());
-    island.input(MONITOR, Input::Open(Surface::Notifications), gap);
-    assert!(island.media_peek(MONITOR, gap).is_none());
+    island.input(MONITOR, Input::Open(Surface::Notifications), at);
+    assert!(island.media_peek(MONITOR, at).is_none());
 }
 
 // the old content fades out with the start of the morph, the new one in toward its end
