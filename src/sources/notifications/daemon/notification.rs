@@ -3,8 +3,16 @@ use std::time::{Duration, SystemTime};
 use super::super::rules::Effects;
 use crate::sources::sound::Hints;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Retention {
+    Memory,
+    Save,
+    Restored,
+}
+
 #[derive(Debug, Clone)]
 pub struct Notification {
+    pub(crate) retention: Retention,
     pub(crate) id: u32,
 
     pub(crate) app_name: String,

@@ -401,6 +401,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
             typing(monitor);
             return true;
         }
+        Key::Shortcut('h')
+            if !searching && !(0..SLOTS).any(|slot| TextInput::is_focused(Field(slot).name())) =>
+        {
+            run(monitor, Press::History);
+            typing(monitor);
+            return true;
+        }
         Key::Shortcut('k') => {
             run(monitor, Press::Critical);
             typing(monitor);
@@ -595,6 +602,7 @@ fn run(monitor: &str, press: Press) {
 
             notifications::set_dnd(!dnd, Instant::now());
         }
+        Press::History => Notifications::write().toggle_history(),
         Press::Critical | Press::Reset => {
             let mut focus = focus(monitor);
             if press == Press::Reset {
