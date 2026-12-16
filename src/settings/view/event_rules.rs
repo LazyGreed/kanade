@@ -6,9 +6,8 @@ use kanade_runtime::{MutexExt, worker};
 use super::*;
 use crate::config::{
     Choices,
-    context::{Workflow, WorkflowFile, workflow_path},
+    context::{Action, Workflow, WorkflowFile, workflow_path},
 };
-use crate::look::Profile;
 
 const VALUE: &str = "automation trigger value";
 const EVENTS: Choices = Choices::named(&["workspace", "app", "time", "power"]);
@@ -17,18 +16,21 @@ const POWER: Choices = Choices::labeled(
     &["battery", "charging"],
     &[("battery", "Discharging"), ("charging", "Plugged in")],
 );
-const ACTIONS: Choices = Choices::labeled(
-    &["profile", "saver", "performance"],
+const PROFILES: Choices = Choices::named(&["keep", "custom", "studio", "notebook", "glass"]);
+const CORNERS: Choices = Choices::named(&["keep", "finish", "rounded", "balanced", "square"]);
+const MODES: Choices = Choices::labeled(
+    &["keep", "saver", "performance", "adaptive"],
     &[("saver", "Save energy")],
 );
-const PROFILES: Choices = Choices::named(Profile::NAMES);
+const PRIORITIES: Choices = Choices::named(&["low", "normal", "high"]);
 
 struct Editor {
     file: Option<WorkflowFile>,
     busy: bool,
     editing: Option<usize>,
     trigger: &'static str,
-    action: &'static str,
+    steps: [&'static str; 3],
+    priority: &'static str,
     message: Option<Result<String, String>>,
     clear_input: bool,
 }
@@ -39,7 +41,8 @@ static EDITOR: LazyLock<Mutex<Editor>> = LazyLock::new(|| {
         busy: false,
         editing: None,
         trigger: "app",
-        action: "studio",
+        steps: ["studio", "keep", "keep"],
+        priority: "normal",
         message: None,
         clear_input: false,
     })
@@ -70,9 +73,10 @@ fn open_rule(index: Option<usize>) {
     change(|state| {
         state.editing = index;
         if let Some(rule) = index.and_then(|i| state.file.as_ref()?.rules.get(i)) {
-            let (kind, value, action) = rule.fields();
+            let (kind, value, action, priority) = rule.fields();
             state.trigger = kind;
-            state.action = action;
+            state.steps = action.steps();
+            state.priority = priority;
             TextInput::set_text(VALUE, &value);
         } else {
             TextInput::set_text(VALUE, "");
@@ -93,7 +97,9 @@ fn submit(remove: bool) {
             } else {
                 TextInput::text(VALUE)
             };
-            match Workflow::new(state.trigger, &value, state.action) {
+            match Action::parse(state.steps.into_iter().filter(|key| *key != "keep"))
+                .and_then(|action| Workflow::build(state.trigger, &value, action, state.priority))
+            {
                 Ok(rule) => Some(rule),
                 Err(error) => {
                     state.message = Some(Err(error.to_string()));
@@ -141,7 +147,7 @@ fn start(
 }
 
 fn summary(rule: &Workflow) -> String {
-    let (kind, value, action) = rule.fields();
+    let (kind, value, action, priority) = rule.fields();
     let condition = match kind {
         "battery" => format!("Discharging at {value}% or below"),
         "charging" => "Plugged in".into(),
@@ -150,7 +156,14 @@ fn summary(rule: &Workflow) -> String {
         "app" => format!("Focused app {value}"),
         _ => format!("Local time {value}"),
     };
-    format!("{condition} → {}", humanize(&ACTIONS, action))
+    let steps = action
+        .steps()
+        .into_iter()
+        .filter(|key| *key != "keep")
+        .map(|key| humanize(&MODES, key))
+        .collect::<Vec<_>>()
+        .join(" → ");
+    format!("{condition} → {steps} ({priority} priority)")
 }
 
 pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
@@ -172,7 +185,7 @@ pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>>
             }
         }
         if let Some(file) = &state.file {
-            items.push(readonly("Focus profiles take priority, followed by context rules. The first matching rule below applies until its condition ends.".into(), roles));
+            items.push(readonly("Focus and context rules come first. The highest priority match below wins. Ties go to the first rule.".into(), roles));
             for (i, rule) in file.rules.iter().enumerate() {
                 items.push(Box::new(flow(
                     vec![
@@ -239,37 +252,44 @@ pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>>
                     submit(false)
                 }));
             }
-            let profile = Profile::NAMES.contains(&state.action);
-            items.push(segmented(
-                "automation action".into(),
-                &ACTIONS,
-                if profile { "profile" } else { state.action },
-                settings,
-                roles,
-                true,
-                |key| change(|s| s.action = if key == "profile" { "studio" } else { key }),
-            ));
-            if profile {
+            for (index, (label, choices)) in [
+                ("Profile", &PROFILES),
+                ("Corners", &CORNERS),
+                ("Power mode", &MODES),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                items.push(readonly(label.into(), roles));
                 items.push(segmented(
-                    "automation profile".into(),
-                    &PROFILES,
-                    state.action,
+                    format!("automation {label}"),
+                    choices,
+                    state.steps[index],
                     settings,
                     roles,
                     true,
-                    |key| change(|s| s.action = key),
-                ));
-            } else {
-                items.push(readonly(
-                    if state.action == "saver" {
-                        "Use solid surfaces and disable shell blur."
-                    } else {
-                        "Disable shell blur while keeping the selected finish."
-                    }
-                    .into(),
-                    roles,
+                    move |key| change(|s| s.steps[index] = key),
                 ));
             }
+            let hint = match state.steps[2] {
+                "saver" => "Use solid surfaces and disable shell blur.",
+                "performance" => "Disable shell blur while keeping the selected finish.",
+                "adaptive" => {
+                    "On battery, disable blur and use solid surfaces at 20% or below. Plug in to restore effects."
+                }
+                _ => "Keep skips a step. Choose at least one action.",
+            };
+            items.push(readonly(hint.into(), roles));
+            items.push(readonly("Priority".into(), roles));
+            items.push(segmented(
+                "automation priority".into(),
+                &PRIORITIES,
+                state.priority,
+                settings,
+                roles,
+                true,
+                |key| change(|s| s.priority = key),
+            ));
             let mut actions = vec![text_button(
                 "automation save".into(),
                 "save rule",
