@@ -53,6 +53,17 @@ Niri moves by ID even if workspace numbers change. Umbriel uses the saved output
 
 Use 1–64 ASCII letters, digits, underscores or hyphens for the name. Save replaces the private file at `$XDG_STATE_HOME/kanade/scenes/<name>.json` (normally under `~/.local/state`). The file is limited to 256 KiB. Scenes omit window titles and stay separate from shared appearance presets.
 
+### Organize additional windows
+
+Open more windows after saving a scene. Preview the arrangement, then apply it explicitly.
+
+```sh
+kanade scene organize work
+kanade scene organize work --apply
+```
+
+Organize restores saved windows and includes additional windows whose exact app ID has one destination in the scene. If you saved terminals on two workspaces, extra terminals stay put. Each invocation checks the scene again and uses the windows open at that moment. Nothing launches or runs in the background.
+
 ## Temporary profiles
 
 Create `$XDG_CONFIG_HOME/kanade/automation/contexts.toml` (normally `~/.config/kanade/automation/contexts.toml`). Include only the sections you want. Replace the example app IDs with the exact, case-sensitive IDs your compositor reports.
