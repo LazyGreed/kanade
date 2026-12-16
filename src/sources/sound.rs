@@ -31,6 +31,8 @@ use super::notifications::Urgency;
 use super::wake::{self, SETPRIV};
 use crate::appearance::child::{self, Interrupt, Ran};
 
+pub mod interaction;
+
 // in the order tried
 pub const PLAYERS: [&str; 2] = ["pw-play", "canberra-gtk-play"];
 
