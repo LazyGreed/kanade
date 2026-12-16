@@ -669,6 +669,9 @@ pub(super) struct StudioPreview {
     radius: f32,
     gap: f32,
     subtitle: String,
+    font: String,
+    scale: f32,
+    shadow: bool,
 }
 
 impl StudioPreview {
@@ -685,8 +688,11 @@ impl StudioPreview {
             end,
             opacity,
             angle,
-            radius: theme::corner(a, a.finish, 40.0).min(40.0),
+            radius: theme::corner(a, a.finish, 48.0).min(48.0),
             gap: theme::space::scaled_for(16.0, a),
+            font: a.font.clone().unwrap_or_else(|| theme::FONT.into()),
+            scale: a.scale as f32 / 100.0,
+            shadow: a.finish != Finish::Paper,
             subtitle: format!(
                 "{} · {} · {:.0}% opacity",
                 humanized(a.finish.name()),
@@ -721,9 +727,10 @@ impl StudioPreview {
         ])
         .width(36.0)
         .height(36.0);
+        let height = (48.0 * self.scale + 16.0).max(96.0);
         let labels = Rectangle::new()
             .width(width - 144.0 - 2.0 * self.gap)
-            .height(60.0)
+            .height(height - 12.0)
             .align_child(Start, Center)
             .child(
                 Column::new(children![
@@ -732,12 +739,14 @@ impl StudioPreview {
                     } else {
                         name
                     })
-                    .size(theme::text::TITLE)
+                    .font(&self.font)
+                    .size(theme::text::TITLE * self.scale)
                     .weight(theme::text::SEMIBOLD)
                     .color(shell.on_surface)
                     .elide(),
                     Text::new(self.subtitle.clone())
-                        .size(theme::text::LABEL)
+                        .font(&self.font)
+                        .size(theme::text::LABEL * self.scale)
                         .color(shell.on_surface_variant)
                         .elide(),
                 ])
@@ -755,8 +764,18 @@ impl StudioPreview {
                 ) as Box<dyn Widget>
             })
             .collect();
+        let pane = self.pane(width, height);
+        let pane = if self.shadow {
+            pane.shadow(
+                kanade_runtime::Shadow::drop(theme::SHADOW_AMBIENT)
+                    .blur(8.0)
+                    .offset(0.0, 3.0),
+            )
+        } else {
+            pane
+        };
         Box::new(
-            self.pane(width, 80.0).align_child(Center, Center).child(
+            pane.align_child(Center, Center).child(
                 Row::new(children![
                     pause,
                     labels,
@@ -767,6 +786,24 @@ impl StudioPreview {
             ),
         )
     }
+}
+
+#[test]
+fn studio_type_geometry_and_shadow_follow_the_draft() {
+    let mut a = Appearance::default();
+    a.font = Some("Noto Sans".into());
+    a.scale = 150;
+    a.spacing = 120;
+    a.radius = 48;
+    a.finish = Finish::Paper;
+    let preview = StudioPreview::new(&a);
+    assert_eq!(preview.font, "Noto Sans");
+    assert_eq!(preview.scale, 1.5);
+    assert_eq!(preview.radius, 48.0);
+    assert_eq!(preview.gap, theme::space::scaled_for(16.0, &a));
+    assert!(!preview.shadow);
+    a.finish = Finish::Blur;
+    assert!(StudioPreview::new(&a).shadow);
 }
 
 #[test]

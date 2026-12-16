@@ -4,6 +4,8 @@ use crate::settings::{file::Entry, input, path, theme_pack};
 use crate::theme::SWATCHES;
 use toml::Value;
 
+mod style;
+
 const ACCENT: &str = "appearance.custom_accent";
 pub(super) const COLORS: &[&str] = &[
     ACCENT,
@@ -307,7 +309,14 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     } else {
         items.push(readonly(contrast, roles));
     }
-    if a.accent != crate::look::Accent::Custom
+    if a.profile != crate::look::Profile::Custom
+        && draft.appearance.get("profile").and_then(Value::as_str) == Some("custom")
+    {
+        items.push(Box::new(notice(
+            "The profile schedule currently overrides the draft’s finish, corners and accent.",
+            roles.warning,
+        )));
+    } else if a.accent != crate::look::Accent::Custom
         && draft.appearance.get("accent").and_then(Value::as_str) == Some("custom")
     {
         items.push(Box::new(notice(
@@ -342,6 +351,7 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     for error in &errors {
         items.push(Box::new(notice(error, roles.warning)));
     }
+    items.extend(style::controls(&preview, settings, roles));
     for &(key, id) in theme_pack::FIELDS {
         let setting = setting(key).unwrap();
         let value = setting.kind.value(&preview);
@@ -644,6 +654,12 @@ mod tests {
         assert!(ring::has_stop("pill Export theme"));
         assert!(ring::has_stop("pill Cancel theme"));
         assert!(!ring::has_stop("choice appearance.tone"));
+        for &(_, id) in theme_pack::NUMBERS {
+            assert!(ring::has_stop(&format!("field {id}")));
+        }
+        assert!(ring::has_stop("field Theme font search"));
+        assert!(ring::has_stop("theme appearance.finish"));
+        assert!(ring::has_stop("theme appearance.shape"));
         for &(key, id) in theme_pack::FIELDS {
             assert!(ring::has_stop(&format!("field {id}")));
             assert!(ring::has_stop(&format!("swatches {key}")));

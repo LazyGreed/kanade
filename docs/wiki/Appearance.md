@@ -16,7 +16,7 @@ To save or share these choices, see [Presets](Presets.md).
 
 ## Theme Studio
 
-In **Settings** under **Appearance**, select **Dusk**, **Notebook** or **Glass** under **Bundled themes** to preview a theme without changing your desktop. Alternatively, choose **New theme** to start from your current appearance.
+In **Settings** under **Appearance**, select **Dusk**, **Notebook** or **Glass** under **Featured themes** to preview a theme without changing your desktop. Alternatively, choose **New theme** to start from your current appearance.
 
 For a local gallery, enter a folder under **Theme file or folder** and choose **Browse folder**. Leave the field blank to browse `$XDG_CONFIG_HOME/kanade/themes` (normally `~/.config/kanade/themes`). The gallery checks up to 24 `.toml` files and reports skipped files. Each tile shows a color sample, tone, finish and accent hex code. Select a tile to preview the theme before applying it.
 
@@ -24,7 +24,11 @@ To import a local [preset](Presets.md) directly, enter its path and choose **Imp
 
 Check the Island preview and the contrast ratios for text and the pause icon. Choose a swatch or type a `#RRGGBB` value for the accent, surface, foreground or gradient end. Clearing a color leaves it out of the theme and shows your local color.
 
-**Apply** saves the listed settings together. **Undo** restores them in one step. To share the draft without applying it, enter a theme name and a new file path, then choose **Export**. **Cancel** discards the draft.
+Under **Typography and spacing**, search for an installed font and select a family to preview it. **Inherit local font** leaves the family out of the exported theme. The preview scales the sample text. **Interface size** scales the whole shell when applied. Restart Kanade to use a new font. Adjust spacing independently with the minus and plus buttons or type an exact percentage.
+
+Under **Corners**, choose a style and leave the radius at 0 to follow it. A radius of 1–48 pixels overrides the style. Under **Finish and shadows**, choose Paper for a flat Island or Mono or Blur for a shadow where supported. The preview approximates the shadow. Actual blur and shadows depend on the compositor. Changing finish or corner style switches the draft to Custom and preserves the other profile choices. Adjust opacity, wallpaper ambient light and gradient angle in the same section.
+
+**Apply** saves the listed settings together. **Undo** restores them in one step. To share the draft without applying it, enter a theme name and a new file path, then choose **Export**. Export uses the same 16 KiB limit and appearance checks as import. Existing files are never overwritten. **Cancel** or Escape discards the draft and leaves exported files alone.
 
 ## Edit the palette
 
