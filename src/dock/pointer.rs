@@ -579,9 +579,32 @@ impl SmoothedPointer {
     fn sample(&self, mode: Mode, now: Instant, size: Size) -> (f32, f32) {
         // A fast sweep should never leave the wave peaking several icons behind.
         let lag = size.icon * 0.4;
-        let delta = self.spring.at_in(mode, now)[0] - self.target;
-        let wave = self.target + lag * (delta / lag).tanh();
+        let position = self.spring.at_in(mode, now)[0];
+        let delta = position - self.target;
+        // Within half the budget, retargeting leaves the sampled spring exactly
+        // where it was. Ease only the excess lag into the remaining half.
+        let half = lag / 2.0;
+        let wave = if delta.abs() <= half {
+            position
+        } else {
+            self.target + delta.signum() * half * (1.0 + ((delta.abs() - half) / half).tanh())
+        };
         (self.target, wave)
+    }
+}
+
+#[test]
+fn retargeting_within_a_slot_keeps_the_wave_continuous() {
+    let now = Instant::now();
+    let size = Size::of(DockSize::Medium);
+    let mut pointer = SmoothedPointer {
+        target: 100.0,
+        spring: Spring::new([100.0], Mode::Spring),
+    };
+    for target in [105.0, 95.0] {
+        pointer.target = target;
+        pointer.spring.to([target], POINTER_FOLLOW, now);
+        assert_eq!(pointer.sample(Mode::Spring, now, size), (target, 100.0));
     }
 }
 

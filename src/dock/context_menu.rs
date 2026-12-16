@@ -66,6 +66,7 @@ struct Tooltip {
 
 #[derive(Clone)]
 struct Open {
+    opened: std::time::Instant,
     monitor: String,
     item: Item,
 
@@ -127,6 +128,7 @@ pub fn open(monitor: &str, item: &Item, at: Rect, edge: Edge) {
                 offset: 0,
                 scroll: 0.0,
                 windows_only: false,
+                opened: std::time::Instant::now(),
                 panel: false,
             },
         );
@@ -197,6 +199,7 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
                 offset: 0,
                 scroll: 0.0,
                 windows_only: true,
+                opened: std::time::Instant::now(),
                 panel: false,
             },
         );
@@ -835,7 +838,7 @@ fn rows(
                         &roles,
                     ));
                 }
-                Some(frame)
+                Some(frame.opacity(super::feedback::preview_opacity(window.id, open.opened)))
             }
             _ => None,
         };
@@ -1537,6 +1540,7 @@ mod tests {
             offset: 0,
             scroll: 0.0,
             windows_only: false,
+            opened: std::time::Instant::now(),
             panel: false,
         }
     }

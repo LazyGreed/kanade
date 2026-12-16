@@ -4,6 +4,15 @@
 use super::pointer::*;
 use super::*;
 
+pub(super) fn running_length(item: &Item) -> f32 {
+    let base = if item.windows.iter().any(|w| w.focused) {
+        FOCUSED_DOT
+    } else {
+        DOT
+    };
+    base + if item.windows.len() > 1 { DOT } else { 0.0 }
+}
+
 /*
  * a running app's dot, `DOT` across and wider while one of its windows has the focus, the warning
  * colour while one asks for attention; none for an app with no window. The unmerged row places it
@@ -14,6 +23,7 @@ pub(super) fn dot(
     axes: Axes,
     roles: &ThemeRoles,
     indicator: design::Indicator,
+    length: f32,
 ) -> Option<(f32, f32, Color)> {
     if item.windows.is_empty() {
         return None;
@@ -30,12 +40,10 @@ pub(super) fn dot(
         roles.on_surface_variant
     };
 
-    let length = if focused { FOCUSED_DOT } else { DOT };
-    let grouped = if item.windows.len() > 1 { DOT } else { 0.0 };
     let length = match indicator {
-        design::Indicator::Adaptive => length + grouped,
+        design::Indicator::Adaptive => length,
         design::Indicator::Dot => DOT,
-        design::Indicator::Bar => length + grouped + DOT * 2.0,
+        design::Indicator::Bar => length + DOT * 2.0,
     };
     let (width, height) = axes.size(length, DOT);
 
@@ -96,7 +104,7 @@ pub(super) fn slot(
             } else {
                 (0.0, delta)
             };
-            let face = side * appearance.scale;
+            let face = side * appearance.scale * (1.0 - 0.08 * bounce / LAUNCH_BOUNCE_HEIGHT);
             let mut image = mark(&item.app, if styled { face * 0.76 } else { face }, roles);
             if styled {
                 let radius = if design.icons == design::Treatment::Circle {
@@ -129,7 +137,8 @@ pub(super) fn slot(
     let mut column: Vec<Box<dyn Widget>> = vec![icon];
 
     if !appearance.leaving
-        && let Some((width, height, color)) = dot(item, axes, roles, design.indicator)
+        && let Some((width, height, color)) =
+            dot(item, axes, roles, design.indicator, appearance.length)
     {
         let dot = Rectangle::new()
             .width(width)
