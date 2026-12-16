@@ -127,7 +127,7 @@ pub(super) enum Look {
     Live,
 }
 
-// Stacks and their headings share body, silence and dismiss. Snooze belongs to one card.
+// Cards and closed stacks also offer Snooze between Silence and Dismiss.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Shape {
     pub(super) item: Item,
@@ -139,13 +139,14 @@ pub(super) struct Shape {
 }
 
 impl Shape {
-    // the body, every action shown, the reply field, silence, snooze on single cards, then dismiss; a live Activity
+    // the body, every action shown, the reply field, silence, snooze on cards and stacks, then dismiss; a live Activity
     // has its body and its pills, the keyboard reaching each
     pub(super) fn columns(&self) -> usize {
         match self.look {
             Look::Live => 1 + self.actions,
             Look::Card => self.actions + 4 + usize::from(self.reply),
-            Look::Head | Look::Stack => 3,
+            Look::Stack => 4,
+            Look::Head => 3,
         }
     }
 
@@ -208,8 +209,14 @@ impl At {
                     (Some(_), _) if cards[row].look == Look::Live => 0,
                     (_, Part::Body) => 0,
                     (Some(card), Part::Reply) if card.reply => last - 3,
-                    (Some(card), Part::Silence) if card.look == Look::Card => last - 2,
-                    (Some(card), Part::Snooze) if card.look == Look::Card => last - 1,
+                    (Some(card), Part::Silence)
+                        if matches!(card.look, Look::Card | Look::Stack) =>
+                    {
+                        last - 2
+                    }
+                    (Some(card), Part::Snooze) if matches!(card.look, Look::Card | Look::Stack) => {
+                        last - 1
+                    }
                     (_, Part::Silence) => last.saturating_sub(1),
                     (_, Part::Dismiss) => last,
                     (Some(card), Part::Action(index))
@@ -253,8 +260,8 @@ impl At {
                     part: match place.column {
                         0 => Part::Body,
                         column if column + 1 == columns => Part::Dismiss,
-                        column if card.look == Look::Card && column + 2 == columns => Part::Snooze,
-                        column if column + 2 + usize::from(card.look == Look::Card) == columns => {
+                        column if card.look != Look::Head && column + 2 == columns => Part::Snooze,
+                        column if column + 2 + usize::from(card.look != Look::Head) == columns => {
                             Part::Silence
                         }
                         column if card.reply && column + 4 == columns => Part::Reply,
@@ -575,6 +582,10 @@ fn run(monitor: &str, press: Press) {
             card.version,
             Instant::now() + Duration::from_secs(SNOOZE_MINUTES * 60),
         ),
+        Press::SnoozeGroup(cards) => {
+            let keys: Vec<_> = cards.iter().map(|c| (c.id, c.version)).collect();
+            Notifications::snooze_group(&keys, Instant::now() + Duration::from_secs(3600));
+        }
         Press::DismissAll(cards) => undo::dismiss(cards),
         Press::Undo(due) => undo::restore(due),
         Press::Reply(card) => {

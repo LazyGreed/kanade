@@ -132,13 +132,25 @@ impl Notifications {
     }
 
     fn defer(&mut self, id: u32, version: u64, until: Instant) -> bool {
-        if !self
-            .active()
-            .any(|n| n.id == id && n.version == version && n.effects.history)
+        self.defer_all(&[(id, version)], until)
+    }
+
+    pub(crate) fn snooze_group(keys: &[(u32, u64)], until: Instant) {
+        if Self::write().defer_all(keys, until) {
+            super::wake();
+        }
+    }
+
+    fn defer_all(&mut self, keys: &[(u32, u64)], until: Instant) -> bool {
+        if keys.is_empty()
+            || !keys.iter().all(|&(id, version)| {
+                self.active()
+                    .any(|n| n.id == id && n.version == version && n.effects.history)
+            })
         {
             return false;
         }
-        self.snoozed.insert(id, until);
+        self.snoozed.extend(keys.iter().map(|&(id, _)| (id, until)));
         self.save_history();
         self.save_snoozes();
         true
@@ -161,8 +173,9 @@ impl Notifications {
                 if persistence::local(note.id) {
                     if let Retention::Restored { resumed } = &mut note.retention {
                         *resumed = true;
+                    } else {
+                        note.urgency = Urgency::Normal;
                     }
-                    note.urgency = Urgency::Normal;
                     server::apply_rules(note, rules);
                 } else if quiet(note) {
                     note.effects = super::policy::quiet_app(note.effects.clone(), false, true);
@@ -497,6 +510,33 @@ mod tests {
         assert_eq!(version(&notes, id), current);
         assert!(notes.apply_version(id, current, CardAction::Invoke("open")));
         assert!(notes.list().is_empty());
+    }
+
+    #[test]
+    fn group_snooze_checks_every_version_before_hiding_any_card() {
+        let mut notes = Notifications::new();
+        let due = Instant::now();
+        let a = notes.add(notification(true), 0);
+        let b = notes.add(
+            Notification {
+                urgency: Urgency::Critical,
+                has_default: true,
+                ..notification(true)
+            },
+            0,
+        );
+        let mut keys = [(a, version(&notes, a)), (b, version(&notes, b))];
+        notes.add(notification(true), a);
+        assert!(!notes.defer_all(&keys, due));
+        assert_eq!(notes.active().count(), 2);
+        keys[0].1 = version(&notes, a);
+        assert!(notes.defer_all(&keys, due));
+        assert_eq!(notes.active().count(), 0);
+        notes.resume_due(due, &[], |_| false);
+        assert_eq!(notes.active().count(), 2);
+        let critical = notes.active().find(|n| n.id == b).unwrap();
+        assert_eq!(critical.urgency, Urgency::Critical);
+        assert!(critical.has_default_action());
     }
 
     #[test]
