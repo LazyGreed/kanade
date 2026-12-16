@@ -211,10 +211,14 @@ config validate <file>
 config export [<file>]
 config inspect <file>
 config migrate <file> [<new-file>]
+config preview <file>
 config import <file>
+config restore <n> [--dry-run]
   export: write portable settings to a new file or stdout
   inspect: check a transfer and list keys without values
   migrate: convert old TOML to the current schema in a new file or on stdout
+  preview: show what an import would change without writing settings
+  restore: replace all Settings from backup <n> (0 to 999), or preview with --dry-run
   import: back up and merge into Settings, skipping keys in your config files
   <key>: a dotted key of `kanade config defaults`, like timings.hover
   <value>: text as it is for a key that takes text, else a TOML value, like 300, true or [1, 2]
@@ -225,11 +229,13 @@ config import <file>
     (
         "community",
         "Share appearance themes and temporary Desk widgets",
-        "community download <https-url> <file>
+        "community catalog [list | search <terms...> | inspect <id> | import <id> | apply <id>]
+community download <https-url> <file>
 community inspect <file>
 community import <file>
 community export theme <name> [<file>]
 community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
+  catalog: browse bundled entries or apply one by ID with import or apply
   download: validate and save a new file without applying it
   inspect: print the validated local theme or widget
   import: apply a local theme or show a widget for 1 to 3600 seconds
@@ -237,9 +243,14 @@ community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
     ),
     (
         "plugin",
-        "Inspect or run a local plugin",
+        "Inspect, run or manage local plugins",
         "plugin inspect <file>
-plugin run <file>",
+plugin run <file>
+plugin inspect-manifest <file>
+plugin enable <file>
+plugin inspect-named <name>
+plugin run-named <name>
+plugin disable <name>",
     ),
     (
         "preset",
@@ -576,6 +587,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["sddm", "theme", "list"] => return sddm::list(),
         ["sddm", "theme", "info", name] => return sddm::info(name),
         ["sddm", "theme", "use", name] => return sddm::use_theme(name),
+        ["community", "catalog", ref args @ ..] => return community::catalog(args),
         ["community", "download", url, path] => return keyed(community::download(url, path)),
         ["community", "inspect", path] => return keyed(community::inspect(path)),
         ["community", "import", path] => return community::import(path),
@@ -613,7 +625,10 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["config", "migrate", file, new] => {
             return keyed(config_transfer::migrate(file, Some(new)));
         }
+        ["config", "preview", file] => return keyed(config_transfer::preview(file)),
         ["config", "import", file] => return keyed(config_transfer::import(file)),
+        ["config", "restore", n, "--dry-run"] => return keyed(config_transfer::restore(n, true)),
+        ["config", "restore", n] => return keyed(config_transfer::restore(n, false)),
         ["niri-config", ref rest @ ..] => return niri_config(rest),
         ["umbriel-config", ref rest @ ..] => return umbriel_config(rest),
         _ => {}
