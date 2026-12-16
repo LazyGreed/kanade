@@ -11,6 +11,7 @@ In a terminal inside niri, check both services and ask the shell for its status.
 ```sh
 systemctl --user status niri.service kanade.service
 kanade status
+kanade api v1 capabilities
 kanade doctor
 ```
 
@@ -60,6 +61,7 @@ The last rule targets `kanade-banners` only. Privacy dots, the Island and the op
 kanade niri-config validate
 kanade niri-config get layout.gaps
 kanade niri-config bindings
+kanade niri-config backups
 ```
 
 Kanade reads `$NIRI_CONFIG` or `$XDG_CONFIG_HOME/niri/config.kdl`, usually `~/.config/niri/config.kdl`. To check another file, use `kanade niri-config --config ./config.kdl validate`. A warning about the optional `kanade.kdl` include is normal before Appearance writes its colors.
@@ -81,5 +83,7 @@ printenv NIRI_SOCKET
 niri msg windows
 journalctl --user -u kanade.service -b
 ```
+
+Check `result.compositor.name` in the [capabilities reply](Compatibility.md). For niri, expect `niri` and `capture.window` set to `tracked`.
 
 Kanade uses `NIRI_SOCKET` to follow window and workspace changes. If `niri msg windows` fails too, check the session environment before changing bindings. If both compositor sockets are reachable, Kanade prefers [Umbriel](Umbriel.md). Check which session started the shell, especially when running one compositor inside another.
