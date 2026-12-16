@@ -39,9 +39,11 @@ kanade capture record start window mic
 - Screen and area recording need `wf-recorder`. Install `ffmpeg` for encoder probes and pause/resume. Omit the area coordinates to draw a rectangle. Kanade rounds each dimension down to an even number.
 - On niri, run `niri msg windows` to find a window ID. For example, `kanade capture record start window 12 mic` records window 12 and the microphone. Install `ffmpeg` and `gst-launch-1.0` with PipeWire and encoder plugins. Check the encoder with `kanade doctor`.
 - Keep the niri window visible. The recording keeps its initial logical size and adds bars when you resize. Moving the window off screen can interrupt the stream. Closing it ends the recording.
-- On Umbriel, focus the window first and omit the ID. The `umbriel` executable supplies the rectangle and `wf-recorder` records it in place. This path needs no GStreamer. **Moving the window exposes whatever is underneath.**
+- On Umbriel, focus the window first and omit the ID. The `umbriel` executable supplies the rectangle and `wf-recorder` records it in place. This path needs no GStreamer. **Moving the window exposes whatever is underneath.** In Capture, **Rec Window** asks you to confirm with **Record region**. Anything covering the region also appears in the recording. The CLI starts without this prompt.
 
 ## Pause, stop or recover a recording
+
+Reopen Capture to check elapsed recording time and choose **Stop**. **Pause** and **Resume** appear when Kanade found `ffmpeg` at the start. The timer excludes pauses. While **Saving recording…** is visible, recording controls are unavailable.
 
 ```sh
 kanade capture record status

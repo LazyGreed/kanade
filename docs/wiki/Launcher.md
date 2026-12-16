@@ -5,6 +5,10 @@ Type an app name, a setting, a system action, or a calculation. After two charac
 | Search | What appears | Enter |
 | --- | --- | --- |
 | `apps:fire` | Matching apps only | Launch the app |
+| `windows:notes` | Open windows matching the title or app | Focus the window |
+| `actions:new` | Enabled app actions and commands | Run the action or review the command |
+| `calc: 6*7` | `42` | Copy the result |
+| `units: 80 Mbps to MB/s` | `10 MB/s` | Copy the result |
 | `settings:` | Settings pages | Open the page |
 | `settings:scale` | Matching pages and settings | Open the relevant page |
 | `= 5 km to m` | Calculator result | Copy the result |
@@ -14,6 +18,10 @@ Type an app name, a setting, a system action, or a calculation. After two charac
 | `files:qbr` | Recent and local files such as `QBR.pdf` and `Quarterly Budget Report.pdf` | Open in the default app |
 | `clip:invoice` | Matching clipboard entries | Restore the full entry to the clipboard |
 | `clip:image png` | PNG images from clipboard history | Restore the image to the clipboard |
+
+Press Ctrl+S to cycle through `apps:`, `files:`, `windows:`, `actions:`, `calc:` and `units:` while keeping your search text.
+
+Conversions work offline. Try `units: 32 °F` to see Celsius and kelvin, or `units: 2*3 kWh to kJ` to convert an expression. Case matters for bits (`b`) and bytes (`B`). Converting power to energy requires a duration, so `units: 1 kW to kWh` returns no result.
 
 These prefixes keep the search local even when nothing matches. Clipboard history appears only after a search term follows `clip:`. To paste a restored entry, return to the destination app and press its paste shortcut.
 
