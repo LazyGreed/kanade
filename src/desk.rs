@@ -1,9 +1,8 @@
 //! The Desk: faces of Services drawn as plain text on the desktop, in a window of its
 //! own on each output, under every other window. The Desk is the shell's whatever core is chosen,
 //! so it lives outside `island/`. The clock, weather, agenda and track line take no pointer. The
-//! media buttons, the notes card and each face's handle are the only parts of the window that do:
-//! its input region is those three buttons, the card, the handles, and nothing else, so every other
-//! click goes to what lies below. A face whose switch is off reads no Service. Event titles and the
+//! media buttons, notes card, grips and edit toolbar take pointer input. Other clicks
+//! go to what lies below. A face whose switch is off reads no Service. Event titles and the
 //! track's title and artist need their own switches. The notes card is the one face typed into in
 //! place: it asks for the keyboard only while the pointer is on it or it is being typed
 //! into, never Exclusive. A face stands where `desk.place` puts it, else in the corner stack, and a
@@ -13,6 +12,7 @@
 //! the ring takes none of them.
 
 mod backgrounds;
+mod canvas;
 pub mod notes;
 pub mod place;
 mod resources;
@@ -31,7 +31,7 @@ use kanade_runtime::{
 
 use self::notes::Notes;
 use self::place::Places;
-use crate::config::{self, Corner, Spot};
+use crate::config::{self, Corner};
 use crate::icon::Icon;
 use crate::island::geometry::{self, Rect};
 use crate::island::service::IslandService;
@@ -280,14 +280,30 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         });
         (rects, preview, faces.len() - builtins)
     };
+    let members: Vec<_> = faces
+        .iter()
+        .zip(&rects)
+        .map(|(&(face, _, _), &from)| place::Member {
+            face,
+            from,
+            stored: config.desk_place.get(face).copied(),
+        })
+        .collect();
+    let edit = config.desk_edit;
+    let editor = canvas::Editor::new(
+        &monitor.name,
+        edit,
+        members.iter().map(|m| m.face).collect(),
+    );
     let moving = place::keyboard(&monitor.name);
     let mut areas: Vec<InputArea> = Vec::new();
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     let backgrounds = backgrounds::Backgrounds::read();
-    for (index, (name, height, face)) in faces.into_iter().enumerate() {
+    let mut ordered: Vec<_> = faces.into_iter().enumerate().collect();
+    ordered.sort_by_key(|(_, (name, _, _))| editor.layer(name));
+    for (index, (name, height, face)) in ordered {
         let rect = rects[index];
-        let stored = config.desk_place.get(name).copied();
         let plugin = PLUGINS.contains(&name);
         let editable = editable_face(name, config.desk_edit);
         let content = if editable {
@@ -325,18 +341,27 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 (place::resize_handle(rect, corner), Some((corner, height))),
             ] {
                 areas.push(view::input_area(handle));
+                let grouped = resize.is_none() && editor.contains(name);
+                let followers = members
+                    .iter()
+                    .copied()
+                    .filter(|m| grouped && m.face != name && editor.contains(m.face))
+                    .collect();
                 parts.push(Box::new(grip(
-                    name,
+                    members[index],
                     handle,
-                    rect,
                     monitor,
-                    stored,
                     resize,
+                    followers,
+                    editor.grid,
                     rects
                         .iter()
                         .enumerate()
                         .filter_map(|(i, &r)| {
-                            (i != index && (config.desk_edit || i >= plugin_count)).then_some(r)
+                            (i != index
+                                && (edit || i >= plugin_count)
+                                && !(grouped && editor.contains(members[i].face)))
+                            .then_some(r)
                         })
                         .collect(),
                 )));
@@ -359,8 +384,16 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         ));
     }
 
+    for member in &members {
+        if editor.contains(member.face) {
+            draw_guides(&mut layers, member.from, place::Guides::default(), output);
+        }
+    }
     if let Some((rect, guides)) = preview {
         draw_guides(&mut layers, rect, guides, output);
+    }
+    if edit {
+        editor.controls(&monitor.name, output, &mut layers, &mut areas);
     }
     let mut window = shell(corner);
 
@@ -370,7 +403,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
      * the card asks for the keyboard before the press that focuses it, since niri focuses an
      * OnDemand surface only on one, and keeps it while it is typed into; an island opened without
      * a press holds Exclusive for that, which a Bottom layer does not need. A face being moved asks
-     * for it too, for Escape alone. A media button that can act asks the same way the card does:
+     * for it too, as does the edit toolbar. A media button that can act asks the same way the card does:
      * only while the pointer is on it, never for the whole time media is on. The window is the
      * output, so holding the keyboard whenever the row merely exists would take every key on it.
      * The ring itself does not keep the ask once the pointer has left
@@ -400,6 +433,10 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             // a note being typed takes every key, arrows included. A card that is not being typed
             // into leaves a key it has no use for, which is how the ring still sees Left and Right
             if note_keeps(&name, key) {
+                return;
+            }
+
+            if edit && place::keyboard(&name) && editor.key(&name, key) {
                 return;
             }
 
@@ -554,14 +591,19 @@ fn resize_mark(corner: Corner, length: f32) -> Arc<Bitmap> {
  * card elsewhere keeps typing into it
  */
 fn grip(
-    face: &'static str,
+    member: place::Member,
     handle: Rect,
-    rect: Rect,
     monitor: &Monitor,
-    stored: Option<Spot>,
     resize: Option<(Corner, f32)>,
+    members: Vec<place::Member>,
+    grid: bool,
     peers: Vec<Rect>,
 ) -> Rectangle {
+    let place::Member {
+        face,
+        from: rect,
+        stored,
+    } = member;
     let name = monitor.name.clone();
     let under = name.clone();
     let let_go = name.clone();
@@ -610,6 +652,8 @@ fn grip(
             let room = place::Room {
                 island: island_area(&screen),
                 output: (screen.width.max(1) as f32, screen.height.max(1) as f32),
+                members: &members,
+                grid,
                 peers: &peers,
                 resize,
             };
@@ -1286,7 +1330,7 @@ mod tests {
         let mut config = config::Config::default();
         config.desk_place.insert(
             PLUGINS[1],
-            Spot {
+            config::Spot {
                 x: 48,
                 y: 48,
                 size: Some((350, 100)),
