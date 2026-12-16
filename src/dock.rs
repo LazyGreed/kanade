@@ -2278,6 +2278,7 @@ mod tests {
         let canvas = Canvas {
             width: rest + 2.0 * (widest - rest),
             height: 0.0,
+            widest,
         };
 
         for along in [Along::Left, Along::Right] {
