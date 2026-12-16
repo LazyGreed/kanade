@@ -154,6 +154,25 @@ pub(super) fn inspect(path: &str) -> Result<String, String> {
     toml::to_string(&document).map_err(|error| error.to_string())
 }
 
+pub(super) fn preview(path: &str) -> Result<String, String> {
+    preview_changes(&load(path)?, &config::layers(true).0)
+}
+
+fn preview_changes(document: &Table, current: &Config) -> Result<String, String> {
+    let appearance = checked(document)?;
+    let mut report = format!("Preset {}\n", document["name"]);
+    for (key, value) in appearance {
+        let setting = config::setting(&format!("appearance.{key}"))?;
+        let action = if setting.kind.value(current).as_ref() == Some(value) {
+            "keep"
+        } else {
+            "set"
+        };
+        report.push_str(&format!("{action} appearance.{key} = {value}\n"));
+    }
+    Ok(report)
+}
+
 fn edits(document: &Table) -> Result<Vec<Entry>, String> {
     Ok(checked(document)?
         .iter()
@@ -238,6 +257,25 @@ mod tests {
 
         config.appearance.app_overrides.insert("kitty=".len(), ' ');
         assert!(snapshot("Padded", &config).is_err());
+    }
+
+    #[test]
+    fn preview_uses_only_validated_incoming_fields() {
+        let mut config = Config::default();
+        config.appearance.opacity = 80;
+        config.appearance.font = Some("Private".into());
+        let mut document = read(b"version=1\nname='A'\nappearance.opacity=80".as_slice()).unwrap();
+        let report = preview_changes(&document, &config).unwrap();
+        assert!(report.contains("keep appearance.opacity = 80"));
+        assert!(!report.contains("Private"));
+        config.appearance.opacity = 90;
+        assert!(
+            preview_changes(&document, &config)
+                .unwrap()
+                .contains("set appearance.opacity = 80")
+        );
+        document.insert("command".into(), Value::String("rejected".into()));
+        assert!(preview_changes(&document, &config).is_err());
     }
 
     #[test]
