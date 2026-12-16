@@ -17,25 +17,37 @@ use crate::sources::live;
 
 const SOURCE_LIMIT: u64 = 16 * 1024;
 
-fn source(path: &Path, enabled: bool) -> Result<String, String> {
+fn source(path: &Path, state_limit: Option<u64>) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|e| format!("cannot open local plugin: {e}"))?;
+    read_file(
+        file,
+        state_limit.unwrap_or(SOURCE_LIMIT),
+        state_limit.map(|_| 0o077),
+    )
+}
+
+fn read_file(file: std::fs::File, limit: u64, restricted: Option<u32>) -> Result<String, String> {
     let meta = file.metadata().map_err(|e| e.to_string())?;
-    if enabled && (meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0) {
-        return Err("expected a private enabled plugin owned by this user".into());
+    if restricted.is_some_and(|mask| {
+        meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & mask != 0
+    }) {
+        return Err("unsafe plugin file owner or permissions".into());
     }
     if !meta.is_file() {
         return Err("expected a regular plugin file".into());
     }
     let mut script = String::new();
-    file.take(SOURCE_LIMIT + 1)
+    file.take(limit + 1)
         .read_to_string(&mut script)
         .map_err(|e| format!("cannot read UTF-8 plugin: {e}"))?;
-    if script.len() as u64 > SOURCE_LIMIT || script.trim().is_empty() || script.contains('\0') {
-        return Err("expected a nonempty plugin file up to 16 KiB without NUL bytes".into());
+    if script.len() as u64 > limit || script.trim().is_empty() || script.contains('\0') {
+        return Err(format!(
+            "expected a nonempty plugin file up to {limit} bytes without NUL bytes"
+        ));
     }
     Ok(script)
 }
@@ -147,8 +159,8 @@ fn arguments(scope: &str, output: &[u8]) -> Result<Vec<String>, String> {
 
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
     match args {
-        ["inspect", path] => Ok(preview(&source(Path::new(path), false)?)),
-        ["run", path] => execute(&source(Path::new(path), false)?, None),
+        ["inspect", path] => Ok(preview(&source(Path::new(path), None)?)),
+        ["run", path] => execute(&source(Path::new(path), None)?, None),
         _ => manifest::run(args),
     }
 }
