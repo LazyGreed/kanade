@@ -27,8 +27,8 @@ use crate::icon::Icon;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::lock;
-use crate::sources::wallpaper::transition::{self, View};
-use crate::sources::wallpaper::{self, From, Output, Unset};
+use crate::sources::wallpaper::transition::{self, Choice, View};
+use crate::sources::wallpaper::{self, From, Output, Picked, Unset};
 use crate::sources::wallpaper_moving::effects::{self, Effects};
 use crate::sources::wallpaper_moving::{self, Pause};
 use crate::theme::space::{INSET, TARGET};
@@ -180,6 +180,7 @@ pub struct Pick {
     offset: f32,
 
     setting: Setting,
+    choice: Choice,
 
     // the sets asked from this visit, and the last one that settled: awww may settle one before
     // its press writes Waiting, and an older one after a newer press
@@ -256,6 +257,13 @@ impl Pick {
         }
 
         self
+    }
+
+    fn picked(&self, from: Option<From>) -> Picked {
+        Picked {
+            from,
+            choice: self.choice,
+        }
     }
 
     fn at(&self) -> At {
@@ -970,6 +978,38 @@ fn tile(
         }))
 }
 
+fn cycle_transition(monitor: &str, visit: u64) {
+    if !transition::can_preview(monitor) {
+        return;
+    }
+    transition::cancel_preview();
+    let mut pick = Pick::write();
+    if pick.visit != visit {
+        *pick = Pick::begin(visit);
+    }
+    pick.choice = pick.choice.next();
+    drop(pick);
+    IslandService::write().attend(monitor, Instant::now());
+}
+
+fn transition_button(label: &str, action: &str, press: impl Fn() + 'static) -> Rectangle {
+    Rectangle::new()
+        .width(124.0)
+        .height(FOOTER)
+        .radius(theme::panel_radius(FOOTER / 2.0))
+        .border(1.0, theme::island().surface_container_high)
+        .align_child(Center, Center)
+        .cursor(Cursor::Pointer)
+        .semantics(|| Semantics::new(Role::Button, action.to_owned()))
+        .on_click(super::on_left(press))
+        .child(
+            Text::new(label)
+                .size(theme::text::LABEL_SMALL)
+                .color(theme::island().on_surface)
+                .weight(theme::text::SEMIBOLD),
+        )
+}
+
 /*
  * what the ring is on, or how the last set went, how many pictures there are, of how many while
  * searching, and Shuffle, faded while there is nothing else to show
@@ -1047,35 +1087,38 @@ fn footer(monitor: &str, pick: &Pick, found: &[PathBuf], current: &[PathBuf], al
         })
         .elide();
 
-    let mut items = children![
-        Column::new(children![said]).width(Parent),
-        Text::new(count)
-            .size(theme::text::LABEL_SMALL)
-            .color(theme::island().on_surface_variant)
-            .weight(theme::text::MEDIUM),
-    ];
+    let mut items = children![Column::new(children![said]).width(Parent)];
+    if trial.is_none() || width() >= 600.0 {
+        items.push(Box::new(
+            Text::new(count)
+                .size(theme::text::LABEL_SMALL)
+                .color(theme::island().on_surface_variant)
+                .weight(theme::text::MEDIUM),
+        ));
+    }
+    if transition::can_preview(monitor) && all > 0 {
+        let label = match pick.choice {
+            Choice::Configured => "Default",
+            Choice::Ripple => "Ripple",
+            Choice::Dissolve => "Dissolve",
+            Choice::Radial => "Radial",
+        };
+        let visit = pick.visit;
+        let output = monitor.to_owned();
+        items.push(Box::new(transition_button(
+            &format!("{label}  Ctrl+T"),
+            &format!("Change transition (Ctrl+T), current {label}"),
+            move || cycle_transition(&output, visit),
+        )));
+    }
     if let Some((source, target, index)) = trial {
         let output = monitor.to_owned();
-        let from = at_tile(monitor, pick, index);
-        items.push(Box::new(
-            Rectangle::new()
-                .width(124.0)
-                .height(FOOTER)
-                .radius(theme::panel_radius(FOOTER / 2.0))
-                .border(1.0, theme::island().surface_container_high)
-                .align_child(Center, Center)
-                .cursor(Cursor::Pointer)
-                .semantics(|| Semantics::new(Role::Button, "Preview transition (Ctrl+P)"))
-                .on_click(super::on_left(move || {
-                    transition::preview(&output, source.clone(), target.clone(), from)
-                }))
-                .child(
-                    Text::new("Preview  Ctrl+P")
-                        .size(theme::text::LABEL_SMALL)
-                        .color(theme::island().on_surface)
-                        .weight(theme::text::SEMIBOLD),
-                ),
-        ));
+        let picked = pick.picked(at_tile(monitor, pick, index));
+        items.push(Box::new(transition_button(
+            "Preview  Ctrl+P",
+            "Preview transition (Ctrl+P)",
+            move || transition::preview(&output, source.clone(), target.clone(), picked),
+        )));
     }
     items.push(Box::new(pill));
     Row::new(items)
@@ -1126,6 +1169,11 @@ pub fn key(monitor: &str, key: Key) -> bool {
         return true;
     }
 
+    if key == Key::Shortcut('t') && !wallpaper::images().is_empty() {
+        cycle_transition(monitor, visit);
+        return true;
+    }
+
     // Enter on the empty state presses its way out
     if key == Key::Enter && wallpaper::images().is_empty() {
         search::open_settings(monitor, search::DATA);
@@ -1139,7 +1187,12 @@ pub fn key(monitor: &str, key: Key) -> bool {
     let pick = pick.bounded(&found, &current);
     if key == Key::Shortcut('p') {
         if let Some((source, target, index)) = trial_pair(monitor, &pick, &found, &current) {
-            transition::preview(monitor, source, target, at_tile(monitor, &pick, index));
+            transition::preview(
+                monitor,
+                source,
+                target,
+                pick.picked(at_tile(monitor, &pick, index)),
+            );
             IslandService::write().attend(monitor, Instant::now());
         }
         return true;
@@ -1168,7 +1221,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
 // Effects that use an origin take it from the selected tile or the Shuffle button.
 fn run(monitor: &str, visit: u64, press: Press) {
-    let (from, done, set) = {
+    let (picked, done, set) = {
         let monitor = monitor.to_owned();
         let mut pick = Pick::write();
 
@@ -1191,17 +1244,17 @@ fn run(monitor: &str, visit: u64, press: Press) {
             settled(visit, set, result.map_err(|unset| unset.brief()))
         });
 
-        (from, done, set)
+        (Some(pick.picked(from)), done, set)
     };
 
     // the monitor's own wallpaper, the others as they are, unless one is set for all
     let output = wallpaper::picked_on(monitor);
 
     let started = match press {
-        Press::Set(path, _) => wallpaper::set(path.clone(), output, from, Some(done))
+        Press::Set(path, _) => wallpaper::set(path.clone(), output, picked, Some(done))
             .map(|()| path)
             .map_err(|unset| String::from(unset.brief())),
-        Press::Shuffle => wallpaper::shuffle(output, from, Some(done)),
+        Press::Shuffle => wallpaper::shuffle(output, picked, Some(done)),
     };
 
     let mut pick = Pick::write();
@@ -1269,6 +1322,18 @@ fn wheel(monitor: &str, lines: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transition_choice_survives_search_and_is_captured_per_request_and_visit() {
+        let mut pick = Pick::begin(7);
+        pick.choice = Choice::Ripple;
+        let request = pick.picked(None);
+        pick.choice = pick.choice.next();
+        let pick = pick.typed(Some('a'));
+        assert_eq!(request.choice, Choice::Ripple);
+        assert_eq!(pick.of(7).choice, Choice::Dissolve);
+        assert_eq!(pick.of(8).choice, Choice::Configured);
+    }
 
     #[test]
     fn gallery_density_changes_the_row_size() {
