@@ -1,6 +1,10 @@
 # Island
 
-Scroll over the Island to cycle through ongoing activities and media on that monitor. Scroll down to move forward or up to go back. Click `+N` to show the next hidden activity, even with wheel shortcuts off. Click the selected activity to open its Surface. Right-click to pin a Peek while you browse.
+Hover over a detached activity dot to see its status and a suggested next step. For example, a paused timer shows the time left and suggests resuming it. Click the dot to bring that activity into the Island. Selecting it leaves playback, timers and recordings unchanged. Hover over the Island to see the selected activity’s Peek and available controls.
+
+Hover over `+N` to see how many activities are hidden. Click it repeatedly to cycle through hidden activities. Dots and `+N` work even with wheel shortcuts off.
+
+Scroll down over the Island to move forward through ongoing activities and media on that monitor, or up to go back. Right-click to pin a Peek while you browse.
 
 A critical alert can interrupt the selection. When it clears, the Island returns to your choice if that activity is still running. If the selected activity ends, the next one takes its place. An open Surface keeps its own scrolling behavior.
 

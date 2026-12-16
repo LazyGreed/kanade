@@ -28,7 +28,7 @@ pub(super) fn mark(job: &Job) -> (Icon, Color) {
 }
 
 // how far along, while it runs and says
-fn percent(job: &Job) -> Option<String> {
+pub(super) fn percent(job: &Job) -> Option<String> {
     match (job.ended, job.progress) {
         (None, Some(thousandths)) => Some(format!("{}%", thousandths / 10)),
         _ => None,
