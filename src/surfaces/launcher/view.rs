@@ -280,15 +280,22 @@ fn field(
 }
 
 fn palette_hint() -> String {
-    let mut hint = String::from("apps: · = math");
+    let mut hint = String::from("Ctrl+S cycles scopes · apps: · = math · units:");
+    if modules::on("windows") {
+        hint.push_str(" · windows:");
+    }
     if modules::on("files-surface") {
         hint.push_str(" · files:");
     }
     if modules::on("settings") {
         hint.push_str(" · settings:");
     }
-    if config::get().launcher_commands {
-        hint.push_str(" · ? actions");
+    let config = config::get();
+    if config.launcher_commands || config.launcher_actions {
+        hint.push_str(" · actions:");
+    }
+    if config.launcher_commands {
+        hint.push_str(" · ? commands");
     }
     if modules::on("clipboard-surface") {
         hint.push_str(" · clip: history");

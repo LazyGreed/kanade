@@ -1,6 +1,6 @@
 /*
  * fixed conversion units need no network; temperatures convert through Celsius and customary
- * volumes are US measures. Match whole names case-insensitively (`m` never matches `cm`)
+ * volumes are US measures. Match whole names, preserving case where it changes the scale.
  */
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +25,13 @@ enum Dimension {
 
     // bytes
     Data,
+
+    Energy,
+    Power,
+    Pressure,
+    Angle,
+    Frequency,
+    DataRate,
 
     // degrees Celsius, Fahrenheit and kelvin
     Temperature,
@@ -54,11 +61,14 @@ const fn unit(names: &'static [&'static str], dimension: Dimension, per: f64) ->
     }
 }
 
-use Dimension::{Area, Data, Length, Mass, Speed, Temperature, Time, Volume};
+use Dimension::{
+    Angle, Area, Data, DataRate, Energy, Frequency, Length, Mass, Power, Pressure, Speed,
+    Temperature, Time, Volume,
+};
 
 // one unit to a line, as a table reads
 #[rustfmt::skip]
-const UNITS: &[Unit] = &[
+pub(super) const UNITS: &[Unit] = &[
     unit(&["mm", "millimeter", "millimeters", "millimetre", "millimetres"], Length, 0.001),
     unit(&["cm", "centimeter", "centimeters", "centimetre", "centimetres"], Length, 0.01),
     unit(&["m", "meter", "meters", "metre", "metres"], Length, 1.0),
@@ -68,6 +78,8 @@ const UNITS: &[Unit] = &[
     unit(&["yd", "yard", "yards"], Length, 0.9144),
     unit(&["mi", "mile", "miles"], Length, 1609.344),
     unit(&["nmi", "nautical mile", "nautical miles"], Length, 1852.0),
+    unit(&["µm", "um", "micron", "microns", "micrometer", "micrometers"], Length, 1e-6),
+    unit(&["nm", "nanometer", "nanometers"], Length, 1e-9),
     unit(&["mg", "milligram", "milligrams"], Mass, 0.001),
     unit(&["g", "gram", "grams"], Mass, 1.0),
     unit(&["kg", "kilogram", "kilograms"], Mass, 1000.0),
@@ -85,11 +97,13 @@ const UNITS: &[Unit] = &[
     unit(&["pt", "pint", "pints"], Volume, 0.473_176_473),
     unit(&["qt", "quart", "quarts"], Volume, 0.946_352_946),
     unit(&["gal", "gallon", "gallons"], Volume, 3.785_411_784),
+    unit(&["m³", "m3", "cubic meter", "cubic meters", "cubic metre", "cubic metres"], Volume, 1000.0),
+    unit(&["ft³", "ft3", "cubic foot", "cubic feet"], Volume, 28.316_846_592),
     unit(&["cm²", "cm2", "sqcm"], Area, 0.0001),
-    unit(&["m²", "m2", "sqm"], Area, 1.0),
+    unit(&["m²", "m2", "sqm", "sq m", "square meter", "square meters", "square metre", "square metres"], Area, 1.0),
     unit(&["ha", "hectare", "hectares"], Area, 10_000.0),
     unit(&["km²", "km2", "sqkm"], Area, 1_000_000.0),
-    unit(&["ft²", "ft2", "sqft"], Area, 0.092_903_04),
+    unit(&["ft²", "ft2", "sqft", "sq ft", "square foot", "square feet"], Area, 0.092_903_04),
     unit(&["acre", "acres"], Area, 4_046.856_422_4),
     unit(&["mi²", "mi2", "sqmi"], Area, 2_589_988.110_336),
     unit(&["m/s", "mps"], Speed, 1.0),
@@ -103,9 +117,19 @@ const UNITS: &[Unit] = &[
     unit(&["h", "hr", "hrs", "hour", "hours"], Time, 3600.0),
     unit(&["d", "day", "days"], Time, 86_400.0),
     unit(&["wk", "week", "weeks"], Time, 604_800.0),
-    unit(&["bit", "bits"], Data, 0.125),
+    unit(&["µs", "us", "microsecond", "microseconds"], Time, 1e-6),
+    unit(&["ns", "nanosecond", "nanoseconds"], Time, 1e-9),
+    unit(&["bit", "bits", "b"], Data, 0.125),
+    unit(&["kb", "Kb", "kilobit", "kilobits"], Data, 1e3 / 8.0),
+    unit(&["Mb", "megabit", "megabits"], Data, 1e6 / 8.0),
+    unit(&["Gb", "gigabit", "gigabits"], Data, 1e9 / 8.0),
+    unit(&["Tb", "terabit", "terabits"], Data, 1e12 / 8.0),
+    unit(&["Kib", "kibibit", "kibibits"], Data, 128.0),
+    unit(&["Mib", "mebibit", "mebibits"], Data, 131_072.0),
+    unit(&["Gib", "gibibit", "gibibits"], Data, 134_217_728.0),
+    unit(&["Tib", "tebibit", "tebibits"], Data, 137_438_953_472.0),
     unit(&["B", "byte", "bytes"], Data, 1.0),
-    unit(&["KB", "kilobyte", "kilobytes"], Data, 1e3),
+    unit(&["KB", "kB", "kilobyte", "kilobytes"], Data, 1e3),
     unit(&["MB", "megabyte", "megabytes"], Data, 1e6),
     unit(&["GB", "gigabyte", "gigabytes"], Data, 1e9),
     unit(&["TB", "terabyte", "terabytes"], Data, 1e12),
@@ -113,18 +137,67 @@ const UNITS: &[Unit] = &[
     unit(&["MiB", "mebibyte", "mebibytes"], Data, 1_048_576.0),
     unit(&["GiB", "gibibyte", "gibibytes"], Data, 1_073_741_824.0),
     unit(&["TiB", "tebibyte", "tebibytes"], Data, 1_099_511_627_776.0),
+    unit(&["bps", "b/s", "bit/s", "bits/s"], DataRate, 1.0),
+    unit(&["kbps", "Kbps", "kb/s", "Kb/s", "kbit/s"], DataRate, 1e3),
+    unit(&["Mbps", "Mb/s", "Mbit/s", "megabits/s"], DataRate, 1e6),
+    unit(&["Gbps", "Gb/s", "Gbit/s"], DataRate, 1e9),
+    unit(&["Mib/s", "Mibps", "Mibit/s", "mebibits/s"], DataRate, 1_048_576.0),
+    unit(&["B/s", "Bps", "byte/s", "bytes/s"], DataRate, 8.0),
+    unit(&["kB/s", "KB/s", "kBps", "KBps"], DataRate, 8e3),
+    unit(&["MB/s", "MBps", "megabytes/s"], DataRate, 8e6),
+    unit(&["GB/s", "GBps"], DataRate, 8e9),
+    unit(&["MiB/s", "MiBps", "mebibytes/s"], DataRate, 8_388_608.0),
+    unit(&["J", "joule", "joules"], Energy, 1.0),
+    unit(&["kJ", "kilojoule", "kilojoules"], Energy, 1000.0),
+    unit(&["Wh", "watt hour", "watt hours"], Energy, 3600.0),
+    unit(&["kWh", "kilowatt hour", "kilowatt hours"], Energy, 3.6e6),
+    unit(&["cal", "calorie", "calories"], Energy, 4.184),
+    unit(&["kcal", "kilocalorie", "kilocalories"], Energy, 4184.0),
+    unit(&["W", "watt", "watts"], Power, 1.0),
+    unit(&["kW", "kilowatt", "kilowatts"], Power, 1000.0),
+    unit(&["hp", "horsepower"], Power, 745.699_871_582_270_2),
+    unit(&["Pa", "pascal", "pascals"], Pressure, 1.0),
+    unit(&["kPa", "kilopascal", "kilopascals"], Pressure, 1000.0),
+    unit(&["bar", "bars"], Pressure, 100_000.0),
+    unit(&["atm", "atmosphere", "atmospheres"], Pressure, 101_325.0),
+    unit(&["psi"], Pressure, 6_894.757_293_168),
+    unit(&["deg", "°", "degree", "degrees"], Angle, 1.0),
+    unit(&["rad", "radian", "radians"], Angle, 180.0 / std::f64::consts::PI),
+    unit(&["turn", "turns", "revolution", "revolutions"], Angle, 360.0),
+    unit(&["mHz", "millihertz"], Frequency, 1e-3),
+    unit(&["Hz", "hertz"], Frequency, 1.0),
+    unit(&["kHz", "kilohertz"], Frequency, 1e3),
+    unit(&["MHz", "megahertz"], Frequency, 1e6),
+    unit(&["GHz", "gigahertz"], Frequency, 1e9),
     unit(&["°C", "C", "celsius"], Temperature, 1.0),
     unit(&["°F", "F", "fahrenheit"], Temperature, 1.0),
     unit(&["K", "kelvin"], Temperature, 1.0),
 ];
 
+fn matches_name(input: &str, known: &str, dimension: Dimension) -> bool {
+    match known {
+        "mHz" | "MHz" | "Mbit/s" => input == known,
+        "mm" | "mg" | "mL" | "ms" => input.starts_with('m') && input.eq_ignore_ascii_case(known),
+        _ if dimension == Data && known.ends_with(['b', 'B']) => input == known,
+        _ if dimension == DataRate
+            && (known.ends_with("ps") || known.trim_end_matches("/s").ends_with(['b', 'B'])) =>
+        {
+            input == known
+        }
+        _ if input.is_ascii() && known.is_ascii() => input.eq_ignore_ascii_case(known),
+        _ => input.to_lowercase() == known.to_lowercase(),
+    }
+}
+
 // the unit named `name`, whole
 pub fn named(name: &str) -> Option<&'static Unit> {
-    let name = name.trim().to_lowercase();
+    let name = name.trim();
 
-    UNITS
-        .iter()
-        .find(|unit| unit.names.iter().any(|known| known.to_lowercase() == name))
+    UNITS.iter().find(|unit| {
+        unit.names
+            .iter()
+            .any(|known| matches_name(name, known, unit.dimension))
+    })
 }
 
 /*
@@ -132,23 +205,14 @@ pub fn named(name: &str) -> Option<&'static Unit> {
  * word, so `10 fl oz` ends in `fl oz` and not `oz`, and `10 cm` in `cm`, not `m`
  */
 pub fn ending(text: &str) -> Option<(&str, &'static Unit)> {
-    let lower = text.to_lowercase();
-
-    // lowercasing may change a length, so only text it leaves alone is cut by the name's
-    if lower.len() != text.len() {
-        return None;
-    }
-
     UNITS
         .iter()
-        .flat_map(|unit| {
-            unit.names
-                .iter()
-                .map(move |name| (name.to_lowercase(), unit))
-        })
-        .filter(|(name, _)| lower.ends_with(name.as_str()))
+        .flat_map(|unit| unit.names.iter().map(move |name| (name, unit)))
         .filter_map(|(name, unit)| {
-            let before = text.get(..text.len() - name.len())?;
+            let (before, suffix) = text.split_at_checked(text.len().checked_sub(name.len())?)?;
+            if !matches_name(suffix, name, unit.dimension) {
+                return None;
+            }
 
             let at_word = before
                 .chars()
@@ -196,13 +260,16 @@ mod tests {
 
     #[test]
     fn a_name_is_one_unit_and_a_unit_has_a_size() {
-        let mut seen = std::collections::BTreeSet::new();
-
         for unit in UNITS {
             assert!(unit.per.is_finite() && unit.per > 0.0, "{}", unit.label());
 
             for name in unit.names {
-                assert!(seen.insert(name.to_lowercase()), "{name} names two units");
+                let matches = UNITS
+                    .iter()
+                    .flat_map(|unit| unit.names.iter().map(move |known| (known, unit.dimension)))
+                    .filter(|(known, dimension)| matches_name(name, known, *dimension))
+                    .count();
+                assert_eq!(matches, 1, "{name} must identify exactly one unit");
             }
         }
     }
@@ -244,9 +311,9 @@ mod tests {
         near(converted(1.0, "kn", "km/h"), 1.852);
         near(converted(90.0, "min", "h"), 1.5);
         near(converted(1.0, "wk", "d"), 7.0);
-        near(converted(1.0, "gib", "mib"), 1024.0);
-        near(converted(1.0, "gb", "mb"), 1000.0);
-        near(converted(8.0, "bits", "b"), 1.0);
+        near(converted(1.0, "GiB", "MiB"), 1024.0);
+        near(converted(1.0, "GB", "MB"), 1000.0);
+        near(converted(8.0, "bits", "B"), 1.0);
         near(converted(1.0, "ha", "m²"), 10_000.0);
         near(converted(1.0, "acre", "ft2"), 43_560.0);
         near(converted(1.0, "mi2", "acres"), 640.0);
@@ -259,6 +326,65 @@ mod tests {
         near(converted(-40.0, "°f", "°c"), -40.0);
         near(converted(0.0, "celsius", "k"), 273.15);
         near(converted(0.0, "k", "f"), -459.67);
+    }
+
+    #[test]
+    fn data_symbols_keep_bit_and_byte_case_on_both_sides() {
+        for (bits, bytes) in [
+            ("b", "B"),
+            ("kb", "kB"),
+            ("Mb", "MB"),
+            ("Mib", "MiB"),
+            ("b/s", "B/s"),
+            ("kbps", "kBps"),
+            ("Mb/s", "MB/s"),
+            ("Mbps", "MBps"),
+            ("Gb/s", "GB/s"),
+            ("Mib/s", "MiB/s"),
+        ] {
+            for (source, target, expected) in [(bits, bytes, 0.125), (bytes, bits, 8.0)] {
+                let query = format!("1 {source}");
+                let (before, from) = ending(&query).unwrap();
+                assert_eq!(before, "1 ");
+                near(convert(1.0, from, named(target).unwrap()), expected);
+            }
+        }
+        let (_, from) = ending("1 Mb/s").unwrap();
+        near(convert(1.0, from, named("Mbps").unwrap()), 1.0);
+        near(converted(1.0, "Mbps", "Mb/s"), 1.0);
+        near(converted(1.0, "MEGABYTES", "megabits"), 8.0);
+    }
+
+    #[test]
+    fn mega_is_never_read_as_milli() {
+        for symbol in ["Mm", "Mg", "ML", "Ms"] {
+            assert!(named(symbol).is_none());
+            assert!(ending(&format!("1 {symbol}")).is_none());
+        }
+    }
+
+    #[test]
+    fn frequency_prefix_case_matters_on_both_sides_of_a_conversion() {
+        for (source, symbol, scale) in [("1 mHz", "mHz", 0.001), ("1 MHz", "MHz", 1e6)] {
+            let (_, from) = ending(source).unwrap();
+            near(convert(1.0, from, named("Hz").unwrap()), scale);
+            near(converted(scale, "Hz", symbol), 1.0);
+        }
+        near(converted(1.0, "MEGAHERTZ", "millihertz"), 1e9);
+        assert!(named("mhz").is_none());
+        assert!(ending("1 mhz").is_none());
+    }
+
+    #[test]
+    fn engineering_units_respect_dimensions_and_scales() {
+        near(converted(180.0, "degrees", "rad"), std::f64::consts::PI);
+        near(converted(1.0, "atm", "kPa"), 101.325);
+        near(converted(1.0, "kilowatt", "W"), 1000.0);
+        near(converted(1.0, "GHz", "MHz"), 1000.0);
+        near(converted(80.0, "Mbps", "MB/s"), 10.0);
+        near(converted(1.0, "m3", "L"), 1000.0);
+        near(converted(1.0, "kcal", "J"), 4184.0);
+        assert_eq!(converted(1.0, "MB/s", "MB"), None);
     }
 
     #[test]

@@ -17,14 +17,41 @@ impl LauncherProvider for Calculator {
             return Vec::new();
         };
 
-        vec![Answer {
+        vec![Self::answer(value)]
+    }
+}
+
+impl Calculator {
+    fn answer(value: String) -> Answer {
+        Answer {
             fit: Fit::Answer,
             filler: false,
             title: value.clone(),
             detail: String::from("Calculator · Enter to copy"),
             mark: Mark::Dots,
             action: Action::Copy(value),
-        }]
+        }
+    }
+
+    pub(super) fn units(query: &str) -> Vec<Answer> {
+        if let Some((from, into)) = split(query) {
+            return conversion(from, into)
+                .map(Self::answer)
+                .into_iter()
+                .collect();
+        }
+        let Some((number, from)) = units::ending(query) else {
+            return Vec::new();
+        };
+        let Some((value, _)) = parse(number) else {
+            return Vec::new();
+        };
+        units::UNITS
+            .iter()
+            .filter(|to| to.label() != from.label())
+            .filter_map(|to| measurement(value, from, to))
+            .map(Self::answer)
+            .collect()
     }
 }
 
@@ -84,9 +111,17 @@ fn converted(query: &str) -> Option<String> {
         return base.write(parse(from)?.0);
     }
 
+    conversion(from, into)
+}
+
+fn conversion(from: &str, into: &str) -> Option<String> {
     let to = units::named(into)?;
     let (number, unit) = units::ending(from)?;
-    let value = units::convert(parse(number)?.0, unit, to)?;
+    measurement(parse(number)?.0, unit, to)
+}
+
+fn measurement(value: f64, from: &units::Unit, to: &units::Unit) -> Option<String> {
+    let value = units::convert(value, from, to)?;
 
     value
         .is_finite()
