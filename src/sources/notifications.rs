@@ -152,6 +152,65 @@ fn changes(before: &[Version], now: &[Version]) -> (Vec<Version>, Vec<u32>) {
     (posted, gone)
 }
 
+// Only retain identities of active alerts. A suppressed copy never extends the window.
+#[derive(Default)]
+struct Recent(Vec<(Version, Instant)>);
+
+impl Recent {
+    fn alerts<'a>(
+        &mut self,
+        active: impl Iterator<Item = &'a Notification>,
+        arrived: &[&'a Notification],
+        before: &[Version],
+        now: Instant,
+    ) -> Vec<&'a Notification> {
+        let active: HashMap<_, _> = active.map(|n| ((n.id, n.version), n)).collect();
+        self.0.retain(|(key, at)| {
+            active.contains_key(key) && now.duration_since(*at) < Duration::from_secs(10)
+        });
+        arrived
+            .iter()
+            .copied()
+            .filter(|note| {
+                if note.sender.is_empty()
+                    || note.value.is_some()
+                    || !note.effects.history
+                    || note.urgency == Urgency::Critical
+                    || note.effects.bypass_dnd
+                    || before.iter().any(|(id, _)| *id == note.id)
+                {
+                    return true;
+                }
+                if self.0.iter().any(|(key, _)| same_alert(active[key], note)) {
+                    return false;
+                }
+                self.0.push(((note.id, note.version), now));
+                true
+            })
+            .collect()
+    }
+}
+
+fn same_alert(a: &Notification, b: &Notification) -> bool {
+    a.sender == b.sender
+        && a.app_name == b.app_name
+        && a.desktop_entry == b.desktop_entry
+        && a.category == b.category
+        && a.summary == b.summary
+        && a.body == b.body
+        && a.image == b.image
+        && a.icon == b.icon
+        && a.urgency == b.urgency
+        && a.actions == b.actions
+        && a.has_default == b.has_default
+        && a.reply == b.reply
+        && a.resident == b.resident
+        && a.sound == b.sound
+        && a.effects == b.effects
+        && a.timeout == b.timeout
+        && a.retention == b.retention
+}
+
 // what a notification's `value` hint does to its progress Live Activity
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
@@ -443,6 +502,7 @@ fn output_covered() -> bool {
 // runs on its own thread for good
 pub fn follow() {
     let mut before: Vec<Version> = Vec::new();
+    let mut recent = Recent::default();
     let mut daemon = Daemon::Starting;
     let shows_banners = modules::on("banners");
     let shows_progress = modules::on("live");
@@ -457,6 +517,8 @@ pub fn follow() {
         loop {
             let seen = *WAKE.generation.locked();
             let dnd = IslandService::read().dnd();
+
+            let covered = output_covered();
 
             // the first read starts the daemon
             let notifications = Notifications::read();
@@ -488,8 +550,14 @@ pub fn follow() {
                 })
                 .collect();
 
+            let alerts = if dnd || (config::get().notification_fullscreen_silence && covered) {
+                recent.0.clear();
+                arrived.clone()
+            } else {
+                recent.alerts(notifications.active(), &arrived, &before, at)
+            };
             let shown: Vec<Banner> = if shows_banners {
-                arrived
+                alerts
                     .iter()
                     .filter(|notification| notification.effects().banner)
                     .map(|notification| Banner::of(notification))
@@ -514,7 +582,7 @@ pub fn follow() {
 
             // only a notification new to the list rings; a replacement, like a progress, does not
             let rings: Vec<Ring> = if config::get().notification_sound {
-                arrived
+                alerts
                     .iter()
                     .filter(|notification| !before.iter().any(|(id, _)| *id == notification.id()))
                     .map(|notification| Ring {
@@ -611,7 +679,6 @@ pub fn follow() {
             // never under DND, and not while a fullscreen window covers the focused output:
             // a sound skipped then is not played later
             let config = config::get();
-            let covered = output_covered();
             if policy::play_sound(
                 config.notification_sound,
                 dnd,
@@ -722,6 +789,72 @@ mod tests {
             version: 1,
             effects: Effects::default(),
         }
+    }
+
+    #[test]
+    fn duplicate_alerts_have_a_fixed_window_and_keep_distinct_actions_and_urgency() {
+        let mut first = notification("Mail", 1, None);
+        first.sender = ":1.2".into();
+        let copy = Notification {
+            id: 2,
+            ..first.clone()
+        };
+        let mut recent = Recent::default();
+        let now = Instant::now();
+        let active = [&first, &copy];
+        let alerts = recent.alerts(active.into_iter(), &active, &[], now);
+        assert_eq!(alerts.iter().map(|n| n.id).collect::<Vec<_>>(), [1]);
+        for other in [
+            Notification {
+                has_default: true,
+                ..copy.clone()
+            },
+            Notification {
+                urgency: Urgency::Critical,
+                ..copy.clone()
+            },
+            Notification {
+                sender: ":1.3".into(),
+                ..copy.clone()
+            },
+            Notification {
+                value: Some(50),
+                ..copy.clone()
+            },
+            Notification {
+                body: "different".into(),
+                ..copy.clone()
+            },
+        ] {
+            let mut recent = Recent(vec![((first.id, first.version), now)]);
+            assert_eq!(
+                recent
+                    .alerts([&first, &other].into_iter(), &[&other], &[], now)
+                    .len(),
+                1
+            );
+        }
+        assert!(
+            recent
+                .alerts(
+                    active.into_iter(),
+                    &[&copy],
+                    &[],
+                    now + Duration::from_secs(9)
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            recent
+                .alerts(
+                    active.into_iter(),
+                    &[&copy],
+                    &[],
+                    now + Duration::from_secs(10)
+                )
+                .len(),
+            1
+        );
     }
 
     // a '<' with no '>' after it is text, so the rest of the body is not swallowed

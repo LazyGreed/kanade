@@ -88,7 +88,7 @@ const TILE_GAP: f32 = 10.0;
 
 const SNOOZE_MINUTES: u64 = 10;
 
-// Reserve one column for Silence, Snooze and the stack count.
+// Reserve one column for Silence and Snooze.
 fn control_width() -> f32 {
     let measured = match pill_label(&format!("Snooze {SNOOZE_MINUTES}m")).width() {
         Size::Fixed(natural) => natural.ceil() + 8.0,

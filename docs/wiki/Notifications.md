@@ -21,7 +21,7 @@ Kanade skips notifications marked private or transient, progress updates and som
 
 ## Grouped history
 
-Notifications from the same app appear in a stack with the newest message on top. Choose **Expand** or press Enter on the stack to see its cards. Choose **Collapse** in the heading to return to the stack. The number beside each label counts the cards that match your filters. Stacks start closed each time you open the center.
+Notifications from the same app appear in a stack with the newest message on top. Choose **Expand** or press Enter on the stack to see its cards. Choose **Collapse** in the heading to return to the stack. The stack counts cards that match your filters, marks critical alerts and shows how many cards share the latest preview and critical status. Expand it to read every original message and use its own actions. Stacks start closed each time you open the center.
 
 The dismiss button or Backspace on a stack or group heading dismisses the whole group. With filters active, this affects only matching notifications. Expand the group to dismiss a single card.
 
@@ -29,9 +29,13 @@ For five seconds after dismissing a card or stack, click **Undo** or press Ctrl+
 
 Filtering hides Live Activities and replaces **Clear all** with **Reset filters**. Resetting keeps your history. `kanade notifications clear` dismisses all notifications even when a filter is active.
 
+During a ten-second burst, identical alerts from the same sender share one banner and sound while the first card remains active. Each stays in history. Different actions, replacements, critical alerts, DND exceptions, progress updates and alerts excluded from history keep their usual delivery.
+
 ## Snooze or swipe a card
 
-Expand a stack first. Choose **Snooze 10m** to hide one card and its banner for ten minutes. You can also reach Snooze with Tab and press Enter. The latest update from the same app returns with its actions and original timestamp. Banner and sound settings still apply.
+Choose **Snooze 1h** on a closed stack to bring back all matching cards together in an hour. New arrivals stay visible. If a selected card changed before the click, try again on the updated stack.
+
+For one card, expand the stack and choose **Snooze 10m** to hide one card and its banner for ten minutes. You can also reach Snooze with Tab and press Enter. The latest update from the same app returns with its actions and original timestamp. Banner and sound settings still apply.
 
 Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Kanade saves only the deadlines in the owner-only file `$XDG_STATE_HOME/kanade/notification-snoozes` (normally `~/.local/state/kanade/notification-snoozes`). After a restart, each reminder returns as **Snoozed notification** from Kanade, without the original message or actions.
 
