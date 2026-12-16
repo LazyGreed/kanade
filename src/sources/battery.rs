@@ -8,9 +8,8 @@
 //! second for a while after the kernel announces a charger going in or out (`wake`), as the status
 //! may settle after the announcement. A read that changes nothing the island shows posts nothing.
 //!
-//! UPower's estimate of the time left (`Remaining`) is asked of its DisplayDevice every
-//! `ESTIMATE` and after each change of the reading. Only Controls shows it, so writing it redraws
-//! nothing.
+//! Controls gets time left from UPower on changes and every 30 s. When time to empty is
+//! missing, use the current discharge rate without changing the low battery thresholds.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +25,7 @@ use super::osd::UPOWER;
 use super::session;
 use super::wake::{Pace, Wakes};
 use crate::backoff::Backoff;
-use crate::bus::{Argument, Bus};
+use crate::bus::{Argument, Bus, Value};
 use crate::config::{self, CriticalAction};
 use crate::hooks::{self, Event};
 use crate::island::activity::{
@@ -120,7 +119,27 @@ const DISPLAY: &str = "/org/freedesktop/UPower/devices/DisplayDevice";
 // how often the estimate is asked again while the reading stays as it is
 const ESTIMATE: Duration = Duration::from_secs(30);
 
-// UPower's estimate in whole minutes: how long on battery power, or until full while charging
+fn minutes(seconds: f64) -> Option<u32> {
+    let minutes = seconds / 60.0;
+    (1.0..=f64::from(u32::MAX))
+        .contains(&minutes)
+        .then_some(minutes as u32)
+}
+
+fn discharge(properties: &Value) -> Option<u32> {
+    let seconds = properties.get("TimeToEmpty").number();
+    if seconds > 0.0 {
+        return minutes(seconds);
+    }
+    // UPower reports EnergyRate as a magnitude in both directions. State 2 is discharging.
+    let watts = properties.get("EnergyRate").number();
+    if properties.get("State").number() != 2.0 || watts <= 0.0 {
+        return None;
+    }
+    minutes(properties.get("Energy").number() * 3600.0 / watts)
+}
+
+// Whole minutes on battery power or until full while charging
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Remaining {
     // no known status or discharge estimate
@@ -139,20 +158,21 @@ impl Remaining {
             return Remaining::Unknown;
         }
 
-        let minutes = |name| {
-            let value =
-                Bus::system().property(UPOWER, DISPLAY, "org.freedesktop.UPower.Device", name);
-
-            // 0 is what UPower says when it does not know
-            (value.number() >= 60.0).then(|| (value.number() / 60.0) as u32)
-        };
-
+        const DEVICE: &str = "org.freedesktop.UPower.Device";
         match reading.state {
             Remaining::Charging => {
-                minutes("TimeToFull").map_or(Remaining::Charging, Remaining::Full)
+                let seconds = Bus::system().property(UPOWER, DISPLAY, DEVICE, "TimeToFull");
+                minutes(seconds.number()).map_or(Remaining::Charging, Remaining::Full)
             }
             _ if reading.draining => {
-                minutes("TimeToEmpty").map_or(Remaining::Unknown, Remaining::Empty)
+                let properties = Bus::system().call(
+                    UPOWER,
+                    DISPLAY,
+                    "org.freedesktop.DBus.Properties",
+                    "GetAll",
+                    &[Argument::from(DEVICE)],
+                );
+                discharge(&properties).map_or(Remaining::Unknown, Remaining::Empty)
             }
             state => state,
         }
@@ -634,6 +654,29 @@ pub fn follow() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discharge_prefers_upower_then_uses_remaining_wh_and_draw_in_watts() {
+        let estimate = |time, state, rate| {
+            discharge(&Value::Map(
+                [
+                    ("TimeToEmpty".into(), Value::Number(time)),
+                    ("State".into(), Value::Number(state)),
+                    ("Energy".into(), Value::Number(24.0)),
+                    ("EnergyRate".into(), Value::Number(rate)),
+                ]
+                .into(),
+            ))
+        };
+        assert_eq!(estimate(5400.0, 2.0, 12.0), Some(90));
+        assert_eq!(estimate(30.0, 2.0, 12.0), None);
+        assert_eq!(estimate(0.0, 2.0, 12.0), Some(120));
+        assert_eq!(estimate(0.0, 1.0, 12.0), None);
+        for rate in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(estimate(0.0, 2.0, rate), None);
+        }
+        assert_eq!(discharge(&Value::Nothing), None);
+    }
 
     const AT: Thresholds = Thresholds {
         low: 20,
