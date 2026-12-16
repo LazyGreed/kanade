@@ -1,5 +1,21 @@
 # Community themes and widgets
 
+## Browse the offline catalog
+
+The catalog ships with Kanade. Listing, searching and inspecting work without a network connection or a running shell.
+
+```sh
+kanade community catalog
+kanade community catalog search widget meeting
+kanade community catalog inspect reading
+```
+
+`catalog list` also lists all entries. Search matches every word anywhere in the ID, kind or description, ignoring ASCII case. Use the exact ID for inspection and import. The themes are `dusk` and `paper`, the widgets are `reading` and `break`, and the [widget packs](Widget-Packs.md) are `study` and `meeting`.
+
+`kanade community catalog import reading` shows the bundled widget for 15 minutes. `apply` is an alias for `import`. The same module requirements and Settings changes apply as for local files. Inspection prints the full validated TOML, so review it before sharing.
+
+## Use a local file
+
 Try the [Dusk theme](../../examples/community/dusk.toml) or the [reading widget](../../examples/community/reading.toml) from the repository root. Inspection prints the validated settings without applying them.
 
 ```sh

@@ -12,6 +12,17 @@ To import the example, start Kanade with `live` and `desk` enabled and leave two
 kanade community import examples/community/study.toml
 ```
 
+## Use a bundled pack
+
+Without a checkout, use `kanade community catalog inspect study` and `kanade community catalog import study` for the same pack. Choose one import method to avoid duplicate IDs.
+
+To try a pack without changing your theme, inspect `meeting` first. It shows two passive reminders for 5 and 30 minutes. It cannot hide private windows or stop screen sharing for you.
+
+```sh
+kanade community catalog inspect meeting
+kanade community catalog import meeting
+```
+
 ## Make and export a pack
 
 Edit a copy of the example. Keep the file within 16 KiB of UTF-8 TOML. Use `version = 1` and a nonblank, single-line `name` of up to 80 characters. Supply one to three `[[widgets]]` tables. Each takes the same fields as a [community widget](Community.md), with a unique plugin ID. Use whole seconds from 1 to 3600 and a nonempty label of up to 48 characters. Optional fields are `value` (up to 24 characters) and `percent` (an integer from 0 to 100).

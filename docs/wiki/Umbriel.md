@@ -1,6 +1,6 @@
 # Umbriel
 
-Install Umbriel separately, then follow [Installation](Installation.md) for Kanade. At startup Kanade checks `$UMBRIEL_SOCKET` or `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`. If it can reach Umbriel, it follows Umbriel's events. Otherwise it tries niri.
+Install Umbriel separately, then follow [Installation](Installation.md) for Kanade. At startup Kanade checks `$UMBRIEL_SOCKET` or `$XDG_RUNTIME_DIR/umbriel-$WAYLAND_DISPLAY.sock`. If it can reach Umbriel, it follows Umbriel's events. Otherwise it tries niri, then the [Sway and Hyprland workspace adapters](Compatibility.md#sway-and-hyprland-workspaces).
 
 ## Startup
 
@@ -29,6 +29,7 @@ Add entries to the existing `[keybinds]` table. `Mod` means Super. The supplied 
 kanade umbriel-config validate
 kanade umbriel-config get layout.gap
 kanade umbriel-config rules
+kanade umbriel-config backups
 ```
 
 When you press Save, Kanade checks both files with `umbriel config validate -c <file>` before replacing the original. Without the executable it can check only TOML syntax.
@@ -50,6 +51,8 @@ Turning one off splits a combined Kanade rule so the other surfaces keep their b
 ## Capture and windows
 
 Install `grim` for screenshots and `slurp` for fallback area selection. `kanade capture color` uses both to pick a pixel and `wl-copy` to copy its hex value. Keep the `umbriel` executable on `PATH` for focused window screenshots and recordings. Run `kanade capture screenshot area`, `window` or `output` and keep the printed path if copying fails.
+
+Run `kanade api v1 capabilities` and check `result.compositor.name` for `umbriel`. The [capabilities reply](Compatibility.md) reports `capture.window` as `fixed_region`.
 
 **Check what covers your window.** On Umbriel a window screenshot captures its visible rectangle. A window recording with `wf-recorder` keeps that rectangle even if you move the window. Anything underneath can appear in the video. Focus the window before starting.
 
