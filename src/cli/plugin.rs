@@ -1,10 +1,12 @@
-//! Only an explicit local run can start a producer. Its sole request is a Desk show.
+//! Only an explicit run can start a sandboxed producer and publish one passive request.
 
+mod manifest;
 mod sandbox;
 
 use std::fs::OpenOptions;
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::path::Path;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::digest::{SHA256, digest};
@@ -15,13 +17,17 @@ use crate::sources::live;
 
 const SOURCE_LIMIT: u64 = 16 * 1024;
 
-fn source(path: &str) -> Result<String, String> {
+fn source(path: &Path, enabled: bool) -> Result<String, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|e| format!("cannot open local plugin: {e}"))?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if enabled && (meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o077 != 0) {
+        return Err("expected a private enabled plugin owned by this user".into());
+    }
+    if !meta.is_file() {
         return Err("expected a regular plugin file".into());
     }
     let mut script = String::new();
@@ -29,16 +35,23 @@ fn source(path: &str) -> Result<String, String> {
         .read_to_string(&mut script)
         .map_err(|e| format!("cannot read UTF-8 plugin: {e}"))?;
     if script.len() as u64 > SOURCE_LIMIT || script.trim().is_empty() || script.contains('\0') {
-        return Err("expected a nonempty shell script up to 16 KiB without NUL bytes".into());
+        return Err("expected a nonempty plugin file up to 16 KiB without NUL bytes".into());
     }
     Ok(script)
 }
 
 #[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Document {
+    Desk { version: u8, widget: Widget },
+    Activity { version: u8, island: Island },
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Document {
-    version: u8,
-    widget: Widget,
+struct Island {
+    id: String,
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -54,27 +67,54 @@ struct Widget {
 
 fn arguments(scope: &str, output: &[u8]) -> Result<Vec<String>, String> {
     let data = std::str::from_utf8(output).map_err(|_| "expected UTF-8 plugin output")?;
+    let invalid = "expected version 1 and exactly one widget or island in JSON or TOML";
     let document: Document = if data.trim_start().starts_with('{') {
-        serde_json::from_str(data).map_err(|_| "expected one JSON object with version and widget (id, seconds, text, optional value and percent)")?
+        serde_json::from_str(data).map_err(|_| invalid)?
     } else {
-        toml::from_str(data).map_err(|_| "expected version and [widget] (id, seconds, text, optional value and percent) in TOML or JSON")?
+        toml::from_str(data).map_err(|_| invalid)?
     };
-    if document.version != 1 {
-        return Err("expected plugin output version 1".into());
-    }
+    let scoped = |id: &str| {
+        if id.len() > 32 || !live::valid_id(id) {
+            return Err(
+                "expected id with 1–32 ASCII letters, digits, periods, underscores or hyphens",
+            );
+        }
+        Ok(format!("{scope}.{id}"))
+    };
     let Widget {
         id,
         seconds,
         text,
         value,
         percent,
-    } = document.widget;
-    if id.len() > 32 || !live::valid_id(&id) {
-        return Err(
-            "expected widget.id with 1–32 ASCII letters, digits, periods, underscores or hyphens"
-                .into(),
-        );
-    }
+    } = match document {
+        Document::Desk { version: 1, widget } => widget,
+        Document::Activity {
+            version: 1,
+            island: Island { id, title },
+        } => {
+            if title.chars().count() > live::TITLE || title.chars().any(char::is_control) {
+                return Err(format!(
+                    "expected a single-line Island title up to {} characters",
+                    live::TITLE
+                ));
+            }
+            let id = scoped(&id)?;
+            let words = ["plugin", "v1", "island", "start", &id, &title];
+            if !matches!(
+                live::Request::parse(&words),
+                Some(live::Request::Start { .. })
+            ) {
+                return Err("expected an Island activity with a nonempty title".into());
+            }
+            return Ok(std::iter::once("activity")
+                .chain(words)
+                .map(String::from)
+                .collect());
+        }
+        _ => return Err("expected plugin output version 1".into()),
+    };
+    let id = scoped(&id)?;
     if !(1..=3600).contains(&seconds) || percent.is_some_and(|n| n > 100) {
         return Err("expected widget.seconds 1–3600 and optional percent 0–100".into());
     }
@@ -90,7 +130,7 @@ fn arguments(scope: &str, output: &[u8]) -> Result<Vec<String>, String> {
         "v1".into(),
         "widget".into(),
         "show".into(),
-        format!("{scope}.{id}"),
+        id,
         seconds.to_string(),
         text,
         value,
@@ -106,28 +146,41 @@ fn arguments(scope: &str, output: &[u8]) -> Result<Vec<String>, String> {
 }
 
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
-    let [verb @ ("inspect" | "run"), path] = args else {
-        return Err("usage: kanade plugin inspect <file> | kanade plugin run <file>".into());
-    };
-    let script = source(path)?;
-    let scope = format!(
+    match args {
+        ["inspect", path] => Ok(preview(&source(Path::new(path), false)?)),
+        ["run", path] => execute(&source(Path::new(path), false)?, None),
+        _ => manifest::run(args),
+    }
+}
+
+fn scope(script: &str) -> String {
+    format!(
         "local.{}",
         URL_SAFE_NO_PAD.encode(&digest(&SHA256, script.as_bytes()).as_ref()[..16])
-    );
-    if *verb == "inspect" {
-        let preview = script
-            .lines()
-            .map(|line| line.escape_debug().to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Ok(format!(
-            "{scope} ({} bytes, not executed)\n{preview}\n",
-            script.len()
-        ));
+    )
+}
+
+fn preview(script: &str) -> String {
+    let preview = script
+        .lines()
+        .map(|line| line.escape_debug().to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{} ({} bytes, not executed)\n{preview}\n",
+        scope(script),
+        script.len()
+    )
+}
+
+fn execute(script: &str, output_kind: Option<&str>) -> Result<String, String> {
+    let output = sandbox::produce(script)?;
+    let request = arguments(&scope(script), &output)?;
+    if output_kind.is_some_and(|kind| kind != request[3]) {
+        return Err("producer output differs from the enabled manifest".into());
     }
-    let output = sandbox::produce(&script)?;
-    let request = arguments(&scope, &output)?;
     match call(&request)? {
+        Reply::Done(_) if request[3] == "island" => Ok(format!("Started {}\n", request[5])),
         Reply::Done(_) => Ok(format!(
             "Showing {} for {} seconds\n",
             request[5], request[6]
@@ -169,6 +222,38 @@ mod tests {
                     "1%"
                 ]
             );
+        }
+    }
+
+    #[test]
+    fn island_output_only_starts_one_scoped_activity() {
+        let valid = r#"{"version":1,"island":{"id":"job","title":"Reading"}}"#;
+        for data in [valid, "version=1\n[island]\nid='job'\ntitle='Reading'"] {
+            assert_eq!(
+                arguments("local.test", data.as_bytes()).unwrap(),
+                [
+                    "activity",
+                    "plugin",
+                    "v1",
+                    "island",
+                    "start",
+                    "local.test.job",
+                    "Reading"
+                ]
+            );
+        }
+        for bad in [
+            valid.replace("Reading", " "),
+            valid.replace("Reading", &"a".repeat(live::TITLE + 1)),
+            valid.replace("Reading", r#"Read","command":"true"#),
+            valid.replace("job", "../job"),
+            valid.replace(
+                "island",
+                r#"widget":{"id":"job","seconds":5,"text":"Read"},"island"#,
+            ),
+            valid.replace('1', "2"),
+        ] {
+            assert!(arguments("local.test", bad.as_bytes()).is_err(), "{bad}");
         }
     }
 
