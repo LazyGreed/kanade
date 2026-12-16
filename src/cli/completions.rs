@@ -87,6 +87,13 @@ fn grammar(commands: &[Entry]) -> Grammar {
                 continue;
             };
 
+            if let [verb, argument, option] = form.split_whitespace().collect::<Vec<_>>()[..]
+                && argument.starts_with('<')
+                && let Some(flag) = literal(option).filter(|word| word.starts_with("--"))
+            {
+                add(vec![command.name, verb, "*"], flag);
+            }
+
             for (before, word) in words(form) {
                 match before {
                     Some(before) => {
@@ -114,6 +121,7 @@ fn arms(grammar: &Grammar, tail: impl Fn(&str) -> String) -> String {
             [] => String::from("1:*"),
             [ref command] => format!("2:{command}:*"),
             [ref command, ref word] => format!("3:{command}:{word}"),
+            [ref command, ref word, _] => format!("4:{command}:{word}"),
             _ => continue,
         };
 
@@ -166,6 +174,15 @@ fn fish(commands: &[Entry], grammar: &Grammar) -> String {
     }
 
     for (prefix, words) in grammar {
+        if let [command, verb, _] = &prefix[..] {
+            for flag in words {
+                script.push_str(&format!(
+                    "complete -c kanade -n 'test (count (commandline -opc)) -eq 4; and __fish_seen_subcommand_from {command}; and __fish_seen_subcommand_from {verb}' -l {}\n",
+                    flag.trim_start_matches("--")
+                ));
+            }
+            continue;
+        }
         let words = words.join(" ");
 
         let seen = match prefix[..] {
@@ -201,8 +218,8 @@ fn zsh(commands: &[Entry], grammar: &Grammar) -> String {
 _kanade() {{
     local -a commands=(
 {described}    )
-    case \"$CURRENT:$words[2]:$words[3]\" in
-    2:*) _describe -t commands command commands ;;
+    case \"$((CURRENT - 1)):$words[2]:$words[3]\" in
+    1:*) _describe -t commands command commands ;;
 {arms}    esac
 }}
 _kanade \"$@\"
@@ -235,11 +252,27 @@ mod tests {
         };
 
         // alternatives, a word followed by a placeholder, and a word with words of its own
-        for word in ["export", "inspect", "migrate", "import"] {
+        for word in [
+            "export", "inspect", "migrate", "preview", "import", "restore",
+        ] {
             assert!(completes(&["config"], word));
         }
-        assert!(completes(&["plugin"], "inspect"));
-        assert!(completes(&["plugin"], "run"));
+        assert!(completes(&["config", "restore", "*"], "--dry-run"));
+        assert!(completes(&["community"], "catalog"));
+        for word in ["list", "search", "inspect", "import", "apply"] {
+            assert!(completes(&["community", "catalog"], word));
+        }
+        for word in [
+            "inspect",
+            "run",
+            "inspect-manifest",
+            "enable",
+            "inspect-named",
+            "run-named",
+            "disable",
+        ] {
+            assert!(completes(&["plugin"], word));
+        }
         assert!(completes(&["wifi"], "toggle"));
         assert!(completes(&["timer"], "pomodoro"));
         assert!(completes(&["google-calendar"], "sign-in"));
