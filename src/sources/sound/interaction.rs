@@ -133,8 +133,10 @@ mod tests {
             assert_eq!(bytes, pcm(event, 101));
             let peak = |volume| {
                 pcm(event, volume)
-                    .chunks_exact(2)
-                    .map(|s| i16::from_ne_bytes([s[0], s[1]]).unsigned_abs())
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&s| i16::from_ne_bytes(s).unsigned_abs())
                     .max()
                     .unwrap()
             };
