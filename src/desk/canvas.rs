@@ -127,6 +127,14 @@ impl Editor {
         self.selected.contains(face)
     }
 
+    pub fn single(&self) -> Option<&'static str> {
+        if self.selected.len() == 1 {
+            self.selected.first().copied()
+        } else {
+            None
+        }
+    }
+
     fn act(&self, monitor: &str, action: Action) {
         if place::dragging(monitor) {
             return;
