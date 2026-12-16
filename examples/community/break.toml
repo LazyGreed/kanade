@@ -1,0 +1,7 @@
+version = 1
+
+[widget]
+id = "org.kanade.break"
+seconds = 300
+text = "Screen break"
+value = "Stretch and look away"
