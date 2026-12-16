@@ -396,6 +396,22 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        name: "marketplace",
+        title: "Marketplace",
+        summary: "Browse themes and widgets or manage enabled plugins.",
+        group: "Desktop",
+        icon: Icon::Folder,
+        sections: &[],
+    },
+    Page {
+        name: "automation",
+        title: "Automation",
+        summary: "Change profiles or performance settings by workspace, app, time or power state.",
+        group: "Desktop",
+        icon: Icon::Bolt,
+        sections: &[],
+    },
+    Page {
         name: "data",
         title: "Wallpaper, calendar & weather",
         summary: "Choose wallpapers, connect calendars and set your weather location.",
@@ -448,6 +464,10 @@ pub const PAGES: &[Page] = &[
             Section {
                 title: "Arrangement",
                 rows: &[Row::Key("shell.mode")],
+            },
+            Section {
+                title: "Sounds",
+                rows: &[Row::Key("shell.interaction_volume")],
             },
             Section {
                 title: "Combined position",

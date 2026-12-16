@@ -693,6 +693,15 @@ fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Optio
 fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSection> {
     let mut matched_sections = Vec::new();
     for page in visible_pages(comp) {
+        if page.sections.is_empty() && page.title.to_lowercase().contains(query) {
+            matched_sections.push(MatchedSection {
+                page,
+                title: "",
+                target: None,
+                max_score: SCORE_SECTION_OR_PAGE,
+                rows: vec![],
+            });
+        }
         matched_sections.extend(binding_match(page, settings, query));
         // Keep the former page names searchable, including in multi-word queries.
         let title = match page.name {

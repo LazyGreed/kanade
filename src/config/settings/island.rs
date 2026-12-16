@@ -183,6 +183,19 @@ pub const ISLAND: &[Setting] = &[
         },
     },
     Setting {
+        key: "shell.interaction_volume",
+        label: "Interaction volume",
+        help: "volume for opening, closing and switching controls. Set to 0 to mute. Do Not Disturb also silences these sounds.",
+        kind: Kind::Percent(
+            SOUND_VOLUME,
+            Field {
+                get: |config| config.shell.interaction_volume,
+                set: |config, volume| config.shell.interaction_volume = volume,
+            },
+        ),
+        tail: Tail::DEFAULT,
+    },
+    Setting {
         key: "appearance.tone",
         label: "Color tone",
         help: "selects light or dark for Settings and all three finishes",

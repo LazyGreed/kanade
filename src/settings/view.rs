@@ -22,7 +22,9 @@ pub(crate) use super::ring::{self, Stop};
 pub(crate) use super::{Settings, hover};
 pub(crate) use super::{niri, outputs, place, umbriel};
 
+mod catalog_page;
 mod controls;
+mod event_rules;
 mod font_picker;
 mod footer;
 mod modules_page;
@@ -34,6 +36,7 @@ pub(super) mod placement;
 mod previews;
 mod search;
 mod sidebar;
+mod studio;
 mod transitions;
 mod umbriel_page;
 
@@ -262,6 +265,12 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Colum
             items.push(Box::new(space(theme::space::scaled(PAD))));
             return body_column(items);
         }
+    }
+
+    match page.name {
+        "marketplace" => items.extend(catalog_page::rows(settings, roles)),
+        "automation" => items.extend(event_rules::rows(settings, roles)),
+        _ => {}
     }
 
     for (index, section) in page.sections.iter().enumerate() {
