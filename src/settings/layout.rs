@@ -534,6 +534,8 @@ pub const PAGES: &[Page] = &[
                     Row::Key("desk.media"),
                     Row::Key("desk.media_titles"),
                     Row::Key("desk.notes"),
+                    Row::Key("desk.resources"),
+                    Row::Key("desk.edit"),
                 ],
             },
         ],

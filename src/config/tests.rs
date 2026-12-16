@@ -94,6 +94,21 @@ fn desktop_effects_are_opt_in() {
 }
 
 #[test]
+fn desk_resources_and_plugin_editing_are_opt_in_per_output() {
+    let (cfg, problems) = one("[output.external.desk]\nresources = true\nedit = true");
+    assert!(problems.is_empty(), "{problems:?}");
+    let external = cfg.on("external");
+    assert!(external.desk_resources && external.desk_edit);
+    let other = cfg.on("other");
+    assert!(!other.desk_resources && !other.desk_edit);
+    for face in ["resources", "plugin-1", "plugin-2", "plugin-3"] {
+        let (cfg, problems) = one(&format!("desk.place.{face} = {{ x = 1, y = 2 }}"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(cfg.desk_place.get(face), Some(&Spot::new(1, 2)));
+    }
+}
+
+#[test]
 fn desk_geometry_round_trips_per_output() {
     let spot = Spot {
         x: 72,
@@ -653,6 +668,8 @@ fn every_key_is_in_the_registry() {
             "desk.agenda_titles",
             "desk.media_titles",
             "desk.notes",
+            "desk.resources",
+            "desk.edit",
             "desk.place",
             "controls.tiles",
             "wallpaper.directory",
@@ -780,6 +797,8 @@ fn every_key_is_in_the_registry() {
             "desk.agenda_titles",
             "desk.media_titles",
             "desk.notes",
+            "desk.resources",
+            "desk.edit",
             "desk.place",
             "lock.placement",
             "lock.clock_layout",

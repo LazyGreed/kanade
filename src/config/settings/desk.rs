@@ -41,7 +41,17 @@ impl Corner {
 }
 
 // the Desk's faces, as `desk.place` names them, in the order the corner stack draws them
-pub const DESK_FACES: &[&str] = &["clock", "weather", "agenda", "notes", "media"];
+pub const DESK_FACES: &[&str] = &[
+    "clock",
+    "resources",
+    "weather",
+    "agenda",
+    "notes",
+    "media",
+    "plugin-1",
+    "plugin-2",
+    "plugin-3",
+];
 
 // where a Desk face stands on one output: its top left corner, in whole logical pixels from the
 // output's own. A face given none stands in the corner stack
@@ -234,9 +244,37 @@ pub const DESK: &[Setting] = &[
         },
     },
     Setting {
+        key: "desk.resources",
+        label: "Desk resources",
+        help: "show CPU and memory usage on the desktop",
+        kind: Kind::Switch(Field {
+            get: |config| config.desk_resources,
+            set: |config, on| config.desk_resources = on,
+        }),
+        tail: Tail {
+            hint: Some("Show CPU and memory usage"),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "desk.edit",
+        label: "Edit Desk widgets",
+        help: "show handles to move and resize plugin widgets on the desktop",
+        kind: Kind::Switch(Field {
+            get: |config| config.desk_edit,
+            set: |config, on| config.desk_edit = on,
+        }),
+        tail: Tail {
+            hint: Some("Move and resize plugin widgets"),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "desk.place",
         label: "Desk face places",
-        help: "set x and y in pixels from the output’s top left, optionally with width and height, for clock, weather, agenda, media or notes. Drag the bar to move a face or the diagonal grip to resize it",
+        help: "set x and y in pixels from the output’s top left, optionally with width and height, for clock, resources, weather, agenda, notes, media, plugin-1, plugin-2 or plugin-3. Drag the bar to move a face or the diagonal grip to resize it",
         kind: Kind::DeskPlaces(Field {
             get: |config| config.desk_place.clone(),
             set: |config, place| config.desk_place = place,

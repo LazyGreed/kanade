@@ -105,9 +105,9 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
             .map_or((false, false), |(from, to)| (from == index, to == index));
         let label = format!("{}. {}", index + 1, humanized(name));
         let handle = Rectangle::new()
-            .identity((KEY, name))
             .width(content() - 140.0)
             .height(HEIGHT)
+            .identity((KEY, name))
             .fill(if target { roles.inset } else { roles.paper })
             .cursor(if held { Cursor::Grabbing } else { Cursor::Grab })
             .semantics(|| Semantics::new(Role::Item, "activity priority").content(&label))
