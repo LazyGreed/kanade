@@ -364,6 +364,18 @@ impl Frame {
             && matches!(activity.priority(), Priority::Ongoing | Priority::Media)
     }
 
+    // Recheck the visible frame on release. A dot can disappear or be interrupted mid-press.
+    pub(crate) fn can_reveal(&self, id: Option<&Id>) -> bool {
+        self.primary.as_ref().is_some_and(Self::browsable)
+            && match id {
+                Some(id) => self
+                    .satellites
+                    .iter()
+                    .any(|a| a.id() == id && Self::browsable(a)),
+                None => self.overflow > 0,
+            }
+    }
+
     pub(super) fn select(mut self, selected: Option<&Id>) -> Self {
         if let Some(id) = selected
             && let Some(primary) = &mut self.primary
@@ -919,6 +931,27 @@ mod tests {
         // the alarm loses the primary to the newer Critical, and has a Lifetime, so goes nowhere
         assert_eq!(primary(&arbiter, t0 + DWELL), Some(battery.id().clone()));
         assert_eq!(satellites(&arbiter, t0 + DWELL), (vec![], 0));
+    }
+
+    #[test]
+    fn satellite_targets_require_visible_work_and_yield_to_interruptions() {
+        let work = ongoing("work");
+        let notice = ongoing("notice").on_output("monitor");
+        let mut frame = Frame {
+            primary: Some(media("player")),
+            satellites: vec![work.clone(), notice.clone()],
+            overflow: 1,
+        };
+        assert!(frame.can_reveal(Some(work.id())));
+        assert!(frame.can_reveal(None));
+        assert!(!frame.can_reveal(Some(notice.id())));
+        assert!(!frame.can_reveal(Some(ongoing("gone").id())));
+        frame.primary = Some(persistent(
+            Id::new(Kind::Battery, "low"),
+            Priority::Critical,
+        ));
+        assert!(!frame.can_reveal(Some(work.id())));
+        assert!(!frame.can_reveal(None));
     }
 
     #[test]
