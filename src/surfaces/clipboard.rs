@@ -8,6 +8,9 @@
 //! and size. Only the pins are kept across restarts; the rest of the history never leaves
 //! memory.
 
+mod transform;
+use transform::Transform;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -116,6 +119,7 @@ enum Panel {
     List,
     Collection(u64, String),
     Image(u64),
+    Studio(u64, Transform),
 }
 
 // the ring's stops on an entry, in the order Right and Tab go
@@ -166,7 +170,8 @@ impl Service for Search {
 // what the ring presses; a copy holds the entry as it was pressed, which the history may drop meanwhile
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Press {
-    Copy(Entry),
+    Copy(Content),
+    Studio(u64),
 
     // pins the entry, or unpins it if it is
     Pin(u64),
@@ -321,13 +326,29 @@ impl Search {
                 }
                 return Some((self, press));
             }
+            Panel::Studio(id, mode) => {
+                let mut press = None;
+                match key {
+                    Key::Backspace | Key::Shortcut('t') => self.panel = Panel::List,
+                    Key::Right | Key::Tab => *mode = mode.cycle(true),
+                    Key::Left | Key::BackTab => *mode = mode.cycle(false),
+                    Key::Enter => {
+                        press = entries
+                            .iter()
+                            .find(|entry| entry.id == *id)
+                            .and_then(|entry| transformed(entry, *mode).ok())
+                            .map(|text| Press::Copy(Content::Text(text)));
+                    }
+                    _ => {}
+                }
+                return Some((self, press));
+            }
             Panel::Image(id) => {
                 let press = if key == Key::Enter {
                     entries
                         .iter()
                         .find(|e| e.id == *id)
-                        .cloned()
-                        .map(Press::Copy)
+                        .map(|entry| Press::Copy(entry.content.clone()))
                 } else {
                     if matches!(key, Key::Backspace | Key::Shortcut('i') | Key::Left) {
                         self.panel = Panel::List;
@@ -347,12 +368,16 @@ impl Search {
         let any = self.footer_enabled(entries.iter().any(|entry| !entry.pinned));
         let found = self.results(entries);
         let search = self.bounded(found.len(), any);
-        if key == Key::Shortcut('i') {
+        if matches!(key, Key::Shortcut('i' | 't')) {
             let press = found
                 .get(search.selected)
                 .map(|&at| &entries[at])
-                .filter(|entry| !search.footer && matches!(entry.content, Content::Image { .. }))
-                .map(|entry| Press::Image(entry.id));
+                .filter(|_| !search.footer)
+                .and_then(|entry| match (key, &entry.content) {
+                    (Key::Shortcut('i'), Content::Image { .. }) => Some(Press::Image(entry.id)),
+                    (Key::Shortcut('t'), Content::Text(_)) => Some(Press::Studio(entry.id)),
+                    _ => None,
+                });
             return Some((search, press));
         }
         let (search, presses) = search.step(key, found.len(), any)?;
@@ -454,7 +479,7 @@ impl Search {
         let entry = entries.get(*found.get(self.selected)?)?;
 
         Some(match self.stop {
-            Stop::Entry => Press::Copy(entry.clone()),
+            Stop::Entry => Press::Copy(entry.content.clone()),
             Stop::Pin => Press::Pin(entry.id),
             Stop::Collection => Press::Collection(entry.id),
             Stop::Delete => Press::Remove(entry.id),
@@ -497,10 +522,15 @@ pub fn fit() {
         let entries = clipboard.entries();
         let search = Search::read().of(visit);
 
+        if !matches!(search.panel, Panel::Studio(id, _) if entries.iter().any(|entry| entry.id == id))
+        {
+            MEMO.locked().studio = None;
+        }
         (
             asks(entries.len()),
             match search.panel {
                 Panel::Image(_) => view::largest().height,
+                Panel::Studio(..) => 2.0 * INSET + STATE + 2.0 * (TARGET + GAP),
                 Panel::Collection(..) => 2.0 * INSET + STATE + FIELD + 2.0 * GAP + TARGET,
                 Panel::List => asks(search.results(entries).len()),
             },
@@ -652,6 +682,53 @@ struct Memo {
     names: pins::Names,
     found: Vec<usize>,
     rows: HashMap<u64, Summary>,
+    studio: Option<StudioPreview>,
+}
+
+struct StudioPreview {
+    id: u64,
+    mode: Transform,
+    rules: Option<String>,
+    result: Result<Arc<str>, &'static str>,
+}
+
+fn transformed(entry: &Entry, mode: Transform) -> Result<Arc<str>, &'static str> {
+    let Content::Text(text) = &entry.content else {
+        return Err("Select text");
+    };
+    let config = crate::config::get();
+    let rules = config.clipboard_exclude.as_deref();
+    studio_result(entry.id, text, mode, rules)
+}
+
+fn studio_result(
+    id: u64,
+    text: &str,
+    mode: Transform,
+    rules: Option<&str>,
+) -> Result<Arc<str>, &'static str> {
+    if let Some(preview) = &MEMO.locked().studio
+        && preview.id == id
+        && preview.mode == mode
+        && preview.rules.as_deref() == rules
+    {
+        return preview.result.clone();
+    }
+    let result = mode.apply(text, clipboard::ENTRY_BYTES).and_then(|text| {
+        let text: Arc<str> = text.into();
+        if Content::Text(text.clone()).excluded(rules) {
+            Err("Blocked by clipboard exclusions")
+        } else {
+            Ok(text)
+        }
+    });
+    MEMO.locked().studio = Some(StudioPreview {
+        id,
+        mode,
+        rules: rules.map(str::to_owned),
+        result: result.clone(),
+    });
+    result
 }
 
 static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Mutex::default);
@@ -940,7 +1017,7 @@ fn back(visit: u64) {
 fn panel(monitor: &str, entries: &[Entry], search: &Search) -> Rectangle {
     let visit = search.visit;
     let id = match search.panel {
-        Panel::Image(id) | Panel::Collection(id, _) => id,
+        Panel::Image(id) | Panel::Collection(id, _) | Panel::Studio(id, _) => id,
         Panel::List => unreachable!(),
     };
     let entry = entries.iter().find(|entry| entry.id == id);
@@ -966,6 +1043,57 @@ fn panel(monitor: &str, entries: &[Entry], search: &Search) -> Rectangle {
                 run(&monitor, visit, Press::Save(id, name.clone()))
             })));
         }
+        (Panel::Studio(_, mode), Some(entry)) => {
+            let choices = Transform::ALL
+                .into_iter()
+                .map(|choice| {
+                    let button = button(choice.label(), move || {
+                        let mut search = Search::read().of(visit);
+                        if matches!(search.panel, Panel::Studio(current, _) if current == id) {
+                            search.panel = Panel::Studio(id, choice);
+                            if search.copying == Copying::Failed {
+                                search.copying = Copying::Idle;
+                            }
+                            store(search);
+                        }
+                    })
+                    .border_if(choice == *mode);
+                    Box::new(button) as Box<dyn Widget>
+                })
+                .collect();
+            body.push(Box::new(Row::new(choices).gap(GAP)));
+            match transformed(entry, *mode) {
+                Ok(text) => {
+                    let sample: String = text
+                        .chars()
+                        .take(PREVIEW)
+                        .map(|ch| match ch {
+                            '\n' => '↵',
+                            '\r' => '␍',
+                            '\t' => '⇥',
+                            c => c,
+                        })
+                        .collect();
+                    body.push(Box::new(state(
+                        &format!("{} · {} bytes", mode.label(), text.len()),
+                        &sample,
+                    )));
+                    let mode = *mode;
+                    controls.push(Box::new(button("Copy", move || {
+                        let search = Search::read().of(visit);
+                        if search.panel == Panel::Studio(id, mode) {
+                            key(&monitor, Key::Enter);
+                        }
+                    })));
+                    if search.copying == Copying::Failed {
+                        controls.push(Box::new(
+                            Text::new("Copy failed").color(theme::island().on_surface),
+                        ));
+                    }
+                }
+                Err(reason) => body.push(Box::new(state(mode.label(), reason))),
+            }
+        }
         (Panel::Image(_), Some(entry)) => {
             preview::request(entry);
             let h = view::largest().height - 2.0 * INSET - TARGET - GAP;
@@ -986,7 +1114,7 @@ fn panel(monitor: &str, entries: &[Entry], search: &Search) -> Rectangle {
             body.push(Box::new(tile));
             let entry = entry.clone();
             controls.push(Box::new(button("Copy", move || {
-                run(&monitor, visit, Press::Copy(entry.clone()))
+                run(&monitor, visit, Press::Copy(entry.content.clone()))
             })));
             if search.copying == Copying::Failed {
                 controls.push(Box::new(
@@ -1143,7 +1271,13 @@ fn row(
                 run(&monitor, visit, Press::Image(id))
             }))
     } else {
+        let monitor = monitor.to_owned();
         mark(entry)
+            .cursor(Cursor::Pointer)
+            .semantics(|| Semantics::new(Role::Button, "Transform text"))
+            .on_click(super::on_left(move || {
+                run(&monitor, visit, Press::Studio(id))
+            }))
     };
 
     let title = Text::new(&summary.title)
@@ -1156,6 +1290,9 @@ fn row(
         .weight(theme::text::SEMIBOLD)
         .elide();
 
+    if ring.is_some() && matches!(entry.content, Content::Text(_)) {
+        summary.detail = format!("Ctrl+T Transform · {}", summary.detail);
+    }
     let detail = Text::new(&summary.detail)
         .size(theme::text::LABEL_SMALL)
         .color(theme::island().on_surface_variant)
@@ -1213,7 +1350,7 @@ fn row(
     row.identity(entry.id)
         .semantics(|| Semantics::new(Role::Item, "entry").content(summary.title.as_str()))
         .on_click(super::on_left(move || {
-            run(&monitor, visit, Press::Copy(entry.clone()));
+            run(&monitor, visit, Press::Copy(entry.content.clone()));
         }))
 }
 
@@ -1433,7 +1570,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
  */
 fn run(monitor: &str, visit: u64, press: Press) {
     match press {
-        Press::Copy(entry) => {
+        Press::Copy(content) => {
             let search = Search::read().of(visit);
 
             if search.copying == Copying::Waiting {
@@ -1446,13 +1583,15 @@ fn run(monitor: &str, visit: u64, press: Press) {
             });
 
             let monitor = monitor.to_owned();
-            clipboard::restore(&entry, move |done| copied(&monitor, visit, done));
+            clipboard::restore_content(content, move |done| copied(&monitor, visit, done));
         }
         Press::Pin(id) => toggle(visit, id, None),
         Press::Save(id, name) => toggle(visit, id, Some(name.trim())),
-        Press::Collection(id) | Press::Image(id) => {
+        Press::Collection(id) | Press::Image(id) | Press::Studio(id) => {
             let search = Search::read().of(visit);
-            let panel = if matches!(press, Press::Image(_)) {
+            let panel = if matches!(press, Press::Studio(_)) {
+                Panel::Studio(id, Transform::Trim)
+            } else if matches!(press, Press::Image(_)) {
                 Panel::Image(id)
             } else {
                 Panel::Collection(id, pins::names().remove(&id).unwrap_or_default())
@@ -1710,6 +1849,79 @@ mod tests {
         search.panel = Panel::Image(7);
         assert_eq!(
             search.input(Key::Enter, &[entry(8, "other")]).unwrap().1,
+            None
+        );
+    }
+
+    #[test]
+    fn studio_previews_before_copy_and_keeps_the_original_pin() {
+        let _turn = MEMO_TURN.locked();
+        let mut entries = [entry(301, "  Straße  ")];
+        entries[0].pinned = true;
+        let original = entries.clone();
+        let search = Search {
+            query: "Stra".into(),
+            ..Search::default()
+        };
+        let (mut search, press) = search.input(Key::Shortcut('t'), &entries).unwrap();
+        assert_eq!(press, Some(Press::Studio(301)));
+        search.panel = Panel::Studio(301, Transform::Trim);
+        let (search, press) = search.input(Key::Right, &entries).unwrap();
+        assert_eq!(press, None);
+        assert_eq!(search.panel, Panel::Studio(301, Transform::Upper));
+        let (search, press) = search.input(Key::Enter, &entries).unwrap();
+        assert_eq!(
+            press,
+            Some(Press::Copy(Content::Text("  STRASSE  ".into())))
+        );
+        assert_eq!(entries, original);
+        assert_eq!(
+            search
+                .clone()
+                .input(Key::Enter, &[entry(302, "other")])
+                .unwrap()
+                .1,
+            None
+        );
+        let (search, _) = search.input(Key::Backspace, &entries).unwrap();
+        assert_eq!(search.panel, Panel::List);
+        assert_eq!(search.query, "Stra");
+    }
+
+    #[test]
+    fn studio_rechecks_exclusions_when_whitespace_changes_or_rules_reload() {
+        let _turn = MEMO_TURN.locked();
+        let text = "team\nnotes";
+        let rules = Some("Team Notes");
+        assert!(studio_result(310, text, Transform::Trim, rules).is_ok());
+        assert!(studio_result(310, text, Transform::SingleLine, None).is_ok());
+        assert!(studio_result(310, text, Transform::SingleLine, rules).is_err());
+    }
+
+    #[test]
+    fn studio_rejects_images_and_empty_results() {
+        let _turn = MEMO_TURN.locked();
+        let image = Entry {
+            id: 311,
+            pinned: false,
+            content: Content::Image {
+                mime: "image/png".into(),
+                bytes: Arc::from(&b"pic"[..]),
+            },
+        };
+        assert_eq!(
+            Search::default()
+                .input(Key::Shortcut('t'), &[image])
+                .unwrap()
+                .1,
+            None
+        );
+        let search = Search {
+            panel: Panel::Studio(312, Transform::Trim),
+            ..Search::default()
+        };
+        assert_eq!(
+            search.input(Key::Enter, &[entry(312, " \n")]).unwrap().1,
             None
         );
     }
