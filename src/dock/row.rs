@@ -9,7 +9,12 @@ use super::*;
  * colour while one asks for attention; none for an app with no window. The unmerged row places it
  * under its icon, a Fold at rest in the Island's body, both by this one rule
  */
-pub(super) fn dot(item: &Item, axes: Axes, roles: &ThemeRoles) -> Option<(f32, f32, Color)> {
+pub(super) fn dot(
+    item: &Item,
+    axes: Axes,
+    roles: &ThemeRoles,
+    indicator: design::Indicator,
+) -> Option<(f32, f32, Color)> {
     if item.windows.is_empty() {
         return None;
     }
@@ -27,7 +32,12 @@ pub(super) fn dot(item: &Item, axes: Axes, roles: &ThemeRoles) -> Option<(f32, f
 
     let length = if focused { FOCUSED_DOT } else { DOT };
     let grouped = if item.windows.len() > 1 { DOT } else { 0.0 };
-    let (width, height) = axes.size(length + grouped, DOT);
+    let length = match indicator {
+        design::Indicator::Adaptive => length + grouped,
+        design::Indicator::Dot => DOT,
+        design::Indicator::Bar => length + grouped + DOT * 2.0,
+    };
+    let (width, height) = axes.size(length, DOT);
 
     Some((width, height, color))
 }
@@ -52,6 +62,8 @@ pub(super) struct Pins<'a> {
 pub(super) struct Look<'a> {
     pub(super) roles: &'a ThemeRoles,
     pub(super) live: bool,
+    pub(super) appearance: feedback::Appearance,
+    pub(super) design: design::Design,
     pub(super) lift: f32,
     pub(super) bounce: f32,
 }
@@ -69,31 +81,56 @@ pub(super) fn slot(
     let Look {
         roles,
         live,
+        appearance,
+        design,
         lift,
         bounce,
     } = look;
     let lift = lift + bounce;
-    let icon: Box<dyn Widget> = if lift > 0.0 {
-        let delta = if far { -lift } else { lift };
-        let (dx, dy) = if axes.sideways {
-            (delta, 0.0)
+    let styled = design.icons != design::Treatment::Original;
+    let icon: Box<dyn Widget> =
+        if lift > 0.0 || styled || appearance.scale != 1.0 || appearance.opacity != 1.0 {
+            let delta = if far { -lift } else { lift };
+            let (dx, dy) = if axes.sideways {
+                (delta, 0.0)
+            } else {
+                (0.0, delta)
+            };
+            let face = side * appearance.scale;
+            let mut image = mark(&item.app, if styled { face * 0.76 } else { face }, roles);
+            if styled {
+                let radius = if design.icons == design::Treatment::Circle {
+                    face / 2.0
+                } else {
+                    face * 0.24
+                };
+                image = Box::new(
+                    Rectangle::new()
+                        .width(face)
+                        .height(face)
+                        .radius(radius)
+                        .fill(roles.surface_container_high)
+                        .align_child(Center, Center)
+                        .child(image),
+                );
+            }
+            Box::new(
+                Rectangle::new()
+                    .width(side)
+                    .height(side)
+                    .align_child(Center, Center)
+                    .translate(dx, dy)
+                    .opacity(appearance.opacity)
+                    .child(image),
+            )
         } else {
-            (0.0, delta)
+            mark(&item.app, side, roles)
         };
-        Box::new(
-            Rectangle::new()
-                .width(side)
-                .height(side)
-                .align_child(Center, Center)
-                .translate(dx, dy)
-                .child(mark(&item.app, side, roles)),
-        )
-    } else {
-        mark(&item.app, side, roles)
-    };
     let mut column: Vec<Box<dyn Widget>> = vec![icon];
 
-    if let Some((width, height, color)) = dot(item, axes, roles) {
+    if !appearance.leaving
+        && let Some((width, height, color)) = dot(item, axes, roles, design.indicator)
+    {
         let dot = Rectangle::new()
             .width(width)
             .height(height)
@@ -178,7 +215,7 @@ pub(super) fn slot(
     let slot = slot.align_child(Start, Start).child(visual);
 
     // one faded into the Island takes no click, which is the Island's
-    if !live {
+    if !live || appearance.leaving {
         return slot;
     }
 
@@ -395,10 +432,10 @@ impl Row {
             return;
         }
 
-        // Integral of a raised cosine across one icon, normalized to peak at one.
+        // Integrate across one icon, normalized to peak at one.
         let rise = |offset: f32| {
             let u = (offset / size.reach).clamp(-1.0, 1.0);
-            0.5 * (u + (PI * u).sin() / PI)
+            size.curve.integral(u)
         };
         let half = size.icon / 2.0;
         let peak = 2.0 * rise(half);
