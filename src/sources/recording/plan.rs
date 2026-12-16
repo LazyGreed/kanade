@@ -243,7 +243,8 @@ pub fn recorder(
 ) -> Vec<String> {
     let mut arguments = encoding.recorder();
     if compositor == Compositor::Umbriel {
-        arguments.push(String::from("--no-damage"));
+        // B-frames can make presentation timestamps go backwards where paused segments join.
+        arguments.extend(["--no-damage", "-p", "bf=0"].map(String::from));
     }
 
     match source {
@@ -590,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn only_umbriel_requests_frames_on_a_still_screen() {
+    fn only_umbriel_requests_continuous_frames_and_disables_b_frames() {
         let rect = Rect::parse("10,20 640x480").unwrap();
         for source in [
             Source::Output("DP-1".into()),
@@ -602,6 +603,12 @@ mod tests {
                 assert_eq!(
                     args.iter()
                         .filter(|arg| matches!(arg.as_str(), "--no-damage" | "-D"))
+                        .count(),
+                    usize::from(compositor == Umbriel)
+                );
+                assert_eq!(
+                    args.windows(2)
+                        .filter(|pair| *pair == ["-p", "bf=0"])
                         .count(),
                     usize::from(compositor == Umbriel)
                 );
