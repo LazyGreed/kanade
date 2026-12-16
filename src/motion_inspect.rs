@@ -209,6 +209,20 @@ fn presentation(presentation: Presentation) -> String {
     }
 }
 
+// Live diagnostics share the replay's geometry schema, excluding activity keys and events.
+pub(crate) fn live_pose(island: &IslandService, monitor: &str, now: Instant) -> Value {
+    let body = island.shape(monitor, now);
+    json!({
+        "presentation": presentation(island.presentation(monitor)),
+        "shape": shape(body),
+        "target": shape(island.heading(monitor, now).unwrap_or(body)),
+        "velocity": island.velocity(monitor, now),
+        "arrival": island.arrival(monitor, now),
+        "swap": island.swap(monitor, now),
+        "settled": island.settled(monitor, now),
+    })
+}
+
 fn snapshot(
     island: &IslandService,
     options: &Options,
