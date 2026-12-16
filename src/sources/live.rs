@@ -18,6 +18,8 @@
 //! look like the shell's own controls (`RESERVED`), best effort: invisible characters and edge
 //! punctuation are ignored in the comparison, a look-alike in other scripts can still pass.
 
+mod jobs;
+mod packs;
 mod plugins;
 
 pub use plugins::{DeskWidget, WidgetRequest, desk_widgets};
@@ -154,6 +156,13 @@ pub enum Request {
         timeout: Option<Duration>,
     },
 
+    Job {
+        id: String,
+        title: String,
+        detail: String,
+        progress: u16,
+        actions: Vec<Action>,
+    },
     List,
     Widget(WidgetRequest),
 
@@ -192,6 +201,7 @@ impl Request {
                 Self::parse(args)
             }
             ["plugin", "v1", "widget", args @ ..] => WidgetRequest::parse(args).map(Self::Widget),
+            ["job", args @ ..] => jobs::parse(args),
             ["start", key, words @ ..] => Some(Request::Start {
                 id: id(key)?,
                 title: title(words)?,
@@ -274,6 +284,8 @@ pub fn usage() -> String {
 
     format!(
         "activity start <id> <title>
+activity job download|build|transfer <id> <done> <total> <title> [<key>=<label>]...
+  job starts or updates counts and buttons together. Quote the title. Use bytes for downloads and transfers, steps for builds. Finish with end or fail
 activity progress <id> <amount>
 activity detail <id> [<text>]
 activity end|fail <id> [<text>]
@@ -286,7 +298,7 @@ activity plugin v1 island <verb> [<args>...]
 activity plugin v1 widget show|update <id> <seconds> <text> [<value> [<amount>]]
 activity plugin v1 widget remove <id>
 activity run <id> <title> [--action <key>=<label>]... -- <command>...
-  plugin v1: island accepts the activity verbs above except run. Desk widgets expire in 1 to 3600 seconds. Quote text and value separately
+  plugin v1: island accepts the activity verbs above except job and run. Desk widgets expire in 1 to 3600 seconds. Quote text and value separately
   <id>: 1 to {ID} letters, digits, '.', '_' or '-', not starting with '{NOTIFICATION}' or '{LAUNCHER}'; it names one live Activity until it ends
   <title>: what it is, one line, cut to {TITLE} characters
   <amount>: a percent like 40 or 40%, or a fraction like 0.4
@@ -898,6 +910,16 @@ pub fn request(request: Request) -> Result<String, String> {
 
             (id, Some(job))
         }
+        Request::Job {
+            id,
+            title,
+            detail,
+            progress,
+            actions,
+        } => {
+            let job = board.track(&id, title, detail, progress, actions, now)?;
+            (id, job)
+        }
         Request::Progress { id, progress } => {
             let job = board.change(&id, now, |job| job.progress = Some(progress))?;
             (id, job)
@@ -960,6 +982,7 @@ pub struct Shown {
     pub serial: u32,
 
     pub title: String,
+    pub progress: Option<u16>,
 
     // the pills, a pressed one saying "..." until its poster answers
     pub actions: Vec<Action>,
@@ -982,6 +1005,7 @@ pub fn shown(now: Instant) -> Vec<Shown> {
                         id: id.clone(),
                         serial: entry.job.serial,
                         title: entry.job.title.clone(),
+                        progress: entry.job.progress,
                         actions,
                     },
                 )
@@ -1127,6 +1151,7 @@ pub fn withdraw(id: &str) {
 // the `live` Module's thread: withdraws each live Activity once it is stale and posts the changes
 // held back; asleep while none is live or held
 pub fn follow() {
+    packs::start();
     let mut board = BOARD.locked();
 
     loop {
