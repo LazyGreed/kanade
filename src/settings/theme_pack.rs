@@ -13,6 +13,15 @@ use toml::{Table, Value};
 pub(super) const PATH: &str = "Theme file path";
 pub(super) const NAME: &str = "Theme name";
 pub(super) const DESTINATION: &str = "Theme export path";
+pub(super) const FONT_SEARCH: &str = "Theme font search";
+pub(super) const NUMBERS: &[(&str, &str)] = &[
+    ("appearance.scale", "Theme interface size"),
+    ("appearance.spacing", "Theme spacing"),
+    ("appearance.radius", "Theme radius"),
+    ("appearance.opacity", "Theme opacity"),
+    ("appearance.ambient", "Theme ambient light"),
+    ("appearance.gradient_angle", "Theme gradient angle"),
+];
 pub(super) const FIELDS: &[(&str, &str)] = &[
     ("appearance.custom_accent", "Theme accent"),
     ("appearance.surface", "Theme surface"),
@@ -108,6 +117,9 @@ impl Draft {
             ("appearance".into(), Value::Table(self.appearance.clone())),
         ]);
         let text = toml::to_string(&document).map_err(|e| e.to_string())?;
+        if text.len() > 16 * 1024 {
+            return Err("Theme exceeds 16 KiB.".into());
+        }
         // Run the same checks as Import before publishing. Linking the staged
         // file fails if the destination already exists, even after a race.
         let staged =
@@ -124,7 +136,7 @@ impl Draft {
         let table =
             Table::from_iter([("appearance".into(), Value::Table(self.appearance.clone()))]);
         let errors = if self.appearance.is_empty() {
-            vec!["Choose a color before applying or exporting this empty theme.".into()]
+            vec!["Choose a setting before applying or exporting this empty theme.".into()]
         } else {
             config::apply_table(&mut preview, &table)
         };
@@ -142,18 +154,17 @@ impl Draft {
                 continue;
             }
             let Some(value) = value else {
-                // Version 1 themes are overlays. Omitted colors inherit the local palette.
+                // Version 1 themes are overlays. Omitted keys inherit local values.
                 self.appearance.remove(key);
                 continue;
             };
-            if key == "accent" {
-                // A named profile would override the new accent. Keep its finish
-                // and corners when switching the draft to a custom profile.
+            if matches!(key.as_str(), "accent" | "finish" | "shape") {
+                // Freeze the other profile choices before switching to Custom.
                 let (preview, _) = self.preview(base);
                 self.appearance
                     .insert("profile".into(), Value::String("custom".into()));
                 if preview.appearance.profile != crate::look::Profile::Custom {
-                    for key in ["finish", "shape"] {
+                    for key in ["finish", "shape", "accent"] {
                         if let Some(value) = config::setting(&format!("appearance.{key}"))
                             .ok()
                             .and_then(|setting| setting.kind.value(&preview))
@@ -393,6 +404,11 @@ pub(super) fn begin(draft: Draft) {
     TextInput::set_text(NAME, &draft.name);
     TextInput::set_text(DESTINATION, "");
     let (preview, _) = draft.preview(&settings.read);
+    TextInput::set_text(FONT_SEARCH, "");
+    for &(key, id) in NUMBERS {
+        let value = config::setting(key).unwrap().kind.value(&preview).unwrap();
+        TextInput::set_text(id, &value.to_string());
+    }
     for &(key, id) in FIELDS {
         let value = config::setting(key)
             .ok()
@@ -615,6 +631,77 @@ mod tests {
             .insert("surface".into(), Value::String("#12".into()));
         assert!(draft.export(&path).is_err());
         assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn style_edits_survive_export_and_leave_local_appearance_untouched() {
+        use crate::look::{Accent, Corners, Finish, Profile};
+        let base = Config::default();
+        let mut draft = Draft {
+            name: "Print".into(),
+            appearance: Table::from_iter([("profile".into(), Value::String("glass".into()))]),
+        };
+        draft.edit(
+            &base,
+            vec![(
+                path("appearance.finish", None),
+                Some(Value::String("paper".into())),
+            )],
+        );
+        let (preview, errors) = draft.preview(&base);
+        assert!(errors.is_empty());
+        assert_eq!(preview.appearance.profile, Profile::Custom);
+        assert_eq!(preview.appearance.finish, Finish::Paper);
+        assert_eq!(preview.appearance.shape, Corners::Rounded);
+        assert_eq!(preview.appearance.accent, Accent::Wallpaper);
+        let edits = [
+            ("appearance.shape", Value::String("square".into())),
+            ("appearance.font", Value::String("Noto Sans".into())),
+            ("appearance.scale", Value::Integer(125)),
+            ("appearance.spacing", Value::Integer(110)),
+            ("appearance.radius", Value::Integer(14)),
+            ("appearance.opacity", Value::Integer(80)),
+            ("appearance.ambient", Value::Integer(35)),
+            ("appearance.gradient_angle", Value::Integer(120)),
+            ("appearance.blur_enabled", Value::Boolean(false)),
+        ];
+        draft.edit(
+            &base,
+            edits
+                .iter()
+                .map(|(key, value)| (path(key, None), Some(value.clone())))
+                .collect(),
+        );
+        let batch = draft.changes(&base).unwrap();
+        for (key, value) in edits {
+            assert!(batch.contains(&(path(key, None), Some(value))));
+        }
+        assert_eq!(
+            base.appearance.spacing,
+            Config::default().appearance.spacing
+        );
+        let dir = std::env::temp_dir().join(format!("kanade-style-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("print.toml");
+        draft.export(&file).unwrap();
+        let copy = Draft::load(file.to_str().unwrap()).unwrap();
+        assert_eq!(copy.appearance, draft.appearance);
+        std::fs::remove_file(&file).unwrap();
+        for (key, value) in [
+            ("radius", Value::Integer(49)),
+            ("spacing", Value::Integer(-1)),
+            ("font", Value::String("../not-a-family".into())),
+            ("font", Value::String("x".repeat(16 * 1024))),
+        ] {
+            let mut bad = copy.clone();
+            bad.appearance.insert(key.into(), value);
+            if key != "font" {
+                assert!(bad.changes(&base).is_none());
+            }
+            assert!(bad.export(&file).is_err());
+            assert!(!file.exists());
+        }
         std::fs::remove_dir(dir).unwrap();
     }
 
