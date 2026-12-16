@@ -29,7 +29,7 @@ Lyrics start off. Search [Settings](Settings.md) for **Synced lyrics** or add th
 lyrics = "local"
 ```
 
-Put `song.lrc` beside `song.flac`. The player must report the local file URL over MPRIS. Kanade highlights the current line. A thin line underneath shows how far playback has advanced toward the next timestamp. It freezes on pause and disappears during timed gaps, after the final timestamp, or with reduced motion enabled.
+Put `song.lrc` beside `song.flac`. The player must report the local file URL over MPRIS. Kanade highlights the current line. When live audio is available, the visualizer sits beside that line and shares its color. During pauses and lyric gaps, the playback indicator returns to the title. A thin line underneath shows how far playback has advanced toward the next timestamp. It freezes on pause and disappears during timed gaps, after the final timestamp, or with reduced motion enabled.
 
 Click a timed line to jump to it, or select it with the arrows and press Enter or Space. Lines are selectable only if the player supports seeking and the timestamp falls before the track ends. Switching players clears lyric focus, even if both songs have a line at the same time.
 
