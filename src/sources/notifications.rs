@@ -230,7 +230,12 @@ fn progress(notification: &Notification, allowed: bool, tracked: Option<&str>) -
 }
 
 pub(crate) fn toast(notification: &Notification) -> Toast {
-    let summary = match plain(notification.summary()) {
+    let title = if notification.retention == daemon::Retention::Restored {
+        notification.summary().to_owned()
+    } else {
+        plain(notification.summary())
+    };
+    let summary = match title {
         summary if summary.is_empty() => notification.app_name().to_owned(),
         summary => summary,
     };
@@ -466,6 +471,7 @@ pub fn follow() {
 
             let now: Vec<Version> = notifications
                 .active()
+                .filter(|note| note.retention != daemon::Retention::Restored)
                 .map(|notification| (notification.id(), notification.version()))
                 .collect();
 
@@ -691,6 +697,7 @@ mod tests {
 
     fn notification(app: &str, id: u32, value: Option<u8>) -> Notification {
         Notification {
+            retention: daemon::Retention::Memory,
             id,
             app_name: app.to_owned(),
             desktop_entry: String::new(),
