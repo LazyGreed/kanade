@@ -29,6 +29,14 @@ Search for **palette** to [edit colors and gradients](Appearance.md#edit-the-pal
 
 Search for **Animation speed** to adjust page slides and button presses. [Reduce motion](Accessibility.md#reduce-motion-and-increase-contrast) skips both effects.
 
+Under **Motion & timing** → **Response**, choose **Custom** (`appearance.motion = "custom"`) to adjust **Custom damping** (`animation.damping`). Use a whole percentage from 20 to 100. Lower values give the Island and Dock more bounce. At 100% they settle without overshooting.
+
+## Position the Island and Dock
+
+Choose a mode in **Desktop layout**. In **Combined**, place the shared bar along the top or bottom edge on that page. In **Separate**, use the **Island** and **Dock** pages to position each bar independently. Kanade remembers both layouts.
+
+Drag the selected bar in the diagram and release it over a highlighted position to save. Press Escape before releasing to cancel. You can also click a position.
+
 ## Arrange Island activities
 
 Search for **Activity priority**. Drag a row to its new position or use its **Up** and **Down** buttons. Choose **Automatic** to clear the custom order. The order applies across monitors. You can [choose a layout](Island.md#layout) separately for each one.

@@ -26,7 +26,9 @@ Save writes a separate `-annotated.png` beside the original. **Share the edited 
 
 ## Record the screen
 
-Choose one start command. The default records the focused output without audio. A successful start prints the file path under `~/Videos/Screencasts` after the first frame.
+Choose one start command. The default records the focused output without audio. Once Kanade detects output, it prints the file path under `~/Videos/Screencasts`.
+
+On Umbriel, starting or resuming can return **First frame pending** while the recorder buffers output. This confirms the request only. Check `kanade capture record status` or run `kanade capture record stop`. On a still screen, the file may stay buffered until you stop.
 
 ```sh
 kanade capture record start

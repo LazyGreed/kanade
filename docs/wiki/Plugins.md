@@ -47,10 +47,11 @@ Choose a name of 1–64 ASCII letters, digits, periods, underscores or hyphens. 
 ~~~sh
 kanade plugin inspect-manifest reading.toml
 kanade plugin enable reading.toml
+kanade plugin list
 kanade plugin inspect-named reading
 ~~~
 
-Inspection prints the name, output type, ID prefix and escaped source. Enabling rereads the file and saves a private copy in `$XDG_STATE_HOME/kanade/plugins/reading.toml` (normally `~/.local/state/kanade/plugins/reading.toml`). Neither step executes code. Check the saved copy with `inspect-named` before running it. The directory and saved file must belong to you and deny all group and other permissions. Keep secrets out of both files.
+Inspection prints the name, output type, ID prefix and escaped source. Enabling rereads the file and saves a private copy in `$XDG_STATE_HOME/kanade/plugins/reading.toml` (normally `~/.local/state/kanade/plugins/reading.toml`). Neither step executes code. `kanade plugin list` shows each enabled name and output type without running the producers. Check the saved copy with `inspect-named` before running it. The directory and saved file must belong to you and deny all group and other permissions. Keep secrets out of both files.
 
 With Kanade running and `live` enabled, run `kanade plugin run-named reading`. This runs the saved producer once in the sandbox. Island output sends only `island start`, with a 1–32 character ID as above and a nonempty, single-line title of up to 80 characters. Use the full ID printed after `Started` in `kanade activity plugin v1 island end <id>` to finish it.
 

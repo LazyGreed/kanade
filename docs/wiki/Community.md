@@ -14,6 +14,19 @@ kanade community catalog inspect reading
 
 `kanade community catalog import reading` shows the bundled widget for 15 minutes. `apply` is an alias for `import`. The same module requirements and Settings changes apply as for local files. Inspection prints the full validated TOML, so review it before sharing.
 
+## Save a catalog entry for later
+
+`install` saves a private copy of a bundled entry. Use `install-file <id> <file>` for a local theme, widget or pack. Neither command applies settings, shows widgets or runs a plugin. For example, from the repository root, save two entries and inspect the local copy.
+
+```sh
+kanade community catalog install reading
+kanade community catalog install-file my-dusk examples/community/dusk.toml
+kanade community catalog installed
+kanade community catalog inspect-installed my-dusk
+```
+
+`installed` lists saved IDs and kinds. Run `kanade community catalog apply-installed my-dusk` to apply the saved theme. `kanade community catalog uninstall my-dusk` removes only the saved copy and leaves applied settings intact. Uninstall an existing ID before replacing it.
+
 ## Use a local file
 
 Try the [Dusk theme](../../examples/community/dusk.toml) or the [reading widget](../../examples/community/reading.toml) from the repository root. Inspection prints the validated settings without applying them.
