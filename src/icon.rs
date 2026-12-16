@@ -4,8 +4,10 @@
  * rounded clip only moves a texture, where paths re-rendered the whole canvas every frame
  */
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use kanade_runtime::{Bitmap, Color, Image, MutexExt, Rectangle, draw_svg};
 
@@ -272,7 +274,74 @@ impl Drawn {
 
 static DRAWN: LazyLock<Mutex<Drawn>> = LazyLock::new(|| Mutex::new(Drawn::default()));
 
+// Separate simultaneous controls even when they show the same glyph at different sizes.
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(crate) enum Slot {
+    Playback,
+    PeekVolume,
+    ControlsVolume,
+    Level,
+}
+
+thread_local! {
+    static CHANGES: RefCell<HashMap<Slot, Change>> = RefCell::default();
+}
+
+struct Change {
+    from: Icon,
+    to: Icon,
+    started: Instant,
+}
+
+impl Change {
+    fn still(icon: Icon, now: Instant) -> Self {
+        let icon = icon.drawn_as();
+        Self {
+            from: icon,
+            to: icon,
+            started: now,
+        }
+    }
+
+    fn sample(&mut self, icon: Icon, now: Instant, duration: Duration) -> Option<(Icon, f32)> {
+        let target = icon.drawn_as();
+        let elapsed = now.saturating_duration_since(self.started);
+        if duration.is_zero() {
+            *self = Self::still(target, now);
+            return None;
+        }
+        if elapsed >= duration {
+            self.from = self.to;
+        }
+        if target != self.to {
+            // Reverse in place, or leave from the dominant layer on a third state.
+            if target == self.from {
+                std::mem::swap(&mut self.from, &mut self.to);
+                if elapsed.is_zero() {
+                    self.from = self.to;
+                    return None;
+                }
+                self.started = now - (duration - elapsed);
+            } else {
+                if elapsed >= duration / 2 {
+                    self.from = self.to;
+                }
+                self.to = target;
+                self.started = now;
+            }
+        }
+        if self.from == self.to {
+            return None;
+        }
+        let phase = now
+            .saturating_duration_since(self.started)
+            .div_duration_f32(duration);
+        Some((self.from, phase))
+    }
+}
+
 pub fn clear_cache() {
+    CHANGES.with_borrow_mut(HashMap::clear);
     DRAWN.locked().trim();
 }
 
@@ -296,7 +365,58 @@ impl Icon {
 
     // in `ink`, like the body's color on a filled button; cuts show what it sits on
     pub(crate) fn on(self, side: f32, ink: Color) -> Rectangle {
+        // Rest pulses the charging bolt by varying the ink alpha. Keep that out of the SVG key.
+        if self == Icon::Bolt && ink.alpha() != 255 {
+            let solid = Color::rgb(ink.red(), ink.green(), ink.blue());
+            return self
+                .image(side, false, solid)
+                .opacity(f32::from(ink.alpha()) / 255.0);
+        }
         self.image(side, false, ink)
+    }
+
+    pub(crate) fn changing(self, slot: Slot, side: f32, ink: Color) -> Rectangle {
+        let settings = crate::config::get();
+        let duration = if settings.island.motion == crate::island::motion::Mode::Reduced {
+            Duration::ZERO
+        } else {
+            settings.animation_duration(Duration::from_millis(160))
+        };
+        let now = kanade_runtime::clock::now();
+        let blend = CHANGES.with_borrow_mut(|changes| {
+            changes
+                .entry(slot)
+                .or_insert_with(|| Change::still(self, now))
+                .sample(self, now, duration)
+        });
+        let Some((from, phase)) = blend else {
+            return self.on(side, ink);
+        };
+        kanade_runtime::request_frame();
+        self.blend(from, false, side, ink, phase)
+    }
+
+    pub(crate) fn radio(self, side: f32, ink: Color, phase: f32) -> Rectangle {
+        self.blend(self, true, side, ink, phase)
+    }
+
+    fn blend(self, from: Icon, crossed: bool, side: f32, ink: Color, phase: f32) -> Rectangle {
+        if phase <= 0.0 {
+            return from.image(side, crossed, ink);
+        }
+        if phase >= 1.0 {
+            return self.on(side, ink);
+        }
+        let Some(first) = from.bitmap(side, crossed, ink) else {
+            return self.on(side, ink);
+        };
+        let Some(last) = self.bitmap(side, false, ink) else {
+            return from.image(side, crossed, ink);
+        };
+        Rectangle::new()
+            .width(side)
+            .height(side)
+            .fill(Image::transition(first, last, "fade", phase, (0.5, 0.5)))
     }
 
     fn image(self, side: f32, crossed: bool, ink: Color) -> Rectangle {
@@ -450,6 +570,104 @@ fn content(svg: &'static str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wave_changes_only_animate_between_distinct_glyphs() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(160);
+        let mut change = Change::still(Icon::Speaker(45), now);
+        assert_eq!(change.sample(Icon::Speaker(50), now, duration), None);
+        assert_eq!(
+            change.sample(Icon::Speaker(51), now, duration),
+            Some((Icon::Speaker(1), 0.0))
+        );
+        assert_eq!(
+            change.sample(Icon::Speaker(90), now + duration / 2, duration),
+            Some((Icon::Speaker(1), 0.5))
+        );
+        assert_eq!(
+            change.sample(Icon::Speaker(95), now + duration, duration),
+            None
+        );
+        assert_eq!(
+            change.sample(Icon::SpeakerMuted, now + duration, duration),
+            Some((Icon::Speaker(51), 0.0))
+        );
+    }
+
+    #[test]
+    fn playback_reverses_continuously_and_reduced_motion_cancels_without_resuming() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(160);
+        let mut change = Change::still(Icon::Play, now);
+        assert_eq!(change.sample(Icon::Play, now, duration), None);
+        assert_eq!(
+            change.sample(Icon::Pause, now, duration),
+            Some((Icon::Play, 0.0))
+        );
+        let reverse = now + duration / 4;
+        assert_eq!(
+            change.sample(Icon::Play, reverse, duration),
+            Some((Icon::Pause, 0.75))
+        );
+        assert_eq!(
+            change.sample(Icon::Play, now + duration / 2, duration),
+            None
+        );
+        assert!(
+            change
+                .sample(Icon::Pause, now + duration, duration)
+                .is_some()
+        );
+        assert_eq!(
+            change.sample(Icon::Pause, now + duration, Duration::ZERO),
+            None
+        );
+        assert_eq!(change.sample(Icon::Pause, now + duration, duration), None);
+    }
+
+    #[test]
+    fn charging_pulse_never_caches_intermediate_opacities() {
+        let ink = Color::rgb(3, 71, 42);
+        let bolt = Icon::Bolt.bitmap(13.0, false, ink).unwrap();
+        for alpha in [255, 208, 179, 220] {
+            let _ = Icon::Bolt.on(13.0, Color::rgba(3, 71, 42, alpha));
+        }
+        let mut drawn = DRAWN.locked();
+        assert!(Arc::ptr_eq(
+            &bolt,
+            &drawn
+                .get(&(Icon::Bolt, false, [3, 71, 42, 255], 26))
+                .unwrap()
+        ));
+        for alpha in [208, 179, 220] {
+            assert!(
+                drawn
+                    .get(&(Icon::Bolt, false, [3, 71, 42, alpha], 26))
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn radio_transitions_reuse_both_cached_endpoints() {
+        for icon in [Icon::Wifi, Icon::Bluetooth] {
+            let off = icon.bitmap(18.0, true, Color::WHITE).unwrap();
+            let on = icon.bitmap(18.0, false, Color::WHITE).unwrap();
+            assert!(!Arc::ptr_eq(&off, &on));
+            for phase in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let _ = icon.radio(18.0, Color::WHITE, phase);
+            }
+            assert!(Arc::ptr_eq(
+                &off,
+                &icon.bitmap(18.0, true, Color::WHITE).unwrap()
+            ));
+            assert!(Arc::ptr_eq(
+                &on,
+                &icon.bitmap(18.0, false, Color::WHITE).unwrap()
+            ));
+        }
+    }
 
     #[test]
     fn visit_reuses_only_matching_small_static_bitmaps() {

@@ -12,7 +12,7 @@ use kanade_runtime::{
 };
 
 use crate::config;
-use crate::icon::Icon;
+use crate::icon::{Icon, Slot};
 use crate::island::activity::Track;
 use crate::island::fade::{Dissolve, InPlace, swap};
 use crate::island::motion::Mode;
@@ -109,7 +109,10 @@ fn peek_button(
                 media::press(target.clone(), control.clone());
             }
         })
-        .child(icon.on(16.0, ink));
+        .child(match icon {
+            Icon::Play | Icon::Pause => icon.changing(Slot::Playback, 16.0, ink),
+            _ => icon.on(16.0, ink),
+        });
     if enabled {
         button.cursor(Cursor::Pointer)
     } else {
@@ -137,7 +140,7 @@ fn peek_volume() -> Rectangle {
                 Audio::toggle_mute();
             }
         })
-        .child(icon.on(16.0, theme::island().on_surface))
+        .child(icon.changing(Slot::PeekVolume, 16.0, theme::island().on_surface))
 }
 
 fn peek_timeline(peek: &media::PeekControls, width: f32, ink: Color, now: Instant) -> Rectangle {
