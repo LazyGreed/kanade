@@ -44,7 +44,7 @@ pub enum Subsurface {
         original: Vec<Placed>,
         draft: Vec<Placed>,
         chosen: usize,
-        swapping: bool,
+        mode: arrange::Mode,
         drag: Option<arrange::Drag>,
     },
 }
@@ -121,6 +121,9 @@ pub enum At {
      */
     Pick(Tile),
     Swap,
+    Pair,
+    Compact,
+    Suggest,
     Earlier,
     Later,
     Resize(Size),
@@ -234,9 +237,13 @@ fn grid(
             grid
         }
         // `rows` are the tiles, the toolbar and the hidden ones
-        Some(Subsurface::Arrange { swapping, .. }) => {
-            let end = if *swapping { At::Swap } else { At::Done };
-            let mut grid = vec![vec![(At::Back, 0.0), (end, 1.0)]];
+        Some(Subsurface::Arrange {
+            mode,
+            draft,
+            chosen,
+            ..
+        }) => {
+            let mut grid = vec![arrange::header_targets(draft, *chosen, *mode)];
 
             grid.extend(rows);
             grid
@@ -340,7 +347,7 @@ impl Focus {
                 original: draft.clone(),
                 draft,
                 chosen: 0,
-                swapping: false,
+                mode: arrange::Mode::Edit,
                 drag: None,
             }),
             offset: 0.0,
@@ -352,29 +359,29 @@ impl Focus {
         if let Some(Subsurface::Arrange {
             draft,
             chosen,
-            swapping,
+            mode,
             drag,
             ..
         }) = &mut self.sub
         {
             *draft = next;
             *chosen = index;
-            *swapping = false;
+            *mode = arrange::Mode::Edit;
             *drag = None;
         }
         self
     }
 
-    pub fn swap_mode(mut self, enabled: bool) -> Focus {
+    pub fn arrange_mode(mut self, next: arrange::Mode) -> Focus {
         if let Some(Subsurface::Arrange {
             draft,
             chosen,
-            swapping,
+            mode,
             ..
         }) = &mut self.sub
             && let Some(placed) = draft.get(*chosen)
         {
-            *swapping = enabled;
+            *mode = next;
             self.ring = self.ring.onto(At::Pick(placed.tile));
         }
         self
@@ -421,7 +428,9 @@ impl Focus {
                 sub: None,
                 offset: 0.0,
             },
-            Some(Subsurface::Arrange { swapping: true, .. }) => self.swap_mode(false),
+            Some(Subsurface::Arrange { mode, .. }) if *mode != arrange::Mode::Edit => {
+                self.arrange_mode(arrange::Mode::Edit)
+            }
             Some(Subsurface::Arrange { .. }) => Focus {
                 ring: self.ring.onto(At::Edit),
                 sub: None,
