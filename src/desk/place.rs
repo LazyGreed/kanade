@@ -29,9 +29,18 @@ pub const MARGIN: f32 = 48.0;
 pub const HANDLE: f32 = 24.0;
 pub const BAR: f32 = 3.0;
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Member {
+    pub face: &'static str,
+    pub stored: Option<Spot>,
+    pub from: Rect,
+}
+
 // what a drag is kept within: the output, and the Island's area on it while it shows there
 #[derive(Debug, Clone, Copy)]
 pub struct Room<'a> {
+    pub(super) members: &'a [Member],
+    pub(super) grid: bool,
     pub peers: &'a [Rect],
     pub output: (f32, f32),
     pub island: Option<Rect>,
@@ -56,6 +65,56 @@ struct Moving {
     press: Point,
     to: Rect,
     guides: Guides,
+    followers: Vec<Member>,
+}
+
+impl Moving {
+    fn rect(&self, face: &str, stored: Option<Spot>) -> Option<Rect> {
+        if self.face == face && self.stored == stored {
+            return Some(self.to);
+        }
+        self.followers
+            .iter()
+            .find(|m| m.face == face && m.stored == stored)
+            .map(|m| self.translate(m.from))
+    }
+
+    fn translate(&self, rect: Rect) -> Rect {
+        Rect {
+            x: rect.x + (self.to.x - self.from.x),
+            y: rect.y + (self.to.y - self.from.y),
+            ..rect
+        }
+    }
+
+    fn bounds(&self) -> Rect {
+        self.followers.iter().fold(self.from, |r, m| {
+            let x = r.x.min(m.from.x);
+            let y = r.y.min(m.from.y);
+            Rect {
+                x,
+                y,
+                width: r.right().max(m.from.right()) - x,
+                height: r.bottom().max(m.from.bottom()) - y,
+            }
+        })
+    }
+
+    fn edits(&self, monitor: &str) -> Vec<settings::file::Entry> {
+        let edit = |face: &str, rect: Rect| {
+            let path = ["output", monitor, "desk", "place", face]
+                .map(str::to_owned)
+                .to_vec();
+            (path, Some(kept(rect).value()))
+        };
+        std::iter::once(edit(self.face, self.to))
+            .chain(
+                self.followers
+                    .iter()
+                    .map(|m| edit(m.face, self.translate(m.from))),
+            )
+            .collect()
+    }
 }
 
 // the faces a pointer is moving, one per output; a Service, so a move on the wayland thread draws
@@ -118,6 +177,7 @@ impl Places {
                     press: point,
                     to: drawn,
                     guides: Guides::default(),
+                    followers: room.members.to_vec(),
                 },
             );
 
@@ -125,14 +185,24 @@ impl Places {
         };
 
         let delta = (point.x - at.press.x, point.y - at.press.y);
-        let (to, guides) = room.align(at.from, delta);
+        let bounds = at.bounds();
+        let (target, guides) = room.align(bounds, delta);
+        let to = if at.followers.is_empty() {
+            target
+        } else {
+            Rect {
+                x: at.from.x + (target.x - bounds.x),
+                y: at.from.y + (target.y - bounds.y),
+                ..at.from
+            }
+        };
         self.moving
             .insert(monitor.to_owned(), Moving { to, guides, ..at });
     }
 
     pub(super) fn positioned(&self, monitor: &str, face: &str, stored: Option<Spot>) -> bool {
         self.moving(monitor)
-            .is_some_and(|at| at.face == face && at.stored == stored)
+            .is_some_and(|at| at.rect(face, stored).is_some())
     }
 
     pub(super) fn guides(&self, monitor: &str, face: &str, stored: Option<Spot>) -> Option<Guides> {
@@ -257,6 +327,7 @@ fn alignment(
     change: f32,
     fixed_start: Option<bool>,
     length: f32,
+    grid: bool,
     peers: impl Iterator<Item = (f32, f32)>,
 ) -> (f32, Option<f32>) {
     let mut best = None;
@@ -283,6 +354,15 @@ fn alignment(
             }
         }
     }
+    if best.is_none() && grid && change != 0.0 {
+        let source = if fixed_start == Some(true) {
+            end
+        } else {
+            start
+        };
+        let target = ((source + change) / 16.0).round() * 16.0;
+        return (target - source, Some(target));
+    }
     best.unwrap_or((change, None))
 }
 
@@ -294,6 +374,7 @@ impl Room<'_> {
             delta.0,
             self.resize.map(|(corner, _)| corner.left()),
             self.output.0,
+            self.grid,
             self.peers.iter().map(|r| (r.x, r.right())),
         );
         let (dy, y) = alignment(
@@ -302,6 +383,7 @@ impl Room<'_> {
             delta.1,
             self.resize.map(|(corner, _)| corner.top()),
             self.output.1,
+            self.grid,
             self.peers.iter().map(|r| (r.y, r.bottom())),
         );
         let candidate = match self.resize {
@@ -459,8 +541,8 @@ pub fn at(
     stack: Rect,
     output: (f32, f32),
 ) -> Rect {
-    match places.moving(monitor) {
-        Some(at) if at.face == face && at.stored == stored => on_output(at.to, output),
+    match places.moving(monitor).and_then(|at| at.rect(face, stored)) {
+        Some(rect) => on_output(rect, output),
         _ => match stored {
             Some(spot) => on_output(
                 Rect {
@@ -546,25 +628,26 @@ pub fn release(monitor: &str, released: bool) {
         return;
     }
 
-    let Some((face, stood, spot)) = Places::write().let_go(monitor) else {
-        return;
+    let (snapshot, edits) = {
+        let mut places = Places::write();
+        let Some((_, stood, spot)) = places.let_go(monitor) else {
+            return;
+        };
+        if stood == spot {
+            places.back(monitor);
+            return;
+        }
+        let at = places.moving(monitor).unwrap();
+        (at.clone(), at.edits(monitor))
     };
-
-    if stood == spot {
-        Places::write().back(monitor);
-
-        return;
-    }
-
     let name = monitor.to_owned();
-
     thread::spawn(move || {
-        let path = ["output", &name, "desk", "place", face];
-
-        if let Err(why) = settings::set(&path, Some(spot.value())) {
-            eprintln!("kanade: the {face} on {name} stays where it was: {why}");
-
-            Places::write().back(&name);
+        if let Err(error) = settings::file::set_all(edits, &[]) {
+            eprintln!("kanade: cannot move Desk faces on {name}: {}", error.why);
+            let mut places = Places::write();
+            if places.moving(&name) == Some(&snapshot) {
+                places.back(&name);
+            }
         }
     });
 }
@@ -605,8 +688,7 @@ pub fn back(monitor: &str) {
     Places::write().cancel(monitor);
 }
 
-// whether the pointer is on a handle or holding one, so the window asks for the keyboard, for Escape
-// alone, before the press that would otherwise focus nothing
+// Ask for the keyboard before pressing a grip or an edit control.
 pub fn keyboard(monitor: &str) -> bool {
     let places = Places::read();
 
@@ -640,8 +722,79 @@ mod tests {
     const MONITOR: &str = "eDP-1";
     const OTHER: &str = "HDMI-A-1";
 
+    #[test]
+    fn group_stops_at_the_last_face_and_cancel_restores_both() {
+        let mut places = Places::default();
+        let from = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 420.0,
+            height: 150.0,
+        };
+        let peer = Rect {
+            x: 700.0,
+            y: 400.0,
+            ..from
+        };
+        let members = [Member {
+            face: "notes",
+            stored: None,
+            from: peer,
+        }];
+        let room = Room {
+            members: &members,
+            ..room(None)
+        };
+        for p in [0.0, 3000.0] {
+            places.drag(MONITOR, "clock", from, None, room, Point { x: p, y: p });
+        }
+        let moved = at(&places, MONITOR, "notes", None, peer, OUTPUT);
+        assert_eq!(
+            (moved.right(), moved.bottom()),
+            (OUTPUT.0 - MARGIN, OUTPUT.1 - MARGIN)
+        );
+        let leader = at(&places, MONITOR, "clock", None, from, OUTPUT);
+        assert_eq!((moved.x - leader.x, moved.y - leader.y), (600.0, 300.0));
+        assert_eq!(at(&places, OTHER, "notes", None, peer, OUTPUT), peer);
+        let edits = places.moving(MONITOR).unwrap().edits(MONITOR);
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].0, ["output", MONITOR, "desk", "place", "notes"]);
+        assert_eq!(edits[1].1, Some(kept(moved).value()));
+        places.cancel(MONITOR);
+        places.drag(MONITOR, "clock", from, None, room, Point { x: 1.0, y: 1.0 });
+        assert!(places.let_go(MONITOR).is_none());
+        assert_eq!(at(&places, MONITOR, "notes", None, peer, OUTPUT), peer);
+        assert_eq!(at(&places, MONITOR, "clock", None, from, OUTPUT), from);
+    }
+
+    #[test]
+    fn grid_is_optional_and_leaves_stationary_axes_and_peer_guides_alone() {
+        let from = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: 420.0,
+            height: 150.0,
+        };
+        let delta = (23.0, 0.0);
+        assert_eq!(room(None).align(from, delta).0.x, 123.0);
+        let grid = Room {
+            grid: true,
+            ..room(None)
+        };
+        let (to, guides) = grid.align(from, delta);
+        assert_eq!((to.x, to.y, guides.x), (128.0, 100.0, Some(128.0)));
+        let peers = [Rect { x: 125.0, ..from }];
+        let aligned = Room {
+            peers: &peers,
+            ..grid
+        };
+        assert_eq!(aligned.align(from, delta).0.x, 125.0);
+    }
+
     fn room(island: Option<Rect>) -> Room<'static> {
         Room {
+            members: &[],
+            grid: false,
             peers: &[],
             output: OUTPUT,
             island,
