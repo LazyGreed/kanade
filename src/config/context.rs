@@ -7,6 +7,7 @@ use std::{env, fs};
 use serde::{Deserialize, Deserializer, de};
 
 use super::{Appearance, DayTime, Profile};
+use crate::look::Corners;
 
 const LIMIT: u64 = 16 * 1024;
 
@@ -224,11 +225,12 @@ impl Rules {
     }
 
     pub(crate) fn action(&self, now: &Snapshot) -> Option<Action> {
-        self.select(now).map(Action::Profile).or_else(|| {
+        self.select(now).map(Action::profile).or_else(|| {
             self.workflows
                 .iter()
-                .find(|rule| rule.when.matches(now))
-                .map(|rule| rule.action)
+                .filter(|rule| rule.when.matches(now))
+                .min_by_key(|rule| rule.priority)
+                .map(|rule| rule.action.resolve(now))
         })
     }
 
@@ -288,33 +290,109 @@ pub(crate) fn workflow_path() -> Option<PathBuf> {
     path().map(|p| p.with_file_name("workflows.toml"))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Action {
+    profile: Option<Profile>,
+    corners: Option<Corners>,
+    power: Option<Power>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Action {
-    Profile(Profile),
+enum Power {
     Saver,
     Performance,
+    Adaptive,
 }
 
 impl Action {
-    pub(crate) fn key(self) -> &'static str {
-        match self {
-            Self::Profile(p) => p.name(),
-            Self::Saver => "saver",
-            Self::Performance => "performance",
+    pub(crate) fn profile(profile: Profile) -> Self {
+        Self {
+            profile: Some(profile),
+            ..Self::default()
         }
     }
 
-    pub(crate) fn apply(self, base: &Appearance) -> Appearance {
-        if let Self::Profile(profile) = self {
-            return base.with_context(profile);
+    pub(crate) fn steps(self) -> [&'static str; 3] {
+        [
+            self.profile.map_or("keep", Profile::name),
+            self.corners.map_or("keep", Corners::name),
+            match self.power {
+                None => "keep",
+                Some(Power::Saver) => "saver",
+                Some(Power::Performance) => "performance",
+                Some(Power::Adaptive) => "adaptive",
+            },
+        ]
+    }
+
+    pub(crate) fn parse<'a>(steps: impl IntoIterator<Item = &'a str>) -> io::Result<Self> {
+        let mut steps = steps.into_iter().peekable();
+        let profile = steps
+            .next_if(|s| Profile::NAMES.contains(s))
+            .map(Profile::named);
+        let corners = steps
+            .next_if(|s| Corners::NAMES.contains(s))
+            .map(Corners::named);
+        let power = match steps.next() {
+            None => None,
+            Some("saver") => Some(Power::Saver),
+            Some("performance") => Some(Power::Performance),
+            Some("adaptive") => Some(Power::Adaptive),
+            _ => {
+                return Err(io::Error::other(
+                    "Expected a profile, corner style and power mode, in that order",
+                ));
+            }
+        };
+        if steps.next().is_some() {
+            return Err(io::Error::other("Power mode must be the last step"));
         }
-        let mut next = base.clone();
-        next.blur_enabled = false;
-        if self == Self::Saver {
+        let action = Self {
+            profile,
+            corners,
+            power,
+        };
+        if action == Self::default() {
+            return Err(io::Error::other("Choose at least one action"));
+        }
+        Ok(action)
+    }
+
+    fn resolve(mut self, now: &Snapshot) -> Self {
+        if self.power == Some(Power::Adaptive) {
+            self.power = now.battery.map(|pct| {
+                if pct <= 20 {
+                    Power::Saver
+                } else {
+                    Power::Performance
+                }
+            });
+        }
+        self
+    }
+
+    pub(crate) fn apply(self, base: &Appearance) -> Appearance {
+        let mut next = self
+            .profile
+            .map_or_else(|| base.clone(), |p| base.with_context(p));
+        if let Some(corners) = self.corners {
+            next.shape = corners;
+        }
+        if matches!(self.power, Some(Power::Saver | Power::Performance)) {
+            next.blur_enabled = false;
+        }
+        if self.power == Some(Power::Saver) {
             next.finish = next.finish.solid(next.tone);
         }
         next
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Priority {
+    High,
+    Normal,
+    Low,
 }
 
 #[derive(Clone)]
@@ -344,15 +422,26 @@ impl Trigger {
 pub(crate) struct Workflow {
     when: Trigger,
     action: Action,
+    priority: Priority,
 }
 
 impl Workflow {
-    pub(crate) fn new(kind: &str, value: &str, action: &str) -> io::Result<Self> {
-        let action = match action {
-            "saver" => Action::Saver,
-            "performance" => Action::Performance,
-            name if Profile::NAMES.contains(&name) => Action::Profile(Profile::named(name)),
-            _ => return Err(io::Error::other("Unknown automation action")),
+    #[cfg(test)]
+    fn new(kind: &str, value: &str, action: &str) -> io::Result<Self> {
+        Self::build(kind, value, Action::parse([action])?, "normal")
+    }
+
+    pub(crate) fn build(
+        kind: &str,
+        value: &str,
+        action: Action,
+        priority: &str,
+    ) -> io::Result<Self> {
+        let priority = match priority {
+            "high" => Priority::High,
+            "normal" => Priority::Normal,
+            "low" => Priority::Low,
+            _ => return Err(io::Error::other("Unknown priority")),
         };
         let when =
             match kind {
@@ -398,10 +487,14 @@ impl Workflow {
                 "charging" if value.is_empty() => Trigger::Charging,
                 _ => return Err(io::Error::other("Invalid automation trigger or value")),
             };
-        Ok(Self { when, action })
+        Ok(Self {
+            when,
+            action,
+            priority,
+        })
     }
 
-    pub(crate) fn fields(&self) -> (&'static str, String, &'static str) {
+    pub(crate) fn fields(&self) -> (&'static str, String, Action, &'static str) {
         let (kind, value) = match &self.when {
             Trigger::Workspace(s) => ("workspace", s.clone()),
             Trigger::App(s) => ("app", s.clone()),
@@ -410,7 +503,16 @@ impl Workflow {
             Trigger::Battery(n) => ("battery", n.to_string()),
             Trigger::Charging => ("charging", String::new()),
         };
-        (kind, value, self.action.key())
+        (
+            kind,
+            value,
+            self.action,
+            match self.priority {
+                Priority::High => "high",
+                Priority::Normal => "normal",
+                Priority::Low => "low",
+            },
+        )
     }
 }
 
@@ -455,14 +557,32 @@ impl WorkflowFile {
         struct Entry {
             when: String,
             value: String,
-            action: String,
+            action: Steps,
+            priority: Option<String>,
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Steps {
+            One(String),
+            Many(Vec<String>),
         }
         let document: Document =
             toml::from_str(&text).map_err(|e| io::Error::other(e.message().to_owned()))?;
         let rules = document
             .rule
             .into_iter()
-            .map(|e| Workflow::new(&e.when, &e.value, &e.action))
+            .map(|e| {
+                let action = match e.action {
+                    Steps::One(key) => Action::parse([key.as_str()]),
+                    Steps::Many(keys) => Action::parse(keys.iter().map(String::as_str)),
+                }?;
+                Workflow::build(
+                    &e.when,
+                    &e.value,
+                    action,
+                    e.priority.as_deref().unwrap_or("normal"),
+                )
+            })
             .collect::<io::Result<_>>()?;
         Ok(Self {
             source: Some(text),
@@ -492,14 +612,30 @@ impl WorkflowFile {
             return Err(io::Error::other("Rule no longer exists"));
         }
         if let Some(rule) = replacement {
-            let (when, arg, action) = rule.fields();
+            let (when, arg, action, priority) = rule.fields();
             let i = index.unwrap_or_else(|| {
                 tables.push(Table::new());
                 tables.len() - 1
             });
             let table = tables.get_mut(i).unwrap();
-            for (key, v) in [("when", when), ("value", arg.as_str()), ("action", action)] {
-                let mut item = value(v);
+            let steps: Vec<_> = action
+                .steps()
+                .into_iter()
+                .filter(|s| *s != "keep")
+                .collect();
+            let actions = match steps.as_slice() {
+                [one] => value(*one),
+                _ => value(steps.into_iter().collect::<toml_edit::Array>()),
+            };
+            for (key, mut item) in [
+                ("when", value(when)),
+                ("value", value(arg.as_str())),
+                ("action", actions),
+                ("priority", value(priority)),
+            ] {
+                if key == "priority" && priority == "normal" && !table.contains_key(key) {
+                    continue;
+                }
                 if let Some(old) = table.get(key).and_then(Item::as_value) {
                     *item.as_value_mut().unwrap().decor_mut() = old.decor().clone();
                 }
@@ -678,27 +814,92 @@ mod tests {
             time: Some(DayTime::parse("00:00").unwrap()),
             ..Snapshot::default()
         };
-        assert_eq!(rules.action(&now), Some(Action::Profile(Profile::Glass)));
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Glass)));
         rules.work = None;
         assert!(rules.enabled());
-        assert_eq!(rules.action(&now), Some(Action::Performance));
+        assert_eq!(
+            rules.action(&now),
+            Some(Action::parse(["performance"]).unwrap())
+        );
         now.app = Some("editor-extra".into());
-        assert_eq!(rules.action(&now), Some(Action::Profile(Profile::Studio)));
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Studio)));
         now.workspace_name = None;
-        assert_eq!(rules.action(&now), Some(Action::Profile(Profile::Notebook)));
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Notebook)));
         now.workspace_index = None;
-        assert_eq!(rules.action(&now), Some(Action::Saver));
+        assert_eq!(rules.action(&now), Some(Action::parse(["saver"]).unwrap()));
         now.battery = None;
         now.charging = true;
-        assert_eq!(rules.action(&now), Some(Action::Performance));
+        assert_eq!(
+            rules.action(&now),
+            Some(Action::parse(["performance"]).unwrap())
+        );
         now.charging = false;
-        assert_eq!(rules.action(&now), Some(Action::Profile(Profile::Custom)));
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Custom)));
         now.time = Some(DayTime::parse("07:00").unwrap());
         assert_eq!(rules.action(&now), None);
     }
 
     #[test]
+    fn higher_priority_app_adapts_then_yields_to_workspace() {
+        let file = WorkflowFile::parse(
+            r#"
+            [[rule]]
+            when = "workspace"
+            value = "Code"
+            action = "studio"
+            [[rule]]
+            when = "app"
+            value = "editor"
+            priority = "high"
+            action = ["glass", "square", "adaptive"]
+        "#
+            .into(),
+        )
+        .unwrap();
+        let rules = Rules {
+            workflows: file.rules,
+            ..Rules::default()
+        };
+        let mut now = Snapshot {
+            app: Some("editor".into()),
+            workspace_name: Some("Code".into()),
+            battery: Some(21),
+            ..Snapshot::default()
+        };
+        let base = Appearance {
+            blur_enabled: true,
+            ..Appearance::default()
+        };
+        let current = |snapshot: &Snapshot| rules.action(snapshot).unwrap().apply(&base);
+        let active = current(&now);
+        assert_eq!(active.profile, Profile::Glass);
+        assert_eq!(active.shape, Corners::Square);
+        assert!(!active.blur_enabled);
+        assert_eq!(active.finish, crate::look::Finish::Blur);
+        now.battery = Some(20);
+        assert_eq!(current(&now).finish, active.finish.solid(active.tone));
+        now.battery = None;
+        assert!(current(&now).blur_enabled);
+        now.app = None;
+        assert_eq!(current(&now), base.with_context(Profile::Studio));
+        now.workspace_name = None;
+        assert_eq!(rules.action(&now), None);
+    }
+
+    #[test]
     fn invalid_or_executable_workflows_are_rejected() {
+        for fields in [
+            "action=[]",
+            "action=['studio','exec']",
+            "action=['studio','glass']",
+            "action=['saver','square']",
+            "action='glass'\npriority='urgent'",
+        ] {
+            assert!(
+                WorkflowFile::parse(format!("[[rule]]\nwhen='app'\nvalue='editor'\n{fields}"))
+                    .is_err()
+            );
+        }
         for (kind, value, action) in [
             ("app", " ", "studio"),
             ("workspace", "Code\n", "studio"),
@@ -729,7 +930,13 @@ mod tests {
         let app = Workflow::new("app", "editor", "studio").unwrap();
         let first = empty.save(&path, None, Some(app.clone())).unwrap();
         assert!(empty.save(&path, None, Some(app)).is_err());
-        let time = Workflow::new("time", "22:00-07:00", "saver").unwrap();
+        let time = Workflow::build(
+            "time",
+            "22:00-07:00",
+            Action::parse(["notebook", "rounded", "saver"]).unwrap(),
+            "low",
+        )
+        .unwrap();
         let edited = first.save(&path, Some(0), Some(time.clone())).unwrap();
         let loaded = WorkflowFile::load(&path).unwrap();
         assert_eq!(loaded.rules[0].fields(), time.fields());
