@@ -1167,6 +1167,27 @@ fn capsule(
     )
 }
 
+fn preview_guides(mut layout: Vec<Rect>, index: usize) -> (Option<i32>, Option<i32>) {
+    if index >= layout.len() {
+        return (None, None);
+    }
+    let moving = layout.remove(index);
+    outputs::canvas::guides(moving, &layout)
+}
+
+#[test]
+fn preview_guides_skip_stale_indices_and_keep_snapped_edges() {
+    let left = Rect {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 80,
+    };
+    let right = Rect { x: 100, ..left };
+    assert_eq!(preview_guides(vec![left], 1), (None, None));
+    assert_eq!(preview_guides(vec![left, right], 1), (Some(100), Some(0)));
+}
+
 fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let state = &settings.outputs;
     let canvas_w = content();
@@ -1207,18 +1228,19 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         .as_ref()
         .filter(|d| d.current_logical != d.original_logical)
         .map(|drag| {
-            let layout: Vec<_> = enabled
+            let (monitors, layout): (Vec<_>, Vec<_>) = enabled
                 .iter()
                 .filter_map(|m| {
                     let mut rect = m.output.logical?.rect();
                     if m.output.name == drag.output {
                         (rect.x, rect.y) = drag.current_logical;
                     }
-                    Some(rect)
+                    Some((*m, rect))
                 })
-                .collect();
+                .unzip();
             (
                 CanvasFit::new(BoundingBox::of(&layout), canvas_w, canvas_h, CANVAS_PADDING),
+                monitors,
                 layout,
             )
         });
@@ -1294,8 +1316,8 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         layers.push(Box::new(box_rect));
     }
 
-    if let Some((fit, layout)) = preview {
-        let mut boxes: Vec<Box<dyn Widget>> = enabled
+    if let Some((fit, monitors, layout)) = preview {
+        let mut boxes: Vec<Box<dyn Widget>> = monitors
             .iter()
             .zip(layout.iter().copied())
             .map(|(m, r)| {
@@ -1313,13 +1335,11 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
                 ) as Box<dyn Widget>
             })
             .collect();
-        if let Some(index) = enabled
+        if let Some(index) = monitors
             .iter()
             .position(|m| Some(m.output.name.as_str()) == dragged_output)
         {
-            let mut others = layout;
-            let moving = others.remove(index);
-            let (vertical, horizontal) = outputs::canvas::guides(moving, &others);
+            let (vertical, horizontal) = preview_guides(layout, index);
             if let Some(x) = vertical {
                 let x = fit.offset_x + x as f32 * fit.scale;
                 boxes.push(Box::new(
