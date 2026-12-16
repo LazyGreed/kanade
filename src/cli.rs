@@ -24,6 +24,7 @@ mod keys;
 mod plugin;
 mod preset;
 mod scenes;
+mod snapshot;
 
 use crate::gesture;
 use crate::island::command::{Command, Unparsed};
@@ -317,7 +318,22 @@ preset import <file>
         "scene save <name>
 scene preview <name>
 scene restore <name>
-  preview: show which windows would move without moving them",
+scene organize <name> [--apply]
+  preview: show which windows would move without moving them
+  organize: preview the scene and include new windows of apps saved on a single workspace
+  --apply: move the windows shown by organize",
+    ),
+    (
+        "snapshot",
+        "Save and restore local desktop settings, layouts and rules",
+        "snapshot save <name>
+snapshot create <name>
+snapshot preview <name>
+snapshot restore <name> [--dry-run]
+snapshot rollback <name> [--dry-run]
+  save, create: save a new snapshot under an unused name
+  preview, --dry-run: list files to create, replace or remove without changing them
+  restore, rollback: save an undo snapshot before applying changes, then restart Kanade manually",
     ),
     (
         "niri-config",
@@ -665,6 +681,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
             return keyed(community::export_widget(path, id, seconds, text, rest));
         }
         ["scene", ref args @ ..] => return keyed(scenes::run(args)),
+        ["snapshot", ref args @ ..] => return keyed(snapshot::run(args)),
         ["plugin", ref args @ ..] => return keyed(plugin::run(args)),
         ["preset", "export", name] => return keyed(preset::export(name, None)),
         ["preset", "export", name, file] => return keyed(preset::export(name, Some(file))),
@@ -1684,6 +1701,23 @@ mod tests {
             message.contains("no managed") && message.contains("custom"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn desktop_help_lists_preview_and_apply_forms() {
+        let commands = commands();
+        for (name, form) in [
+            ("scene", "organize <name> [--apply]"),
+            ("snapshot", "save <name>"),
+            ("snapshot", "create <name>"),
+            ("snapshot", "preview <name>"),
+            ("snapshot", "restore <name> [--dry-run]"),
+            ("snapshot", "rollback <name> [--dry-run]"),
+        ] {
+            let command = commands.iter().find(|entry| entry.name == name).unwrap();
+            let help = help_for(command, Style(false));
+            assert!(help.contains(&format!("kanade {name} {form}\n")));
+        }
     }
 
     #[test]
