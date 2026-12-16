@@ -28,6 +28,7 @@ use crate::surfaces::clipboard;
 #[derive(Debug, PartialEq)]
 pub(super) enum Scope<'a> {
     Apps(&'a str),
+    Chain(&'a str),
     Windows(&'a str),
     Actions(&'a str),
     Units(&'a str),
@@ -48,6 +49,7 @@ impl<'a> Scope<'a> {
         let term = term.trim();
         Some(match prefix.to_ascii_lowercase().as_str() {
             "apps" => Self::Apps(term),
+            "chain" => Self::Chain(term),
             "windows" => Self::Windows(term),
             "actions" => Self::Actions(term),
             "calc" | "calculator" => Self::Calculate(term),
@@ -67,7 +69,9 @@ impl<'a> Scope<'a> {
             Some(Self::Windows(term)) => ("actions:", term),
             Some(Self::Actions(term)) => ("calc:", term),
             Some(Self::Calculate(term)) => ("units:", term),
-            Some(Self::Units(term) | Self::Settings(term) | Self::Clips(term)) => ("apps:", term),
+            Some(
+                Self::Chain(term) | Self::Units(term) | Self::Settings(term) | Self::Clips(term),
+            ) => ("apps:", term),
             None => ("apps:", query.trim()),
         };
         format!("{prefix} {term}")
@@ -75,6 +79,10 @@ impl<'a> Scope<'a> {
 
     pub(super) fn answers(&self, apps: &[App], recording: Rec) -> Vec<Answer> {
         match *self {
+            Self::Chain(term) => commands(config::get().launcher_commands, recording)
+                .chain(term)
+                .into_iter()
+                .collect(),
             Self::Apps(term) => provider::ranked(&[&Apps(apps)], term),
             Self::Settings(term) if modules::on("settings") => {
                 provider::ordered(destinations::settings_matches(term), term)
@@ -105,6 +113,8 @@ impl<'a> Scope<'a> {
 
     pub(super) fn empty(&self) -> &'static str {
         match self {
+            Self::Chain(_) if !config::get().launcher_commands => "Commands disabled",
+            Self::Chain(_) => "Use 2–4 enabled steps, e.g. chain: dnd + dimmer",
             Self::Apps(_) => "No matching apps",
             Self::Windows(_) if !modules::on("windows") => "Windows disabled",
             Self::Windows(_) => "No matching windows",

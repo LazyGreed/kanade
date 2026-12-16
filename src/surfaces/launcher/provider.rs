@@ -39,6 +39,9 @@ pub enum Fit {
     // every word of it is somewhere in what the answer says about itself
     Anywhere,
 
+    // A related intent ranks below literal matches.
+    Intent(u8),
+
     // the name is a typo or two away; never over a real answer
     Typo,
 }
@@ -83,6 +86,8 @@ pub enum Action {
     // runs this Kanade verb through the shell's own socket, as the CLI does
     Run(&'static [&'static str]),
 
+    Chain(super::commands::Chain),
+
     // answers the dmenu waiting with the place of the line chosen
     Choose(usize),
 
@@ -98,7 +103,10 @@ pub enum Action {
 
 impl Action {
     pub(super) fn needs_review(&self) -> bool {
-        matches!(self, Self::Run(_) | Self::Browse(_) | Self::Quicklink(_))
+        matches!(
+            self,
+            Self::Run(_) | Self::Chain(_) | Self::Browse(_) | Self::Quicklink(_)
+        )
     }
 }
 

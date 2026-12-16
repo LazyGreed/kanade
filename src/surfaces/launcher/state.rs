@@ -184,7 +184,7 @@ impl Search {
             Action::Quicklink(_) => Some(format!("Not run: {why}")),
             Action::Open(_) => Some(format!("Not opened: {why}")),
             // `dispatch` worded it, as it knows whether the verb may have run
-            Action::Run(_) => Some(why.clone()),
+            Action::Run(_) | Action::Chain(_) => Some(why.clone()),
             Action::Launch(..) | Action::Perform(..) => Some(format!("Not launched: {why}")),
             Action::Focus(_) | Action::Choose(_) => None,
         }

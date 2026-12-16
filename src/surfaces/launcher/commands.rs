@@ -439,7 +439,88 @@ const TABLE: &[Command] = &[
     },
 ];
 
+type Verb = &'static [&'static str];
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Chain(Vec<Verb>);
+
+impl Chain {
+    pub(super) fn titles(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.0.iter().map(|verb| title(verb))
+    }
+
+    pub(super) fn run(&self) -> Result<(), String> {
+        self.execute(
+            || super::commands(crate::config::get().launcher_commands, Rec::Idle),
+            dispatch,
+        )
+    }
+
+    fn execute(
+        &self,
+        enabled: impl Fn() -> Commands,
+        mut send: impl FnMut(Verb) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let current = enabled();
+        if !self.0.iter().all(|verb| current.chainable(verb)) {
+            return Err(not_run("a step is disabled"));
+        }
+        for (index, &verb) in self.0.iter().enumerate() {
+            if !enabled().chainable(verb) {
+                return Err(format!("Step {} disabled", index + 1));
+            }
+            send(verb).map_err(|why| format!("Step {}: {why}", index + 1))?;
+        }
+        Ok(())
+    }
+}
+
 impl Commands {
+    fn chainable(&self, verb: Verb) -> bool {
+        matches!(
+            verb,
+            ["notifications", "dnd", "toggle"]
+                | ["caffeine" | "night-light", "toggle"]
+                | ["volume" | "brightness", "up" | "down"]
+        ) && TABLE
+            .iter()
+            .any(|command| command.verb == verb && self.offers(command.gate))
+    }
+
+    pub(super) fn chain(&self, term: &str) -> Option<Answer> {
+        if term.len() > 128 {
+            return None;
+        }
+        let mut steps = Vec::new();
+        for step in term.split('+') {
+            let step = step.trim();
+            if steps.len() == 4 || step.is_empty() {
+                return None;
+            }
+            let command = TABLE.iter().find(|command| {
+                (step.eq_ignore_ascii_case(command.title)
+                    || command
+                        .aliases
+                        .iter()
+                        .any(|name| step.eq_ignore_ascii_case(name)))
+                    && self.chainable(command.verb)
+            })?;
+            steps.push(command.verb);
+        }
+        if steps.len() < 2 {
+            return None;
+        }
+        let chain = Chain(steps);
+        Some(Answer {
+            fit: Fit::Answer,
+            filler: false,
+            title: format!("Run {} steps", chain.0.len()),
+            detail: chain.titles().collect::<Vec<_>>().join(" → "),
+            mark: Mark::Icon(Icon::Sliders),
+            action: Action::Chain(chain),
+        })
+    }
+
     fn offers(&self, gate: Gate) -> bool {
         match gate {
             Gate::Caffeine => self.caffeine,
@@ -527,6 +608,18 @@ impl Commands {
                                 } else {
                                     provider::fit(&query, name)
                                 }
+                            })
+                            .chain(match command.verb {
+                                ["notifications", "dnd", "toggle"] => {
+                                    super::intent::score(&query, "dnd")
+                                }
+                                ["night-light", "toggle"] => {
+                                    super::intent::score(&query, "night light")
+                                }
+                                ["caffeine", "toggle"] => super::intent::score(&query, "caffeine"),
+                                ["brightness", "down"] => super::intent::score(&query, "dimmer"),
+                                ["volume", "down"] => super::intent::score(&query, "quieter"),
+                                _ => None,
                             })
                             .min()?
                             .max(BEST)
@@ -681,6 +774,60 @@ mod tests {
             brightness: true,
             recording: Rec::Idle,
         }
+    }
+
+    #[test]
+    fn chains_preview_only_enabled_steps_and_stop_on_uncertain_results() {
+        let commands = all();
+        for term in [
+            "",
+            "dnd",
+            "dnd +",
+            "dnd + + louder",
+            "dnd + restart",
+            "dnd + clear clipboard",
+            "dnd + $(id)",
+            "dnd + quiet time",
+            "dnd + louder + louder + louder + louder",
+        ] {
+            assert!(commands.chain(term).is_none(), "{term}");
+        }
+        let disabled = Commands {
+            brightness: false,
+            ..commands
+        };
+        assert!(disabled.chain("dnd + dimmer").is_none());
+        let answer = commands.chain("DND + dimmer + quieter + caffeine").unwrap();
+        assert!(answer.action.needs_review());
+        let panel = crate::surfaces::launcher::actions::of(&answer, &[], &[]);
+        assert_eq!(panel.offers.len(), 5);
+        assert!(panel.offers[0].act.is_some());
+        assert!(panel.offers[1..].iter().all(|offer| offer.act.is_none()));
+        assert_eq!(panel.offers[2].label, "2. Brightness Down");
+        let Action::Chain(chain) = answer.action else {
+            panic!()
+        };
+        assert!(chain.execute(|| disabled, |_| panic!()).is_err());
+        let mut sent = Vec::new();
+        let failure = chain.execute(
+            || commands,
+            |verb| {
+                sent.push(verb);
+                if sent.len() == 2 {
+                    Err("Not confirmed".into())
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert_eq!(
+            sent,
+            [
+                &["notifications", "dnd", "toggle"][..],
+                &["brightness", "down"][..]
+            ]
+        );
+        assert_eq!(failure.unwrap_err(), "Step 2: Not confirmed");
     }
 
     #[test]
