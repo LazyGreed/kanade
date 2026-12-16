@@ -86,16 +86,33 @@ pub(super) fn lock_preview(config: &Config, roles: &Palette) -> Box<dyn Widget> 
     let Some(bitmap) = lock_bitmap(config) else {
         return Box::new(notice("Lock screen preview unavailable", roles.warning));
     };
-    let height = (content() / 1.6).min(if short_window() { 144.0 } else { 232.0 });
+    let width = (content() - 196.0).min(if short_window() { 230.4 } else { 371.2 });
+    let detail = |label: String| {
+        Text::new(label)
+            .size(theme::text::BODY)
+            .color(roles.graphite)
+    };
+    let caption = Column::new(children![
+        Text::new("Lock preview")
+            .size(theme::text::BODY_LARGE)
+            .weight(theme::text::SEMIBOLD)
+            .color(roles.ink),
+        detail(format!("{} clock", humanized(config.lock_clock_layout))),
+        detail(format!("{} px", config.lock_clock_size)),
+        detail(format!("{} placement", humanized(config.lock_placement))),
+    ])
+    .gap(8.0);
     Box::new(
-        Column::new(children![
+        Row::new(children![
             Rectangle::new()
-                .width(height * 1.6)
-                .height(height)
+                .width(width)
+                .height(width / 1.6)
                 .fill(Image::contain_bitmap(bitmap))
-                .border(1.0, roles.rule)
+                .border(1.0, roles.rule),
+            caption,
         ])
         .width(content())
+        .gap(20.0)
         .align(Center),
     )
 }
@@ -300,31 +317,35 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
         roles,
         || PLAYER.with_borrow_mut(Playback::replay),
     );
-    let replay: Box<dyn Widget> = if settings.read.transition.kind == "random" && !reduced {
-        Box::new(
-            Column::new(vec![
-                replay,
-                Box::new(
-                    Text::new(humanized(effect))
-                        .size(theme::text::LABEL)
-                        .color(roles.graphite),
-                ),
-            ])
-            .gap(6.0)
-            .align(Center),
-        )
+    let detail = if reduced {
+        "Reduced motion".to_owned()
     } else {
-        replay
+        format!(
+            "{} · {} ms",
+            humanized(effect),
+            settings.read.transition.duration.as_millis()
+        )
     };
-    let width =
-        (content() - fixed(replay.width()) - 16.0).min(if short_window() { 176.0 } else { 288.0 });
+    let width = (content() - 196.0).min(if short_window() { 176.0 } else { 288.0 });
+    let caption = Column::new(children![
+        Text::new("Transition preview")
+            .size(theme::text::BODY)
+            .weight(theme::text::SEMIBOLD)
+            .color(roles.ink),
+        Text::new(detail)
+            .size(theme::text::LABEL)
+            .color(roles.graphite),
+        replay,
+    ])
+    .gap(6.0);
     let picture = Rectangle::new()
         .width(width)
         .height(width * 0.5)
         .fill(image)
         .border(1.0, roles.rule);
     Box::new(
-        Row::new(vec![Box::new(picture), replay])
+        Row::new(children![picture, caption])
+            .width(content())
             .gap(16.0)
             .align(Center),
     )

@@ -201,22 +201,22 @@ fn header(
     let mut lines = children![space(HEADER_INSET)];
     let compact_search = is_compact() && (ring::is_at("search") || settings.searching());
     if !short && !compact_search {
-        let pages = super::layout::visible_pages(crate::sources::compositor::active());
-        let index = pages
-            .iter()
-            .position(|p| p.name == page.name)
-            .unwrap_or_default()
-            + 1;
-        let context = if settings.searching() {
-            "ALL SETTINGS".to_owned()
+        let (icon, group) = if settings.searching() {
+            (crate::icon::Icon::Search, "All settings")
         } else {
-            format!("{index:02} / {}", page.group.to_uppercase())
+            (page.icon, page.group)
         };
-        let meta = Text::new(context)
-            .size(theme::text::LABEL_SMALL)
-            .weight(theme::text::SEMIBOLD)
-            .color(roles.link);
-        lines.push(Box::new(meta));
+        lines.push(Box::new(
+            Row::new(children![
+                icon.on(16.0, roles.link),
+                Text::new(group)
+                    .size(theme::text::LABEL)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(roles.link),
+            ])
+            .gap(8.0)
+            .align(Center),
+        ));
         lines.push(Box::new(space(theme::space::scaled(4.0))));
     }
     if compact_search {
