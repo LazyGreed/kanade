@@ -14,6 +14,17 @@ edge-top = "calendar open"
 - With the pointer over a Kanade surface, swipe with three fingers and lift. Use `swipe-left`, `swipe-right`, `swipe-up` or `swipe-down`. Kanade ignores cancelled swipes, near-diagonals and movement under 60 logical pixels along the main axis. The compositor must forward Wayland pointer gestures.
 - Move the pointer into the outer three logical pixels of a Kanade surface and stay there for half a second. Use `edge-top`, `edge-bottom`, `edge-left` or `edge-right`. Corners and drags do nothing. Move away and back to repeat.
 
+## Switch workspaces
+
+On Niri, Sway or Hyprland, add these mappings under `[gestures]` to switch workspaces on the focused display.
+
+```toml
+swipe-up = "workspace next"
+swipe-down = "workspace previous"
+```
+
+Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
+
 ## Desktop-wide and keyboard bindings
 
 Run `kanade gesture trigger swipe-right` to test the example. Bind that command to a key, swipe or hot edge in your compositor for use outside Kanade surfaces. Any configured name works. If the compositor already handles a swipe, it may withhold it from Kanade.
