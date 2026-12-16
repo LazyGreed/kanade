@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::{IpcCall, ipc_socket};
 
+pub(crate) mod api;
 mod community;
 mod completions;
 mod config_transfer;
@@ -102,6 +103,7 @@ pub enum Call {
     Reload,
     Validate,
     Status,
+    Capabilities,
     Modules,
 
     // a Module, turned on or off
@@ -147,6 +149,11 @@ pub fn parse(words: &[&str]) -> Result<(&'static Module, Call), Unparsed> {
         return Err(Unparsed::Usage);
     };
 
+    // The core module (always first) owns shell-wide queries.
+    if words == api::CAPABILITIES {
+        return Ok((&modules::ALL[0], Call::Capabilities));
+    }
+
     let mut unparsed = Unparsed::Usage;
 
     for (module, verb) in verbs().filter(|(_, verb)| verb.name == *name) {
@@ -179,6 +186,11 @@ struct Entry {
 // the name of a verb this process answers itself, with what it does and the form it takes
 const OWN: &[(&str, &str, &str)] = &[
     (
+        "api",
+        "Discover commands and script the running shell with JSON",
+        api::USAGE,
+    ),
+    (
         "motion",
         "Inspect deterministic synthetic Island motion without a running shell",
         crate::motion_inspect::USAGE,
@@ -199,10 +211,14 @@ config validate <file>
 config export [<file>]
 config inspect <file>
 config migrate <file> [<new-file>]
+config preview <file>
 config import <file>
+config restore <n> [--dry-run]
   export: write portable settings to a new file or stdout
   inspect: check a transfer and list keys without values
   migrate: convert old TOML to the current schema in a new file or on stdout
+  preview: show what an import would change without writing settings
+  restore: replace all Settings from backup <n> (0 to 999), or preview with --dry-run
   import: back up and merge into Settings, skipping keys in your config files
   <key>: a dotted key of `kanade config defaults`, like timings.hover
   <value>: text as it is for a key that takes text, else a TOML value, like 300, true or [1, 2]
@@ -213,11 +229,13 @@ config import <file>
     (
         "community",
         "Share appearance themes and temporary Desk widgets",
-        "community download <https-url> <file>
+        "community catalog [list | search <terms...> | inspect <id> | import <id> | apply <id>]
+community download <https-url> <file>
 community inspect <file>
 community import <file>
 community export theme <name> [<file>]
 community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
+  catalog: browse bundled entries or apply one by ID with import or apply
   download: validate and save a new file without applying it
   inspect: print the validated local theme or widget
   import: apply a local theme or show a widget for 1 to 3600 seconds
@@ -225,9 +243,14 @@ community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
     ),
     (
         "plugin",
-        "Inspect or run a local plugin",
+        "Inspect, run or manage local plugins",
         "plugin inspect <file>
-plugin run <file>",
+plugin run <file>
+plugin inspect-manifest <file>
+plugin enable <file>
+plugin inspect-named <name>
+plugin run-named <name>
+plugin disable <name>",
     ),
     (
         "preset",
@@ -552,6 +575,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
                 ExitCode::SUCCESS,
             );
         }
+        ["api", ..] => return api::run(&arguments[1..]),
         ["motion", "inspect", ref rest @ ..] => return crate::motion_inspect::run(rest),
         ["update"] => return crate::update::run(),
         ["doctor"] => return doctor::run(),
@@ -563,6 +587,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["sddm", "theme", "list"] => return sddm::list(),
         ["sddm", "theme", "info", name] => return sddm::info(name),
         ["sddm", "theme", "use", name] => return sddm::use_theme(name),
+        ["community", "catalog", ref args @ ..] => return community::catalog(args),
         ["community", "download", url, path] => return keyed(community::download(url, path)),
         ["community", "inspect", path] => return keyed(community::inspect(path)),
         ["community", "import", path] => return community::import(path),
@@ -600,7 +625,10 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ["config", "migrate", file, new] => {
             return keyed(config_transfer::migrate(file, Some(new)));
         }
+        ["config", "preview", file] => return keyed(config_transfer::preview(file)),
         ["config", "import", file] => return keyed(config_transfer::import(file)),
+        ["config", "restore", n, "--dry-run"] => return keyed(config_transfer::restore(n, true)),
+        ["config", "restore", n] => return keyed(config_transfer::restore(n, false)),
         ["niri-config", ref rest @ ..] => return niri_config(rest),
         ["umbriel-config", ref rest @ ..] => return umbriel_config(rest),
         _ => {}
@@ -662,43 +690,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         return waited(arguments, name, *timeout);
     }
 
-    // the shell runs elsewhere, so a path goes to it whole
-    let asked = match asked {
-        Call::Wallpaper(wallpaper::Request::Set(path, output)) => {
-            match std::path::absolute(&path) {
-                Ok(path) => Call::Wallpaper(wallpaper::Request::Set(path, output)),
-                Err(error) => {
-                    complain(&format!("kanade: {}: {error}", path.display()));
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        Call::Google(google::Request::SignIn(path)) => match std::path::absolute(&path) {
-            Ok(path) => Call::Google(google::Request::SignIn(path)),
-            Err(error) => {
-                complain(&format!("kanade: {}: {error}", path.display()));
-                return ExitCode::FAILURE;
-            }
-        },
-        asked => asked,
-    };
-    let arguments = match &asked {
-        Call::Wallpaper(request @ wallpaper::Request::Set(..)) => request.arguments(),
-        Call::Google(google::Request::SignIn(path)) => vec![
-            String::from("google-calendar"),
-            String::from("sign-in"),
-            path.to_string_lossy().into_owned(),
-        ],
-        _ => arguments.to_vec(),
-    };
-
-    // the user picks at their own pace
-    let reply = match asked {
-        Call::PickColor | Call::Screenshot(_) | Call::Gesture(gesture::Request::Record(_)) => {
-            call_waiting(&arguments)
-        }
-        _ => call(&arguments),
-    };
+    let reply = dispatch(asked, arguments);
 
     match reply {
         Ok(Reply::Done(text)) if text.is_empty() => ExitCode::SUCCESS,
@@ -712,6 +704,29 @@ pub fn run(arguments: &[String]) -> ExitCode {
             ExitCode::from(3)
         }
     }
+}
+
+fn dispatch(asked: Call, arguments: &[String]) -> Result<Reply, String> {
+    let absolute = |path: &std::path::Path| {
+        std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    // the shell runs elsewhere, so a path goes to it whole
+    let arguments = match asked {
+        Call::Wallpaper(wallpaper::Request::Set(path, output)) => {
+            wallpaper::Request::Set(absolute(&path)?, output).arguments()
+        }
+        Call::Google(google::Request::SignIn(path)) => vec![
+            String::from("google-calendar"),
+            String::from("sign-in"),
+            absolute(&path)?.to_string_lossy().into_owned(),
+        ],
+        // the user picks at their own pace
+        Call::PickColor | Call::Screenshot(_) | Call::Gesture(gesture::Request::Record(_)) => {
+            return call_waiting(arguments);
+        }
+        _ => return call(arguments),
+    };
+    call(&arguments)
 }
 
 // `kanade ui wait`: 0 once the node is there, 1 when `timeout` passes first or the shell refuses
@@ -1008,6 +1023,8 @@ pub fn call_within(arguments: &[String], patience: Duration) -> Result<Reply, St
 
 // what `call` says when no shell listens
 pub const NO_SHELL: &str = "no shell is running; start one with `kanade`";
+
+pub const LOCKED: &str = "the session is locked";
 
 // what the shell refuses the verbs of a Module that is off with
 pub fn module_off(name: &str) -> String {
