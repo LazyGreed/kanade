@@ -337,6 +337,32 @@ impl<const N: usize> Spring<N> {
 }
 
 impl Spring<1> {
+    // Cover 95% by halfway and finish exactly at the duration, even for long moves.
+    pub(crate) fn follow_bounded(&mut self, target: f32, duration: Duration, now: Instant) -> f32 {
+        let response = duration / 2;
+        if self.mode == Mode::Reduced || response.is_zero() {
+            *self = Self::new([target], self.mode);
+            return target;
+        }
+        if self
+            .start
+            .is_some_and(|start| now.saturating_duration_since(start) / 2 >= self.response)
+        {
+            self.arrive();
+        }
+        if self.target != [target] || (self.start.is_some() && self.response != response) {
+            self.damp(CRITICAL);
+            self.to([target], response, now);
+            // A critical leg is monotone when velocity lies between zero and w * distance.
+            let limit = self.w * self.a[0];
+            let velocity = self.initial_velocity[0].clamp(limit.min(0.0), limit.max(0.0));
+            self.initial_velocity[0] = velocity;
+            self.b[0] = limit - velocity;
+            return self.initial_position[0];
+        }
+        self.at(now)[0]
+    }
+
     // Express a blend from its other endpoint, including its velocity, when two segments trade.
     pub fn complement(&mut self) {
         self.target[0] = 1.0 - self.target[0];
@@ -598,6 +624,44 @@ mod tests {
 
     fn ms(ms: u64) -> Duration {
         Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn bounded_retarget_preserves_safe_velocity_and_limits_shorter_moves() {
+        let now = Instant::now();
+        let mut spring = Spring::new([0.0], Mode::Spring);
+        spring.follow_bounded(100.0, ms(180), now);
+        let mid = now + ms(20);
+        let [speed] = spring.velocity(mid);
+        assert!(speed > 0.0);
+        let shown = spring.follow_bounded(200.0, ms(180), mid);
+        assert_eq!(spring.velocity(mid), [speed]);
+        let closer = shown + 1.0;
+        assert_eq!(spring.follow_bounded(closer, ms(180), mid), shown);
+        let mut last = shown;
+        for tick in 1..=180 {
+            let value = spring.follow_bounded(closer, ms(180), mid + ms(tick));
+            assert!((last..=closer).contains(&value));
+            last = value;
+        }
+        assert_eq!(last, closer);
+    }
+
+    #[test]
+    fn bounded_opacity_reverses_monotonically_and_respects_speed() {
+        let now = Instant::now();
+        let mut spring = Spring::new([0.0], Mode::Spring);
+        spring.follow_bounded(1.0, ms(180), now);
+        let mid = now + ms(45);
+        let mut last = spring.follow_bounded(1.0, ms(180), mid);
+        assert!(last > 0.0 && last < 1.0);
+        assert_eq!(spring.follow_bounded(0.0, ms(90), mid), last);
+        for tick in 1..=90 {
+            let value = spring.follow_bounded(0.0, ms(90), mid + ms(tick));
+            assert!((0.0..=last).contains(&value));
+            last = value;
+        }
+        assert_eq!(last, 0.0);
     }
 
     #[test]
