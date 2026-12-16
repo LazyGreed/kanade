@@ -5,6 +5,7 @@ use crate::theme::SWATCHES;
 use toml::Value;
 
 mod style;
+mod wallpaper;
 
 const ACCENT: &str = "appearance.custom_accent";
 pub(super) const COLORS: &[&str] = &[
@@ -351,6 +352,7 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     for error in &errors {
         items.push(Box::new(notice(error, roles.warning)));
     }
+    items.extend(wallpaper::controls(a, settings, roles));
     items.extend(style::controls(&preview, settings, roles));
     for &(key, id) in theme_pack::FIELDS {
         let setting = setting(key).unwrap();
@@ -659,6 +661,7 @@ mod tests {
         }
         assert!(ring::has_stop("field Theme font search"));
         assert!(ring::has_stop("theme appearance.finish"));
+        assert!(ring::has_stop("theme follow wallpaper accent"));
         assert!(ring::has_stop("theme appearance.shape"));
         for &(key, id) in theme_pack::FIELDS {
             assert!(ring::has_stop(&format!("field {id}")));
