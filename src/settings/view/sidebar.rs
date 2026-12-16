@@ -1,4 +1,5 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use kanade_runtime::ui::{Role, Semantics};
@@ -13,7 +14,7 @@ use crate::settings::ring::{self, Stop};
 use crate::settings::{SEARCH, Settings, hover, search, turn_to};
 use crate::theme::{self, Palette};
 
-use super::{FIELD, fixed, hairline, hover_wash, left, outlined, scroll_id, sides};
+use super::{FIELD, fixed, left, outlined, scroll_id, sides};
 
 const COMPACT_BREAKPOINT: f32 = 820.0;
 const RAIL: f32 = 134.0;
@@ -78,21 +79,19 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
 
     // the pages are one stop: Up and Down turn to the one before or after
     let visible = visible_pages(crate::sources::compositor::active());
-    let current = visible.clone();
-    let adjacent = visible.clone();
     let at = visible
         .iter()
         .position(|page| page.name == settings.page)
         .unwrap_or(0);
-    let pages = ring::register(
-        Stop::new("pages")
-            .press(move || turn_to(current[at].name))
-            .step(move |direction| {
-                let next = (at as i32 + direction).clamp(0, adjacent.len() as i32 - 1);
+    let current = visible[at].name;
+    let adjacent = visible.clone();
+    let pages = ring::register(Stop::new("pages").press(move || turn_to(current)).step(
+        move |direction| {
+            let next = (at as i32 + direction).clamp(0, adjacent.len() as i32 - 1);
 
-                turn_to(adjacent[next as usize].name);
-            }),
-    );
+            turn_to(adjacent[next as usize].name);
+        },
+    ));
 
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
     let mut group = "";
@@ -100,8 +99,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
         let mut entry: Vec<Box<dyn Widget>> = Vec::new();
         if page.group != group {
             if !group.is_empty() {
-                items.push(Box::new(super::space(6.0)));
-                items.push(Box::new(hairline(nav_width(), roles)));
+                items.push(Box::new(super::space(12.0)));
             }
             group = page.group;
             entry.push(Box::new(
@@ -147,7 +145,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
     Rectangle::new()
         .width(sidebar_width())
         .height(Parent)
-        .fill(roles.paper)
+        .fill(roles.inset)
         .padding(Padding {
             top: SIDE_INSET,
             right: 0.0,
@@ -237,7 +235,7 @@ fn search_field(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         .width(nav_width())
         .height(ROW_HEIGHT)
         .fill(if settings.is_hovered("search") {
-            roles.inset
+            theme::mix(roles.paper, roles.inset, 0.6)
         } else {
             roles.paper
         })
@@ -297,11 +295,21 @@ fn nav(
     };
     let inset = if compact { 6.0 } else { NAV_INSET };
     let width = nav_width() - 2.0 * inset - if compact { 0.0 } else { GLYPH + GAP };
-    let label = super::wrapped(label.color(ink), width);
-    let height = ROW_HEIGHT.max(fixed(Widget::height(&label)) + 12.0);
+    let label = label.color(ink).wrap_anywhere();
+    let text_height = label_height(name, weight, width, || label.height_in(width));
+    let height = ROW_HEIGHT.max(text_height + 12.0);
+    let label = Rectangle::new()
+        .width(width)
+        .height(text_height)
+        .child(label);
+    let background = theme::mix(
+        roles.inset,
+        roles.paper,
+        if hovered { 1.0 } else { selected },
+    );
     let mut children = children![
         Rectangle::new().width(3.0).height(height).fill(theme::mix(
-            if hovered { roles.inset } else { roles.paper },
+            background,
             roles.cobalt,
             selected
         )),
@@ -317,11 +325,7 @@ fn nav(
     let row = Rectangle::new()
         .width(nav_width())
         .height(height)
-        .fill(theme::mix(
-            roles.paper,
-            hover_wash(roles),
-            if hovered { 1.0 } else { selected },
-        ))
+        .fill(background)
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(name, inside))
         .semantics(|| {
@@ -337,6 +341,24 @@ fn nav(
     Box::new(match ring.filter(|_| shown) {
         Some(token) => row.border(super::RING, super::focus_color(token, roles)),
         None => row,
+    })
+}
+
+// The shell font is fixed at startup. Keep just the last wrap width per page and weight.
+fn label_height(name: &'static str, weight: u16, width: f32, measure: impl FnOnce() -> f32) -> f32 {
+    type Measurements = HashMap<(&'static str, u16), (f32, f32)>;
+    thread_local! {
+        static HEIGHTS: RefCell<Measurements> = RefCell::default();
+    }
+    HEIGHTS.with_borrow_mut(|heights| {
+        if let Some(&(previous, height)) = heights.get(&(name, weight))
+            && previous == width
+        {
+            return height;
+        }
+        let height = measure();
+        heights.insert((name, weight), (width, height));
+        height
     })
 }
 
@@ -358,6 +380,17 @@ fn reveal_token(visit: u64, focus: Option<u64>, size: (f32, f32)) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_pages_reuses_wrap_height_until_width_or_weight_changes() {
+        assert_eq!(label_height("example", 500, 120.0, || 36.0), 36.0);
+        assert_eq!(label_height("example", 600, 120.0, || 40.0), 40.0);
+        assert_eq!(
+            label_height("example", 500, 120.0, || panic!("remeasured")),
+            36.0
+        );
+        assert_eq!(label_height("example", 500, 220.0, || 18.0), 18.0);
+    }
 
     #[test]
     fn direct_open_and_arrow_steps_reveal_once_per_visit() {
