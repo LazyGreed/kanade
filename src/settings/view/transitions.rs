@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::{PAGES, Settings, content};
-use crate::island::motion::Mode;
+use crate::island::motion::{Mode, Spring};
 
 thread_local! {
     static MOTION: RefCell<Option<Motion>> = const { RefCell::new(None) };
@@ -14,50 +14,13 @@ struct Motion {
     duration: Duration,
     page: usize,
     width: f32,
-    slide: Tween,
-    selection: HashMap<&'static str, Tween>,
-    heights: HashMap<usize, Tween>,
+    slide: Spring<1>,
+    selection: HashMap<&'static str, Spring<1>>,
+    heights: HashMap<usize, Spring<1>>,
 }
 
-struct Tween {
-    start: Instant,
-    from: f32,
-    to: f32,
-}
-
-impl Tween {
-    fn settled(value: f32, now: Instant) -> Self {
-        Self {
-            start: now,
-            from: value,
-            to: value,
-        }
-    }
-
-    fn sample(&mut self, target: f32, now: Instant, duration: Duration) -> f32 {
-        if self.from == target && self.to == target {
-            return target;
-        }
-        let elapsed = now.saturating_duration_since(self.start);
-        let shown = if duration.is_zero() {
-            target
-        } else if elapsed >= duration || self.from == self.to {
-            self.to
-        } else {
-            let remaining = 1.0 - elapsed.as_secs_f32() / duration.as_secs_f32();
-            self.to + (self.from - self.to) * remaining.powi(3)
-        };
-        if self.to != target || shown == target {
-            self.start = now;
-            self.from = shown;
-            self.to = target;
-        }
-        shown
-    }
-}
-
-fn animate(tween: &mut Tween, target: f32, now: Instant, duration: Duration) -> f32 {
-    let value = tween.sample(target, now, duration);
+fn animate(spring: &mut Spring<1>, target: f32, now: Instant, duration: Duration) -> f32 {
+    let value = spring.follow_bounded(target, duration, now);
     if value != target {
         kanade_runtime::request_frame();
     }
@@ -71,7 +34,7 @@ impl Motion {
             duration: Duration::ZERO,
             page,
             width,
-            slide: Tween::settled(0.0, now),
+            slide: Spring::new([0.0], Mode::Spring),
             selection: HashMap::new(),
             heights: HashMap::new(),
         }
@@ -81,9 +44,10 @@ impl Motion {
         if self.page != page || self.width != width {
             self.heights.clear();
         }
-        if self.page != page {
+        // Rapid navigation keeps the incoming page moving from its visible offset.
+        if self.page != page && self.slide.settled(now) {
             let offset = if page > self.page { 16.0 } else { -16.0 };
-            self.slide = Tween::settled(offset, now);
+            self.slide = Spring::new([offset], Mode::Spring);
         }
         self.page = page;
         self.width = width;
@@ -114,7 +78,7 @@ pub(super) fn begin(settings: &Settings) -> f32 {
         if settings.theme_pack.is_some() {
             motion.heights.clear();
         }
-        motion.duration = config.animation_duration(Duration::from_millis(180));
+        motion.duration = config.animation_timings().surface_change;
         animate(&mut motion.slide, 0.0, now, motion.duration)
     })
 }
@@ -123,22 +87,22 @@ pub(super) fn selection(name: &'static str, selected: bool) -> f32 {
     let target = if selected { 1.0 } else { 0.0 };
     MOTION.with_borrow_mut(|state| {
         let Some(motion) = state else { return target };
-        let tween = motion
+        let spring = motion
             .selection
             .entry(name)
-            .or_insert_with(|| Tween::settled(target, motion.now));
-        animate(tween, target, motion.now, motion.duration)
+            .or_insert_with(|| Spring::new([target], Mode::Spring));
+        animate(spring, target, motion.now, motion.duration)
     })
 }
 
 pub(super) fn height(index: usize, target: f32) -> f32 {
     MOTION.with_borrow_mut(|state| {
         let Some(motion) = state else { return target };
-        let tween = motion
+        let spring = motion
             .heights
             .entry(index)
-            .or_insert_with(|| Tween::settled(target, motion.now));
-        animate(tween, target, motion.now, motion.duration)
+            .or_insert_with(|| Spring::new([target], Mode::Spring));
+        animate(spring, target, motion.now, motion.duration)
     })
 }
 
@@ -150,29 +114,53 @@ mod tests {
     fn navigation_follows_order_and_discards_old_section_sizes() {
         let now = Instant::now();
         let mut motion = Motion::new(1, 500.0, now);
-        assert_eq!(motion.slide.to, 0.0);
-        motion.heights.insert(0, Tween::settled(100.0, now));
+        assert_eq!(motion.slide.target()[0], 0.0);
+        motion.heights.insert(0, Spring::new([100.0], Mode::Spring));
         motion.navigate(3, 500.0, now);
-        assert!(motion.slide.from > 0.0 && motion.heights.is_empty());
+        assert!(motion.slide.at(now)[0] > 0.0 && motion.heights.is_empty());
         motion.navigate(0, 500.0, now);
-        assert!(motion.slide.from < 0.0);
-        motion.heights.insert(0, Tween::settled(200.0, now));
+        assert!(motion.slide.at(now)[0] < 0.0);
+        motion.heights.insert(0, Spring::new([200.0], Mode::Spring));
         motion.navigate(0, 600.0, now);
         assert!(motion.heights.is_empty());
+    }
+
+    #[test]
+    fn navigation_during_a_slide_keeps_position_and_velocity() {
+        let now = Instant::now();
+        let mut motion = Motion::new(1, 500.0, now);
+        motion.navigate(2, 500.0, now);
+        motion
+            .slide
+            .follow_bounded(0.0, Duration::from_millis(180), now);
+        let mid = now + Duration::from_millis(40);
+        let slide = motion.slide;
+        motion.navigate(1, 500.0, mid);
+        assert_eq!(motion.slide.at(mid), slide.at(mid));
+        assert_eq!(motion.slide.velocity(mid), slide.velocity(mid));
     }
 
     #[test]
     fn interruption_continues_from_visible_height_and_reduced_motion_settles() {
         let now = Instant::now();
         let duration = Duration::from_millis(180);
-        let mut tween = Tween::settled(100.0, now);
-        assert_eq!(tween.sample(200.0, now, duration), 100.0);
+        let mut spring = Spring::new([100.0], Mode::Spring);
+        assert_eq!(spring.follow_bounded(200.0, duration, now), 100.0);
         let mid = now + duration / 2;
-        let shown = tween.sample(200.0, mid, duration);
+        let shown = spring.follow_bounded(200.0, duration, mid);
         assert!((100.0..200.0).contains(&shown));
-        assert_eq!(tween.sample(100.0, mid, duration), shown);
-        assert_eq!(tween.sample(100.0, mid + duration, duration), 100.0);
-        assert_eq!(tween.sample(200.0, mid + duration, Duration::ZERO), 200.0);
-        assert_eq!(tween.sample(200.0, mid + duration, duration), 200.0);
+        assert_eq!(spring.follow_bounded(100.0, duration, mid), shown);
+        assert_eq!(
+            spring.follow_bounded(100.0, duration, mid + duration),
+            100.0
+        );
+        assert_eq!(
+            spring.follow_bounded(200.0, Duration::ZERO, mid + duration),
+            200.0
+        );
+        assert_eq!(
+            spring.follow_bounded(200.0, duration, mid + duration),
+            200.0
+        );
     }
 }
