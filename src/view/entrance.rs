@@ -10,16 +10,20 @@ use crate::config;
 use crate::island::fade::section_pose;
 
 thread_local! {
-    // Section arrival and outer opacity of the form being built; outside a form both are whole.
-    static ARRIVED: Cell<(f32, f32)> = const { Cell::new((1.0, 1.0)) };
+    // The current form's arrival, outer opacity and whether its playback mark paints separately.
+    static ARRIVED: Cell<(f32, f32, bool)> = const { Cell::new((1.0, 1.0, false)) };
 }
 
 // Restore the enclosing form's section pose and opacity after building this one.
-pub(super) struct Entrance((f32, f32));
+pub(super) struct Entrance((f32, f32, bool));
 
 impl Entrance {
-    pub(super) fn take(arrived: f32, opacity: f32) -> Entrance {
-        Entrance(ARRIVED.replace((arrived, opacity)))
+    pub(super) fn take(arrived: f32, opacity: f32, shared_state: bool) -> Entrance {
+        Entrance(ARRIVED.replace((arrived, opacity, shared_state)))
+    }
+
+    pub(super) fn shared_state() -> bool {
+        ARRIVED.get().2
     }
 }
 
@@ -34,10 +38,30 @@ impl Drop for Entrance {
  * motion only fades it, with the form
  */
 pub(crate) fn rise(section: usize, widget: impl Widget + 'static) -> Rise {
-    let (arrived, opacity) = ARRIVED.get();
+    let (arrived, opacity, _) = ARRIVED.get();
     let (along, lift) = section_pose(section, arrived, config::get().island.motion);
     Rise::new(widget)
         .opacity(along)
         .lift(lift)
         .inert(opacity * along < 0.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Entrance;
+
+    #[test]
+    fn shared_playback_mark_is_scoped_to_one_form() {
+        assert!(!Entrance::shared_state());
+        {
+            let _player = Entrance::take(0.4, 0.2, true);
+            assert!(Entrance::shared_state());
+            {
+                let _other = Entrance::take(1.0, 1.0, false);
+                assert!(!Entrance::shared_state());
+            }
+            assert!(Entrance::shared_state());
+        }
+        assert!(!Entrance::shared_state());
+    }
 }

@@ -56,7 +56,7 @@ use self::forms::{small_form, split, surface};
 use self::hud::hud;
 pub(crate) use self::input::{claim, collapse, input_area, key, open, pin};
 use self::input::{expand, hover, moved_to, press, route, set_armed, set_segment, wheel};
-pub(crate) use self::media::{Change, state, tile};
+pub(crate) use self::media::{Change, tile};
 pub(crate) use self::rest::time_peek;
 use self::rest::{bare, has_battery, placeholder, rest};
 use self::satellites::satellites;
@@ -65,6 +65,15 @@ pub(crate) use self::shape::{canvas, hang, largest, shape, tray_slots, upright};
 pub(crate) use self::standing::time_peek as time_peek_upright;
 pub(crate) use self::status::bar;
 pub(crate) use self::toast::toast_tile;
+
+// The expanded player reserves its top-right corner while the shared mark travels.
+pub(crate) fn state(change: Change, ink: kanade_runtime::Color) -> kanade_runtime::Row {
+    if Entrance::shared_state() {
+        kanade_runtime::Row::new(Vec::new())
+    } else {
+        media::state(change, ink)
+    }
+}
 
 /*
  * sizes the Island to the outputs, the settings and today's next event, redrawing
@@ -93,6 +102,7 @@ pub(crate) fn resize(island: &mut Write<IslandService>) {
 
 // the Island's body and output size as last drawn, for positioning wallpaper actions
 struct Placed {
+    compact: Option<artwork::Compact>,
     body: (f32, f32),
     screen: (f32, f32),
 }
@@ -115,10 +125,17 @@ fn window_origin(screen: (u32, u32), anchor: Anchor, window: (f32, f32)) -> (f32
     )
 }
 
-fn placed(monitor: &Monitor, anchor: Anchor, window: (f32, f32), body: Rect) {
+fn placed(
+    monitor: &Monitor,
+    anchor: Anchor,
+    window: (f32, f32),
+    body: Rect,
+    compact: Option<artwork::Compact>,
+) {
     let screen = (monitor.width, monitor.height);
     let origin = window_origin(screen, anchor, window);
     let placed = Placed {
+        compact,
         body: (origin.0 + body.x, origin.1 + body.y),
         screen: (screen.0 as f32, screen.1 as f32),
     };
@@ -501,7 +518,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
 
     if let Some(opacity) = session {
         let open = presentation == Presentation::Expanded(Surface::Session);
-        let _entrance = Entrance::take(island.arrival(&monitor.name, now), opacity);
+        let _entrance = Entrance::take(island.arrival(&monitor.name, now), opacity, false);
         let menu = surfaces::session::surface(
             monitor.width as f32,
             open,
@@ -589,13 +606,23 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let launcher_open =
         island.presentation(&monitor.name) == Presentation::Expanded(Surface::Launcher);
 
-    let cover = artwork::shared(&island, &monitor.name, body_rect.height, now);
+    let compact = if !settled && !hang.sideways() && cluster.is_none() {
+        artwork::compact(
+            &monitor.name,
+            presentation,
+            &content,
+            frame.primary.as_ref(),
+        )
+    } else {
+        None
+    };
+    let cover = artwork::shared(&island, &monitor.name, body_rect, compact.as_ref(), now);
     let (holder, room) = form_holder(
         &island,
         monitor,
         content,
         (body_rect, hang),
-        cover.as_ref().map(|(_, shift)| *shift),
+        cover.as_ref().map(|(_, slot)| *slot),
         cluster.as_ref(),
         now,
     );
@@ -661,11 +688,11 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         );
     }
 
-    let compact = island.compact_width(&monitor.name, None);
+    let compact_width = island.compact_width(&monitor.name, None);
     let (hover, track) = hover_target(
         &monitor.name,
         area,
-        (room, compact),
+        (room, compact_width),
         hang,
         canvas,
         peeks,
@@ -752,7 +779,13 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         content = content.scale(swell).translate(shift_x, shift_y);
     }
 
-    placed(monitor, place.anchor, window, scene.in_window(body_rect));
+    placed(
+        monitor,
+        place.anchor,
+        window,
+        scene.in_window(body_rect),
+        compact,
+    );
 
     // where the pointer reaches in this window: the Island's area, and the Dock's if merged
     let reach: Vec<_> = scene
@@ -893,7 +926,7 @@ fn form_holder(
     monitor: &Monitor,
     content: [Option<(Content, f32)>; 2],
     (body, hang): (Rect, geometry::Hang),
-    cover_shift: Option<f32>,
+    slot: Option<artwork::Slot>,
     cluster: Option<&Cluster>,
     now: Instant,
 ) -> (Rectangle, f32) {
@@ -904,13 +937,13 @@ fn form_holder(
         .width(body.width)
         .height(body.height)
         .translate(island.surface_offset(&monitor.name, now), 0.0);
-    let mut holder = if cover_shift.is_some() || room > 0.0 && !hang.sideways() {
+    let mut holder = if slot.is_some() || room > 0.0 && !hang.sideways() {
         holder.align_child(Start, Start)
     } else {
         holder.align_child(Center, Start)
     };
 
-    // at most one shows at a time, the crossfade hands over through nothing
+    // The outgoing and incoming forms meet at a single crossover.
     {
         let _room = Room::take(room);
         // `Crossfade::shown` never shows both, so the first is the one leaving
@@ -924,36 +957,42 @@ fn form_holder(
         let _entrance = Entrance::take(
             island.arrival(&monitor.name, now),
             shown.as_ref().map_or(0.0, |(_, opacity)| *opacity),
+            matches!(slot, Some(artwork::Slot::Compact { .. })),
         );
 
         if let Some((content, opacity)) = shown
-            && let Some(form) = split(
-                island,
-                &content,
-                island.track(&monitor.name),
-                &monitor.name,
-                island.swap(&monitor.name, now),
-                now,
-            )
-            .or_else(|| {
-                small_form(
-                    island,
-                    &content,
-                    island.track(&monitor.name),
-                    now,
-                    cover_shift.is_some(),
-                )
-            })
-            .or_else(|| surface(&monitor.name, &content, island, now, cover_shift.is_some()))
-            .or_else(|| surfaces::tray::strip(&monitor.name, content.presentation))
-            .or_else(|| rest(&monitor.name, &content))
-            .or_else(|| placeholder(&content))
+            && let Some(form) = slot
+                .and_then(|slot| slot.title(&content))
+                .or_else(|| {
+                    split(
+                        island,
+                        &content,
+                        island.track(&monitor.name),
+                        &monitor.name,
+                        island.swap(&monitor.name, now),
+                        now,
+                    )
+                })
+                .or_else(|| {
+                    small_form(
+                        island,
+                        &content,
+                        island.track(&monitor.name),
+                        now,
+                        slot.is_some(),
+                    )
+                })
+                .or_else(|| surface(&monitor.name, &content, island, now, slot.is_some()))
+                .or_else(|| surfaces::tray::strip(&monitor.name, content.presentation))
+                .or_else(|| rest(&monitor.name, &content))
+                .or_else(|| placeholder(&content))
         {
-            let form = if let Some(shift) = cover_shift
+            let form = if let Some(artwork::Slot::Peek(shift)) = slot
                 && content.presentation == Presentation::Peek
             {
                 form.translate(shift, 0.0)
-            } else if !matches!(content.presentation, Presentation::Expanded(_))
+            } else if slot.is_none()
+                && !matches!(content.presentation, Presentation::Expanded(_))
                 && config::get().animation_timings().motion == crate::island::motion::Mode::Spring
             {
                 let mut target = shape::shape(content.presentation);

@@ -11,12 +11,8 @@ use std::time::{Duration, Instant};
 
 use super::motion::{Mode, Spring};
 
-// Dynamic Island crossfade choreography windows:
-// old content dissolves briskly before the morph apex (0.0..OUT_END), leaving a brief clean beat
-// while the pill transforms, then new content enters crisply at the apex (IN_START..IN_END).
+// Both legs meet at one instant. A title swap stays symmetric about its midpoint.
 const CROSSOVER: f32 = 0.45;
-const OUT_END: f32 = 0.38;
-const IN_START: f32 = 0.50;
 const IN_END: f32 = 0.92;
 
 // Sections rise in order while content arrives; long Surfaces share the last section's start.
@@ -32,15 +28,8 @@ pub fn section_pose(section: usize, arrival: f32, mode: Mode) -> (f32, f32) {
     (opacity, lift)
 }
 
-// Brisk outgoing curve: clears old content ahead of the morph apex so text never smears in transit.
-fn fade_out(progress: f32) -> f32 {
-    let raw = (1.0 - progress / OUT_END).clamp(0.0, 1.0);
-    raw * raw
-}
-
-// Crisp ease-out incoming curve: enters cleanly at the apex of the morph and locks in before the tail.
-fn fade_in(progress: f32) -> f32 {
-    let raw = ((progress - IN_START) / (IN_END - IN_START)).clamp(0.0, 1.0);
+fn fade_in(progress: f32, start: f32) -> f32 {
+    let raw = ((progress - start) / (IN_END - start)).clamp(0.0, 1.0);
     1.0 - (1.0 - raw).powi(3)
 }
 
@@ -92,11 +81,7 @@ impl<T: InPlace> Crossfade<T> {
     }
 
     fn remaining(&self, progress: f32) -> f32 {
-        if self.exit_x == 0.0 {
-            fade_out(progress)
-        } else {
-            1.0 - (progress / CROSSOVER).clamp(0.0, 1.0).powi(2)
-        }
+        1.0 - (progress / CROSSOVER).clamp(0.0, 1.0).powi(2)
     }
 
     pub fn outgoing(&self, progress: f32) -> Option<&T> {
@@ -164,11 +149,8 @@ impl<T: InPlace> Crossfade<T> {
     fn enter(&self, progress: f32) -> f32 {
         if self.from.is_none() {
             1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
-        } else if self.exit_x != 0.0 {
-            let share = ((progress - CROSSOVER) / (IN_END - CROSSOVER)).clamp(0.0, 1.0);
-            1.0 - (1.0 - share).powi(3)
         } else {
-            fade_in(progress)
+            fade_in(progress, CROSSOVER)
         }
     }
 
@@ -318,8 +300,8 @@ impl<T: InPlace> Dissolve<T> {
 pub fn swap<T: PartialEq>(from: Option<(T, f32)>, to: T, rise: f32) -> (T, f32) {
     match from {
         Some((from, opacity)) if from == to => (to, opacity + (1.0 - opacity) * rise),
-        Some((from, opacity)) if rise < 0.5 => (from, opacity * fade_in(1.0 - rise)),
-        Some(_) => (to, fade_in(rise)),
+        Some((from, opacity)) if rise < 0.5 => (from, opacity * fade_in(1.0 - rise, 0.5)),
+        Some(_) => (to, fade_in(rise, 0.5)),
         None => (to, 1.0),
     }
 }
@@ -374,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_reversal_or_an_empty_handoff_recovers_immediately() {
-        for progress in [0.2, 0.44] {
+        for progress in [0.2, 0.44, CROSSOVER] {
             let mut fade = Crossfade::new(1);
             fade.to(2, 0.0, 0.0);
             let before = showing(&fade, progress);
@@ -480,14 +462,14 @@ mod tests {
         fade.to(2, 0.0, 0.0);
         fade.rebase(0.2);
         assert_eq!(fade.arrival(0.0), 1.0);
-        assert_eq!(fade.arrival(0.5), 0.0);
+        assert_eq!(fade.arrival(CROSSOVER), 0.0);
         assert!(fade.arrival(0.75) > 0.0 && fade.arrival(0.75) < 1.0);
 
         fade.to(3, 0.75, 0.0);
         let frozen = fade.arrival(0.2);
         fade.rebase(0.2);
         assert_eq!(fade.arrival(0.0), frozen);
-        assert_eq!(fade.arrival(0.5), 0.0);
+        assert_eq!(fade.arrival(CROSSOVER), 0.0);
     }
 
     #[test]
@@ -506,27 +488,16 @@ mod tests {
     }
 
     #[test]
-    fn choreography_dissolves_old_before_apex_and_enters_new_at_apex() {
+    fn ordinary_handoffs_have_no_empty_interval_or_overlap() {
         let mut fade = Crossfade::new(1);
         fade.to(2, 0.0, 0.0);
-
-        // Old content is visible early, gone by OUT_END, and never overlaps new content.
-        assert!(fade.outgoing(0.15).is_some());
-        assert!(fade.outgoing(OUT_END).is_none());
-        assert_eq!(fade.shown(0.44), [None, None]);
-
-        // New content begins cleanly at IN_START and reaches full opacity by IN_END.
-        assert_eq!(fade.shown(IN_START), [None, None]);
-        let [from, to] = fade.shown(0.7);
-        assert!(from.is_none());
-        assert!(to.is_some_and(|(v, o)| v == 2 && o > 0.5 && o < 1.0));
+        assert!(showing(&fade, 0.25) > 0.6);
         assert_eq!(fade.shown(IN_END), [None, Some((2, 1.0))]);
-
-        // Across the entire morph, at most one side is ever visible.
-        for step in 0..=100 {
-            let p = step as f32 / 100.0;
+        for step in 0..=1000 {
+            let p = step as f32 / 1000.0;
             let [a, b] = fade.shown(p);
-            assert!(!(a.is_some() && b.is_some()), "overlap at p={p}");
+            assert_eq!(a.is_some(), p < CROSSOVER, "outgoing at p={p}");
+            assert_eq!(b.is_some(), p > CROSSOVER, "incoming at p={p}");
         }
     }
 }
