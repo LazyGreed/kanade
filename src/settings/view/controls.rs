@@ -185,6 +185,12 @@ pub(crate) fn section_view(
 ) -> Column {
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
 
+    if rows
+        .iter()
+        .any(|row| matches!(row, Line::Key("animation.damping")))
+    {
+        items.extend(super::studio::rows(settings, roles));
+    }
     if rows.iter().any(|row| lock_preview_row(row)) {
         items.push(lock_preview(&settings.read, roles));
     }
@@ -1173,15 +1179,12 @@ pub(crate) fn control(
                         choose,
                     )
                 }
-                "island.layout" => cards(
-                    id,
-                    options,
-                    chosen,
-                    settings,
-                    roles,
-                    |option| activity_editor::preview(option, roles),
-                    choose,
-                ),
+                "island.layout" => {
+                    return (
+                        activity_editor::layout(id, chosen, settings, roles, choose),
+                        false,
+                    );
+                }
                 "appearance.motion" => cards(
                     id,
                     options,
@@ -1988,6 +1991,7 @@ thread_local! {
 
 pub(in crate::settings) fn release_drawings() {
     motion::clear();
+    super::studio::clear();
     DRAWINGS.take();
 }
 
@@ -2163,6 +2167,21 @@ fn spring_paths(
     )
 }
 
+pub(super) fn save_number(key: &'static str, value: u64) {
+    let entry = (path(key, None), Some(Value::Integer(value as i64)));
+    if key == "animation.damping" && !Settings::read().read.custom_motion {
+        change_all(vec![
+            entry,
+            (
+                path("appearance.motion", None),
+                Some(Value::String("custom".into())),
+            ),
+        ]);
+    } else {
+        change(entry.0, entry.1);
+    }
+}
+
 // a number: `-`, the number to type over and its unit, `+`, in one outlined capsule; Up and Down step it, and Tab reaches `-` and `+`
 pub(crate) fn stepper(
     setting: &'static Setting,
@@ -2185,18 +2204,7 @@ pub(crate) fn stepper(
     let to = move |value: u64| {
         move || {
             let value = value.clamp(least, most);
-            let entry = (path(key, None), Some(Value::Integer(value as i64)));
-            if key == "animation.damping" && !Settings::read().read.custom_motion {
-                change_all(vec![
-                    entry,
-                    (
-                        path("appearance.motion", None),
-                        Some(Value::String("custom".into())),
-                    ),
-                ]);
-            } else {
-                change(entry.0, entry.1);
-            }
+            save_number(key, value);
         }
     };
     // a typed number is the user's own, so one outside the range is refused rather than quietly

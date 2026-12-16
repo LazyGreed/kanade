@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::{PAGES, Settings, content};
+use super::{PAGES, Settings, content, studio};
 use crate::island::motion::{Mode, Spring};
 
 thread_local! {
@@ -14,17 +14,131 @@ struct Motion {
     duration: Duration,
     page: usize,
     width: f32,
-    slide: Spring<1>,
-    selection: HashMap<&'static str, Spring<1>>,
-    heights: HashMap<usize, Spring<1>>,
+    easing: Easing,
+    slide: Leg,
+    selection: HashMap<&'static str, Leg>,
+    heights: HashMap<usize, Leg>,
 }
 
-fn animate(spring: &mut Spring<1>, target: f32, now: Instant, duration: Duration) -> f32 {
-    let value = spring.follow_bounded(target, duration, now);
-    if value != target {
-        kanade_runtime::request_frame();
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Easing {
+    Spring(f32),
+    Bezier([f32; 4]),
+}
+
+fn bezier([x1, y1, x2, y2]: [f32; 4], time: f32) -> f32 {
+    if time <= 0.0 || time >= 1.0 {
+        return time.clamp(0.0, 1.0);
     }
-    value
+    let axis = |t: f32, a, b| 3.0 * t * (1.0 - t) * ((1.0 - t) * a + t * b) + t * t * t;
+    // Solve x(t) for elapsed time before sampling y, including vertical tangents.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..20 {
+        let t = (lo + hi) * 0.5;
+        if axis(t, x1, x2) < time {
+            lo = t;
+        } else {
+            hi = t;
+        }
+    }
+    axis((lo + hi) * 0.5, y1, y2)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Leg {
+    Spring(Spring<1>),
+    Bezier {
+        handles: [f32; 4],
+        from: f32,
+        to: f32,
+        start: Instant,
+        duration: Duration,
+    },
+}
+
+impl Leg {
+    fn new(value: f32) -> Self {
+        Self::Spring(Spring::new([value], Mode::Spring))
+    }
+
+    pub(super) fn preview(easing: Easing, duration: Duration, now: Instant) -> Self {
+        let mut leg = Self::new(0.0);
+        leg.retarget(1.0, easing, duration, now);
+        leg
+    }
+
+    fn retarget(&mut self, target: f32, easing: Easing, duration: Duration, now: Instant) {
+        if duration.is_zero() {
+            *self = Self::new(target);
+            return;
+        }
+        if self.target() == target {
+            return;
+        }
+        let from = self.at(now);
+        *self = match easing {
+            Easing::Spring(damping) => {
+                let mut spring = match *self {
+                    Self::Spring(spring) => spring,
+                    _ => Spring::new([from], Mode::Spring),
+                };
+                spring.damp(damping);
+                spring.to([target], duration / 2, now);
+                Self::Spring(spring)
+            }
+            Easing::Bezier(handles) => Self::Bezier {
+                handles,
+                from,
+                to: target,
+                start: now,
+                duration,
+            },
+        };
+    }
+
+    fn target(self) -> f32 {
+        match self {
+            Self::Spring(s) => s.target()[0],
+            Self::Bezier { to, .. } => to,
+        }
+    }
+
+    pub(super) fn settled(self, now: Instant) -> bool {
+        match self {
+            Self::Spring(s) => s.settled(now),
+            Self::Bezier {
+                start, duration, ..
+            } => now.saturating_duration_since(start) >= duration,
+        }
+    }
+
+    pub(super) fn at(self, now: Instant) -> f32 {
+        match self {
+            Self::Spring(s) => s.at(now)[0],
+            Self::Bezier {
+                handles,
+                from,
+                to,
+                start,
+                duration,
+            } => {
+                let elapsed = now.saturating_duration_since(start);
+                if elapsed >= duration {
+                    return to;
+                }
+                from + (to - from) * bezier(handles, elapsed.as_secs_f32() / duration.as_secs_f32())
+            }
+        }
+    }
+}
+
+fn animate(leg: &mut Leg, target: f32, now: Instant, duration: Duration, easing: Easing) -> f32 {
+    leg.retarget(target, easing, duration, now);
+    if leg.settled(now) {
+        return target;
+    }
+    kanade_runtime::request_frame();
+    leg.at(now)
 }
 
 impl Motion {
@@ -34,7 +148,8 @@ impl Motion {
             duration: Duration::ZERO,
             page,
             width,
-            slide: Spring::new([0.0], Mode::Spring),
+            easing: Easing::Spring(1.0),
+            slide: Leg::new(0.0),
             selection: HashMap::new(),
             heights: HashMap::new(),
         }
@@ -47,7 +162,7 @@ impl Motion {
         // Rapid navigation keeps the incoming page moving from its visible offset.
         if self.page != page && self.slide.settled(now) {
             let offset = if page > self.page { 16.0 } else { -16.0 };
-            self.slide = Spring::new([offset], Mode::Spring);
+            self.slide = Leg::new(offset);
         }
         self.page = page;
         self.width = width;
@@ -79,7 +194,8 @@ pub(super) fn begin(settings: &Settings) -> f32 {
             motion.heights.clear();
         }
         motion.duration = config.animation_timings().surface_change;
-        animate(&mut motion.slide, 0.0, now, motion.duration)
+        motion.easing = studio::easing(config.island.damping);
+        animate(&mut motion.slide, 0.0, now, motion.duration, motion.easing)
     })
 }
 
@@ -87,22 +203,22 @@ pub(super) fn selection(name: &'static str, selected: bool) -> f32 {
     let target = if selected { 1.0 } else { 0.0 };
     MOTION.with_borrow_mut(|state| {
         let Some(motion) = state else { return target };
-        let spring = motion
+        let leg = motion
             .selection
             .entry(name)
-            .or_insert_with(|| Spring::new([target], Mode::Spring));
-        animate(spring, target, motion.now, motion.duration)
+            .or_insert_with(|| Leg::new(target));
+        animate(leg, target, motion.now, motion.duration, motion.easing).clamp(0.0, 1.0)
     })
 }
 
 pub(super) fn height(index: usize, target: f32) -> f32 {
     MOTION.with_borrow_mut(|state| {
         let Some(motion) = state else { return target };
-        let spring = motion
+        let leg = motion
             .heights
             .entry(index)
-            .or_insert_with(|| Spring::new([target], Mode::Spring));
-        animate(spring, target, motion.now, motion.duration)
+            .or_insert_with(|| Leg::new(target));
+        animate(leg, target, motion.now, motion.duration, motion.easing).max(0.0)
     })
 }
 
@@ -114,13 +230,13 @@ mod tests {
     fn navigation_follows_order_and_discards_old_section_sizes() {
         let now = Instant::now();
         let mut motion = Motion::new(1, 500.0, now);
-        assert_eq!(motion.slide.target()[0], 0.0);
-        motion.heights.insert(0, Spring::new([100.0], Mode::Spring));
+        assert_eq!(motion.slide.target(), 0.0);
+        motion.heights.insert(0, Leg::new(100.0));
         motion.navigate(3, 500.0, now);
-        assert!(motion.slide.at(now)[0] > 0.0 && motion.heights.is_empty());
+        assert!(motion.slide.at(now) > 0.0 && motion.heights.is_empty());
         motion.navigate(0, 500.0, now);
-        assert!(motion.slide.at(now)[0] < 0.0);
-        motion.heights.insert(0, Spring::new([200.0], Mode::Spring));
+        assert!(motion.slide.at(now) < 0.0);
+        motion.heights.insert(0, Leg::new(200.0));
         motion.navigate(0, 600.0, now);
         assert!(motion.heights.is_empty());
     }
@@ -132,12 +248,34 @@ mod tests {
         motion.navigate(2, 500.0, now);
         motion
             .slide
-            .follow_bounded(0.0, Duration::from_millis(180), now);
+            .retarget(0.0, Easing::Spring(0.8), Duration::from_millis(180), now);
         let mid = now + Duration::from_millis(40);
-        let slide = motion.slide;
+        let Leg::Spring(before) = motion.slide else {
+            panic!()
+        };
         motion.navigate(1, 500.0, mid);
-        assert_eq!(motion.slide.at(mid), slide.at(mid));
-        assert_eq!(motion.slide.velocity(mid), slide.velocity(mid));
+        let Leg::Spring(after) = motion.slide else {
+            panic!()
+        };
+        assert_eq!(after.at(mid), before.at(mid));
+        assert_eq!(after.velocity(mid), before.velocity(mid));
+    }
+
+    #[test]
+    fn cubic_uses_time_axis_and_retargets_from_visible_position() {
+        let now = Instant::now();
+        let duration = Duration::from_millis(180);
+        let mid = now + duration / 2;
+        let linear = Easing::Bezier([0.1, 0.1, 0.2, 0.2]);
+        let mut leg = Leg::preview(linear, duration, now);
+        assert!((leg.at(mid) - 0.5).abs() < 0.00001);
+        assert!(bezier([0.0, 0.5, 0.2, 1.0], 0.5) > 0.8);
+        let shown = leg.at(mid);
+        leg.retarget(0.0, linear, duration, mid);
+        assert_eq!(leg.at(mid), shown);
+        assert_eq!(leg.at(mid + duration), 0.0);
+        leg.retarget(1.0, linear, Duration::ZERO, mid);
+        assert_eq!(leg.at(mid), 1.0);
     }
 
     #[test]
