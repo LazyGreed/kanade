@@ -170,6 +170,7 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
             chosen,
             swapping,
             drag,
+            ..
         }) => arrange::view(draft, *chosen, *swapping, drag.as_ref(), ring.as_ref()),
     };
 
@@ -222,6 +223,8 @@ fn visible(tile: Tile) -> bool {
         Tile::Focus => modules::on("focus"),
         Tile::ChargeLimit => charge_limit().is_some(),
         Tile::PowerProfile => modules::on("power"),
+        Tile::Media => modules::on("media"),
+        Tile::Capture => modules::on("capture-surface"),
         _ => true,
     }
 }
@@ -286,6 +289,8 @@ fn target(tile: Tile) -> At {
         Tile::Focus => At::Focus,
         Tile::ChargeLimit => At::ChargeLimit,
         Tile::PowerProfile => At::PowerProfile,
+        Tile::Media => At::Media,
+        Tile::Capture => At::Capture,
     }
 }
 
@@ -300,6 +305,8 @@ fn icon(tile: Tile) -> Icon {
         Tile::Focus => Icon::Focus,
         Tile::ChargeLimit => Icon::BatteryLimit,
         Tile::PowerProfile => Icon::Bolt,
+        Tile::Media => Icon::Music,
+        Tile::Capture => Icon::Camera,
     }
 }
 
@@ -579,6 +586,33 @@ fn tile(
         Tile::Focus => (self::focus(), on(At::FocusSwitch), Some(At::Focus)),
         Tile::ChargeLimit => (self::charge_limit()?, false, None),
         Tile::PowerProfile => (self::power_profile(), false, None),
+        tile @ (Tile::Media | Tile::Capture) => {
+            let at = target(tile);
+            let mut parts = children![icon(tile).draw(20.0)];
+            if placed.size != Size::Icon {
+                parts.push(Box::new(
+                    Text::new(tile.label())
+                        .size(theme::text::LABEL)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(theme::island().on_surface),
+                ));
+                parts.push(Box::new(Icon::Forward.draw(14.0)));
+            }
+            return Some(Box::new(
+                Rectangle::new()
+                    .width(width)
+                    .height(SWITCH)
+                    .identity(("quick-tile", tile.name()))
+                    .radius(theme::panel_radius(SWITCH / 2.0))
+                    .fill(theme::island().surface_container)
+                    .align_child(Center, Center)
+                    .border_if(on(at.clone()))
+                    .semantics(|| Semantics::new(Role::Button, tile.name()).label(tile.label()))
+                    .cursor(Cursor::Pointer)
+                    .on_click(super::on_left(move || click(Act::Press(at.clone()))))
+                    .child(Row::new(parts).gap(GAP).align(Center)),
+            ));
+        }
     };
 
     let ring = on(target(placed.tile));
@@ -1755,6 +1789,20 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::NightLight => night_light().press,
         At::ChargeLimit => charge_limit().and_then(|limit| limit.press),
         At::PowerProfile => power_profile().press,
+        At::Media | At::Capture => {
+            let surface = if at == At::Media {
+                Surface::Media
+            } else {
+                Surface::Capture
+            };
+            let mut island = IslandService::write();
+            if island.visit() == visit
+                && let Some(monitor) = island.expanded_on().map(str::to_owned)
+            {
+                island.open(&monitor, surface, Instant::now());
+            }
+            None
+        }
         At::FocusSwitch => modules::on("focus").then_some(Press::Focus),
         At::Focus => {
             if !modules::on("focus") {
@@ -1790,6 +1838,8 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         | At::Resize(_)
         | At::Remove
         | At::Add(_)
+        | At::Layout(_)
+        | At::Restore
         | At::Done => return arrange::press(focus, at),
         At::Wifi => {
             if Connectivity::read().wifi == Radio::Missing {
