@@ -30,8 +30,8 @@ use crate::island::timings::Timings;
 use crate::modules;
 use crate::sources::audio::{self, Direction, Mixer, Node, Switching};
 use crate::sources::lyrics::{self, View};
-use crate::sources::media::{self, Control};
-use crate::sources::playback::{Choice, Deck, Playback};
+use crate::sources::media::{self, Control, QueueAction};
+use crate::sources::playback::{Choice, Deck, Playback, Queue, QueueView};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
 use crate::view::{Change, bar, rise, state};
@@ -41,6 +41,7 @@ pub(crate) const ART: f32 = 80.0;
 
 const GAP: f32 = 14.0;
 
+const QUEUE_WIDTH: f32 = 76.0;
 const CHIP: f32 = 24.0;
 const CHIP_WIDTH: f32 = 110.0;
 const CHIP_GAP: f32 = 6.0;
@@ -69,6 +70,7 @@ enum At {
     // a player's chip, by its bus name, and the one that turns to the page after
     Chip(String),
     More(usize),
+    Queue(u64, QueueAction),
     Lyric(String, Duration),
     Timeline,
     Previous,
@@ -341,7 +343,18 @@ fn header(
         .weight(theme::text::MEDIUM)
         .elide();
     let available = words - MOVING;
-    let lines = if let (Some(view), Some(deck)) = (lyrics, deck) {
+    let browser = playback
+        .queue
+        .as_ref()
+        .filter(|q| q.view != QueueView::Closed);
+    let lines = if let Some(queue) = browser {
+        queue_rows(
+            queue,
+            deck.and_then(|d| d.target.track_id.as_deref()),
+            available,
+            ring,
+        )
+    } else if let (Some(view), Some(deck)) = (lyrics, deck) {
         let title = title.size(theme::text::LABEL);
         let caption = if deck.track.target().artist.is_empty() {
             Row::new(children![title])
@@ -400,18 +413,114 @@ fn header(
                 .width(words)
                 .height(ART)
                 .align_child(Start, End)
-                .child(choices(
-                    &playback.players,
-                    shown,
-                    playback.page,
-                    words,
-                    ring
-                )),
+                .child(header_buttons(playback, shown, words, ring)),
         ])
         .width(words)
         .height(ART),
     ])
     .gap(GAP)
+}
+
+fn queue_buttons(view: &QueueView) -> Vec<(&'static str, QueueAction)> {
+    let mut buttons = vec![(
+        if *view == QueueView::Closed {
+            "Queue"
+        } else {
+            "Back"
+        },
+        QueueAction::Toggle,
+    )];
+    if let QueueView::Page {
+        start,
+        total,
+        tracks,
+    } = view
+    {
+        if *start > 0 {
+            buttons.push((
+                "Earlier",
+                QueueAction::Page(start.saturating_sub(media::PAGE_SIZE)),
+            ));
+        }
+        if start + tracks.len() < *total {
+            buttons.push(("Later", QueueAction::Page(start + tracks.len())));
+        }
+    }
+    buttons
+}
+
+fn choices_width(playback: &Playback, width: f32) -> f32 {
+    if playback.queue.is_some() {
+        width - QUEUE_WIDTH - CHIP_GAP
+    } else {
+        width
+    }
+}
+
+fn header_buttons(playback: &Playback, shown: Option<&str>, width: f32, ring: Option<&At>) -> Row {
+    let Some(queue) = playback.queue.as_ref() else {
+        return choices(&playback.players, shown, playback.page, width, ring);
+    };
+    let mut buttons: Vec<Box<dyn Widget>> = Vec::new();
+    if queue.view == QueueView::Closed {
+        let room = choices_width(playback, width);
+        buttons.push(Box::new(
+            choices(&playback.players, shown, playback.page, room, ring).width(room),
+        ));
+    }
+    for (label, action) in queue_buttons(&queue.view) {
+        buttons.push(queue_chip(queue, label, action, QUEUE_WIDTH, false, ring));
+    }
+    Row::new(buttons).gap(CHIP_GAP)
+}
+
+fn queue_chip(
+    queue: &Queue,
+    label: &str,
+    action: QueueAction,
+    width: f32,
+    selected: bool,
+    ring: Option<&At>,
+) -> Box<dyn Widget> {
+    let focused = ring == Some(&At::Queue(queue.revision, action.clone()));
+    chip(
+        label,
+        width,
+        selected,
+        focused,
+        Control::Queue(queue.revision, action),
+    )
+}
+
+fn queue_rows(queue: &Queue, current: Option<&str>, width: f32, ring: Option<&At>) -> Column {
+    let status = match &queue.view {
+        QueueView::Loading => "Loading queue…",
+        QueueView::Unavailable => "Queue unavailable",
+        QueueView::Page { tracks, .. } if !tracks.is_empty() => {
+            return Column::new(
+                tracks
+                    .iter()
+                    .map(|track| {
+                        queue_chip(
+                            queue,
+                            &track.label,
+                            QueueAction::GoTo(track.id.clone()),
+                            width,
+                            current == Some(track.id.as_str()),
+                            ring,
+                        )
+                    })
+                    .collect(),
+            )
+            .gap(3.0);
+        }
+        _ => "Queue empty",
+    };
+    Column::new(children![
+        Text::new(status)
+            .size(theme::text::LABEL)
+            .color(theme::island().on_surface)
+    ])
 }
 
 /*
@@ -492,6 +601,10 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
         .semantics(|| {
             // a player is called as it names itself, "+N" turns the page
             match control {
+                Control::Queue(_, QueueAction::GoTo(_)) => Semantics::new(Role::Button, "track")
+                    .content(label)
+                    .selected(selected),
+                Control::Queue(..) => Semantics::new(Role::Button, "queue").label(label),
                 Control::Page(_) => Semantics::new(Role::Button, "more").label(label),
                 _ => Semantics::new(Role::Button, "player")
                     .content(label)
@@ -1204,14 +1317,31 @@ fn grid(
     let deck = playback.shown.as_ref();
     let mut rows = Vec::new();
 
-    if let (
-        Some(deck),
-        Some(View::Lines {
-            rows: lines,
-            target,
-            ..
-        }),
-    ) = (deck, lyrics)
+    let browsing = playback
+        .queue
+        .as_ref()
+        .is_some_and(|q| q.view != QueueView::Closed);
+    if let Some(Queue {
+        revision,
+        view: QueueView::Page { tracks, .. },
+    }) = &playback.queue
+    {
+        for track in tracks {
+            rows.push(vec![(
+                At::Queue(*revision, QueueAction::GoTo(track.id.clone())),
+                0.5,
+            )]);
+        }
+    }
+    if !browsing
+        && let (
+            Some(deck),
+            Some(View::Lines {
+                rows: lines,
+                target,
+                ..
+            }),
+        ) = (deck, lyrics)
     {
         for line in lines {
             if let Some(target) = lyric_seek(target, deck.can_seek, deck.timeline.length, line.at) {
@@ -1220,7 +1350,8 @@ fn grid(
         }
     }
 
-    if playback.players.len() > 1 {
+    let mut buttons = Vec::new();
+    if !browsing && playback.players.len() > 1 {
         let index = deck.and_then(|deck| {
             playback
                 .players
@@ -1231,7 +1362,7 @@ fn grid(
             playback.players.len(),
             index,
             playback.page,
-            width - ART - GAP,
+            choices_width(playback, width - ART - GAP),
         );
 
         let ats = playback.players[chips.page.clone()]
@@ -1239,15 +1370,25 @@ fn grid(
             .map(|player| At::Chip(player.name.clone()))
             .chain(chips.more.map(At::More));
 
-        rows.push(
-            ats.enumerate()
-                .map(|(place, at)| {
-                    let middle = ART + GAP + (place as f32 + 0.5) * (chips.width + CHIP_GAP);
+        buttons.extend(ats.enumerate().map(|(place, at)| {
+            let middle = ART + GAP + (place as f32 + 0.5) * (chips.width + CHIP_GAP);
 
-                    (at, middle / width)
-                })
-                .collect(),
-        );
+            (at, middle / width)
+        }));
+    }
+    if let Some(queue) = &playback.queue {
+        let left = if browsing {
+            ART + GAP
+        } else {
+            width - QUEUE_WIDTH
+        };
+        for (index, (_, action)) in queue_buttons(&queue.view).into_iter().enumerate() {
+            let center = left + index as f32 * (QUEUE_WIDTH + CHIP_GAP) + QUEUE_WIDTH / 2.0;
+            buttons.push((At::Queue(queue.revision, action), center / width));
+        }
+    }
+    if !buttons.is_empty() {
+        rows.push(buttons);
     }
 
     let header = rows.len();
@@ -1384,6 +1525,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 // what a key's act does, as the pointer would on the same target; what the player cannot do is nothing
 fn press(monitor: &str, deck: Option<&Deck>, act: Act, output: &Output) {
     match act {
+        Act::Press(At::Queue(revision, action)) => media::control(Control::Queue(revision, action)),
         Act::Press(At::Chip(name)) => media::control(Control::Select(name)),
         Act::Press(At::More(page)) => media::control(Control::Page(page)),
         Act::Press(At::Previous) => {
@@ -1471,6 +1613,42 @@ impl Transport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_navigation_stops_at_each_end() {
+        let track = crate::sources::playback::QueueTrack {
+            id: "/song".into(),
+            label: "Song".into(),
+        };
+        let first = QueueView::Page {
+            start: 0,
+            total: 3,
+            tracks: vec![track.clone(), track.clone()],
+        };
+        let last = QueueView::Page {
+            start: 2,
+            total: 3,
+            tracks: vec![track],
+        };
+        assert_eq!(
+            queue_buttons(&first),
+            vec![
+                ("Back", QueueAction::Toggle),
+                ("Later", QueueAction::Page(2))
+            ]
+        );
+        assert_eq!(
+            queue_buttons(&last),
+            vec![
+                ("Back", QueueAction::Toggle),
+                ("Earlier", QueueAction::Page(0))
+            ]
+        );
+        assert_eq!(
+            queue_buttons(&QueueView::Unavailable),
+            vec![("Back", QueueAction::Toggle)]
+        );
+    }
 
     #[test]
     fn preview_uses_drag_coordinates_and_expires_on_track_change() {

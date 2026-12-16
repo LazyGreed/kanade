@@ -29,6 +29,32 @@ pub struct Playback {
 
     // the chip page turned to; none shows the page with the shown player
     pub page: Option<usize>,
+    pub queue: Option<Queue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queue {
+    pub revision: u64,
+    pub view: QueueView,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum QueueView {
+    #[default]
+    Closed,
+    Loading,
+    Unavailable,
+    Page {
+        start: usize,
+        total: usize,
+        tracks: Vec<QueueTrack>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueTrack {
+    pub id: String,
+    pub label: String,
 }
 
 // written only by `media::follow`, read by the Media Surface
