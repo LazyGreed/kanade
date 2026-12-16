@@ -8,6 +8,10 @@ While a critical alert is active, lower-priority activities cannot automatically
 
 Compact media keeps the same width when you pause, resume, or change tracks. In a split Island, this keeps the boundary between the two click targets in place. Long titles are shortened to fit.
 
+## Activity priority
+
+In [Settings](Settings.md#arrange-island-activities), drag **Media** above **Timer** to give music priority while a timer runs. Alerts can still interrupt. Choose **Automatic** to restore the default order.
+
 ## Layout
 
 Set `layout` in the `[island]` section of your [configuration](Configuration.md).
@@ -16,7 +20,13 @@ Set `layout` in the `[island]` section of your [configuration](Configuration.md)
 [island]
 layout = "auto"
 wheel = true
+priorities = ["media", "timer"]
+
+[output."eDP-1"]
+island.layout = "compact"
 ```
+
+Replace `eDP-1` with your connector name. This example keeps the automatic layout on other monitors. The priority list applies to all monitors. Set `priorities = []` under `[island]` for automatic priority.
 
 | Layout | What you see |
 | --- | --- |
