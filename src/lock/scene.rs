@@ -48,7 +48,7 @@ pub fn scene(monitor: &Monitor) -> LayerWindow {
 
 // the scene of every output as it stands, for a lock about to be asked for
 pub(super) fn hand(locker: &Locker) {
-    reveal::cancel();
+    reveal::begin_lock();
     for monitor in Monitors::read().all() {
         send(locker, monitor);
     }
@@ -119,7 +119,10 @@ fn send(locker: &Locker, monitor: &Monitor) {
     let layout = Keyboard::read().label.clone();
 
     // the battery, and how many notifications wait: numbers only, never a notification's words
-    let preferences = preferences(&config, appearance);
+    let mut preferences = preferences(&config, appearance);
+    if said.locked {
+        preferences.clock_px = reveal::clock_size(preferences.clock_px, config.island.motion);
+    }
     let battery = if preferences.battery {
         let level = BatteryLevel::read();
         level.percent.map(|percent| kanade_lock::Battery {

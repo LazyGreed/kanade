@@ -30,6 +30,7 @@ use crate::theme;
 
 mod recognizer;
 mod store;
+mod workspace;
 
 use recognizer::{Outcome, Point, Template};
 
@@ -80,7 +81,7 @@ impl Request {
  * the words of a config's verb, if a gesture may run it: the verbs that act on the
  * shell or the session's state, from an allow-list, so a verb added to the CLI later is refused
  * until named here. Not those that run a program, type or press into a window, sign in, wait on
- * the user or end the session. The gesture is data, so it can only ever name what the CLI does
+ * the user or end the session. The two workspace actions are gesture-only.
  */
 pub fn check(verb: &str) -> Result<Vec<String>, String> {
     if verb.chars().count() > LONGEST_VERB {
@@ -93,6 +94,10 @@ pub fn check(verb: &str) -> Result<Vec<String>, String> {
         return Err(String::from(
             "expected a Kanade verb, like \"island collapse\"",
         ));
+    }
+
+    if matches!(words.as_slice(), ["workspace", "next" | "previous"]) {
+        return Ok(words.into_iter().map(str::to_owned).collect());
     }
 
     let (_, call) = cli::parse(&words)
@@ -616,6 +621,9 @@ fn act(verdict: Verdict) {
 fn dispatch(name: &str) -> Result<(), String> {
     let config = config::get();
     let words = action(config.gestures.get(name).map(String::as_str), lock::holds())?;
+    if words[0] == "workspace" {
+        return workspace::switch(name, words[1] == "next");
+    }
 
     /*
      * through the shell's own socket, the same path as the CLI: the verb is parsed and
@@ -808,6 +816,17 @@ mod tests {
             action(Some("island collapse"), false).unwrap(),
             ["island", "collapse"]
         );
+        for direction in ["next", "previous"] {
+            let verb = format!("workspace  {direction}");
+            assert_eq!(
+                action(Some(&verb), false).unwrap(),
+                ["workspace", direction]
+            );
+            assert!(action(Some(&verb), true).is_err());
+        }
+        for verb in ["workspace", "workspace move", "workspace next 2"] {
+            assert!(check(verb).is_err());
+        }
         assert!(action(None, false).is_err());
         assert!(action(Some("island collapse"), true).is_err());
         assert!(action(Some("gesture trigger swipe-left"), false).is_err());
