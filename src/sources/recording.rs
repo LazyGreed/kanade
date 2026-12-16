@@ -25,6 +25,7 @@ mod activity;
 mod api;
 mod encode;
 mod machine;
+mod markers;
 mod mix;
 mod plan;
 mod probe;
@@ -37,6 +38,7 @@ mod worker;
 
 pub use activity::*;
 pub use api::*;
+pub use markers::mark_at;
 pub use save::*;
 
 use runtime::*;
@@ -764,8 +766,61 @@ mod tests {
             no_va: false,
             elapsed: Duration::ZERO,
             segment_started: None,
+            markers: Vec::new(),
             recording: config::get().recording.clone(),
         }
+    }
+
+    #[test]
+    fn markers_follow_the_active_clock_and_reject_stale_or_paused_presses() {
+        let (mut runtime, serial) = windowed();
+        let now = Instant::now();
+        let take = runtime.take.as_mut().unwrap();
+        take.segment_started = Some(now);
+        let path = take.path.clone();
+        assert!(!runtime.mark("old.mp4", now));
+        assert!(runtime.mark(&path, now + Duration::from_secs(1)));
+        runtime.machine.step(Event::Pause { framed: true });
+        assert!(!runtime.mark(&path, now));
+        runtime.machine.step(Event::Ended {
+            serial,
+            segment: Segment::Written,
+        });
+        assert!(!runtime.mark(&path, now));
+        runtime.machine.step(Event::Resume);
+        let take = runtime.take.as_mut().unwrap();
+        take.elapsed = Duration::from_secs(2);
+        take.segment_started = Some(now + Duration::from_secs(60));
+        assert!(runtime.mark(&path, now + Duration::from_secs(61)));
+        assert_eq!(
+            runtime.take.unwrap().markers,
+            [(1, Duration::from_secs(1)), (2, Duration::from_secs(3))]
+        );
+    }
+
+    #[test]
+    fn marker_track_is_optional_private_and_never_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("markers");
+        let video = dir.join("clip.mp4");
+        let track = video.with_extension("vtt");
+        let marks = [
+            (1, Duration::from_millis(3_659_125)),
+            (2, Duration::from_secs(4000)),
+        ];
+        markers::export(&video, 1, &[]).unwrap();
+        assert!(!track.exists());
+        markers::export(&video, 1, &marks).unwrap();
+        assert_eq!(
+            fs::metadata(&track).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert!(markers::export(&video, 2, &marks).is_err());
+        assert_eq!(
+            fs::read_to_string(track).unwrap(),
+            "WEBVTT\n\n01:00:59.125 --> 01:01:01.125\nMarker 1\n\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     // a recording running its first segment, with a window's take

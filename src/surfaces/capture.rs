@@ -46,6 +46,7 @@ enum At {
     Sound,
     Pause,
     Resume,
+    Mark,
 }
 
 // the audio the next recording hears, as it was last chosen; never saved, so the microphone is
@@ -100,9 +101,11 @@ fn grid(standing: &Standing, caps: CaptureCapabilities, focus: &Focus<At>) -> Ve
             vec![At::Area, At::Warn, At::Sound]
         }
         (false, ..) => vec![At::Area, At::Window, At::Sound],
+        (true, ..) if standing.elapsed_secs.is_none() => Vec::new(),
         (true, true, true) => vec![At::Resume],
-        (true, true, false) => vec![At::Pause],
-        (true, false, _) => Vec::new(),
+        (true, true, false) => vec![At::Pause, At::Mark],
+        (true, false, false) => vec![At::Mark],
+        (true, false, true) => Vec::new(),
     };
 
     let spread = |row: &[At]| -> Vec<(At, f32)> {
@@ -145,7 +148,7 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
         });
         return pad::frame(
             "Record a fixed region?",
-            pad::stacked(warning, pad::pills(pills(&grid[0], ring))),
+            pad::stacked(warning, pad::pills(pills(&grid[0], ring, None))),
         );
     }
 
@@ -173,7 +176,7 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
     }
     let mut row = grid
         .pop()
-        .map(|targets| pills(&targets, ring))
+        .map(|targets| pills(&targets, ring, standing.path.as_deref()))
         .unwrap_or_default();
     if let Some(seconds) = standing.elapsed_secs {
         let line = status(seconds, standing.paused);
@@ -210,14 +213,24 @@ fn status(seconds: u64, paused: bool) -> String {
     }
 }
 
-fn pills(row: &[(At, f32)], ring: Option<At>) -> Vec<Box<dyn Widget>> {
+fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn Widget>> {
     row.iter()
         .map(|&(at, _)| {
+            let marked = path.filter(|_| at == At::Mark).map(str::to_owned);
             Box::new(pad::pill(
                 node(at),
                 label(at),
                 ring == Some(at),
-                move || click(at),
+                move || {
+                    if let Some(path) = &marked {
+                        pad::click(Surface::Capture, at, |focus, _| {
+                            mark(path);
+                            focus
+                        });
+                    } else {
+                        click(at);
+                    }
+                },
             )) as _
         })
         .collect()
@@ -239,6 +252,7 @@ fn node(at: At) -> &'static str {
         At::Sound => "audio",
         At::Pause => "pause",
         At::Resume => "resume",
+        At::Mark => "add-marker",
     }
 }
 
@@ -266,6 +280,7 @@ fn label(at: At) -> &'static str {
         At::Sound => Chosen::read().0.choice(),
         At::Pause => "Pause",
         At::Resume => "Resume",
+        At::Mark => "Add marker",
         _ => unreachable!("a tile is not a pill"),
     }
 }
@@ -287,6 +302,12 @@ pub fn key(monitor: &str, key: Key) -> bool {
         },
         press,
     )
+}
+
+fn mark(path: &str) {
+    if recording::mark_at(path) {
+        pad::close();
+    }
 }
 
 fn click(at: At) {
@@ -346,6 +367,7 @@ fn press(mut focus: Focus<At>, at: At) -> Focus<At> {
 
             store(Chosen(next));
         }
+        At::Mark => mark(&stopping()),
         At::Stop => {
             pad::close();
             capture::act(recording::STOP, &stopping());
@@ -446,10 +468,10 @@ mod tests {
             elapsed_secs: Some(0),
             ..Standing::default()
         };
-        assert_eq!(controls(&standing), [At::Stop]);
+        assert_eq!(controls(&standing), [At::Stop, At::Mark]);
         assert_eq!(status(0, false), "Recording  00:00");
         standing.pausable = true;
-        assert_eq!(controls(&standing), [At::Stop, At::Pause]);
+        assert_eq!(controls(&standing), [At::Stop, At::Pause, At::Mark]);
         standing.paused = true;
         assert_eq!(controls(&standing), [At::Stop, At::Resume]);
         assert_eq!(status(3723, true), "Paused  1:02:03");

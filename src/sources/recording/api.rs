@@ -321,6 +321,7 @@ pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
         |path| {
             path.exists()
                 || parts(path).exists()
+                || path.with_extension("vtt").exists()
                 || runtime
                     .issued
                     .iter()
@@ -348,6 +349,7 @@ pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
         no_va: false,
         elapsed: Duration::ZERO,
         segment_started: None,
+        markers: Vec::new(),
         recording: config::get().recording.clone(),
     });
 
