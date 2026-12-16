@@ -491,30 +491,61 @@ impl Commands {
         if term.len() > 128 {
             return None;
         }
+        self.plan(term.split('+'), false)
+    }
+
+    pub(super) fn assistant(&self, term: &str) -> Option<Answer> {
+        if term.len() > 128
+            || !term
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+        {
+            return None;
+        }
+        let phrase = term.to_lowercase();
+        self.plan(phrase.split(" then "), true)
+    }
+
+    fn plan<'a>(&self, parts: impl Iterator<Item = &'a str>, assistant: bool) -> Option<Answer> {
         let mut steps = Vec::new();
-        for step in term.split('+') {
+        for step in parts {
             let step = step.trim();
             if steps.len() == 4 || step.is_empty() {
                 return None;
             }
-            let command = TABLE.iter().find(|command| {
-                (step.eq_ignore_ascii_case(command.title)
-                    || command
-                        .aliases
-                        .iter()
-                        .any(|name| step.eq_ignore_ascii_case(name)))
-                    && self.chainable(command.verb)
-            })?;
+            let named = |name: &str| {
+                TABLE.iter().find(|command| {
+                    name.eq_ignore_ascii_case(command.title)
+                        || command
+                            .aliases
+                            .iter()
+                            .any(|alias| name.eq_ignore_ascii_case(alias))
+                })
+            };
+            let command = match named(step) {
+                Some(command) => command,
+                None if assistant && !step.split_whitespace().any(|word| word == "then") => {
+                    named(super::intent::assistant_label(step)?)?
+                }
+                None => return None,
+            };
+            if !self.chainable(command.verb) {
+                return None;
+            }
             steps.push(command.verb);
         }
-        if steps.len() < 2 {
+        if steps.is_empty() || (!assistant && steps.len() < 2) {
             return None;
         }
         let chain = Chain(steps);
         Some(Answer {
             fit: Fit::Answer,
             filler: false,
-            title: format!("Run {} steps", chain.0.len()),
+            title: if assistant {
+                String::from("Local assistant")
+            } else {
+                format!("Run {} steps", chain.0.len())
+            },
             detail: chain.titles().collect::<Vec<_>>().join(" → "),
             mark: Mark::Icon(Icon::Sliders),
             action: Action::Chain(chain),
@@ -773,6 +804,37 @@ mod tests {
             audio: true,
             brightness: true,
             recording: Rec::Idle,
+        }
+    }
+
+    #[test]
+    fn assistant_reviews_every_step_or_rejects_the_request() {
+        let commands = all();
+        let answer = commands
+            .assistant("Quiet time THEN dim the screen")
+            .unwrap();
+        assert_eq!(answer.detail, "Toggle Do Not Disturb → Brightness Down");
+        assert!(answer.action.needs_review());
+        let panel = crate::surfaces::launcher::actions::of(&answer, &[], &[]);
+        assert!(panel.offers[0].label.starts_with("Confirm"));
+        assert_eq!(panel.offers[2].label, "2. Brightness Down");
+        assert!(
+            commands
+                .assistant("prevent sleep")
+                .unwrap()
+                .action
+                .needs_review()
+        );
+        assert!(Commands::default().assistant("quiet time").is_none());
+        for request in [
+            "",
+            "dnd then",
+            "quiet time then restart",
+            "dnd then $(id)",
+            "dnd then dimmer then quieter then caffeine then louder",
+            &"a".repeat(129),
+        ] {
+            assert!(commands.assistant(request).is_none(), "{request}");
         }
     }
 

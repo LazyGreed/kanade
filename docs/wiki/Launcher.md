@@ -25,6 +25,12 @@ Conversions work offline. Try `units: 32 °F` to see Celsius and kelvin, or `uni
 
 These prefixes keep the search local even when nothing matches. Clipboard history appears only after a search term follows `clip:`. To paste a restored entry, return to the destination app and press its paste shortcut.
 
+## Local assistant
+
+Type `ask: quiet time then dim the screen` to preview Toggle Do Not Disturb followed by Brightness Down. Press **Enter** to inspect the numbered steps, then **Enter** on **Confirm** to run them. **Esc** cancels. Toggles reverse the current setting.
+
+Use one to four actions from the chain list below, separated by `then` (128 bytes total after the prefix). Try `prevent sleep`, `warm the screen` or `turn sound down`. An unknown or disabled step blocks the whole preview. No web search or shell runs. Optional [local word vectors](#local-word-vectors) can suggest an action when every word is known and one label ranks first. Check the suggested commands before confirming.
+
 ## Action chains
 
 Type `chain: dnd + dimmer` and press **Enter** to review both steps. Check the numbered list, then press **Enter** on **Confirm** to run them in order. **Esc** cancels before dispatch. A disabled step, refusal or missing confirmation stops the chain. Earlier steps stay in effect. Check the current state before retrying a toggle.

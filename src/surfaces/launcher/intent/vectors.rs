@@ -55,6 +55,24 @@ pub(super) fn score(query: &str, intent: &str) -> Option<Fit> {
     })
 }
 
+pub(super) fn assistant_label(query: &str) -> Option<&'static str> {
+    LazyLock::force(&START);
+    unique_label(WORDS.get()?, query)
+}
+
+fn unique_label(words: &Words, query: &str) -> Option<&'static str> {
+    // Ordinary ranking skips unknown words. A plan must account for every word.
+    if !query
+        .split_whitespace()
+        .all(|word| words.contains_key(word))
+    {
+        return None;
+    }
+    let scores = rank(words, query);
+    let (&label, best) = scores.iter().min_by_key(|(_, score)| **score)?;
+    (scores.values().filter(|score| *score == best).count() == 1).then_some(label)
+}
+
 fn load(path: &Path) -> Option<Words> {
     if !path.is_absolute() || !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -165,6 +183,14 @@ mod tests {
         let words = parse("night 1 0\nlight 0 1\nwarm 1 0\nglow 0 1").unwrap();
         assert!(rank(&words, "warm").is_empty());
         assert_eq!(rank(&words, "warm glow")["night light"], Fit::Intent(35));
+    }
+
+    #[test]
+    fn assistant_requires_complete_vocabulary_and_an_unambiguous_match() {
+        let words = parse("dimmer 1 0\nquieter 1 0\ndnd 0 1\nhush 0 1\nless 1 0").unwrap();
+        assert_eq!(unique_label(&words, "hush"), Some("dnd"));
+        assert_eq!(unique_label(&words, "hush restart"), None);
+        assert_eq!(unique_label(&words, "less"), None);
     }
 
     #[test]

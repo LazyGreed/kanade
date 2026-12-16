@@ -17,6 +17,13 @@ pub(super) fn score(query: &str, intent: &str) -> Option<Fit> {
     classify(query, intent, &EXAMPLES).or_else(|| vectors::score(query, intent))
 }
 
+pub(super) fn assistant_label(query: &str) -> Option<&'static str> {
+    ["dnd", "caffeine", "night light", "dimmer", "quieter"]
+        .into_iter()
+        .find(|label| classify(query, label, "").is_some())
+        .or_else(|| vectors::assistant_label(query))
+}
+
 fn classify(query: &str, intent: &str, examples: &str) -> Option<Fit> {
     if !(3..=128).contains(&query.len()) {
         return None;
