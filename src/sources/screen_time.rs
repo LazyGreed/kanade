@@ -78,6 +78,9 @@ pub struct Row {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ScreenTime {
+    pub paused: bool,
+    pub unsaved: bool,
+    pub history: Vec<(NaiveDate, Vec<Row>)>,
     pub total: u64,
     pub rows: Vec<Row>,
 
@@ -105,10 +108,26 @@ struct Ledger {
     focused: Option<u64>,
     fired: Option<NaiveDate>,
     dirty: bool,
+    paused: bool,
+}
+
+#[derive(Clone, Copy)]
+pub enum Control {
+    Pause(bool),
+    Clear,
+}
+
+enum Note {
+    Apps(AppHeard),
+    Control(Control),
+}
+
+pub fn control(action: Control) {
+    enqueue(Note::Control(action));
 }
 
 struct Inbox {
-    notes: Mutex<Vec<AppHeard>>,
+    notes: Mutex<Vec<Note>>,
     wake: Condvar,
 }
 
@@ -131,6 +150,10 @@ pub fn reload() {
 }
 
 fn hear(event: AppHeard) {
+    enqueue(Note::Apps(event));
+}
+
+fn enqueue(event: Note) {
     let Some(inbox) = INBOX.get() else {
         return;
     };
@@ -147,36 +170,42 @@ fn follow() {
         .unwrap_or_default();
     let inbox = INBOX.get().expect("start sets the inbox");
 
+    publish(
+        &ledger,
+        clock::unix_seconds(),
+        config::get().screen_time_titles,
+    );
     loop {
-        let titles = config::get().screen_time_titles;
         let limit = limit_secs();
-
-        if !titles {
-            ledger.drop_titles();
-        }
 
         let now = clock::unix_seconds();
         let until = ledger.due(now, limit, local_date);
         let notes = take(inbox, until);
         let now = clock::unix_seconds();
+        let titles = config::get().screen_time_titles;
+        if !titles {
+            ledger.drop_titles();
+        }
         let mut fire = false;
 
         if notes.is_empty() {
             fire |= ledger.account(now, limit, local_date);
         } else {
             for note in notes {
-                fire |= ledger.note(note, now, titles, limit, local_date);
+                match note {
+                    Note::Apps(event) => fire |= ledger.note(event, now, titles, limit, local_date),
+                    Note::Control(action) => {
+                        ledger.control(action, now, local_date);
+                        fire = false;
+                    }
+                }
             }
         }
-
-        publish(&ledger, now, titles);
 
         if ledger.dirty {
-            if let Some(path) = path() {
-                save(&path, &ledger, titles);
-            }
-            ledger.dirty = false;
+            ledger.dirty = !path().is_some_and(|path| save(&path, &ledger, titles));
         }
+        publish(&ledger, now, titles);
 
         if fire {
             post_limit();
@@ -184,7 +213,7 @@ fn follow() {
     }
 }
 
-fn take(inbox: &Inbox, until: Option<i64>) -> Vec<AppHeard> {
+fn take(inbox: &Inbox, until: Option<i64>) -> Vec<Note> {
     let mut notes = inbox.notes.locked();
 
     loop {
@@ -270,10 +299,12 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
     (bytes.len() <= FILE_MOST).then_some(bytes)
 }
 
-fn save(path: &Path, ledger: &Ledger, titles: bool) {
+fn save(path: &Path, ledger: &Ledger, titles: bool) -> bool {
     if let Err(error) = atomic::write(path, ledger.encode(titles).as_bytes(), Mode::Private) {
         eprintln!("kanade: screen time: not written ({error})");
+        return false;
     }
+    true
 }
 
 fn publish(ledger: &Ledger, now: i64, titles: bool) {
@@ -343,6 +374,27 @@ fn win_of(window: &AppWindow, titles: bool) -> Win {
 }
 
 impl Ledger {
+    fn control(&mut self, action: Control, now: i64, date_of: impl Fn(i64) -> NaiveDate) {
+        match action {
+            Control::Pause(true) => {
+                self.account(now, 0, &date_of);
+                self.paused = true;
+            }
+            Control::Pause(false) if !self.paused => return,
+            Control::Pause(false) => self.paused = false,
+            Control::Clear => {
+                self.days.clear();
+                self.fired = None;
+            }
+        }
+        self.open = None;
+        for window in self.windows.values_mut() {
+            window.title = None;
+        }
+        self.focus(self.focused, now, &date_of);
+        self.dirty = true;
+    }
+
     fn note(
         &mut self,
         heard: AppHeard,
@@ -353,6 +405,7 @@ impl Ledger {
     ) -> bool {
         let fired = self.account(now, limit, &date_of);
 
+        let collect_titles = titles && !self.paused;
         match heard {
             AppHeard::All(windows) => {
                 let focused = windows
@@ -362,7 +415,7 @@ impl Ledger {
 
                 self.windows = windows
                     .iter()
-                    .map(|window| (window.id, win_of(window, titles)))
+                    .map(|window| (window.id, win_of(window, collect_titles)))
                     .collect();
                 self.focused = focused;
                 self.focus(focused, now, &date_of);
@@ -373,7 +426,7 @@ impl Ledger {
                 if window.focused {
                     self.focused = Some(id);
                 }
-                self.windows.insert(id, win_of(&window, titles));
+                self.windows.insert(id, win_of(&window, collect_titles));
                 if window.focused || self.focused == Some(id) {
                     self.focus(self.focused, now, &date_of);
                 }
@@ -406,6 +459,9 @@ impl Ledger {
 
     // the focused window's app, or none when no window has the focus
     fn focus(&mut self, id: Option<u64>, now: i64, date_of: &impl Fn(i64) -> NaiveDate) {
+        if self.paused {
+            return;
+        }
         let next = id.and_then(|id| self.windows.get(&id)).cloned();
 
         match next {
@@ -567,10 +623,15 @@ impl Ledger {
 
     // when the open interval will cross the limit, if it will, and not after it already has
     fn due(&self, now: i64, limit: u64, date_of: impl Fn(i64) -> NaiveDate) -> Option<i64> {
-        let open = self.open.as_ref()?;
-
         let day = date_of(now);
         let midnight = next_midnight(now, day, &date_of);
+        let Some(open) = &self.open else {
+            return self
+                .days
+                .iter()
+                .any(|known| known.date == day)
+                .then_some(midnight);
+        };
 
         if limit == 0 || self.fired == Some(day) {
             return Some(midnight);
@@ -606,6 +667,28 @@ impl Ledger {
         rows.sort_by(|one, other| other.seconds.cmp(&one.seconds).then(one.id.cmp(&other.id)));
 
         ScreenTime {
+            paused: self.paused,
+            unsaved: self.dirty,
+            history: self
+                .days
+                .iter()
+                .rev()
+                .filter(|known| known.date < day)
+                .map(|known| {
+                    (
+                        known.date,
+                        known
+                            .apps
+                            .iter()
+                            .map(|app| Row {
+                                id: app.id.clone(),
+                                seconds: app.seconds,
+                                title: None,
+                            })
+                            .collect(),
+                    )
+                })
+                .collect(),
             total: rows.iter().map(|row| row.seconds).sum(),
             open_id: self.open.as_ref().map(|open| open.id.clone()),
             open_since: self.open.as_ref().map(|open| open.since),
@@ -618,6 +701,9 @@ impl Ledger {
 
     fn encode(&self, titles: bool) -> String {
         let mut out = String::from("1\n");
+        if self.paused {
+            out.push_str("P 1\n");
+        }
 
         for day in &self.days {
             out.push_str(&format!("D {}\n", day.date.format("%Y-%m-%d")));
@@ -656,6 +742,7 @@ impl Ledger {
         for line in lines {
             let mut parts = line.splitn(2, ' ');
             match (parts.next(), parts.next()) {
+                (Some("P"), Some("1")) => ledger.paused = true,
                 (Some("D"), Some(date)) => {
                     day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
                     if let Some(date) = day {
@@ -936,6 +1023,50 @@ mod tests {
         assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("nope"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pause_survives_restart_and_clear_never_backfills() {
+        let mut ledger = Ledger::default();
+        ledger.note(
+            AppHeard::Opened(window(1, "term", Some("secret"), true)),
+            0,
+            true,
+            0,
+            utc,
+        );
+        ledger.control(Control::Pause(true), 12, utc);
+        assert!(Ledger::decode(ledger.encode(false).as_bytes()).paused);
+        assert_eq!(ledger.due(12, 0, utc), Some(86_400));
+        ledger.note(
+            AppHeard::Opened(window(2, "web", None, true)),
+            30,
+            false,
+            0,
+            utc,
+        );
+        ledger.control(Control::Pause(false), 50, utc);
+        ledger.account(53, 0, utc);
+        assert_eq!(ledger.seconds(utc(0)), 15);
+        assert_eq!(ledger.open.as_ref().unwrap().id, "web");
+        ledger.control(Control::Clear, 60, utc);
+        assert_eq!(ledger.encode(true), "1\n");
+        ledger.account(62, 0, utc);
+        assert_eq!(ledger.seconds(utc(0)), 2);
+        ledger.control(Control::Pause(true), 63, utc);
+        ledger.control(Control::Clear, 64, utc);
+        assert_eq!(ledger.encode(true), "1\nP 1\n");
+    }
+
+    #[test]
+    fn history_excludes_today_and_titles() {
+        let mut ledger = Ledger::default();
+        ledger.add(utc(0), "term", Some("secret"), 12);
+        ledger.add(utc(86400), "web", None, 2);
+        let snap = ledger.snapshot(utc(86400), true);
+        assert_eq!(snap.history.len(), 1);
+        assert_eq!(snap.history[0].1[0].title, None);
+        assert_eq!(snap.total, 2);
     }
 
     #[test]
