@@ -28,6 +28,22 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn island_priorities_and_output_layouts_layer_independently() {
+    let (config, problems) = layers(
+        &[
+            "island.priorities = ['media', 'timer']\nisland.layout = 'compact'\n[output.'DP-1'.island]\nlayout = 'media'",
+            "island.priorities = ['timer', 'timer']\noutput.DP-1.island.layout = 'invalid'",
+            "island.priorities = ['unknown']",
+        ],
+        MIGRATIONS,
+    );
+    assert_eq!(problems.iter().map(Vec::len).collect::<Vec<_>>(), [0, 2, 1]);
+    assert_eq!(config.island_priorities, ["media", "timer"]);
+    assert_eq!(config.on("DP-1").island_layout, "media");
+    assert_eq!(config.on("DP-2").island_layout, "compact");
+}
+
+#[test]
 fn surface_choices_round_trip_and_reject_unknown_values() {
     for (key, default, choices) in [
         (
@@ -75,6 +91,21 @@ fn desktop_effects_are_opt_in() {
     );
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(effects(&cfg), [true; 6]);
+}
+
+#[test]
+fn desk_resources_and_plugin_editing_are_opt_in_per_output() {
+    let (cfg, problems) = one("[output.external.desk]\nresources = true\nedit = true");
+    assert!(problems.is_empty(), "{problems:?}");
+    let external = cfg.on("external");
+    assert!(external.desk_resources && external.desk_edit);
+    let other = cfg.on("other");
+    assert!(!other.desk_resources && !other.desk_edit);
+    for face in ["resources", "plugin-1", "plugin-2", "plugin-3"] {
+        let (cfg, problems) = one(&format!("desk.place.{face} = {{ x = 1, y = 2 }}"));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(cfg.desk_place.get(face), Some(&Spot::new(1, 2)));
+    }
 }
 
 #[test]
@@ -581,6 +612,7 @@ fn every_key_is_in_the_registry() {
             "island.edge",
             "island.align",
             "island.layout",
+            "island.priorities",
             "island.width",
             "island.height",
             "island.autohide",
@@ -636,6 +668,8 @@ fn every_key_is_in_the_registry() {
             "desk.agenda_titles",
             "desk.media_titles",
             "desk.notes",
+            "desk.resources",
+            "desk.edit",
             "desk.place",
             "controls.tiles",
             "wallpaper.directory",
@@ -748,6 +782,7 @@ fn every_key_is_in_the_registry() {
             "appearance.noise",
             "appearance.ambient",
             "appearance.scale",
+            "island.layout",
             "bar.width",
             "rest.clock",
             "rest.battery",
@@ -762,6 +797,8 @@ fn every_key_is_in_the_registry() {
             "desk.agenda_titles",
             "desk.media_titles",
             "desk.notes",
+            "desk.resources",
+            "desk.edit",
             "desk.place",
             "lock.placement",
             "lock.clock_layout",
