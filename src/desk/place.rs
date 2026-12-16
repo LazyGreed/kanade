@@ -130,6 +130,11 @@ impl Places {
             .insert(monitor.to_owned(), Moving { to, guides, ..at });
     }
 
+    pub(super) fn positioned(&self, monitor: &str, face: &str, stored: Option<Spot>) -> bool {
+        self.moving(monitor)
+            .is_some_and(|at| at.face == face && at.stored == stored)
+    }
+
     pub(super) fn guides(&self, monitor: &str, face: &str, stored: Option<Spot>) -> Option<Guides> {
         self.moving(monitor)
             .filter(|at| at.held && at.face == face && at.stored == stored)
@@ -675,6 +680,32 @@ mod tests {
                 y: point.1,
             },
         );
+    }
+
+    #[test]
+    fn a_plugin_resize_reserves_space_only_on_its_output_until_config_catches_up() {
+        let mut places = Places::default();
+        let name = super::super::PLUGINS[0];
+        let height = super::super::WIDGET_HEIGHT;
+        let from = stack(Corner::TopLeft, &[height], OUTPUT, WIDTH)[0];
+        let room = Room {
+            resize: Some((Corner::TopLeft, height)),
+            ..room(None)
+        };
+        for delta in [0.0, 50.0] {
+            let point = Point {
+                x: from.right() + delta,
+                y: from.bottom() + delta,
+            };
+            places.drag(MONITOR, name, from, None, room, point);
+        }
+        assert!(places.positioned(MONITOR, name, None));
+        assert!(!places.positioned(OTHER, name, None));
+        let (face, _, saved) = places.let_go(MONITOR).unwrap();
+        assert_eq!(face, name);
+        assert_eq!(saved.size, Some((470, 134)));
+        assert!(places.positioned(MONITOR, name, None));
+        assert!(!places.positioned(MONITOR, name, Some(saved)));
     }
 
     #[test]

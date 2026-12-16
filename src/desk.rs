@@ -15,6 +15,7 @@
 mod backgrounds;
 pub mod notes;
 pub mod place;
+mod resources;
 mod ring;
 
 use std::sync::{Arc, OnceLock};
@@ -70,6 +71,9 @@ pub fn follow_overview() {
 }
 
 const WIDTH: f32 = 420.0;
+const WIDGET_HEIGHT: f32 = 84.0;
+// The live snapshot supplies three slots in client ID order.
+const PLUGINS: [&str; 3] = ["plugin-1", "plugin-2", "plugin-3"];
 
 // the clock's room, a plain line under it, and the media buttons' row under those
 const CLOCK_HEIGHT: f32 = 150.0;
@@ -169,6 +173,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     let drawn = !widgets.is_empty()
         || config.desk_clock
+        || config.desk_resources
         || weather.is_some()
         || agenda.is_some()
         || titles.is_some()
@@ -192,6 +197,13 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     if config.desk_clock {
         faces.push(("clock", CLOCK_HEIGHT, Box::new(clock_face(corner, &config))));
+    }
+    if config.desk_resources {
+        faces.push((
+            "resources",
+            LINE,
+            Box::new(plain(resources::line(), corner)),
+        ));
     }
     if let Some(line) = weather {
         faces.push(("weather", LINE, Box::new(plain(line, corner))));
@@ -230,48 +242,63 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     let heights: Vec<f32> = faces.iter().map(|(_, height, _)| *height).collect();
     let stacked = place::stack(corner, &heights, output, WIDTH);
-    let (rects, preview) = {
+    let (rects, preview, plugin_count) = {
         let places = Places::read();
-
-        let rects = faces
+        let mut rects: Vec<_> = faces
             .iter()
-            .zip(&stacked)
-            .map(|((name, _, _), box_)| {
+            .zip(stacked)
+            .map(|((name, _, _), default)| {
                 let stored = config.desk_place.get(*name).copied();
-
-                place::at(&places, &monitor.name, name, stored, *box_, output)
+                place::at(&places, &monitor.name, name, stored, default, output)
             })
-            .collect::<Vec<Rect>>();
-
+            .collect();
+        let builtins = faces.len();
+        let plugins = plugin_layout(
+            &config,
+            &places,
+            &monitor.name,
+            output,
+            &rects,
+            widgets.len(),
+        );
+        for (index, rect) in plugins {
+            rects.push(rect);
+            faces.push((
+                PLUGINS[index],
+                WIDGET_HEIGHT,
+                Box::new(widget_face(&widgets[index])),
+            ));
+        }
+        // Keep plugins behind built-ins, including when an explicit placement overlaps.
+        faces.rotate_left(builtins);
+        rects.rotate_left(builtins);
         let preview = faces.iter().zip(&rects).find_map(|((name, _, _), &rect)| {
             let stored = config.desk_place.get(*name).copied();
             places
                 .guides(&monitor.name, name, stored)
                 .map(|guides| (rect, guides))
         });
-        (rects, preview)
+        (rects, preview, faces.len() - builtins)
     };
     let moving = place::keyboard(&monitor.name);
     let mut areas: Vec<InputArea> = Vec::new();
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
-    // Passive plugin faces take no input and never move a built-in face.
-    for (widget, rect) in widgets
-        .into_iter()
-        .zip(widget_slots(corner, output, &rects))
-    {
-        layers.push(Box::new(widget_face(widget, rect)));
-    }
-
     let backgrounds = backgrounds::Backgrounds::read();
     for (index, (name, height, face)) in faces.into_iter().enumerate() {
         let rect = rects[index];
         let stored = config.desk_place.get(name).copied();
-        let content = content_box(rect, corner);
+        let plugin = PLUGINS.contains(&name);
+        let editable = editable_face(name, config.desk_edit);
+        let content = if editable {
+            content_box(rect, corner)
+        } else {
+            rect
+        };
         if content.width <= 0.0 {
             continue;
         }
-        let scale = (rect.width / WIDTH)
+        let scale = (if plugin { content.width } else { rect.width } / WIDTH)
             .min(rect.height / height)
             .min(content.width / BUTTONS);
         let width = content.width / scale;
@@ -288,28 +315,32 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             .clip()
             .child(face);
         let mut parts: Vec<Box<dyn Widget>> = Vec::new();
-        if backgrounds.visible(&monitor.name, name) {
+        if !plugin && backgrounds.visible(&monitor.name, name) {
             parts.push(backing(rect));
         }
         parts.push(Box::new(body));
-        for (handle, resize) in [
-            (place::handle(rect, corner), None),
-            (place::resize_handle(rect, corner), Some((corner, height))),
-        ] {
-            areas.push(view::input_area(handle));
-            parts.push(Box::new(grip(
-                name,
-                handle,
-                rect,
-                monitor,
-                stored,
-                resize,
-                rects
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &r)| (i != index).then_some(r))
-                    .collect(),
-            )));
+        if editable {
+            for (handle, resize) in [
+                (place::handle(rect, corner), None),
+                (place::resize_handle(rect, corner), Some((corner, height))),
+            ] {
+                areas.push(view::input_area(handle));
+                parts.push(Box::new(grip(
+                    name,
+                    handle,
+                    rect,
+                    monitor,
+                    stored,
+                    resize,
+                    rects
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, &r)| {
+                            (i != index && (config.desk_edit || i >= plugin_count)).then_some(r)
+                        })
+                        .collect(),
+                )));
+            }
         }
         if name == "notes" {
             areas.push(view::input_area(content));
@@ -568,7 +599,7 @@ fn grip(
         .align_child(Center, Center)
         // a press on the handle is the handle's, not the card's: it starts nothing being typed
         .on_click(move |button| {
-            if button == Button::Right {
+            if button == Button::Right && !PLUGINS.contains(&face) {
                 backgrounds::toggle(toggle.clone(), face);
             }
         })
@@ -638,6 +669,7 @@ fn media_face(
 
 fn faces_on(config: &config::Config) -> bool {
     config.desk_clock
+        || config.desk_resources
         || config.desk_media
         || config.desk_weather
         || config.desk_agenda
@@ -753,12 +785,53 @@ fn backing(rect: Rect) -> Box<dyn Widget> {
     )
 }
 
+fn editable_face(name: &str, edit: bool) -> bool {
+    edit || !PLUGINS.contains(&name)
+}
+
+// Reserve saved and dragged boxes before filling holes, even if the corner stack is full.
+fn plugin_layout(
+    config: &config::Config,
+    places: &Places,
+    monitor: &str,
+    output: (f32, f32),
+    builtins: &[Rect],
+    count: usize,
+) -> Vec<(usize, Rect)> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut occupied = builtins.to_vec();
+    let mut fixed = [None; PLUGINS.len()];
+    for (index, &name) in PLUGINS.iter().take(count).enumerate() {
+        let stored = config.desk_place.get(name).copied();
+        if stored.is_some() || places.positioned(monitor, name, stored) {
+            let natural = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: WIDTH,
+                height: WIDGET_HEIGHT,
+            };
+            let rect = place::at(places, monitor, name, stored, natural, output);
+            fixed[index] = Some(rect);
+            occupied.push(rect);
+        }
+    }
+    let mut slots = widget_slots(config.desk_clock_corner, output, &occupied);
+    fixed
+        .into_iter()
+        .take(count)
+        .enumerate()
+        .filter_map(|(index, rect)| Some((index, rect.or_else(|| slots.next())?)))
+        .collect()
+}
+
 fn widget_slots(
     corner: Corner,
     output: (f32, f32),
     occupied: &[Rect],
 ) -> impl Iterator<Item = Rect> + '_ {
-    const HEIGHT: f32 = 84.0;
+    const HEIGHT: f32 = WIDGET_HEIGHT;
     let width = WIDTH.min(output.0 - 2.0 * place::MARGIN);
     let count = ((output.1 - 2.0 * place::MARGIN) / HEIGHT) as usize;
     (0..count).filter_map(move |index| {
@@ -781,17 +854,17 @@ fn widget_slots(
     })
 }
 
-fn widget_face(widget: live::DeskWidget, rect: Rect) -> Rectangle {
-    let width = rect.width - 36.0;
+fn widget_face(widget: &live::DeskWidget) -> Rectangle {
+    let width = WIDTH - 36.0;
     let mut rows: Vec<Box<dyn Widget>> = vec![Box::new(
-        Text::new(widget.text)
+        Text::new(widget.text.clone())
             .size(theme::text::LABEL)
             .color(theme::ON_SCENE)
             .elide(),
     )];
     if !widget.value.is_empty() {
         rows.push(Box::new(
-            Text::new(widget.value)
+            Text::new(widget.value.clone())
                 .size(DATE)
                 .weight(theme::text::SEMIBOLD)
                 .color(theme::ON_SCENE)
@@ -815,9 +888,8 @@ fn widget_face(widget: live::DeskWidget, rect: Rect) -> Rectangle {
         ));
     }
     Rectangle::new()
-        .width(rect.width - 2.0 * BACKING_INSET)
-        .height(rect.height - 2.0 * BACKING_INSET)
-        .translate(rect.x + BACKING_INSET, rect.y + BACKING_INSET)
+        .width(Size::Parent)
+        .height(Size::Parent)
         .clip()
         .align_child(Center, Center)
         .child(Column::new(rows).width(width).gap(3.0))
@@ -1202,6 +1274,37 @@ mod tests {
             );
             assert_eq!(areas[1].x, left + 180);
         }
+    }
+
+    #[test]
+    fn plugin_handles_require_edit_mode_and_saved_boxes_reserve_their_slot() {
+        assert!(editable_face("clock", false));
+        for name in PLUGINS {
+            assert!(!editable_face(name, false));
+            assert!(editable_face(name, true));
+        }
+        let mut config = config::Config::default();
+        config.desk_place.insert(
+            PLUGINS[1],
+            Spot {
+                x: 48,
+                y: 48,
+                size: Some((350, 100)),
+            },
+        );
+        let layout = plugin_layout(&config, &Places::default(), "DP-1", (640.0, 210.0), &[], 2);
+        assert_eq!(
+            layout,
+            vec![(
+                1,
+                Rect {
+                    x: 48.0,
+                    y: 48.0,
+                    width: 350.0,
+                    height: 100.0
+                }
+            )]
+        );
     }
 
     #[test]
