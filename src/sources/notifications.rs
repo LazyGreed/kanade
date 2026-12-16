@@ -181,7 +181,11 @@ impl Recent {
                 {
                     return true;
                 }
-                if self.0.iter().any(|(key, _)| same_alert(active[key], note)) {
+                if self
+                    .0
+                    .iter()
+                    .any(|(key, _)| active.get(key).is_some_and(|other| same_alert(other, note)))
+                {
                     return false;
                 }
                 self.0.push(((note.id, note.version), now));
@@ -789,6 +793,27 @@ mod tests {
             version: 1,
             effects: Effects::default(),
         }
+    }
+
+    #[test]
+    fn inactive_arrival_does_not_suppress_matching_active_alerts() {
+        let mut gone = notification("Mail", 1, None);
+        gone.sender = ":1.2".into();
+        let first = Notification {
+            id: 2,
+            ..gone.clone()
+        };
+        let copy = Notification {
+            id: 3,
+            ..gone.clone()
+        };
+        let alerts = Recent::default().alerts(
+            [&first, &copy].into_iter(),
+            &[&gone, &first, &copy],
+            &[],
+            Instant::now(),
+        );
+        assert_eq!(alerts.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 2]);
     }
 
     #[test]
