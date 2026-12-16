@@ -122,23 +122,23 @@ pub struct Actions<'a>(pub &'a [App], pub bool);
 
 impl LauncherProvider for Actions<'_> {
     fn find(&self, query: &str) -> Vec<Answer> {
-        let now = clock::unix_seconds();
-
-        recents::with(|usage| self.found(query, usage, now))
+        if query.chars().count() < FROM {
+            return Vec::new();
+        }
+        self.scoped(query)
     }
 }
 
 impl Actions<'_> {
-    /*
-     * an action's name by `provider::fit`, else every word in the app's name and its own; none
-     * for an empty or short query, which lists apps, nor for what other providers answer. The
-     * higher its app's score, the sooner within a fit
-     */
-    fn found(&self, query: &str, usage: &Usage, now: i64) -> Vec<Answer> {
-        if !self.1 || query.chars().count() < FROM {
+    pub(super) fn scoped(&self, query: &str) -> Vec<Answer> {
+        if !self.1 {
             return Vec::new();
         }
+        let now = clock::unix_seconds();
+        recents::with(|usage| self.found(query, usage, now))
+    }
 
+    fn found(&self, query: &str, usage: &Usage, now: i64) -> Vec<Answer> {
         let query = query.to_lowercase();
         let mut answers: Vec<(f64, Answer)> = Vec::new();
 

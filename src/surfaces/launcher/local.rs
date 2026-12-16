@@ -11,10 +11,13 @@ use std::sync::{
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 
-use super::apps::Apps;
+use super::apps::{Actions, Apps};
 use super::calculator::Calculator;
+use super::commands::Rec;
 use super::destinations;
 use super::provider::{self, Action, Answer, Fit, LauncherProvider, Mark};
+use super::{commands, windows};
+use crate::config;
 use crate::icon::Icon;
 use crate::modules;
 use crate::sources::apps::App;
@@ -25,6 +28,9 @@ use crate::surfaces::clipboard;
 #[derive(Debug, PartialEq)]
 pub(super) enum Scope<'a> {
     Apps(&'a str),
+    Windows(&'a str),
+    Actions(&'a str),
+    Units(&'a str),
     Settings(&'a str),
     Calculate(&'a str),
     Recent(&'a str),
@@ -39,28 +45,53 @@ impl<'a> Scope<'a> {
             return Some(Self::Calculate(sum.trim()));
         }
         let (prefix, term) = query.split_once(':')?;
-        if prefix.eq_ignore_ascii_case("apps") {
-            Some(Self::Apps(term.trim()))
-        } else if prefix.eq_ignore_ascii_case("settings") {
-            Some(Self::Settings(term.trim()))
-        } else if prefix.eq_ignore_ascii_case("recent") {
-            Some(Self::Recent(term.trim()))
-        } else if prefix.eq_ignore_ascii_case("clip") {
-            Some(Self::Clips(term.trim()))
-        } else if prefix.eq_ignore_ascii_case("files") {
-            Some(Self::Files(term.trim()))
-        } else {
-            None
-        }
+        let term = term.trim();
+        Some(match prefix.to_ascii_lowercase().as_str() {
+            "apps" => Self::Apps(term),
+            "windows" => Self::Windows(term),
+            "actions" => Self::Actions(term),
+            "calc" | "calculator" => Self::Calculate(term),
+            "units" => Self::Units(term),
+            "settings" => Self::Settings(term),
+            "recent" => Self::Recent(term),
+            "clip" => Self::Clips(term),
+            "files" => Self::Files(term),
+            _ => return None,
+        })
     }
 
-    pub(super) fn answers(&self, apps: &[App]) -> Vec<Answer> {
+    pub(super) fn next(query: &'a str) -> String {
+        let (prefix, term) = match Self::parse(query) {
+            Some(Self::Apps(term)) => ("files:", term),
+            Some(Self::Files(term) | Self::Recent(term)) => ("windows:", term),
+            Some(Self::Windows(term)) => ("actions:", term),
+            Some(Self::Actions(term)) => ("calc:", term),
+            Some(Self::Calculate(term)) => ("units:", term),
+            Some(Self::Units(term) | Self::Settings(term) | Self::Clips(term)) => ("apps:", term),
+            None => ("apps:", query.trim()),
+        };
+        format!("{prefix} {term}")
+    }
+
+    pub(super) fn answers(&self, apps: &[App], recording: Rec) -> Vec<Answer> {
         match *self {
             Self::Apps(term) => provider::ranked(&[&Apps(apps)], term),
             Self::Settings(term) if modules::on("settings") => {
                 provider::ordered(destinations::settings_matches(term), term)
             }
+            Self::Windows(term) if modules::on("windows") => {
+                provider::ordered(windows::Titles(&windows::titles()).matching(term), term)
+            }
+            Self::Actions(term) => {
+                let config = config::get();
+                let mut answers = Actions(apps, config.launcher_actions).scoped(term);
+                if config.launcher_commands {
+                    answers.extend(commands(true, recording).find_any(term));
+                }
+                provider::ordered(answers, term)
+            }
             Self::Calculate(term) => Calculator.find(term),
+            Self::Units(term) => Calculator::units(term),
             Self::Files(term) if !term.is_empty() && modules::on("files-surface") => combined(term),
             Self::Recent(term) | Self::Files(term) if modules::on("files-surface") => {
                 ordered_files(files(&Shelf::read().files, term), term)
@@ -75,6 +106,15 @@ impl<'a> Scope<'a> {
     pub(super) fn empty(&self) -> &'static str {
         match self {
             Self::Apps(_) => "No matching apps",
+            Self::Windows(_) if !modules::on("windows") => "Windows disabled",
+            Self::Windows(_) => "No matching windows",
+            Self::Actions(_)
+                if !config::get().launcher_actions && !config::get().launcher_commands =>
+            {
+                "Actions disabled"
+            }
+            Self::Actions(_) => "No matching actions",
+            Self::Units(_) => "Try units: 5 km or units: 1 kWh to J",
             Self::Settings(_) if !modules::on("settings") => "Settings disabled",
             Self::Settings(_) => "No matching settings",
             Self::Calculate(_) => "Try = 12 * 8 or = 5 km to m",
@@ -255,7 +295,12 @@ mod tests {
             assert_eq!(Scope::parse(query), None);
         }
         assert_eq!(Scope::parse(" CLIP: a:b "), Some(Scope::Clips("a:b")));
-        assert!(Scope::parse("clip: ").unwrap().answers(&[]).is_empty());
+        assert!(
+            Scope::parse("clip: ")
+                .unwrap()
+                .answers(&[], Rec::Idle)
+                .is_empty()
+        );
     }
 
     #[test]

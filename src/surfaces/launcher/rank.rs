@@ -359,7 +359,14 @@ fn rank(
 
     // Scoped queries stay local even if the module is off or nothing matches.
     if let Some(scope) = Scope::parse(query) {
-        return Found::ranked(scope.answers(apps));
+        let mut answers = scope.answers(apps, recording);
+        if matches!(
+            scope,
+            Scope::Apps(_) | Scope::Actions(_) | Scope::Settings(_)
+        ) {
+            sources::recents::with(|usage| learned_first(&mut answers, query, key.now, usage));
+        }
+        return Found::ranked(answers);
     }
 
     // read only when a ranking is made, never on the frames that reuse one
