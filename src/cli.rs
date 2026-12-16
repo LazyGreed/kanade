@@ -23,6 +23,7 @@ mod dictate;
 mod keys;
 mod plugin;
 mod preset;
+mod scenes;
 
 use crate::gesture;
 use crate::island::command::{Command, Unparsed};
@@ -286,21 +287,37 @@ community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
         "plugin inspect <file>
 plugin run <file>
 plugin inspect-manifest <file>
-plugin enable <file>
+plugin enable <file> [--grant <output>]
 plugin list
 plugin inspect-named <name>
 plugin run-named <name>
-plugin disable <name>",
+plugin disable <name>
+plugin revoke <name>
+plugin update <name> <absolute-file> --sha256 <hex>
+plugin trust-update <name> <absolute-file> --sha256 <hex>
+plugin revoke-update <name>
+plugin rollback <name>
+  --grant: allow widget or island output",
     ),
     (
         "preset",
         "Share named appearance presets as local TOML files",
         "preset export <name> [<file>]
 preset inspect <file>
+preset preview <file>
 preset import <file>
   export: write a new file or print to stdout
   inspect: validate and show the preset without applying it
+  preview: compare the preset with current settings
   import: apply the listed preferences together in Settings; font changes need a restart",
+    ),
+    (
+        "scene",
+        "Save and restore window placements in this compositor session",
+        "scene save <name>
+scene preview <name>
+scene restore <name>
+  preview: show which windows would move without moving them",
     ),
     (
         "niri-config",
@@ -647,9 +664,11 @@ pub fn run(arguments: &[String]) -> ExitCode {
         ] if rest.len() <= 2 => {
             return keyed(community::export_widget(path, id, seconds, text, rest));
         }
+        ["scene", ref args @ ..] => return keyed(scenes::run(args)),
         ["plugin", ref args @ ..] => return keyed(plugin::run(args)),
         ["preset", "export", name] => return keyed(preset::export(name, None)),
         ["preset", "export", name, file] => return keyed(preset::export(name, Some(file))),
+        ["preset", "preview", file] => return keyed(preset::preview(file)),
         ["preset", "inspect", file] => return keyed(preset::inspect(file)),
         ["preset", "import", file] => return keyed(preset::import(file)),
         ["config", "defaults"] => return print(&config::defaults(), ExitCode::SUCCESS),

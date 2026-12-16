@@ -394,6 +394,7 @@ impl Default for Appearance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShellConfig {
     pub mode: ShellMode,
+    pub interaction_volume: u32,
     pub anchor: Anchor,
 }
 
@@ -401,6 +402,7 @@ impl Default for ShellConfig {
     fn default() -> Self {
         Self {
             mode: ShellMode::Separate,
+            interaction_volume: 0,
             anchor: Anchor::default(),
         }
     }

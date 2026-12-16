@@ -28,6 +28,20 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn interaction_volume_defaults_to_mute_and_accepts_whole_percentages() {
+    assert_eq!(Config::default().shell.interaction_volume, 0);
+    for volume in [0, 25, 100] {
+        let (config, problems) = one(&format!("[shell]\ninteraction_volume = {volume}"));
+        assert!(problems.is_empty());
+        assert_eq!(config.shell.interaction_volume, volume);
+    }
+    for invalid in ["-1", "101", "0.5"] {
+        let (_, problems) = one(&format!("shell.interaction_volume = {invalid}"));
+        assert!(!problems.is_empty());
+    }
+}
+
+#[test]
 fn island_priorities_and_output_layouts_layer_independently() {
     let (config, problems) = layers(
         &[
@@ -623,6 +637,7 @@ fn every_key_is_in_the_registry() {
             "shell.mode",
             "shell.edge",
             "shell.align",
+            "shell.interaction_volume",
             "appearance.tone",
             "appearance.finish",
             "appearance.tone_mode",
@@ -973,6 +988,7 @@ fn combined_shell_uses_its_own_anchor_without_changing_separate_placements() {
         },
         shell: ShellConfig {
             mode: ShellMode::Combined,
+            interaction_volume: 0,
             anchor: Anchor {
                 edge: Edge::Bottom,
                 along: Along::Right,

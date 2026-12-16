@@ -1,4 +1,5 @@
 use super::*;
+use crate::sources::sound::interaction::{self, Event as Cue};
 
 fn activity_layout(layout: &'static str, frame: &Frame) -> &'static str {
     let ongoing = frame
@@ -212,8 +213,22 @@ impl IslandService {
     }
 
     pub fn set_dnd(&mut self, dnd: bool, now: Instant) {
+        let was = self.dnd();
         self.change(|arbiter| arbiter.set_dnd(dnd, now));
         self.sync(now);
+        if was != self.dnd() {
+            self.cue(Cue::Toggle);
+        }
+    }
+
+    fn cue(&self, event: Cue) {
+        let volume = crate::config::get().shell.interaction_volume;
+        interaction::play(event, volume, self.dnd());
+    }
+
+    fn active_surface(&self) -> Option<Surface> {
+        self.surface()
+            .or_else(|| self.detached_on().map(|_| Surface::Launcher))
     }
 
     // changes the Arbiter, telling listen() when that moves its deadline
@@ -623,7 +638,19 @@ impl IslandService {
         }
 
         let was = self.expanded_on().map(str::to_owned);
+        let before = self.active_surface();
+        let pinned = self.pinned(monitor);
         self.presentations.input(monitor, input);
+        let after = self.active_surface();
+        if before != after {
+            self.cue(if after.is_some() {
+                Cue::Open
+            } else {
+                Cue::Close
+            });
+        } else if pinned != self.pinned(monitor) {
+            self.cue(Cue::Toggle);
+        }
 
         /*
          * a pinned island stays open with nobody on it, so it waits for nothing and gives back a

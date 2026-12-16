@@ -283,9 +283,18 @@ mod tests {
             "inspect-named",
             "run-named",
             "disable",
+            "revoke",
+            "update",
+            "trust-update",
+            "revoke-update",
+            "rollback",
         ] {
             assert!(completes(&["plugin"], word));
         }
+        for word in ["save", "preview", "restore"] {
+            assert!(completes(&["scene"], word));
+        }
+        assert!(completes(&["preset"], "preview"));
         assert!(completes(&["wifi"], "toggle"));
         assert!(completes(&["timer"], "pomodoro"));
         assert!(completes(&["google-calendar"], "sign-in"));
