@@ -73,6 +73,11 @@ fn step(next: bool) -> Option<Step> {
     plan(&state.seen.workspaces, next, Some(state.stream_id))
 }
 
+// the destination a swipe would settle on, for the live preview
+pub(super) fn preview(next: bool) -> Option<(String, u32)> {
+    step(next).map(|target| (target.output, target.index))
+}
+
 fn focus(target: &Step) -> bool {
     if target.stream.is_none() {
         return std::process::Command::new("umbriel")
@@ -107,12 +112,16 @@ pub(super) fn switch(name: &str, next: bool) -> Result<(), String> {
         .name("gesture-workspace".into())
         .spawn(move || {
             if step(next).as_ref() != Some(&target) || super::drawing() || lock::holds() {
+                super::preview_clear(&target.output, target.index);
                 return;
             }
             if focus(&target) {
                 super::settle(target.output, target.index);
-            } else if !lock::holds() {
-                live::gesture(&name, "Workspace focus unconfirmed");
+            } else {
+                super::preview_clear(&target.output, target.index);
+                if !lock::holds() {
+                    live::gesture(&name, "Workspace focus unconfirmed");
+                }
             }
         })
         .map(|_| ())
