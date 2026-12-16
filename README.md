@@ -16,14 +16,12 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## Things to try in 0.1.10
+## Things to try in 0.1.11
 
-- In [Animation Studio](docs/wiki/Studio.md#preview-motion), drag a **Cubic Bézier** handle and switch Settings pages to try the curve.
-- Start a [Pomodoro cycle](docs/wiki/Focus.md) with `kanade focus pomodoro`. Run `kanade focus status` to check the round and time left.
-- In [Automation](docs/wiki/Automation.md), set a **Workspace** rule to use the **Notebook** profile on workspace 3.
-- Run `kanade community catalog inspect study` to review the [Study desk widget pack](docs/wiki/Widget-Packs.md#use-a-bundled-pack) without applying it.
-- Press Ctrl+T on a text entry in [Clipboard](docs/wiki/Clipboard.md#clipboard-studio). Choose **Single line** and press Enter to copy.
-- Save a [workspace scene](docs/wiki/Presets.md#local-workspace-scenes) with `kanade scene save demo`. Move a window to another workspace, then run `kanade scene preview demo` to see where it would return.
+- Save a [desktop snapshot](docs/wiki/Snapshots.md) with `kanade snapshot save demo`. Run `kanade snapshot preview demo` to see which files a restore would change.
+- Run `kanade scene save work` with all your terminals on one workspace. Open another terminal elsewhere, then run `kanade scene organize work` to [preview its destination](docs/wiki/Presets.md#organize-additional-windows). Add `--apply` to move the windows.
+- In [Settings → Island → Activities](docs/wiki/Island-Design.md), choose **Wide** under **List size limit** to give lists more room.
+- Set `interaction_volume = 25` under `[shell]` to try [interaction sounds](docs/wiki/Sounds.md). With `pw-play` installed, open and close a panel to hear the rising and falling tones.
 
 ## More things to try
 
