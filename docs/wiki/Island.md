@@ -4,6 +4,8 @@ Hover over a detached activity dot to see its status and a suggested next step. 
 
 Hover over `+N` to see how many activities are hidden. Click it repeatedly to cycle through hidden activities. Dots and `+N` work even with wheel shortcuts off.
 
+Drag a detached dot or `+N` left for the next activity or right for the previous one. The preview shows its type and position. Release to select it, or drag back to cancel. This works with wheel shortcuts off.
+
 Scroll down over the Island to move forward through ongoing activities and media on that monitor, or up to go back. Right-click to pin a Peek while you browse.
 
 A critical alert can interrupt the selection. When it clears, the Island returns to your choice if that activity is still running. If the selected activity ends, the next one takes its place. An open Surface keeps its own scrolling behavior.
