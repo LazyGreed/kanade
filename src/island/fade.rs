@@ -1,7 +1,7 @@
 //! A Presentation change combines geometry and content crossfade in one motion.
 //! The crossfade covers anything the body shows: a Presentation, or what one shows of an Activity.
 //! Driven by the morph's progress, not a timer of its own: the old content fades out over
-//! the first half of the morph and the new fades in over the second, so at most one shows at once.
+//! the first part of the morph and the new fades in after it, so at most one shows at once.
 //! A morph that changes its mind takes over whatever shows, at its current opacity, so nothing pops.
 //!
 //! A `Dissolve` is for content that changes inside a form that stays put, like a new track's art:
@@ -82,14 +82,22 @@ impl<T: InPlace> Crossfade<T> {
         &self.to
     }
 
-    fn remaining(&self, progress: f32) -> f32 {
-        1.0 - (progress / CROSSOVER).clamp(0.0, 1.0).powi(2)
+    // Below half opacity, shorten the exit in proportion to what remains visible.
+    // Slide, opacity and section lift must all change hands on the same frame.
+    fn crossover(&self) -> f32 {
+        self.from
+            .as_ref()
+            .map_or(0.0, |(_, opacity)| CROSSOVER * (2.0 * opacity).min(1.0))
+    }
+
+    fn exit(&self, progress: f32) -> f32 {
+        (progress / self.crossover()).clamp(0.0, 1.0)
     }
 
     pub fn outgoing(&self, progress: f32) -> Option<&T> {
         self.from
             .as_ref()
-            .filter(|(_, opacity)| *opacity > 0.0 && self.remaining(progress) > 0.0)
+            .filter(|(_, opacity)| *opacity > 0.0 && progress < self.crossover())
             .map(|(content, _)| content)
     }
 
@@ -152,17 +160,16 @@ impl<T: InPlace> Crossfade<T> {
         if self.from.is_none() {
             1.0 - (1.0 - progress.clamp(0.0, 1.0)).powi(3)
         } else {
-            fade_in(progress, CROSSOVER)
+            fade_in(progress, self.crossover())
         }
     }
 
     // what shows at `progress` of the current leg, and how strongly; never both at once
     pub fn shown(&self, progress: f32) -> [Option<(T, f32)>; 2] {
-        let out = self.remaining(progress);
         let into = self.enter(progress);
 
         let from = self.from.as_ref().and_then(|(content, opacity)| {
-            let opacity = opacity * out;
+            let opacity = opacity * (1.0 - self.exit(progress).powi(2));
             (opacity > 0.0).then(|| (content.clone(), opacity))
         });
         let opacity = self.start + (1.0 - self.start) * into;
@@ -174,7 +181,7 @@ impl<T: InPlace> Crossfade<T> {
         if mode == Mode::Reduced {
             0.0
         } else if self.outgoing(progress).is_some() {
-            self.from_x + (self.exit_x - self.from_x) * (progress / CROSSOVER).clamp(0.0, 1.0)
+            self.from_x + (self.exit_x - self.from_x) * self.exit(progress)
         } else {
             self.to_x * (1.0 - self.enter(progress))
         }
@@ -182,7 +189,7 @@ impl<T: InPlace> Crossfade<T> {
 
     // Opacity rises quickly. Give the spatial stagger the full incoming interval.
     fn incoming_arrival(&self, progress: f32) -> f32 {
-        let start = if self.from.is_some() { CROSSOVER } else { 0.0 };
+        let start = self.crossover();
         let fraction = ((progress - start) / (IN_END - start)).clamp(0.0, 1.0);
         self.arrival + (1.0 - self.arrival) * fraction
     }
@@ -371,6 +378,25 @@ mod tests {
             fade.to(1, progress, 0.0);
             assert_eq!(showing(&fade, 0.0), before);
             assert!(showing(&fade, 0.1) > before);
+        }
+    }
+
+    #[test]
+    fn faint_interrupted_forms_yield_early_without_jumping() {
+        for p in [0.42, 0.48] {
+            let mut fade = Crossfade::new(1);
+            fade.to(2, 0.0, 20.0);
+            let opacity = showing(&fade, p);
+            let x = fade.offset(p, Mode::Spring);
+            let arrival = fade.arrival(p);
+            fade.to(3, p, -20.0);
+            assert_eq!(showing(&fade, 0.0), opacity);
+            assert_eq!(fade.offset(0.0, Mode::Spring), x);
+            assert_eq!(fade.arrival(0.0), arrival);
+            assert_eq!(fade.shown(fade.crossover()), [None, None]);
+            assert!(matches!(fade.shown(0.2), [None, Some((3, _))]));
+            assert!(fade.arrival(0.2) > 0.0);
+            assert_eq!(fade.offset(0.2, Mode::Reduced), 0.0);
         }
     }
 
