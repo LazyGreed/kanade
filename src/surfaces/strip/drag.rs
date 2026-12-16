@@ -64,6 +64,7 @@ struct Drag {
     moved: bool,
     cancelled: bool,
     target: Option<Target>,
+    entered: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -97,6 +98,7 @@ impl Pointer {
             moved: false,
             cancelled: false,
             target: None,
+            entered: std::time::Instant::now(),
         });
         true
     }
@@ -116,6 +118,7 @@ impl Pointer {
             && drag.source.session == session
         {
             if inside {
+                let previous = drag.target;
                 drag.target = match target {
                     Target::Workspace(id)
                         if id == drag.source.workspace
@@ -144,6 +147,9 @@ impl Pointer {
                     }
                     _ => Some(target),
                 };
+                if drag.target != previous {
+                    drag.entered = std::time::Instant::now();
+                }
             } else if drag.target == Some(target) {
                 drag.target = None;
             }
@@ -320,6 +326,29 @@ impl Source {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+fn placement(from: niri::Position, to: niri::Position) -> Option<Edge> {
+    if !from.can_move_to(to) {
+        return None;
+    }
+    Some(if from.column < to.column {
+        Edge::Right
+    } else if from.column > to.column {
+        Edge::Left
+    } else if from.row < to.row {
+        Edge::Bottom
+    } else {
+        Edge::Top
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Interaction {
     session: Option<Session>,
@@ -331,6 +360,8 @@ pub(super) struct Interaction {
     pub destination: Option<u64>,
     closing: bool,
     pub hint: Option<&'static str>,
+    pub edge: Option<Edge>,
+    pub progress: f32,
 }
 
 impl Interaction {
@@ -356,6 +387,24 @@ impl Interaction {
                 _ => None,
             },
             closing: target == Some(Target::Close),
+            edge: match (drag.and_then(|d| d.source.position), target) {
+                (Some(from), Some(Target::Tile(to))) => placement(from, to),
+                _ => None,
+            },
+            progress: match drag {
+                Some(d)
+                    if matches!(target, Some(Target::Workspace(_) | Target::Tile(_)))
+                        && crate::config::get().animation_timings().motion
+                            == crate::island::motion::Mode::Spring =>
+                {
+                    let t = (d.entered.elapsed().as_secs_f32() / 0.14).min(1.0);
+                    if t < 1.0 {
+                        kanade_runtime::request_frame();
+                    }
+                    1.0 - (1.0 - t).powi(3)
+                }
+                _ => 1.0,
+            },
             hint: match (drag.and_then(|d| d.source.position), target) {
                 (Some(from), Some(Target::Tile(to))) if from.column != to.column => {
                     Some("Move column here · ")
@@ -539,6 +588,24 @@ mod tests {
             row: 1,
         }),
     };
+
+    #[test]
+    fn placement_follows_the_move_and_rejects_skipped_stack_neighbors() {
+        let from = SOURCE.position.unwrap();
+        let mut to = niri::Position {
+            id: 808,
+            column: 2,
+            ..from
+        };
+        assert_eq!(placement(from, to), Some(Edge::Right));
+        assert_eq!(placement(to, from), Some(Edge::Left));
+        to.column = from.column;
+        to.row = from.row + 1;
+        assert_eq!(placement(from, to), Some(Edge::Bottom));
+        assert_eq!(placement(to, from), Some(Edge::Top));
+        to.row += 1;
+        assert_eq!(placement(from, to), None);
+    }
 
     #[test]
     fn only_press_and_threshold_crossing_need_motion_redraws() {
