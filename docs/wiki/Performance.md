@@ -25,6 +25,8 @@ The first line gives p50, p95 and p99 CPU time from redraw start through submiss
 
 Use `--window kanade` for the Island on one output. Multiple outputs can share a namespace. A whole-session log includes startup and idle pauses, so use a single interaction or the stress script's active sample to judge pacing. At 60, 120 and 144 Hz, `work_misses` and `gap_misses` count samples longer than one refresh period. These are comparisons against budgets. They cannot establish the display refresh rate, GPU completion time or dropped frames.
 
+At 240 Hz each refresh takes about 4.17 ms. Pointer motion and drag handlers still receive every event. While a Wayland frame callback is pending, repeated motion over the same target skips redundant layer visibility checks. Hover transitions and service changes still trigger checks.
+
 ## GPU buffer uploads
 
 Run `grep '^gpu uploads ' frames.log` on the manual log above. The [GPU renderer](../../crates/runtime/src/graphics/gpu/upload.rs) logs one row per submitted frame. Rows have no window name, so a log with several windows mixes their samples.
