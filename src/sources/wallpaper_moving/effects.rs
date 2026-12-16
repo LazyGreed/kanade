@@ -1,14 +1,16 @@
 //! The background and picker share the same crop, light and animation phase.
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use kanade_runtime::{
     Gradient, Image, ImageState, Monitor, Monitors, MutexExt, Rectangle, Size, Stack, Widget,
     clock, request_frame, service::Service,
 };
 
-use super::{Mode, Resting, advancing_now, compositor, lock, niri, umbriel};
+use super::{
+    Mode, Resting, advancing_now, compositor, lock, motion::Phase, niri, pause_reason, umbriel,
+};
 use crate::{config, island::motion::Spring, sources::wallpaper::Shown, theme};
 
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -134,7 +136,14 @@ impl Effects {
             resting.overview,
             resting.covered.contains(&monitor.name),
         ) {
-            effects
+            if pause_reason().is_some() {
+                Self {
+                    gradient: effects.gradient,
+                    ..Self::default()
+                }
+            } else {
+                effects
+            }
         } else {
             Self::default()
         }
@@ -171,19 +180,21 @@ impl Effects {
         };
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(base.fill(image))];
         if self.gradient {
-            static START: LazyLock<Instant> = LazyLock::new(Instant::now);
-            let elapsed = clock::now().saturating_duration_since(*START).as_secs_f64();
-            let angle = (elapsed * 9.0 % 360.0) as f32;
+            static PHASE: LazyLock<Mutex<Phase>> = LazyLock::new(Mutex::default);
+            let paused = pause_reason().is_some();
+            let (angle, midpoint) = PHASE.locked().sample(clock::now(), paused);
             let palette = theme::roles();
             layers.push(Box::new(full().fill(Gradient::linear(
                 angle,
                 [
                     (0.0, theme::faded(palette.primary, 0.26)),
-                    (0.5, theme::faded(palette.primary, 0.0)),
+                    (midpoint, theme::faded(palette.primary, 0.0)),
                     (1.0, theme::faded(palette.surface, 0.24)),
                 ],
             ))));
-            request_frame();
+            if !paused {
+                request_frame();
+            }
         }
         if self.glow {
             let radius = w.min(h) * 0.4;
