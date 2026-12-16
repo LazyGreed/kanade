@@ -51,17 +51,16 @@ impl Gpu {
 
         let target = frame.texture.create_view(&Default::default());
 
-        let mut encoder = self.frame.take_or_create(&self.device);
-
         self.present.run(
             &self.device,
-            &mut encoder,
+            &mut self.frame,
             &texture::view(&canvas),
             &target,
             [1.0, 0.0, 0.0, 0.0],
         );
 
-        super::note_submitted(self.queue.submit([encoder.finish()]));
+        super::note_submitted(self.frame.submit(&self.queue));
+        self.frame.uploads.end_frame();
 
         self.give_back(canvas);
 

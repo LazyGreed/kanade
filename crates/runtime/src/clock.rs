@@ -31,8 +31,8 @@ const DEFAULT_INTERVAL: Duration = Duration::from_micros(16_667);
 const MIN_INTERVAL: Duration = Duration::from_millis(4);
 const MAX_INTERVAL: Duration = Duration::from_millis(50);
 
-// a gap below this cannot be a frame apart, and one above it is an idle stretch, not a frame's
-const MIN_GAP: Duration = Duration::from_millis(4);
+// allow 25% callback jitter below the shortest predicted interval
+const MIN_GAP: Duration = Duration::from_millis(3);
 const MAX_GAP: Duration = Duration::from_millis(200);
 
 // how much one frame moves the smoothed interval toward its gap
@@ -221,6 +221,22 @@ mod tests {
     }
 
     #[test]
+    fn jitter_across_the_minimum_interval_keeps_the_240_hz_prediction() {
+        let mut clock = FrameClock::new();
+        let mut now = Instant::now();
+        let frame = Duration::from_micros(4_167);
+        clock.next(now);
+
+        for i in 0..120 {
+            now += Duration::from_micros(if i % 2 == 0 { 3_900 } else { 4_433 });
+            let prediction = clock.next(now) - now;
+            if i >= 10 {
+                assert!(prediction.abs_diff(frame) < Duration::from_micros(100));
+            }
+        }
+    }
+
+    #[test]
     fn sixty_hertz_stays_the_interval() {
         let start = Instant::now();
         let mut clock = FrameClock::new();
@@ -393,6 +409,13 @@ mod tests {
         }
 
         assert_eq!(clock.interval, MAX_INTERVAL);
+
+        for _ in 0..10 {
+            now += Duration::from_micros(3_900);
+            clock.next(now);
+        }
+
+        assert_eq!(clock.interval, MIN_INTERVAL);
     }
 
     #[test]

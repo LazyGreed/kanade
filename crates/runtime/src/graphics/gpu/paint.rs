@@ -210,7 +210,7 @@ impl Gpu {
 
         self.composite.run_scissored(
             &self.device,
-            self.frame.acquire(&self.device),
+            &mut self.frame,
             &texture::view(&own),
             &texture::view(canvas),
             [opacity, 0.0, 0.0, 0.0],

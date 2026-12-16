@@ -202,11 +202,9 @@ impl Gpu {
     ) {
         let premultiply = if premultiply { 1.0 } else { 0.0 };
 
-        let encoder = self.frame.acquire(&self.device);
-
         self.composite.run(
             &self.device,
-            encoder,
+            &mut self.frame,
             &texture::view(source),
             &texture::view(canvas),
             [opacity, premultiply, 0.0, 0.0],
