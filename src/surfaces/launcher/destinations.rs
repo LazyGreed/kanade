@@ -314,7 +314,10 @@ pub(super) fn settings_matches(query: &str) -> Vec<Answer> {
 fn pages(query: &str) -> impl Iterator<Item = Answer> {
     settings::listed().filter_map(move |page| {
         let title = format!("{} settings", page.title);
-        let fit = provider::fit_or_typo(query, &title.to_lowercase())?;
+        let fit = provider::fit_or_typo(query, &title.to_lowercase())
+            .into_iter()
+            .chain(super::intent::score(query, page.name))
+            .min()?;
 
         Some(Answer {
             fit,
@@ -423,7 +426,14 @@ fn non_schema(query: &str) -> impl Iterator<Item = Answer> {
             .iter()
             .filter_map(|kw| provider::fit_or_typo(query, kw))
             .min()
-            .or_else(|| provider::fit_or_typo(query, &item.title.to_lowercase()))?;
+            .or_else(|| provider::fit_or_typo(query, &item.title.to_lowercase()))
+            .into_iter()
+            .chain(
+                item.keywords
+                    .iter()
+                    .filter_map(|kw| super::intent::score(query, kw)),
+            )
+            .min()?;
 
         Some(Answer {
             fit,
