@@ -19,10 +19,11 @@ use crate::reload;
 use crate::settings;
 use crate::surfaces::{Outline, on_left};
 use crate::theme::{self, DISABLED};
-use crate::tiles::{self, Placed, Size, Tile};
+use crate::tiles::{self, Layout, Placed, Size, Tile};
 
 // the toolbar's and tray's buttons: round ones, and the words' pills
-const BUTTON: f32 = 32.0;
+const BUTTON: f32 = 28.0;
+const ROW_GAP: f32 = 4.0;
 const SIZE: f32 = 52.0;
 const HIDE: f32 = 64.0;
 const DONE: f32 = 56.0;
@@ -75,7 +76,15 @@ fn tray(draft: &[Placed]) -> Vec<(Tile, bool)> {
         .collect()
 }
 
-// the targets under the header: the tiles, the toolbar, and the tiles that can come back
+const LAYOUT_WIDTH: f32 = (WIDTH - GAP * Layout::ALL.len() as f32) / (Layout::ALL.len() + 1) as f32;
+
+fn layouts() -> impl Iterator<Item = (At, &'static str)> {
+    Layout::ALL
+        .into_iter()
+        .map(|layout| (At::Layout(layout), layout.label()))
+        .chain([(At::Restore, "Restore")])
+}
+
 pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32)>> {
     let mut rows = Vec::new();
     let mut index = 0;
@@ -129,6 +138,15 @@ pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32
         rows.push(back);
     }
 
+    rows.push(
+        layouts()
+            .enumerate()
+            .map(|(index, (at, _))| {
+                let left = index as f32 * (LAYOUT_WIDTH + GAP);
+                (at, (left + LAYOUT_WIDTH / 2.0) / WIDTH)
+            })
+            .collect(),
+    );
     rows
 }
 
@@ -202,6 +220,7 @@ fn motion(tile: Tile, width: f32, point: Point) {
         chosen,
         swapping: false,
         drag,
+        ..
     }) = &mut focus.sub
     else {
         return;
@@ -375,14 +394,23 @@ pub fn view(
         }));
     }
 
+    let choices = layouts()
+        .map(|(at, text)| {
+            let selected = matches!(at, At::Layout(layout) if draft == layout.tiles());
+            Box::new(pill(text, LAYOUT_WIDTH, selected, on(at.clone()), Some(at)))
+                as Box<dyn Widget>
+        })
+        .collect();
+
     Column::new(children![
         header,
         Column::new(grid).gap(SWITCH_GAP),
         Row::new(bar).gap(GAP).height(BUTTON).align(Center),
-        Row::new(hidden).gap(GAP).height(BUTTON).align(Center)
+        Row::new(hidden).gap(GAP).height(BUTTON).align(Center),
+        Row::new(choices).gap(GAP).height(BUTTON).align(Center)
     ])
     .width(WIDTH)
-    .gap(SWITCH_GAP)
+    .gap(ROW_GAP)
 }
 
 // what `kanade ui` names a button of the arrangement
@@ -397,6 +425,8 @@ fn node(at: &At) -> &'static str {
         At::Resize(Size::Icon) => "icon",
         At::Remove => "hide",
         At::Add(_) => "new",
+        At::Layout(_) => "layout",
+        At::Restore => "restore",
         At::Done => "done",
         _ => "button",
     }
@@ -548,6 +578,7 @@ pub fn press(focus: Focus, at: At) -> Focus {
         draft,
         chosen,
         swapping,
+        original,
         ..
     }) = focus.sub.clone()
     else {
@@ -607,6 +638,8 @@ pub fn press(focus: Focus, at: At) -> Focus {
             }
             None => focus,
         },
+        At::Layout(layout) => focus.arranged(layout.tiles().to_vec(), 0),
+        At::Restore => focus.arranged(original, 0),
         // a draft that did not save stays, so the layout is not left looking saved
         At::Done => match save(&draft) {
             Ok(()) => focus.out(),
@@ -652,6 +685,40 @@ fn save(draft: &[Placed]) -> Result<(), String> {
 mod tests {
     use super::*;
     use kanade_runtime::Key;
+
+    #[test]
+    fn layouts_and_the_largest_hidden_tray_fit_the_editor() {
+        let grid = tiles::ROWS as f32 * (SWITCH + SWITCH_GAP) - SWITCH_GAP;
+        let height = grid + 4.0 * (BUTTON + ROW_GAP);
+        assert!(height <= super::super::geometry::CONTROLS.height - 2.0 * theme::space::INSET);
+        let hidden = tray(&tiles::DEFAULT[..1]).len() as f32;
+        assert!(HIDDEN + hidden * (BUTTON + GAP) <= WIDTH);
+    }
+
+    #[test]
+    fn keyboard_can_preview_a_layout_then_restore_the_custom_draft() {
+        let custom = vec![
+            Placed::parse("night-light:full").unwrap(),
+            Placed::parse("dnd:icon").unwrap(),
+        ];
+        let focus = Focus::default().of(1, true).arrange(custom.clone());
+        let original = focus.sub.clone();
+        let grid = focus.grid(rows(&custom, 0, false), false);
+        let (focus, _) = focus.step(Key::End, &grid).unwrap();
+        let (focus, _) = focus.step(Key::Left, &grid).unwrap();
+        let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::Layout(Layout::Studio))));
+        let focus = press(focus, At::Layout(Layout::Studio));
+        let studio = Layout::Studio.tiles();
+        assert!(
+            matches!(&focus.sub, Some(Subsurface::Arrange { draft, chosen: 0, .. }) if draft == &studio)
+        );
+        let grid = focus.grid(rows(&studio, 0, false), false);
+        let (focus, _) = focus.step(Key::Right, &grid).unwrap();
+        let (focus, action) = focus.step(Key::Space, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::Restore)));
+        assert_eq!(press(focus, At::Restore).sub, original);
+    }
 
     #[test]
     fn drag_uses_tile_local_coordinates_and_applies_only_on_release() {
@@ -732,6 +799,7 @@ mod tests {
         assert_eq!(
             next.sub,
             Some(Subsurface::Arrange {
+                original: tiles::DEFAULT.to_vec(),
                 draft: expected,
                 chosen: 5,
                 swapping: false,

@@ -25,10 +25,12 @@ pub enum Tile {
     Focus,
     ChargeLimit,
     PowerProfile,
+    Media,
+    Capture,
 }
 
 impl Tile {
-    pub const ALL: [Tile; 8] = [
+    pub const ALL: [Tile; 10] = [
         Tile::Wifi,
         Tile::Bluetooth,
         Tile::Caffeine,
@@ -37,6 +39,8 @@ impl Tile {
         Tile::Focus,
         Tile::ChargeLimit,
         Tile::PowerProfile,
+        Tile::Media,
+        Tile::Capture,
     ];
 
     // as the config names it
@@ -50,6 +54,8 @@ impl Tile {
             Tile::Focus => "focus",
             Tile::ChargeLimit => "charge-limit",
             Tile::PowerProfile => "power-profile",
+            Tile::Media => "media",
+            Tile::Capture => "capture",
         }
     }
 
@@ -64,6 +70,8 @@ impl Tile {
             Tile::Focus => "Focus",
             Tile::ChargeLimit => "Limit Charge",
             Tile::PowerProfile => "Power Profile",
+            Tile::Media => "Media",
+            Tile::Capture => "Capture",
         }
     }
 
@@ -186,6 +194,49 @@ pub const DEFAULT: [Placed; 6] = [
         size: Size::Half,
     },
 ];
+
+// Presets are ordinary tile lists once applied. Each pair packs into one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Default,
+    Focus,
+    Power,
+    Studio,
+}
+
+impl Layout {
+    pub const ALL: [Self; 4] = [Self::Default, Self::Focus, Self::Power, Self::Studio];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Focus => "Focus",
+            Self::Power => "Power",
+            Self::Studio => "Studio",
+        }
+    }
+
+    pub fn tiles(self) -> [Placed; 6] {
+        use Tile::*;
+        match self {
+            Self::Default => return DEFAULT,
+            Self::Focus => [Focus, Dnd, Caffeine, NightLight, Wifi, Bluetooth],
+            Self::Power => [
+                PowerProfile,
+                ChargeLimit,
+                Wifi,
+                Bluetooth,
+                Caffeine,
+                NightLight,
+            ],
+            Self::Studio => [Media, Capture, Focus, Dnd, Wifi, Bluetooth],
+        }
+        .map(|tile| Placed {
+            tile,
+            size: Size::Half,
+        })
+    }
+}
 
 /*
  * a list from the config: each tile once, the first kept, in sizes it has, and no more than the
@@ -367,6 +418,25 @@ mod tests {
 
     fn list(text: &[&str]) -> Vec<String> {
         text.iter().map(|text| (*text).to_owned()).collect()
+    }
+
+    #[test]
+    fn layouts_round_trip_as_editable_rows() {
+        assert_eq!(Layout::Default.tiles(), DEFAULT);
+        for layout in Layout::ALL {
+            let draft = layout.tiles();
+            let saved: Vec<_> = draft.iter().map(Placed::to_string).collect();
+            assert_eq!(parse(&saved).unwrap(), draft);
+            assert_eq!(
+                pack(&draft).iter().map(Vec::len).collect::<Vec<_>>(),
+                [2, 2, 2]
+            );
+            assert!(resized(&draft, 0, Size::Full).is_none());
+        }
+        assert_eq!(
+            &Layout::Studio.tiles()[..2],
+            parse(&list(&["media", "capture"])).unwrap()
+        );
     }
 
     #[test]

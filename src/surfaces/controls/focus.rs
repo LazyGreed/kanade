@@ -13,7 +13,7 @@ use crate::sources::power::Profile;
 use crate::sources::wifi::{self, Secret};
 use crate::surfaces::grid::moved;
 use crate::surfaces::ring::Ring;
-use crate::tiles::{Placed, Size, Tile};
+use crate::tiles::{Layout, Placed, Size, Tile};
 
 // a password is at most 64 characters, the WPA key itself as hex
 const MOST_SECRET: usize = 64;
@@ -41,6 +41,7 @@ pub enum Subsurface {
 
     // the tiles being arranged: the draft, not yet saved, and the one chosen
     Arrange {
+        original: Vec<Placed>,
         draft: Vec<Placed>,
         chosen: usize,
         swapping: bool,
@@ -66,6 +67,8 @@ pub enum At {
     NightLight,
     ChargeLimit,
     PowerProfile,
+    Media,
+    Capture,
     FocusSwitch,
     Focus,
     Speaker,
@@ -123,6 +126,8 @@ pub enum At {
     Resize(Size),
     Remove,
     Add(Tile),
+    Layout(Layout),
+    Restore,
     Done,
 }
 
@@ -332,6 +337,7 @@ impl Focus {
         Focus {
             ring: self.ring.top(),
             sub: Some(Subsurface::Arrange {
+                original: draft.clone(),
                 draft,
                 chosen: 0,
                 swapping: false,
@@ -342,16 +348,21 @@ impl Focus {
     }
 
     // the arrangement now `draft`, with `chosen` chosen
-    pub fn arranged(self, draft: Vec<Placed>, chosen: usize) -> Focus {
-        Focus {
-            sub: Some(Subsurface::Arrange {
-                draft,
-                chosen,
-                swapping: false,
-                drag: None,
-            }),
-            ..self
+    pub fn arranged(mut self, next: Vec<Placed>, index: usize) -> Focus {
+        if let Some(Subsurface::Arrange {
+            draft,
+            chosen,
+            swapping,
+            drag,
+            ..
+        }) = &mut self.sub
+        {
+            *draft = next;
+            *chosen = index;
+            *swapping = false;
+            *drag = None;
         }
+        self
     }
 
     pub fn swap_mode(mut self, enabled: bool) -> Focus {
