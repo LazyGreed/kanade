@@ -582,7 +582,12 @@ impl Level {
             .semantics(describe)
             .child(
                 Row::new(vec![
-                    Box::new(self.icon.on(icon, tone)),
+                    Box::new(match self.icon {
+                        Icon::Speaker(_) | Icon::SpeakerMuted => {
+                            self.icon.changing(crate::icon::Slot::Level, icon, tone)
+                        }
+                        _ => self.icon.on(icon, tone),
+                    }),
                     middle,
                     Box::new(percent),
                 ])
