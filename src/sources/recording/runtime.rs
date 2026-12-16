@@ -56,6 +56,9 @@ pub(super) enum Wait {
 
 // one recording, from its start to its end
 pub(super) struct Take {
+    // Keep the capture mode and first-frame wait consistent across retries and resumes.
+    pub(super) compositor: Compositor,
+
     // the file it is saved to, which is also where the first segment is written
     pub(super) path: String,
 
@@ -391,10 +394,7 @@ impl Runtime {
         post(ended(clip, false));
     }
 
-    /*
-     * answers `later` with the path once the segment has its first frame, if anyone waits for it:
-     * a press on the island's own targets does not
-     */
+    // A press on the island has no caller waiting for the first frame.
     pub(super) fn watch(&self, later: &Later, segment: u32) {
         let Some(take) = &self.take else {
             return;
@@ -404,13 +404,16 @@ impl Runtime {
             return;
         }
 
+        let compositor = take.compositor;
         let (watching, frame, path) = (later.clone(), take.segment(segment), take.path.clone());
         let watched = thread::Builder::new()
             .name(String::from("capture-record frame"))
             .spawn(move || {
                 while watching.open() {
-                    if framed(&frame) {
-                        watching.done(path);
+                    if let Some(reply) =
+                        start_reply(compositor, &path, framed(&frame), watching.left())
+                    {
+                        watching.done(reply);
                         return;
                     }
 
@@ -420,11 +423,49 @@ impl Runtime {
 
         if let Err(error) = watched {
             later.unknown(format!(
-                "cannot watch for the first frame: {error}; it may still record to {}",
+                "cannot watch for the first frame: {error}. It may still record to {}. {PENDING}",
                 take.path
             ));
         }
     }
+}
+
+// Leave a second before Later expires. A still MP4 can buffer until stop even while
+// wf-recorder receives frames, so only acknowledge the request in that case.
+fn start_reply(
+    compositor: Compositor,
+    path: &str,
+    written: bool,
+    left: Duration,
+) -> Option<String> {
+    if written {
+        return Some(path.to_owned());
+    }
+    (compositor == Compositor::Umbriel && left <= Duration::from_secs(1))
+        .then(|| format!("Recording request accepted for {path}. {PENDING}"))
+}
+
+#[test]
+fn buffered_umbriel_start_or_resume_acknowledges_dispatch_before_expiry() {
+    let path = "/v/file.mp4";
+    let left = Duration::from_secs(1);
+    assert!(left < LATER);
+    assert_eq!(
+        start_reply(Compositor::Umbriel, path, false, left + LOOK),
+        None
+    );
+    let reply = start_reply(Compositor::Umbriel, path, false, left).unwrap();
+    assert!(reply.contains(path));
+    assert!(reply.contains("First frame pending"));
+    assert!(reply.contains("kanade capture record status"));
+    assert!(reply.contains("kanade capture record stop"));
+    for compositor in [Compositor::Niri, Compositor::None] {
+        assert_eq!(start_reply(compositor, path, false, left), None);
+    }
+    assert_eq!(
+        start_reply(Compositor::Umbriel, path, true, left).as_deref(),
+        Some(path)
+    );
 }
 
 // shown for the island, which `Island::write` takes after the runtime's lock, so its end posts after
