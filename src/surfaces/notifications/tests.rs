@@ -349,11 +349,48 @@ fn history_matches_displayed_fields_and_groups_only_matches() {
 }
 
 #[test]
+fn collapsed_summary_snoozes_only_matches_and_keeps_all_original_actions() {
+    let cards = [message(3, false), message(2, false), message(1, true)];
+    let rows = rows_of(&cards, &[]);
+    let Entry::Stack(stack) = &rows[0] else {
+        panic!()
+    };
+    assert_eq!(
+        stack.front.toast.body,
+        "Expand 3 · 2 matching latest · 1 critical"
+    );
+    let shapes = [rows[0].shape()];
+    let place = Place { row: 0, column: 2 };
+    let at = At::on(place, &shapes);
+    assert_eq!(At::place(Some(at), &shapes, false), place);
+    let focus = Focus {
+        ring: Ring::start(1, true).onto(at),
+        ..Focus::default()
+    };
+    assert_eq!(
+        focus.step(Key::Enter, &rows, &shapes).unwrap().1,
+        Some(Press::SnoozeGroup(cards.iter().map(Card::key).collect()))
+    );
+    let filtered = rows_of(&cards[..2], &[]);
+    assert_eq!(
+        filtered[0].press(Part::Snooze),
+        Press::SnoozeGroup(vec![cards[0].key(), cards[1].key()])
+    );
+    let open = rows_of(&cards, &[group("Mail")]);
+    for (row, card) in open[1..].iter().zip(&cards) {
+        let Entry::Card(original) = row else { panic!() };
+        assert_eq!(original.toast.body, "Invoice due");
+        assert_eq!(row.press(Part::Action(0)), card.press(Part::Action(0)));
+    }
+}
+
+#[test]
 fn changed_group_keeps_focus_but_requires_a_fresh_dismissal() {
     for open in [vec![], vec![group("Mail")]] {
         let mut cards = [message(2, false), message(1, false)];
         let old = shapes(&cards, &open);
-        let place = Place { row: 0, column: 2 };
+        let column = old[0].columns() - 1;
+        let place = Place { row: 0, column };
         let focus = Focus {
             ring: Ring::start(1, true).onto(At::on(place, &old)),
             ..Focus::default()
@@ -374,7 +411,7 @@ fn changed_group_keeps_focus_but_requires_a_fresh_dismissal() {
         assert_eq!(press, None);
         assert_eq!(
             At::place(focus.ring.at, &shapes, false),
-            Place { row, column: 2 }
+            Place { row, column }
         );
         let top = top(&shapes, row);
         assert!(top > room());

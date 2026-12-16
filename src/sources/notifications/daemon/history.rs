@@ -270,6 +270,7 @@ mod tests {
         notes.resume_due(due, &[], |_| false);
         let note = notes.active().next().unwrap();
         assert_eq!(note.retention, Retention::Restored { resumed: true });
+        assert_eq!(note.urgency, Urgency::Critical);
         let mut card = note.clone();
         card.image = "/test.png".into(); // Skip the desktop app icon lookup.
         assert_eq!(crate::sources::notifications::toast(&card).summary, "<tag>");

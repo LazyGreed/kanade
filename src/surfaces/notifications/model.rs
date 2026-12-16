@@ -63,6 +63,7 @@ pub(super) enum Press {
     },
     Dismiss(CardKey),
     Snooze(CardKey),
+    SnoozeGroup(Vec<CardKey>),
 
     // the reply field of the notification, given the keyboard
     Reply(CardKey),
@@ -221,7 +222,7 @@ impl Entry {
             Entry::Card(card) => card.press(part),
             Entry::Stack(group) | Entry::Head(group) => match part {
                 Part::Dismiss => Press::DismissAll(group.ids.clone()),
-                Part::Snooze => Press::None,
+                Part::Snooze => Press::SnoozeGroup(group.ids.clone()),
                 Part::Silence => Press::Silence {
                     app: group.front.toast.app.clone(),
                     desktop: group.front.desktop.clone(),
@@ -304,11 +305,25 @@ pub(super) fn rows_of(cards: &[Card], open: &[u64]) -> Vec<Entry> {
 
         let key = group(&cards[0].app);
 
+        let mut front = cards[0].clone();
+        let repeats = cards
+            .iter()
+            .filter(|c| c.toast == front.toast && c.critical == front.critical)
+            .count();
+        let critical = cards.iter().filter(|c| c.critical).count();
+        let mut summary = vec![format!("Expand {}", cards.len())];
+        if repeats > 1 {
+            summary.push(format!("{} matching latest", repeats));
+        }
+        if critical > 0 {
+            summary.push(format!("{critical} critical"));
+        }
+        front.toast.body = summary.join(" · ");
         let stack = Group {
             key,
             ids: cards.iter().map(Card::key).collect(),
-            critical: cards.iter().any(|card| card.critical),
-            front: cards[0].clone(),
+            critical: critical > 0,
+            front,
         };
 
         if open.contains(&key) {
