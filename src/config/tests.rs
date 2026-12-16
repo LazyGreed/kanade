@@ -28,6 +28,22 @@ fn said(list: &[(usize, &str)]) -> Vec<(usize, String)> {
 }
 
 #[test]
+fn island_priorities_and_output_layouts_layer_independently() {
+    let (config, problems) = layers(
+        &[
+            "island.priorities = ['media', 'timer']\nisland.layout = 'compact'\n[output.'DP-1'.island]\nlayout = 'media'",
+            "island.priorities = ['timer', 'timer']\noutput.DP-1.island.layout = 'invalid'",
+            "island.priorities = ['unknown']",
+        ],
+        MIGRATIONS,
+    );
+    assert_eq!(problems.iter().map(Vec::len).collect::<Vec<_>>(), [0, 2, 1]);
+    assert_eq!(config.island_priorities, ["media", "timer"]);
+    assert_eq!(config.on("DP-1").island_layout, "media");
+    assert_eq!(config.on("DP-2").island_layout, "compact");
+}
+
+#[test]
 fn surface_choices_round_trip_and_reject_unknown_values() {
     for (key, default, choices) in [
         (
@@ -581,6 +597,7 @@ fn every_key_is_in_the_registry() {
             "island.edge",
             "island.align",
             "island.layout",
+            "island.priorities",
             "island.width",
             "island.height",
             "island.autohide",
@@ -748,6 +765,7 @@ fn every_key_is_in_the_registry() {
             "appearance.noise",
             "appearance.ambient",
             "appearance.scale",
+            "island.layout",
             "bar.width",
             "rest.clock",
             "rest.battery",

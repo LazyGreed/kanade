@@ -492,11 +492,18 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
         content(),
     )));
     rows.push(Box::new(profile_actions(name, style, settings, roles)));
-    for field in ["finish", "tone", "shape", "accent", "custom_accent"] {
-        let path = appearance_path(name, field);
+    for (section, field) in [
+        ("appearance", "finish"),
+        ("appearance", "tone"),
+        ("appearance", "shape"),
+        ("appearance", "accent"),
+        ("appearance", "custom_accent"),
+        ("island", "layout"),
+    ] {
+        let path = vec!["output".into(), name.into(), section.into(), field.into()];
         let saved = settings.set_here(&path);
-        let setting = crate::config::setting(&format!("appearance.{field}")).unwrap();
-        let id = format!("output {name} appearance {field}");
+        let setting = crate::config::setting(&format!("{section}.{field}")).unwrap();
+        let id = format!("output {name} {section} {field}");
         let write = path.clone();
         let control = match &setting.kind {
             Kind::Choice(options, value) => segmented(

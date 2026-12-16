@@ -37,6 +37,8 @@ use super::{
     row_stop_id, umbriel_page,
 };
 
+#[path = "activity_editor.rs"]
+mod activity_editor;
 mod motion;
 
 pub(crate) const ENTRY: f32 = 40.0;
@@ -1166,6 +1168,15 @@ pub(crate) fn control(
                         choose,
                     )
                 }
+                "island.layout" => cards(
+                    id,
+                    options,
+                    chosen,
+                    settings,
+                    roles,
+                    |option| activity_editor::preview(option, roles),
+                    choose,
+                ),
                 "appearance.motion" => cards(
                     id,
                     options,
@@ -1349,6 +1360,9 @@ pub(crate) fn control(
             )),
             false,
         ),
+        Kind::Words(_) if key == "island.priorities" => {
+            (Box::new(activity_editor::editor(settings, roles)), false)
+        }
         Kind::Words(field) => (
             Box::new(list(
                 setting,

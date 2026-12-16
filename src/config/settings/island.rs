@@ -703,6 +703,22 @@ pub const ISLAND: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("Expand media or timers when they lead. Other activities use Auto."),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
+        key: "island.priorities",
+        label: "Activity priority",
+        help: "Persistent activities in priority order (timer, recording, dictation, battery, reminder, caffeine, live, media). An empty list uses automatic priority.",
+        kind: Kind::Words(Field {
+            get: |c| c.island_priorities.clone(),
+            set: |c, v| c.island_priorities = v,
+        }),
+        tail: Tail {
+            hint: Some(
+                "Drag an activity or use Up and Down. The first takes priority. Alerts still interrupt.",
+            ),
             ..Tail::DEFAULT
         },
     },
