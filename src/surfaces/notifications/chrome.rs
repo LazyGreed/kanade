@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::sources::notifications::Notifications;
+use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, Padding, Rectangle, Row, Scroll, Size, SpaceBetween, Stack, Start,
@@ -66,7 +68,8 @@ pub(super) fn header(monitor: &str, visit: u64, filter: &Filter, controls: &Cont
     let roles = theme::island();
     let output = monitor.to_owned();
     let submit = monitor.to_owned();
-    let field_width = controls.search;
+    let history_width = controls.action.min(controls.search * 0.45);
+    let field_width = controls.search - history_width - CONTROL_GAP;
     let input = TextInput::new(SEARCH)
         .width((field_width - 42.0).max(1.0))
         .size(theme::text::BODY)
@@ -140,7 +143,34 @@ pub(super) fn header(monitor: &str, visit: u64, filter: &Filter, controls: &Cont
         Some(Press::Critical),
     )
     .semantics(|| Semantics::new(Role::Toggle, "critical only").checked(filter.critical));
-    Row::new(children![search, critical])
+    let saving = Notifications::read().saving_history();
+    let history = pill(
+        monitor,
+        label_in(
+            if saving {
+                "Saving titles"
+            } else {
+                "Save titles"
+            },
+            history_width - 2.0 * PILL_PADDING,
+        )
+        .color(if saving {
+            roles.primary
+        } else {
+            roles.on_surface
+        }),
+        (history_width, HEADER),
+        false,
+        Some(Press::History),
+    )
+    .semantics(|| {
+        Semantics::new(
+            Role::Toggle,
+            "save notification titles across restarts (Ctrl+H)",
+        )
+        .checked(saving)
+    });
+    Row::new(children![search, history, critical])
         .width(width())
         .height(HEADER)
         .gap(CONTROL_GAP)

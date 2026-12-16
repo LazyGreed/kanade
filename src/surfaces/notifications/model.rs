@@ -91,6 +91,7 @@ pub(super) enum Press {
     DismissAll(Vec<CardKey>),
     Undo(Instant),
     Critical,
+    History,
     Reset,
     Dnd,
     Clear,

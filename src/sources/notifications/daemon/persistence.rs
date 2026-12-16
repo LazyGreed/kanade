@@ -28,6 +28,7 @@ pub(super) fn path() -> Option<PathBuf> {
 
 pub(super) fn reminder(received: SystemTime) -> Notification {
     Notification {
+        retention: super::Retention::Memory,
         id: 0,
         app_name: "Kanade".into(),
         desktop_entry: String::new(),
@@ -51,8 +52,7 @@ pub(super) fn reminder(received: SystemTime) -> Notification {
     }
 }
 
-fn deadlines(path: &Path, wall: Duration) -> Option<Vec<Duration>> {
-    const LIMIT: u64 = TOTAL as u64 * 21;
+pub(super) fn private_text(path: &Path, limit: u64) -> Option<String> {
     let file = File::options()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -66,8 +66,13 @@ fn deadlines(path: &Path, wall: Duration) -> Option<Vec<Duration>> {
         return None;
     }
     let mut text = String::new();
-    file.take(LIMIT + 1).read_to_string(&mut text).ok()?;
-    if text.len() > LIMIT as usize || !text.ends_with('\n') || text.lines().count() > TOTAL {
+    file.take(limit + 1).read_to_string(&mut text).ok()?;
+    (text.len() <= limit as usize).then_some(text)
+}
+
+fn deadlines(path: &Path, wall: Duration) -> Option<Vec<Duration>> {
+    let text = private_text(path, TOTAL as u64 * 21)?;
+    if !text.ends_with('\n') || text.lines().count() > TOTAL {
         return None;
     }
     text.lines()
