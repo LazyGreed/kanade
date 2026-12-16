@@ -34,7 +34,7 @@ fn read(path: &Path) -> Result<String, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn read_bounded(file: File) -> Result<String, String> {
+pub(super) fn read_bounded(file: File) -> Result<String, String> {
     let mut text = String::new();
     file.take(LIMIT as u64 + 1)
         .read_to_string(&mut text)
@@ -187,7 +187,7 @@ fn existing(path: &Path) -> Result<Option<String>, String> {
 }
 
 // Publish a complete file without replacing an existing destination, even in a race.
-fn create(path: &Path, text: &str) -> io::Result<()> {
+pub(super) fn create(path: &Path, text: &str) -> io::Result<()> {
     let staged = atomic::stage(path, text.as_bytes(), Mode::Private)?;
     fs::hard_link(staged.path(), path)
 }
@@ -205,6 +205,39 @@ pub(super) fn export(path: Option<&str>) -> Result<String, String> {
         entries.extend(parse(&text, Source::Export)?.1);
     }
     output(entries, path)
+}
+
+pub(super) fn snapshot_settings(old: Option<&str>, layers: bool) -> Result<Option<String>, String> {
+    let mut entries = if layers {
+        user_layers(Source::Export)?
+    } else {
+        Assignments::new()
+    };
+    if let Some(text) = old {
+        entries.extend(parse(text, Source::Export)?.1);
+    }
+    (old.is_some() || !entries.is_empty())
+        .then(|| encode(entries))
+        .transpose()
+}
+
+// Keep local-only assignments from the live file, never from the snapshot.
+pub(super) fn replace_settings(
+    old: Option<&str>,
+    saved: Option<&str>,
+) -> Result<Option<String>, String> {
+    let text = old.unwrap_or_default();
+    let safe = parse(text, Source::Export)?.1;
+    let incoming = parse(saved.unwrap_or_default(), Source::Transfer)?.1;
+    let mut entries = parse(text, Source::Local)?.1;
+    entries.retain(|key, _| !safe.contains_key(key));
+    if safe == incoming && (old.is_some() == saved.is_some() || !entries.is_empty()) {
+        return Ok(old.map(str::to_owned));
+    }
+    entries.extend(incoming);
+    (saved.is_some() || !entries.is_empty())
+        .then(|| encode(entries))
+        .transpose()
 }
 
 pub(super) fn inspect(file: &str) -> Result<String, String> {
@@ -301,7 +334,7 @@ pub(super) fn import(file: &str) -> Result<String, String> {
     import_into(&path, &user, incoming)
 }
 
-fn lock_settings(path: &Path) -> Result<File, String> {
+pub(super) fn lock_settings(path: &Path) -> Result<File, String> {
     // The settings inode changes on commit. Lock its stable parent through the rename.
     let dir = path.parent().ok_or("missing settings directory")?;
     fs::DirBuilder::new()
