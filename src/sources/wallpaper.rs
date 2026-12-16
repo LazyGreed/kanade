@@ -176,8 +176,14 @@ struct Job {
 
     // the output focused when it was asked, which the palette may follow
     driver: Option<String>,
-    from: Option<From>,
+    picked: Option<Picked>,
     done: Option<Done>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Picked {
+    pub from: Option<From>,
+    pub choice: transition::Choice,
 }
 
 /*
@@ -354,13 +360,13 @@ pub fn picked_on(monitor: &str) -> Output {
 
 /*
  * asks awww to show the image at `path` on `output`, the others as they were, answering at once;
- * `done` is told how it went. A circle transition centers on `from`, else the middle. Refused at
- * once when there is no file there or no awww to ask
+ * `done` is told how it went. Circles start at the picker origin or the center. Refused at once
+ * when there is no file there or no awww to ask
  */
 pub fn set(
     path: PathBuf,
     output: Output,
-    from: Option<From>,
+    picked: Option<Picked>,
     done: Option<Done>,
 ) -> Result<(), Unset> {
     if !path.is_file() {
@@ -377,7 +383,7 @@ pub fn set(
         path,
         output,
         driver: focused(),
-        from,
+        picked,
         done,
     });
 
@@ -435,10 +441,14 @@ pub fn request(request: Request, later: Later) {
  * sets a wallpaper of the directory picked at random, none of those showing on `output`, as `set`
  * does: the image, or why there is none to set
  */
-pub fn shuffle(output: Output, from: Option<From>, done: Option<Done>) -> Result<PathBuf, String> {
+pub fn shuffle(
+    output: Output,
+    picked: Option<Picked>,
+    done: Option<Done>,
+) -> Result<PathBuf, String> {
     let path = pick_other(&output)?;
 
-    set(path.clone(), output, from, done).map_err(|unset| unset.to_string())?;
+    set(path.clone(), output, picked, done).map_err(|unset| unset.to_string())?;
 
     Ok(path)
 }
@@ -559,7 +569,7 @@ pub fn serve() {
             path,
             output,
             driver,
-            from,
+            picked,
             done,
         }) = job
         else {
@@ -608,7 +618,7 @@ pub fn serve() {
             &still,
             &output,
             config::get().transition,
-            from,
+            picked,
             LIMIT,
             &ticket,
         );
@@ -654,7 +664,7 @@ fn show(
     path: &Path,
     output: &Output,
     transition: config::Transition,
-    from: Option<From>,
+    picked: Option<Picked>,
     limit: Duration,
     ticket: &transition::Ticket,
 ) -> Result<(), Unset> {
@@ -668,7 +678,8 @@ fn show(
         wake::act_within(program, &args, limit)
     };
 
-    let (transition, monitors) = transition::plan(output, transition);
+    let Picked { from, choice } = picked.unwrap_or_default();
+    let (transition, monitors) = transition::plan(output, transition, choice);
     let effect =
         transition::effect(transition) || monitors.iter().any(|(_, t)| transition::effect(*t));
     let mut previous = HashMap::new();
