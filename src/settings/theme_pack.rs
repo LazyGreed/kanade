@@ -187,8 +187,115 @@ impl Settings {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Gallery {
+    pub bundled: Vec<Draft>,
+    local: Option<LocalGallery>,
+}
+
+struct LocalGallery {
+    visit: u64,
+    drafts: Vec<Draft>,
+    status: String,
+}
+
+impl Service for Gallery {
+    fn new() -> Self {
+        let dusk: Table = include_str!("../../examples/community/dusk.toml")
+            .parse()
+            .expect("bundled Dusk theme");
+        let mut bundled = vec![Draft {
+            name: dusk["name"].as_str().unwrap().into(),
+            appearance: dusk["appearance"].as_table().unwrap().clone(),
+        }];
+        for (name, profile, tone) in [
+            ("Notebook", "notebook", "light"),
+            ("Glass", "glass", "dark"),
+        ] {
+            bundled.push(Draft {
+                name: name.into(),
+                appearance: Table::from_iter([
+                    ("profile".into(), Value::String(profile.into())),
+                    ("tone".into(), Value::String(tone.into())),
+                ]),
+            });
+        }
+        Self {
+            bundled,
+            ..Self::default()
+        }
+    }
+}
+
+impl Gallery {
+    pub(super) fn local(&self, settings: &Settings) -> Option<(&[Draft], &str)> {
+        self.local
+            .as_ref()
+            .filter(|local| local.visit == settings.visit_generation)
+            .map(|local| (local.drafts.as_slice(), local.status.as_str()))
+    }
+
+    fn scan(folder: &Path) -> Result<(Vec<Draft>, String), String> {
+        let entries =
+            std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let mut files = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if entry.path().extension().is_some_and(|ext| ext == "toml")
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                files.push(entry.path());
+            }
+        }
+        files.sort();
+        let mut local = Vec::new();
+        let mut skipped = 0;
+        // Bound the work of a single click, even if a large folder was selected.
+        for path in files.iter().take(24) {
+            match path.to_str().and_then(|path| Draft::load(path).ok()) {
+                Some(draft) => local.push(draft),
+                None => skipped += 1,
+            }
+        }
+        let mut status = format!("Local themes ({}) · {}", local.len(), folder.display());
+        if skipped > 0 {
+            status.push_str(&format!(" · {skipped} invalid or unreadable"));
+        }
+        if files.len() > 24 {
+            status.push_str(" · Scanned the first 24 TOML files. Import others by path.");
+        }
+        Ok((local, status))
+    }
+}
+
+pub(super) fn browse() {
+    let path = TextInput::text(PATH);
+    let folder = if path.trim().is_empty() {
+        config::places().into_iter().find_map(|place| match place {
+            config::Place::Directory(dir) => Some(dir.join("themes")),
+            config::Place::File(_) => None,
+        })
+    } else {
+        Some(Path::new(path.trim()).to_owned())
+    };
+    let result = folder
+        .ok_or_else(|| "Enter a theme folder path.".to_owned())
+        .and_then(|folder| Gallery::scan(&folder));
+    let mut settings = Settings::write();
+    settings.theme_error = None;
+    let (drafts, status) = result.unwrap_or_else(|error| (Vec::new(), error));
+    Gallery::write().local = Some(LocalGallery {
+        visit: settings.visit_generation,
+        drafts,
+        status,
+    });
+}
+
 pub(super) fn import() {
     let path = TextInput::text(PATH);
+    if Path::new(path.trim()).is_dir() {
+        return browse();
+    }
     match Draft::load(path.trim()) {
         Ok(draft) => begin(draft),
         Err(error) => {
@@ -202,7 +309,7 @@ pub(super) fn new_theme() {
     begin(draft);
 }
 
-fn begin(draft: Draft) {
+pub(super) fn begin(draft: Draft) {
     let mut settings = Settings::write();
     TextInput::set_text(NAME, &draft.name);
     TextInput::set_text(DESTINATION, "");
@@ -278,6 +385,61 @@ pub(super) fn apply() {
 mod tests {
     use super::*;
     use crate::settings::path;
+
+    #[test]
+    fn bundled_gallery_previews_are_valid_without_changing_settings() {
+        let base = Config::default();
+        let gallery = Gallery::new();
+        let dusk = Draft::load(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/community/dusk.toml"
+        ))
+        .unwrap();
+        assert_eq!(gallery.bundled[0].appearance, dusk.appearance);
+        for draft in gallery.bundled {
+            assert!(draft.valid_name());
+            assert!(draft.changes(&base).is_some());
+        }
+        assert!(base.appearance.surface.is_none());
+    }
+
+    #[test]
+    fn reopening_studio_hides_the_previous_folder_and_drafts() {
+        let mut settings = Settings::default();
+        let mut gallery = Gallery::new();
+        gallery.local = Some(LocalGallery {
+            visit: settings.visit_generation,
+            drafts: vec![gallery.bundled[0].clone()],
+            status: "Local themes (1) · /private/themes".into(),
+        });
+        let (drafts, status) = gallery.local(&settings).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert!(status.contains("/private/themes"));
+
+        settings.release_fonts_and_health();
+        assert!(gallery.local(&settings).is_none());
+        assert!(!gallery.bundled.is_empty());
+    }
+
+    #[test]
+    fn local_gallery_only_keeps_valid_drafts_and_previews_from_memory() {
+        let dir = std::env::temp_dir().join(format!("kanade-gallery-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(
+            dir.join("dusk.toml"),
+            include_str!("../../examples/community/dusk.toml"),
+        )
+        .unwrap();
+        std::fs::write(dir.join("bad.toml"), "version = 99").unwrap();
+        let (local, status) = Gallery::scan(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(Gallery::scan(&dir).is_err());
+        assert!(status.contains("1 invalid"));
+        assert_eq!(local.len(), 1);
+        let (preview, errors) = local[0].preview(&Config::default());
+        assert!(errors.is_empty());
+        assert_eq!(preview.appearance.surface.as_deref(), Some("#222333"));
+    }
 
     #[test]
     fn new_theme_round_trips_visual_settings_without_local_overrides() {
