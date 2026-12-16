@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::{IpcCall, ipc_socket};
 
+pub(crate) mod api;
 mod community;
 mod completions;
 mod config_transfer;
@@ -102,6 +103,7 @@ pub enum Call {
     Reload,
     Validate,
     Status,
+    Capabilities,
     Modules,
 
     // a Module, turned on or off
@@ -147,6 +149,11 @@ pub fn parse(words: &[&str]) -> Result<(&'static Module, Call), Unparsed> {
         return Err(Unparsed::Usage);
     };
 
+    // The core module (always first) owns shell-wide queries.
+    if words == api::CAPABILITIES {
+        return Ok((&modules::ALL[0], Call::Capabilities));
+    }
+
     let mut unparsed = Unparsed::Usage;
 
     for (module, verb) in verbs().filter(|(_, verb)| verb.name == *name) {
@@ -178,6 +185,11 @@ struct Entry {
 
 // the name of a verb this process answers itself, with what it does and the form it takes
 const OWN: &[(&str, &str, &str)] = &[
+    (
+        "api",
+        "Discover commands and script the running shell with JSON",
+        api::USAGE,
+    ),
     (
         "motion",
         "Inspect deterministic synthetic Island motion without a running shell",
@@ -552,6 +564,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
                 ExitCode::SUCCESS,
             );
         }
+        ["api", ..] => return api::run(&arguments[1..]),
         ["motion", "inspect", ref rest @ ..] => return crate::motion_inspect::run(rest),
         ["update"] => return crate::update::run(),
         ["doctor"] => return doctor::run(),
@@ -662,43 +675,7 @@ pub fn run(arguments: &[String]) -> ExitCode {
         return waited(arguments, name, *timeout);
     }
 
-    // the shell runs elsewhere, so a path goes to it whole
-    let asked = match asked {
-        Call::Wallpaper(wallpaper::Request::Set(path, output)) => {
-            match std::path::absolute(&path) {
-                Ok(path) => Call::Wallpaper(wallpaper::Request::Set(path, output)),
-                Err(error) => {
-                    complain(&format!("kanade: {}: {error}", path.display()));
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        Call::Google(google::Request::SignIn(path)) => match std::path::absolute(&path) {
-            Ok(path) => Call::Google(google::Request::SignIn(path)),
-            Err(error) => {
-                complain(&format!("kanade: {}: {error}", path.display()));
-                return ExitCode::FAILURE;
-            }
-        },
-        asked => asked,
-    };
-    let arguments = match &asked {
-        Call::Wallpaper(request @ wallpaper::Request::Set(..)) => request.arguments(),
-        Call::Google(google::Request::SignIn(path)) => vec![
-            String::from("google-calendar"),
-            String::from("sign-in"),
-            path.to_string_lossy().into_owned(),
-        ],
-        _ => arguments.to_vec(),
-    };
-
-    // the user picks at their own pace
-    let reply = match asked {
-        Call::PickColor | Call::Screenshot(_) | Call::Gesture(gesture::Request::Record(_)) => {
-            call_waiting(&arguments)
-        }
-        _ => call(&arguments),
-    };
+    let reply = dispatch(asked, arguments);
 
     match reply {
         Ok(Reply::Done(text)) if text.is_empty() => ExitCode::SUCCESS,
@@ -712,6 +689,29 @@ pub fn run(arguments: &[String]) -> ExitCode {
             ExitCode::from(3)
         }
     }
+}
+
+fn dispatch(asked: Call, arguments: &[String]) -> Result<Reply, String> {
+    let absolute = |path: &std::path::Path| {
+        std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    // the shell runs elsewhere, so a path goes to it whole
+    let arguments = match asked {
+        Call::Wallpaper(wallpaper::Request::Set(path, output)) => {
+            wallpaper::Request::Set(absolute(&path)?, output).arguments()
+        }
+        Call::Google(google::Request::SignIn(path)) => vec![
+            String::from("google-calendar"),
+            String::from("sign-in"),
+            absolute(&path)?.to_string_lossy().into_owned(),
+        ],
+        // the user picks at their own pace
+        Call::PickColor | Call::Screenshot(_) | Call::Gesture(gesture::Request::Record(_)) => {
+            return call_waiting(arguments);
+        }
+        _ => return call(arguments),
+    };
+    call(&arguments)
 }
 
 // `kanade ui wait`: 0 once the node is there, 1 when `timeout` passes first or the shell refuses
@@ -1008,6 +1008,8 @@ pub fn call_within(arguments: &[String], patience: Duration) -> Result<Reply, St
 
 // what `call` says when no shell listens
 pub const NO_SHELL: &str = "no shell is running; start one with `kanade`";
+
+pub const LOCKED: &str = "the session is locked";
 
 // what the shell refuses the verbs of a Module that is off with
 pub fn module_off(name: &str) -> String {
