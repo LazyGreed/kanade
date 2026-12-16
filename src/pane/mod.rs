@@ -141,7 +141,7 @@ fn shader_values_for(
             theme::channels(surface),
             theme::channels(roles.surface_container_high),
         );
-        values[DEPTH_ROW] = depth;
+        values[DEPTH_ROW] = glass::reflection(depth, theme::channels(roles.primary));
         let amount = depth[3];
         values[0][2] = blur::INSET;
         values[GLASS_EDGE_ROW] = rgba(theme::mix(surface, roles.primary, amount));

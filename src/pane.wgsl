@@ -15,7 +15,7 @@
 //   values[9]: opaque glass color at the blur cutoff
 //   values[10]: gradient endpoint
 //   values[11]: projection per logical pixel (xy), grain amplitude, effects enabled
-//   values[12]: saturated raised tint (rgb), cutoff blend amount used by the host
+//   values[12]: accent-reflecting raised tint (rgb), cutoff blend amount used by the host
 // Every pane takes this path, one rounded rect or two united, so a standalone body has the same
 // outline, light and bevel as a merged one. It never reads the clock, and it reads nothing behind
 // it, so a body at rest draws no frames of its own.
@@ -125,7 +125,10 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     color = mix(color, tint, depth * (1.0 - rim_band) * (0.22 + 0.4 * shade));
     color = mix(color, outer.rgb, depth * shade * (outer.a + 0.08 * max(-balance, 0.0)));
     color = mix(color, rim.rgb, rim_band * rim.a * (0.22 + 0.38 * lit));
-    let specular = lit * lit * lit * (0.32 + 0.18 * max(balance, 0.0));
+    // A narrow reflection rides on a wider shoulder around curved corners.
+    let shoulder = lit * lit;
+    let glint = shoulder * shoulder * shoulder * shoulder;
+    let specular = 0.18 * shoulder + glint * (0.25 + 0.20 * max(balance, 0.0));
     color = mix(color, edge.rgb, edge.a * rim_band * specular);
     color = mix(color, outer.rgb, outer.a * inside * smoothstep(-aa, aa, d + 0.5));
 
