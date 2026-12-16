@@ -112,7 +112,7 @@ impl Content {
         }
     }
 
-    fn excluded(&self, rules: Option<&str>) -> bool {
+    pub(crate) fn excluded(&self, rules: Option<&str>) -> bool {
         let (Self::Text(text), Some(rules)) = (self, rules) else {
             return false;
         };
@@ -553,8 +553,12 @@ pub fn follow() {
  * whether it is there, once the new selection was announced or it failed; a failure is logged
  */
 pub fn restore(entry: &Entry, done: impl FnOnce(bool) + Send + 'static) {
+    restore_content(entry.content.clone(), done);
+}
+
+pub(crate) fn restore_content(content: Content, done: impl FnOnce(bool) + Send + 'static) {
     let restore = Restore {
-        content: entry.content.clone(),
+        content,
         done: Box::new(done),
     };
 
