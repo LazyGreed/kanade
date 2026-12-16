@@ -15,10 +15,7 @@ impl IslandService {
         let changed_mode = self.timings.motion != timings.motion;
         self.timings = timings;
         let now = Instant::now();
-        let old_layout = self.layout;
-        if !self.isolated {
-            (self.layout, self.wheel) = preferences();
-        }
+        let changed_layout = !self.isolated && self.preferences(now);
 
         // a reload across reduced motion puts the swell at rest rather than carrying a target the
         // new mode cannot show, so turning motion on or off never jumps
@@ -27,7 +24,7 @@ impl IslandService {
                 .aim([1.0], timings.for_motion(PRESS), timings.motion, now);
         }
 
-        if old_layout != self.layout || changed_mode {
+        if changed_layout || changed_mode {
             self.sync(now);
         } else {
             self.follow_progress(now);
@@ -155,6 +152,9 @@ impl IslandService {
             self.sizes.fits = fits;
             self.sizes.hang = hang;
             self.forget_gone(now);
+            if !self.output_layouts.is_empty() {
+                self.sync(now);
+            }
             self.retarget(now);
         }
 

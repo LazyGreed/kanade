@@ -1,5 +1,17 @@
 use super::*;
 
+// Persistent activities that can lead the Island. An empty preference keeps automatic ordering.
+pub const ISLAND_ACTIVITIES: &[&str] = &[
+    "timer",
+    "recording",
+    "dictation",
+    "battery",
+    "reminder",
+    "caffeine",
+    "live",
+    "media",
+];
+
 // a level change shows for 1000-1400 ms
 const OSD_TIME: Duration = Duration::from_millis(1200);
 
@@ -173,6 +185,7 @@ pub struct Config {
     pub clipboard_exclude: Option<String>,
 
     pub island_layout: &'static str,
+    pub island_priorities: Vec<String>,
 
     // `island.wheel`
     pub island_wheel: bool,
@@ -232,6 +245,10 @@ pub struct Config {
     pub desk_media_titles: bool,
     // `desk.notes`: the notes card under the Desk's lines, typed in place
     pub desk_notes: bool,
+    // `desk.resources`: CPU and memory usage on the Desk
+    pub desk_resources: bool,
+    // `desk.edit`: expose move and resize handles on plugin widgets
+    pub desk_edit: bool,
     // `desk.place`: where each face stands on an output, in px from its top left corner; a face
     // given none stands in the corner `desk_clock_corner` says
     pub desk_place: BTreeMap<&'static str, Spot>,
@@ -754,6 +771,7 @@ impl Default for Config {
             privacy_indicators: true,
             clipboard_exclude: None,
             island_layout: "auto",
+            island_priorities: Vec::new(),
             island_wheel: true,
             device_events: true,
             launcher_actions: true,
@@ -781,6 +799,8 @@ impl Default for Config {
             desk_agenda_titles: false,
             desk_media_titles: false,
             desk_notes: false,
+            desk_resources: false,
+            desk_edit: false,
             desk_place: BTreeMap::new(),
             screen_time_limit: Duration::ZERO,
             screen_time_titles: false,

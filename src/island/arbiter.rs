@@ -33,6 +33,7 @@ pub struct Arbiter {
     posts: u64,
 
     dnd: bool,
+    priorities: Vec<Kind>,
 
     // the primary of the islands off the focused output, then of the focused one's
     shown: [Option<Shown>; 2],
@@ -234,7 +235,10 @@ impl Arbiter {
             let activity = &body[index].activity;
 
             activity.lifetime() == Lifetime::Persistent
-                && matches!(activity.priority(), Priority::Ongoing | Priority::Critical)
+                && matches!(
+                    self.rank(activity).0,
+                    Priority::Ongoing | Priority::Critical
+                )
         });
         let primary_id = primary.map(|index| body[index].activity.id());
         let satellites = ranked
@@ -255,6 +259,29 @@ impl Arbiter {
         }
     }
 
+    pub(super) fn set_priorities(&mut self, order: Vec<Kind>, now: Instant) -> bool {
+        if self.priorities == order {
+            return false;
+        }
+        self.expire(now);
+        self.priorities = order;
+        self.settle(now);
+        true
+    }
+
+    // A preferred player competes with other ongoing work, never with alerts or feedback.
+    fn rank(&self, activity: &Activity) -> (Priority, usize) {
+        if Frame::browsable(activity)
+            && let Some(at) = self
+                .priorities
+                .iter()
+                .position(|&kind| kind == activity.kind())
+        {
+            return (Priority::Ongoing, self.priorities.len() - at);
+        }
+        (activity.priority(), 0)
+    }
+
     // the live Activities on an island, highest first
     fn ranked(&self, now: Instant, focused: bool, output: &str) -> Vec<&Entry> {
         let mut entries: Vec<&Entry> = self
@@ -264,7 +291,7 @@ impl Arbiter {
             .filter(|entry| shows(&entry.activity, focused, output))
             .filter(|entry| !self.silenced(&entry.activity))
             .collect();
-        entries.sort_by_key(|entry| Reverse((entry.activity.priority(), entry.post)));
+        entries.sort_by_key(|entry| Reverse((self.rank(&entry.activity), entry.post)));
         entries
     }
 
@@ -283,7 +310,7 @@ impl Arbiter {
                     .position(|entry| entry.activity.id() == &shown.id)
             })
             .filter(|&index| {
-                ranked[index].activity.priority() == top.priority()
+                self.rank(&ranked[index].activity).0 == self.rank(top).0
                     && !matches!(
                         top.interrupt(),
                         Interrupt::Preempt | Interrupt::AutoExpand(_)
@@ -401,6 +428,40 @@ mod tests {
             .frame(now, FOCUSED)
             .primary
             .map(|activity| activity.id().clone())
+    }
+
+    #[test]
+    fn preferred_player_waits_for_dwell_and_yields_to_selection_and_critical() {
+        let now = Instant::now();
+        let mut arbiter = Arbiter::default();
+        arbiter.post(countdown(), now);
+        arbiter.post(media("player"), now);
+        arbiter.set_priorities(vec![Kind::Media, Kind::Timer], now);
+        assert_eq!(primary(&arbiter, now), Some(countdown().id().clone()));
+        assert_eq!(arbiter.deadline(), Some(now + DWELL));
+        let after = now + DWELL;
+        assert!(arbiter.expire(after));
+        assert_eq!(primary(&arbiter, after), Some(media("player").id().clone()));
+        let pick = countdown().id().clone();
+        assert_eq!(
+            arbiter.frame(after, FOCUSED).select(Some(&pick)).primary,
+            Some(countdown())
+        );
+        arbiter.post(media("second"), after);
+        let player = media("second").id().clone();
+        assert_eq!(
+            arbiter.frame(after, FOCUSED).select(Some(&player)).primary,
+            Some(media("second"))
+        );
+        let alarm = persistent(Id::new(Kind::Timer, "alarm"), Priority::Critical);
+        arbiter.post(alarm.clone(), after);
+        assert_eq!(
+            arbiter.frame(after, FOCUSED).select(Some(&pick)).primary,
+            Some(alarm.clone())
+        );
+        arbiter.withdraw(alarm.id(), after);
+        assert!(arbiter.set_priorities(Vec::new(), after));
+        assert_eq!(primary(&arbiter, after), Some(pick));
     }
 
     // the OSD is a moment's answer: the timer it covers comes back as the primary, not a satellite
