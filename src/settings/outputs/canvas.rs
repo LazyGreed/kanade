@@ -49,7 +49,6 @@ impl Rect {
         self.x + (self.width as i32) / 2
     }
 
-    #[allow(dead_code)]
     pub fn center_y(&self) -> i32 {
         self.y + (self.height as i32) / 2
     }
@@ -195,6 +194,48 @@ pub fn drop_position(
     }
 }
 
+/// One line per snapped axis. Use the accepted preview, including pointer-half drops.
+pub fn guides(moving: Rect, others: &[Rect]) -> (Option<i32>, Option<i32>) {
+    let mut x = None;
+    let mut y = None;
+    for other in others {
+        if moving.overlaps(*other) {
+            return (None, None);
+        }
+        x = x.or_else(|| {
+            alignment(
+                moving.x,
+                moving.right(),
+                moving.center_x(),
+                other.x,
+                other.right(),
+                other.center_x(),
+            )
+        });
+        y = y.or_else(|| {
+            alignment(
+                moving.y,
+                moving.bottom(),
+                moving.center_y(),
+                other.y,
+                other.bottom(),
+                other.center_y(),
+            )
+        });
+    }
+    (x, y)
+}
+
+fn alignment(start: i32, end: i32, center: i32, a: i32, b: i32, middle: i32) -> Option<i32> {
+    if start == a || start == b {
+        Some(start)
+    } else if end == a || end == b {
+        Some(end)
+    } else {
+        (center == middle).then_some(center)
+    }
+}
+
 /// Threshold in logical pixels for snapping candidate dragged monitor edges.
 pub const SNAP_THRESHOLD: i32 = 10;
 
@@ -209,10 +250,10 @@ pub const SNAP_THRESHOLD: i32 = 10;
 /// - Alignments:
 ///   - Lefts: candidate left snaps to other left (other.x)
 ///   - Rights: candidate right snaps to other right (other.x + other.width - width)
-///   - Centers X: candidate center snaps to other center (other.x + (other.width - width) / 2)
+///   - Centers X: candidate center snaps to other center (other.x + other.width / 2 - width / 2)
 ///   - Tops: candidate top snaps to other top (other.y)
 ///   - Bottoms: candidate bottom snaps to other bottom (other.y + other.height - height)
-///   - Centers Y: candidate center snaps to other center (other.y + (other.height - height) / 2)
+///   - Centers Y: candidate center snaps to other center (other.y + other.height / 2 - height / 2)
 pub fn snap(
     candidate_x: i32,
     candidate_y: i32,
@@ -253,7 +294,7 @@ fn snap_1d(
             o_pos - size as i32,
             o_pos,
             o_pos + o_dim as i32 - size as i32,
-            o_pos + (o_dim as i32 - size as i32) / 2,
+            o_pos + o_dim as i32 / 2 - size as i32 / 2,
         ];
 
         for target in targets {
@@ -395,6 +436,22 @@ mod tests {
             drop_position(right, (-1500, 1300), (-1915, 1104), &[left], 10),
             (-1920, 1100)
         );
+    }
+
+    #[test]
+    fn guides_follow_accepted_edges_and_integer_centers() {
+        let others = [Rect::new(-200, 0, 200, 100)];
+        let (x, y) = snap(4, 26, 80, 51, &others, 10);
+        assert_eq!(
+            guides(Rect::new(x, y, 80, 51), &others),
+            (Some(0), Some(50))
+        );
+        assert_eq!(
+            guides(Rect::new(-200, 100, 80, 50), &others),
+            (Some(-200), Some(100))
+        );
+        assert_eq!(guides(Rect::new(40, 30, 80, 50), &others), (None, None));
+        assert_eq!(guides(Rect::new(-20, 0, 80, 50), &others), (None, None));
     }
 
     #[test]

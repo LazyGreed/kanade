@@ -1295,9 +1295,9 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     }
 
     if let Some((fit, layout)) = preview {
-        let boxes = enabled
+        let mut boxes: Vec<Box<dyn Widget>> = enabled
             .iter()
-            .zip(layout)
+            .zip(layout.iter().copied())
             .map(|(m, r)| {
                 let (x, y, w, h) = fit.to_canvas(r.x, r.y, r.width, r.height);
                 Box::new(
@@ -1313,6 +1313,34 @@ fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
                 ) as Box<dyn Widget>
             })
             .collect();
+        if let Some(index) = enabled
+            .iter()
+            .position(|m| Some(m.output.name.as_str()) == dragged_output)
+        {
+            let mut others = layout;
+            let moving = others.remove(index);
+            let (vertical, horizontal) = outputs::canvas::guides(moving, &others);
+            if let Some(x) = vertical {
+                let x = fit.offset_x + x as f32 * fit.scale;
+                boxes.push(Box::new(
+                    Rectangle::new()
+                        .width(1.0)
+                        .height(canvas_h)
+                        .fill(roles.link)
+                        .translate(x.round(), 0.0),
+                ));
+            }
+            if let Some(y) = horizontal {
+                let y = fit.offset_y + y as f32 * fit.scale;
+                boxes.push(Box::new(
+                    Rectangle::new()
+                        .width(canvas_w)
+                        .height(1.0)
+                        .fill(roles.link)
+                        .translate(0.0, y.round()),
+                ));
+            }
+        }
         layers.push(Box::new(
             Rectangle::new()
                 .width(canvas_w)
