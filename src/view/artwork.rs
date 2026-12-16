@@ -114,11 +114,12 @@ fn pose(height: f32, radius: f32, compact: bool) -> [f32; 6] {
     let mix = |a: f32, b: f32| a + (b - a) * t;
     [
         mix(lead, INSET),
-        mix(top, INSET),
+        // Let the cover grow from its control before it drops into the artwork slot.
+        top + (INSET - top) * t * t,
         mix(small - 2.0 * top, ART),
         mix(corner, radius),
         mix(14.0, INSET),
-        mix(small / 2.0, INSET + 4.0 + 7.0),
+        mix(small / 2.0, INSET + 4.0 + 7.0) + 4.0 * t * (1.0 - t),
     ]
 }
 
@@ -292,6 +293,10 @@ mod tests {
             pose(MEDIA.height, 0.0, true),
             pose(MEDIA.height, 0.0, false)
         );
+        let halfway = (COMPACT.height + MEDIA.height) / 2.0;
+        let [_, y, _, _, _, mark] = pose(halfway, 0.0, true);
+        assert!(y < (6.0 + INSET) / 2.0);
+        assert!(mark > (COMPACT.height / 2.0 + INSET + 11.0) / 2.0);
         for height in PEEK.height as u32..=MEDIA.height as u32 {
             let [x, y, side, radius, ..] = pose(height as f32, ART / 2.0, false);
             assert!(y + side <= height as f32 && radius <= side / 2.0);

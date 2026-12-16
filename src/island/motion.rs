@@ -452,8 +452,24 @@ impl Body {
             }
         }
         self.settle = None;
-        // Width makes room first; height reveals the content; corners finish the silhouette.
-        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.92, 1.0, 1.06]) {
+        // Lead along the narrower form's long axis. A side pill opens vertically
+        // before pushing inward. Larger changes in depth bend the path more.
+        let [width, height, _] = self.at(now);
+        let [w, h, _] = target;
+        let upright = if width.min(height) < w.min(h) {
+            height > width
+        } else {
+            h > w
+        };
+        let (depth, next_depth) = if upright { (width, w) } else { (height, h) };
+        let travel = (depth - next_depth).abs() / depth.max(next_depth).max(1.0);
+        let lead = 0.92 - 0.10 * travel;
+        let pace = if upright {
+            [1.0, lead, 1.06]
+        } else {
+            [lead, 1.0, 1.06]
+        };
+        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip(pace) {
             if axis.target() == [target] && !response.is_zero() {
                 continue;
             }
@@ -912,6 +928,28 @@ mod tests {
             assert_eq!(body.next_due(), None);
             assert_eq!(body.at(start), target);
         }
+    }
+
+    #[test]
+    fn upright_and_horizontal_openings_mirror_and_keep_momentum_on_reversal() {
+        let start = Instant::now();
+        let mut flat = Body::new([148.0, 34.0, 17.0], Mode::Spring);
+        let mut side = Body::new([34.0, 148.0, 17.0], Mode::Spring);
+        flat.to([440.0, 330.0, 32.0], ms(150), start);
+        side.to([330.0, 440.0, 32.0], ms(150), start);
+        let at = start + ms(45);
+        let [w, h, r] = flat.at(at);
+        assert_eq!(side.at(at), [h, w, r]);
+        assert!((w - 148.0) / 292.0 > (h - 34.0) / 296.0 + 0.08);
+        let velocity = side.velocity(at);
+        let rest = [34.0, 148.0, 17.0];
+        side.collapse(rest, ms(136), at);
+        assert_eq!(side.at(at), [h, w, r]);
+        assert_eq!(side.velocity(at), velocity);
+        let end = at + ms(750);
+        assert!(side.settled(end));
+        assert_eq!(side.at(end), rest);
+        assert_eq!(side.velocity(end), [0.0; 3]);
     }
 
     #[test]
