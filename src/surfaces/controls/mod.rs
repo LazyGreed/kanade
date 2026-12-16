@@ -855,7 +855,11 @@ fn switch_face(icon: Icon, off: Color, phase: f32) -> (Color, Rectangle, Color) 
         roles.on_surface_variant
     };
     let emphasis = 4.0 * phase * (1.0 - phase);
-    (fill, icon.on(18.0, ink).scale(1.0 + 0.22 * emphasis), ink)
+    let glyph = match icon {
+        Icon::Wifi | Icon::Bluetooth => icon.radio(18.0, ink, phase),
+        _ => icon.on(18.0, ink),
+    };
+    (fill, glyph.scale(1.0 + 0.22 * emphasis), ink)
 }
 
 fn round(item: Switch, ring: bool, opens: Option<At>, phase: f32) -> Rectangle {
@@ -1204,9 +1208,17 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
                     Audio::toggle_mute();
                 }))
                 .child(if muted {
-                    Icon::SpeakerMuted.on(20.0, roles.on_surface_variant)
+                    Icon::SpeakerMuted.changing(
+                        crate::icon::Slot::ControlsVolume,
+                        20.0,
+                        roles.on_surface_variant,
+                    )
                 } else {
-                    Icon::Speaker(volume).draw(20.0)
+                    Icon::Speaker(volume).changing(
+                        crate::icon::Slot::ControlsVolume,
+                        20.0,
+                        roles.on_surface,
+                    )
                 });
 
             let tone = if muted {
