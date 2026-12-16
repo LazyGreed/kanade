@@ -4,6 +4,9 @@ use std::process::Command;
 
 use super::*;
 
+mod preview;
+use preview::Preview;
+
 const FILTER: &str = "Search marketplace";
 const LOCAL_ID: &str = "Local catalog ID";
 const LOCAL_PATH: &str = "Local catalog file";
@@ -71,6 +74,14 @@ struct Entry {
 }
 
 impl Entry {
+    fn can_preview(&self) -> bool {
+        self.source != Source::Plugin
+            && matches!(
+                self.detail.split(" · ").next(),
+                Some("theme" | "widget pack")
+            )
+    }
+
     fn matches(&self, query: &str) -> bool {
         let text = format!("{} {} {}", self.source.title(), self.id, self.detail).to_lowercase();
         query.split_whitespace().all(|word| text.contains(word))
@@ -122,6 +133,7 @@ fn parse(source: Source, listing: &str) -> Result<Vec<Entry>, String> {
 
 enum Job {
     Refresh,
+    Preview(Entry),
     Entry(Entry, Action),
     File { id: String, path: String },
 }
@@ -130,6 +142,10 @@ impl Job {
     fn run(&self) -> Result<String, String> {
         match self {
             Self::Refresh => Ok(String::new()),
+            Self::Preview(entry) if entry.can_preview() => {
+                invoke(&entry.arguments(Action::Inspect)?)
+            }
+            Self::Preview(_) => Err("Expected a theme or widget pack".into()),
             Self::Entry(entry, action) => invoke(&entry.arguments(*action)?),
             Self::File { id, path } => {
                 if !std::path::Path::new(path).is_absolute() {
@@ -168,6 +184,7 @@ struct Marketplace {
     groups: Vec<Group>,
     busy: bool,
     message: Option<Result<String, String>>,
+    preview: Option<(Entry, Preview)>,
     inspected: Option<(Entry, String)>,
     feedback: Option<Entry>,
     confirm: Option<Entry>,
@@ -205,6 +222,7 @@ fn start(job: Job) {
         state.busy = true;
         state.confirm = None;
         state.inspected = None;
+        state.preview = None;
         state.message = None;
         state.feedback = None;
     }
@@ -212,6 +230,19 @@ fn start(job: Job) {
         .name("kanade-marketplace".into())
         .spawn(move || {
             let result = job.run();
+            if let Job::Preview(entry) = job {
+                let preview = result.and_then(|text| Preview::parse(&text));
+                let mut state = Marketplace::write();
+                state.busy = false;
+                match preview {
+                    Ok(sample) => state.preview = Some((entry, sample)),
+                    Err(error) => {
+                        state.feedback = Some(entry);
+                        state.message = Some(Err(error));
+                    }
+                }
+                return;
+            }
             let reload = matches!(job, Job::Refresh)
                 || (result.is_ok()
                     && matches!(
@@ -264,6 +295,26 @@ fn entry_row(
     let inspection = state.inspected.as_ref().filter(|(item, _)| item == entry);
     let confirming = state.confirm.as_ref() == Some(entry);
     let mut buttons = Vec::new();
+    let preview = state.preview.as_ref().filter(|(item, _)| item == entry);
+    if entry.can_preview() {
+        let item = entry.clone();
+        let close = preview.is_some();
+        let label = if close { "Close preview" } else { "Preview" };
+        buttons.push(text_button(
+            format!("market {:?} {} Preview", entry.source, entry.id),
+            label,
+            label,
+            settings,
+            roles,
+            move || {
+                if close {
+                    Marketplace::write().preview = None;
+                } else {
+                    start(Job::Preview(item.clone()));
+                }
+            },
+        ));
+    }
     for &action in entry.source.actions() {
         let destructive = matches!(action, Action::Remove | Action::Disable);
         let close = inspection.is_some() && action == Action::Inspect;
@@ -309,6 +360,9 @@ fn entry_row(
         && let Some(result) = &state.message
     {
         items.push(feedback(result, roles));
+    }
+    if let Some((_, sample)) = preview {
+        items.extend(sample.render(settings, roles));
     }
     if let Some((_, text)) = inspection {
         items.push(Box::new(wrapped(
