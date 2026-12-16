@@ -719,6 +719,7 @@ pub const ISLAND: &[Setting] = &[
             hint: Some(
                 "Drag an activity or use Up and Down. The first takes priority. Alerts still interrupt.",
             ),
+            example: Some("[\"media\", \"timer\"]"),
             ..Tail::DEFAULT
         },
     },
