@@ -12,6 +12,10 @@ Type part of a window title or app ID to filter the overview regardless of case.
 
 Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size from 60% to 180% in steps of 20 percentage points. You can also scroll over the zoom controls. Scroll up to zoom in or down to zoom out. Click the percentage or press `0` to reset to 100%.
 
+## Move a window with the keyboard
+
+Clear any filter, select a window with the arrow keys and press Ctrl+M to open the workspace picker. If the selection was hidden, press Ctrl+M again after it appears. Use Up or Down to choose another workspace and press Enter to move the window. Escape or Ctrl+M cancels the move. Umbriel can move only the focused window.
+
 ## Empty workspaces
 
 On Niri, select **Focus empty workspace** to switch to that workspace. On Umbriel, choose **Move focused window here** to move the focused window without following it. This action appears only when Kanade can identify the window. Both controls accept a click or the arrow keys and Enter. You can also drag a window to an empty row.

@@ -18,7 +18,9 @@ To save or share these choices, see [Presets](Presets.md).
 
 In **Settings** under **Appearance**, select **Dusk**, **Notebook** or **Glass** under **Bundled themes** to preview a theme without changing your desktop. Alternatively, choose **New theme** to start from your current appearance.
 
-For a local gallery, enter a folder under **Theme file or folder** and choose **Browse folder**. Leave the field blank to browse the `themes` subfolder in Kanade’s config directory. The gallery checks up to 24 `.toml` files and reports skipped files. To import a local [preset](Presets.md) directly, enter its path and choose **Import theme**. Try `examples/community/dusk.toml` in the source tree. If a preset includes `appearance.app_overrides`, remove that key from the copy you import.
+For a local gallery, enter a folder under **Theme file or folder** and choose **Browse folder**. Leave the field blank to browse `$XDG_CONFIG_HOME/kanade/themes` (normally `~/.config/kanade/themes`). The gallery checks up to 24 `.toml` files and reports skipped files. Each tile shows a color sample, tone, finish and accent hex code. Select a tile to preview the theme before applying it.
+
+To import a local [preset](Presets.md) directly, enter its path and choose **Import theme**. Try `examples/community/dusk.toml` in the source tree. If a preset includes `appearance.app_overrides`, remove that key from the copy you import.
 
 Check the Island preview and the contrast ratios for text and the pause icon. Choose a swatch or type a `#RRGGBB` value for the accent, surface, foreground or gradient end. Clearing a color leaves it out of the theme and shows your local color.
 

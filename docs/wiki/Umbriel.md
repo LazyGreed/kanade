@@ -56,6 +56,8 @@ Run `kanade api v1 capabilities` and check `result.compositor.name` for `umbriel
 
 **Check what covers your window.** On Umbriel a window screenshot captures its visible rectangle. A window recording with `wf-recorder` keeps that rectangle even if you move the window. Anything underneath can appear in the video. Focus the window before starting.
 
+Kanade runs `wf-recorder --no-damage` on Umbriel to keep capturing frames when the screen is still. This can increase CPU and power use on an idle desktop. If you see **First frame pending**, [check recording status](Capture.md#record-the-screen) before starting another recording.
+
 See [recording dependencies](Capture.md#record-the-screen). For window IDs, dynamic cast targets or Stop sharing, see [niri](Niri.md#capture-and-windows). The Dock can list and focus Umbriel windows. Use Umbriel’s close shortcut to close one.
 
 ## Recovery

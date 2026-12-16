@@ -227,7 +227,7 @@ ambient = 0
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
 accessibility = true
-# how the Island and Dock settle: "bouncy" like macOS, "smooth" with no overshoot, "snappy", or "playful"
+# how the Island and Dock settle: "bouncy" like macOS, "smooth" with no overshoot, "snappy", "playful", or "custom" using animation.damping
 motion = "bouncy"
 # installed family for shell labels; unset uses Open Sauce One. A family without a static SemiBold face renders regular weights, takes a restart
 # font = "Open Sauce One"
@@ -239,6 +239,8 @@ motion = "bouncy"
 scale = 100
 
 [animation]
+# spring damping ratio for appearance.motion = "custom". Lower values bounce more. At 100% the spring settles without overshoot, % 20-100
+damping = 69
 # 100% is unchanged; higher values are faster. Interaction delays and countdowns do not change, % 25-400
 speed = 100
 
@@ -247,8 +249,10 @@ speed = 100
 edge = "top"
 # where along its edge the Island sits
 align = "center"
-# Choose automatic, compact or expanded layout for the Island
+# Choose automatic, compact or expanded layout for the Island, per output
 layout = "auto"
+# Persistent activities in priority order (timer, recording, dictation, battery, reminder, caffeine, live, media). An empty list uses automatic priority.
+# priorities = ["media", "timer"]
 # how wide the Surfaces with a list grow, as their content asks, px 520-800
 width = 520
 # how tall the Surfaces with a list grow, as their content asks, px 330-600
@@ -395,13 +399,17 @@ agenda_titles = false
 media_titles = false
 # your notes on the desktop, newest last, in $XDG_STATE_HOME/kanade/desk-notes; a click on the card types into it in place and Escape keeps it; off, the card is not drawn and the file is not read, per output
 notes = false
+# show CPU and memory usage on the desktop, per output
+resources = false
+# show handles to move and resize plugin widgets on the desktop, per output
+edit = false
 
 [desk.place]
-# set x and y in pixels from the output’s top left, optionally with width and height, for clock, weather, agenda, media or notes. Drag the bar to move a face or the diagonal grip to resize it, per output
+# set x and y in pixels from the output’s top left, optionally with width and height, for clock, resources, weather, agenda, notes, media, plugin-1, plugin-2 or plugin-3. Drag the bar to move a face or the diagonal grip to resize it, per output
 # clock = { x = 40, y = 40 }
 
 [controls]
-# the switches the Controls Surface shows, in order, each "name" or "name:size" (wifi, bluetooth, caffeine, dnd, night-light, focus, charge-limit, power-profile; half, full or icon, where wifi and bluetooth have no icon); at most three rows, a tile this machine cannot use, like the charge limit without a battery that has one, is left out; the pencil in Controls edits them
+# the switches the Controls Surface shows, in order, each "name" or "name:size" (wifi, bluetooth, caffeine, dnd, night-light, focus, charge-limit, power-profile, media, capture; half, full or icon, where wifi and bluetooth have no icon); at most three rows, a tile this machine cannot use, like the charge limit without a battery that has one, is left out; the pencil in Controls edits them
 tiles = ["wifi", "bluetooth", "caffeine", "dnd", "night-light", "focus"]
 
 [wallpaper]
@@ -610,6 +618,7 @@ timeout = 10
 # appearance.noise = 0
 # appearance.ambient = 0
 # appearance.scale = 100
+# island.layout = "auto"
 # bar.width = 100
 # rest.clock = true
 # rest.battery = false
@@ -624,6 +633,8 @@ timeout = 10
 # desk.agenda_titles = false
 # desk.media_titles = false
 # desk.notes = false
+# desk.resources = false
+# desk.edit = false
 # lock.placement = "auto"
 # lock.clock_layout = "classic"
 # lock.widgets = "none"
