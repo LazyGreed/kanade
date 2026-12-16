@@ -14,7 +14,7 @@ Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size fro
 
 ## Move a window with the keyboard
 
-Clear any filter, select a window with the arrow keys and press Ctrl+M to open the workspace picker. If the selection was hidden, press Ctrl+M again after it appears. Use Up or Down to choose another workspace and press Enter to move the window. Escape or Ctrl+M cancels the move. Umbriel can move only the focused window.
+Clear any filter, select a window with the arrow keys and press Ctrl+M to open the workspace picker. If the selection was hidden, press Ctrl+M again after it appears. Use Up or Down to preview the window on another workspace. Press Enter to move it. The compositor chooses its position. Escape or Ctrl+M cancels the move. Umbriel can move only the focused window.
 
 ## Empty workspaces
 
@@ -30,7 +30,7 @@ Niri can move any workspace by ID. Umbriel offers these controls only for the fo
 
 Drag a tiled or floating window onto another workspace, including an empty one. A copy of the thumbnail snaps to the destination. Release when **Move here** appears above the workspace. The compositor chooses the final position. The overview stays open and requests the move without following focus. To cancel a drag, press Escape before releasing. Scrolling the list or changing zoom also cancels the drag.
 
-On the same workspace, drag a tiled window over another tile and check the workspace heading before releasing. The line marks the insertion edge. A horizontal line shows a move within a stack. A vertical line shows where the column will land.
+On the same workspace, drag a tiled window over another tile and check the workspace heading before releasing. The line marks the insertion edge. A horizontal line shows a move within a stack. A vertical line shows where the column will land. The preview shows every window moving with that column, in stack order.
 
 - **Move window here** moves one window up or down one position in its stack. Aim for the immediate neighbor.
 - **Move column here** moves the entire column, including any stacked windows, to the target column’s position. On Umbriel, move one column at a time.

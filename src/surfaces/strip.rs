@@ -823,6 +823,17 @@ fn workspace(
     interaction.row(row, strip.workspace, &format!("{output} · {name}"))
 }
 
+fn moving_tiles<'a>(strip: &'a Strip, source: &'a u64, edge: Option<drag::Edge>) -> &'a [u64] {
+    if matches!(edge, Some(drag::Edge::Left | drag::Edge::Right)) {
+        return strip
+            .columns
+            .iter()
+            .find(|column| column.windows.contains(source))
+            .map_or(&[], |column| column.windows.as_slice());
+    }
+    std::slice::from_ref(source)
+}
+
 // the horizontal strip of one workspace: its columns and the viewport frame over the active one
 fn strip_view(
     seen: &Seen,
@@ -1060,19 +1071,46 @@ fn strip_view(
         ));
     }
     let destination = interaction.target == Some(strip.workspace) || guide.is_some();
-    if destination && let Some(source) = interaction.window.and_then(|id| windows_by_id.get(&id)) {
+    let source = match ring {
+        Some(At::MoveHere {
+            workspace, window, ..
+        }) if interaction.picker.is_some() && workspace == strip.workspace => Some(window),
+        _ => interaction.window,
+    };
+    if destination && let Some(source) = source {
         let (cx, cy) = guide.map_or((cell_width / 2.0, strip_height / 2.0), |(x, y, w, h)| {
             (x + w / 2.0, y + h / 2.0)
         });
         let w = cell_width.min(128.0) * (0.85 + 0.15 * interaction.progress);
-        let h = (strip_height * 0.8).min(80.0);
+        let moving = moving_tiles(strip, &source, interaction.edge);
+        let h = if moving.len() > 1 {
+            tiled_height
+        } else {
+            (strip_height * 0.8).min(80.0)
+        };
         let x = (cx - w / 2.0).clamp(0.0, cell_width - w);
         let y = (cy - h / 2.0).clamp(0.0, strip_height - h);
-        layers.push(Box::new(
-            tile(source, false, w, h, interaction, true)
-                .opacity(0.70 + 0.24 * interaction.progress)
-                .translate(x, y),
-        ));
+        // Keep the original hit areas stable while showing the whole moving stack.
+        let height = |window: &StripWindow| window.tile_height.unwrap_or(1.0).max(1.0);
+        let windows = moving
+            .iter()
+            .filter_map(|id| windows_by_id.get(id).copied());
+        let total: f64 = windows.clone().map(height).sum();
+        let mut top = y;
+        for window in windows {
+            let slot = h * (height(window) / total) as f32;
+            let gap = if moving.len() > 1 {
+                3.0_f32.min(slot / 2.0)
+            } else {
+                0.0
+            };
+            layers.push(Box::new(
+                tile(window, false, w, slot - gap, interaction, true)
+                    .opacity(0.70 + 0.24 * interaction.progress)
+                    .translate(x, top + gap / 2.0),
+            ));
+            top += slot;
+        }
     }
     if let Some((x, y, w, h)) = guide {
         layers.push(Box::new(
@@ -1117,7 +1155,8 @@ fn tile(
             crate::sources::windows::Windows::overview_preview(
                 window.id,
                 visit,
-                focused
+                ghost
+                    || focused
                     || ring
                     || interaction.window == Some(window.id)
                     || interaction.destination == Some(window.id),
@@ -1226,7 +1265,9 @@ fn tile(
         card
     };
 
-    if interaction.window == Some(window.id) {
+    if ghost {
+        card.border(2.0, roles.primary)
+    } else if interaction.window == Some(window.id) {
         card.border(2.0, roles.primary).opacity(0.65)
     } else if interaction.destination == Some(window.id) {
         card.border(2.0, roles.primary)
@@ -1485,6 +1526,23 @@ mod tests {
             is_active: index == 1,
             is_focused: index == 1,
         }
+    }
+
+    #[test]
+    fn preview_tracks_column_order_but_stack_and_workspace_moves_take_one_window() {
+        use drag::Edge;
+        let windows = [
+            window(1, 7, 1, 2, 400.0),
+            window(2, 7, 1, 1, 400.0),
+            window(3, 7, 2, 1, 500.0),
+        ];
+        let rows = strips(&windows, &[info(7, 1), info(8, 2)]);
+        for edge in [Edge::Left, Edge::Right] {
+            assert_eq!(moving_tiles(&rows[0], &1, Some(edge)), &[2, 1]);
+            assert!(moving_tiles(&rows[1], &1, Some(edge)).is_empty());
+        }
+        assert_eq!(moving_tiles(&rows[0], &1, Some(Edge::Top)), &[1]);
+        assert_eq!(moving_tiles(&rows[1], &1, None), &[1]);
     }
 
     #[test]
