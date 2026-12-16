@@ -1,6 +1,6 @@
 //! Focus: one switch for the pieces that quiet the session, Do Not Disturb, caffeine and
-//! the night light, as `focus.*` chooses. It owns no thread and no state of its own beyond what it
-//! turned on: each piece that was already on is left alone, and `off` turns off only a piece still
+//! the night light, as `focus.*` chooses. A timed session also tracks phase deadlines.
+//! Each piece already on is left alone, and `off` turns off only a piece still
 //! as `on` left it, so a Do Not Disturb, caffeine or night light mode the user set meanwhile is
 //! theirs, even one set back to what Focus left. What it
 //! turned on is kept in memory, so a restart forgets it and leaves those pieces as they are; the
@@ -12,8 +12,12 @@
 //! it off again, but only the Focus the cast turned on. Any `on`, `off` or `toggle` meanwhile
 //! replaces it, or claims it, so it is the user's and stays.
 
+mod session;
+
 use std::sync::Mutex;
 use std::time::Instant;
+
+pub use session::Plan;
 
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
@@ -22,6 +26,7 @@ use super::{caffeine, night_light, notifications};
 use crate::config::{self, NightMode};
 use crate::island::service::IslandService;
 use crate::later::Later;
+use crate::look::Profile;
 use crate::modules;
 use crate::sources::privacy::Privacy;
 
@@ -98,6 +103,16 @@ impl Service for Quiet {
     fn listen() {}
 }
 
+// A shell-only overlay. Reload retains the underlying manual or scheduled appearance.
+#[derive(Default)]
+pub struct SessionProfile(pub Option<Profile>);
+
+impl Service for SessionProfile {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
 // what `kanade focus` asks
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Request {
@@ -105,6 +120,8 @@ pub enum Request {
     Off,
     Toggle,
     Status,
+    Start(Plan),
+    Cancel,
 }
 
 impl Request {
@@ -114,7 +131,8 @@ impl Request {
             ["off"] => Some(Request::Off),
             ["toggle"] => Some(Request::Toggle),
             ["status"] => Some(Request::Status),
-            _ => None,
+            ["cancel"] => Some(Request::Cancel),
+            _ => Plan::parse(arguments).map(Request::Start),
         }
     }
 }
@@ -131,6 +149,8 @@ pub fn on() -> bool {
 pub fn request(request: Request) -> Result<String, String> {
     let problems = match request {
         Request::Status => Vec::new(),
+        Request::Start(plan) => session::start(plan)?,
+        Request::Cancel => session::stop(false),
         Request::On => turn(true),
         Request::Off => turn(false),
         Request::Toggle => turn(!on()),
@@ -154,6 +174,14 @@ pub fn toggle() {
  * its own, is not Focus's any more, so it is not listed
  */
 pub fn status() -> String {
+    let quiet = quiet_status();
+    match session::status() {
+        Some(phase) => format!("{quiet}\n{phase}"),
+        None => quiet,
+    }
+}
+
+fn quiet_status() -> String {
     let Some(held) = *HELD.locked() else {
         return String::from("off");
     };
@@ -182,7 +210,9 @@ pub fn status() -> String {
 
 // turns Focus on or off, a no-op when it already is, and returns why a piece did not turn
 fn turn(on: bool) -> Vec<String> {
-    change(on, false)
+    let mut problems = session::stop(on);
+    problems.extend(change(on, false));
+    problems
 }
 
 // as `turn`, for a trigger when `by_trigger`
@@ -194,7 +224,7 @@ fn change(on: bool, by_trigger: bool) -> Vec<String> {
         Move::Engage => {
             *held = Some(Held {
                 auto: by_trigger,
-                ..engage(&mut problems)
+                ..engage(config::get().focus, &mut problems)
             });
         }
         Move::Claim => {
@@ -238,8 +268,7 @@ pub fn follow_cast() {
 }
 
 // turns on each piece `focus.*` wants that is available and off, and says which it did
-fn engage(problems: &mut Vec<String>) -> Held {
-    let wanted = config::get().focus;
+fn engage(wanted: config::Focus, problems: &mut Vec<String>) -> Held {
     let mut held = Held {
         dnd: None,
         caffeine: None,
