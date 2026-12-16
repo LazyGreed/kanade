@@ -31,6 +31,10 @@ use super::windows;
 #[test]
 fn chain_scope_and_intents_stay_with_their_providers() {
     assert_eq!(
+        local::Scope::parse("Ask: quiet time"),
+        Some(local::Scope::Assistant("quiet time"))
+    );
+    assert_eq!(
         local::Scope::parse("Chain: dnd + dimmer"),
         Some(local::Scope::Chain("dnd + dimmer"))
     );

@@ -28,6 +28,7 @@ use crate::surfaces::clipboard;
 #[derive(Debug, PartialEq)]
 pub(super) enum Scope<'a> {
     Apps(&'a str),
+    Assistant(&'a str),
     Chain(&'a str),
     Windows(&'a str),
     Actions(&'a str),
@@ -49,6 +50,7 @@ impl<'a> Scope<'a> {
         let term = term.trim();
         Some(match prefix.to_ascii_lowercase().as_str() {
             "apps" => Self::Apps(term),
+            "ask" => Self::Assistant(term),
             "chain" => Self::Chain(term),
             "windows" => Self::Windows(term),
             "actions" => Self::Actions(term),
@@ -70,7 +72,11 @@ impl<'a> Scope<'a> {
             Some(Self::Actions(term)) => ("calc:", term),
             Some(Self::Calculate(term)) => ("units:", term),
             Some(
-                Self::Chain(term) | Self::Units(term) | Self::Settings(term) | Self::Clips(term),
+                Self::Assistant(term)
+                | Self::Chain(term)
+                | Self::Units(term)
+                | Self::Settings(term)
+                | Self::Clips(term),
             ) => ("apps:", term),
             None => ("apps:", query.trim()),
         };
@@ -79,6 +85,10 @@ impl<'a> Scope<'a> {
 
     pub(super) fn answers(&self, apps: &[App], recording: Rec) -> Vec<Answer> {
         match *self {
+            Self::Assistant(term) => commands(config::get().launcher_commands, recording)
+                .assistant(term)
+                .into_iter()
+                .collect(),
             Self::Chain(term) => commands(config::get().launcher_commands, recording)
                 .chain(term)
                 .into_iter()
@@ -113,7 +123,11 @@ impl<'a> Scope<'a> {
 
     pub(super) fn empty(&self) -> &'static str {
         match self {
-            Self::Chain(_) if !config::get().launcher_commands => "Commands disabled",
+            Self::Assistant(_) | Self::Chain(_) if !config::get().launcher_commands => {
+                "Commands disabled"
+            }
+            Self::Assistant("") => "Try ask: quiet time then dim the screen",
+            Self::Assistant(_) => "Use 1–4 enabled actions separated by ‘then’",
             Self::Chain(_) => "Use 2–4 enabled steps, e.g. chain: dnd + dimmer",
             Self::Apps(_) => "No matching apps",
             Self::Windows(_) if !modules::on("windows") => "Windows disabled",
