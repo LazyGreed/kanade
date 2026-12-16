@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
@@ -12,6 +12,7 @@ use toml::{Table, Value};
 use crate::atomic::{self, Mode};
 use crate::config::{self, Config, Kind};
 
+const BACKUPS: usize = 1000;
 const LIMIT: usize = 1024 * 1024;
 // Components stay separate because output names and app IDs can contain dots.
 type Assignments = BTreeMap<Vec<String>, Value>;
@@ -27,10 +28,17 @@ fn read(path: &Path) -> Result<String, String> {
     if !path.is_file() {
         return Err(format!("{}: expected a regular file", path.display()));
     }
-    let mut text = String::new();
     File::open(path)
-        .and_then(|file| file.take(LIMIT as u64 + 1).read_to_string(&mut text))
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+        .map_err(|e| e.to_string())
+        .and_then(read_bounded)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn read_bounded(file: File) -> Result<String, String> {
+    let mut text = String::new();
+    file.take(LIMIT as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
     bounded(text)
 }
 
@@ -218,29 +226,56 @@ pub(super) fn migrate(file: &str, path: Option<&str>) -> Result<String, String> 
     output(entries, path)
 }
 
+#[derive(Default)]
+struct Changes {
+    added: usize,
+    changed: usize,
+    removed: usize,
+    skipped: usize,
+    unchanged: usize,
+}
+
+impl Changes {
+    fn preview(&self, version: usize) -> String {
+        // Assignment paths can contain private app IDs and output names.
+        format!(
+            "Preview only. Source schema {version}, current {}.\nAdd {}, change {}, remove {}, unchanged {}, skipped by user config {}.\n",
+            config::SCHEMA_VERSION,
+            self.added,
+            self.changed,
+            self.removed,
+            self.unchanged,
+            self.skipped
+        )
+    }
+}
+
 fn merge(
     old: &str,
     user: &Assignments,
     incoming: Assignments,
-) -> Result<(Option<String>, usize), String> {
+) -> Result<(Option<String>, Changes), String> {
     let (_, mut entries) = parse(old, Source::Local)?;
-    let mut skipped = 0;
-    let mut changed = false;
+    let mut changes = Changes::default();
     for (key, value) in incoming {
         if user.contains_key(&key) {
-            skipped += 1;
-        } else if entries.get(&key) != Some(&value) {
-            entries.insert(key, value);
-            changed = true;
+            changes.skipped += 1;
+        } else if entries.get(&key) == Some(&value) {
+            changes.unchanged += 1;
+        } else if entries.insert(key, value).is_some() {
+            changes.changed += 1;
+        } else {
+            changes.added += 1;
         }
     }
-    Ok((changed.then(|| encode(entries)).transpose()?, skipped))
+    let changed = changes.added + changes.changed > 0;
+    Ok((changed.then(|| encode(entries)).transpose()?, changes))
 }
 
 fn backup(path: &Path, text: &str) -> Result<PathBuf, String> {
     let staged = atomic::stage(path, text.as_bytes(), Mode::Private)
         .map_err(|error| format!("backup failed: {error}"))?;
-    for number in 0..1000 {
+    for number in 0..BACKUPS {
         let backup = path.with_extension(format!("toml.bak.{number}"));
         match fs::hard_link(staged.path(), &backup) {
             Ok(()) => return Ok(backup),
@@ -251,6 +286,14 @@ fn backup(path: &Path, text: &str) -> Result<PathBuf, String> {
     Err("no free settings backup name".into())
 }
 
+pub(super) fn preview(file: &str) -> Result<String, String> {
+    let (version, incoming) = parse(&read(Path::new(file))?, Source::Transfer)?;
+    let user = user_layers(Source::Local)?;
+    let (_, old) = settings()?;
+    let (_, changes) = merge(old.as_deref().unwrap_or_default(), &user, incoming)?;
+    Ok(changes.preview(version))
+}
+
 pub(super) fn import(file: &str) -> Result<String, String> {
     let (_, incoming) = parse(&read(Path::new(file))?, Source::Transfer)?;
     let user = user_layers(Source::Local)?;
@@ -258,7 +301,7 @@ pub(super) fn import(file: &str) -> Result<String, String> {
     import_into(&path, &user, incoming)
 }
 
-fn import_into(path: &Path, user: &Assignments, incoming: Assignments) -> Result<String, String> {
+fn lock_settings(path: &Path) -> Result<File, String> {
     // The settings inode changes on commit. Lock its stable parent through the rename.
     let dir = path.parent().ok_or("missing settings directory")?;
     fs::DirBuilder::new()
@@ -270,9 +313,17 @@ fn import_into(path: &Path, user: &Assignments, incoming: Assignments) -> Result
     directory
         .lock()
         .map_err(|e| format!("cannot lock settings directory: {e}"))?;
+    Ok(directory)
+}
+
+fn import_into(path: &Path, user: &Assignments, incoming: Assignments) -> Result<String, String> {
+    let _lock = lock_settings(path)?;
     let old = existing(path)?;
-    let (new, skipped) = merge(old.as_deref().unwrap_or_default(), user, incoming)?;
-    let mut message = format!("Skipped {skipped} assignments set by user config.\n");
+    let (new, changes) = merge(old.as_deref().unwrap_or_default(), user, incoming)?;
+    let mut message = format!(
+        "Skipped {} assignments set by user config.\n",
+        changes.skipped
+    );
     let Some(new) = new else {
         message.push_str("No settings changed.\n");
         return Ok(message);
@@ -284,6 +335,71 @@ fn import_into(path: &Path, user: &Assignments, incoming: Assignments) -> Result
     Ok(message)
 }
 
+// A local rollback can reinstate hooks and other settings forbidden in portable files.
+fn read_backup(path: &Path, number: &str) -> Result<String, String> {
+    let index = number
+        .parse::<usize>()
+        .map_err(|_| "expected a backup number")?;
+    if index >= BACKUPS || index.to_string() != number {
+        return Err("expected a backup number from 0 to 999".into());
+    }
+    let file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path.with_extension(format!("toml.bak.{index}")))
+        .map_err(|e| format!("cannot open backup {index}: {e}"))?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err("expected a private regular backup owned by this user".into());
+    }
+    read_bounded(file)
+}
+
+pub(super) fn restore(number: &str, preview: bool) -> Result<String, String> {
+    let path = config::settings_file().ok_or("no home directory for settings")?;
+    restore_into(&path, number, preview)
+}
+
+fn restore_into(path: &Path, number: &str, preview: bool) -> Result<String, String> {
+    let text = read_backup(path, number)?;
+    let (version, saved) = parse(&text, Source::Local)?;
+    let _lock = (!preview).then(|| lock_settings(path)).transpose()?;
+    let old = existing(path)?;
+    if old.as_deref() == Some(&text) {
+        return Ok("No settings changed.\n".into());
+    }
+    if preview {
+        let Ok((_, current)) = parse(old.as_deref().unwrap_or_default(), Source::Local) else {
+            return Ok("Preview only. Cannot compare invalid current settings. Restore will back up and replace the entire Settings file, including local-only settings.\n".into());
+        };
+        let mut changes = Changes::default();
+        for (key, value) in &saved {
+            match current.get(key) {
+                None => changes.added += 1,
+                Some(old) if old == value => changes.unchanged += 1,
+                Some(_) => changes.changed += 1,
+            }
+        }
+        changes.removed = current
+            .keys()
+            .filter(|key| !saved.contains_key(*key))
+            .count();
+        return Ok(format!(
+            "{}Restore replaces the entire Settings file, including local-only settings.\n",
+            changes.preview(version)
+        ));
+    }
+    let mut message = String::new();
+    if let Some(saved) = install(path, old.as_deref(), &text)? {
+        message.push_str(&format!("Backup: {}\n", saved.display()));
+    }
+    message.push_str("Restored settings. Restart Kanade for changes that require it.\n");
+    Ok(message)
+}
+
 fn install(path: &Path, old: Option<&str>, new: &str) -> Result<Option<PathBuf>, String> {
     let Some(text) = old else {
         create(path, new).map_err(|e| e.to_string())?;
@@ -292,7 +408,7 @@ fn install(path: &Path, old: Option<&str>, new: &str) -> Result<Option<PathBuf>,
     let staged = atomic::stage(path, new.as_bytes(), Mode::Private).map_err(|e| e.to_string())?;
     let saved = backup(path, text)?;
     if existing(path)?.as_deref() != Some(text) {
-        return Err("settings changed during import; retry".into());
+        return Err("settings changed during update; retry".into());
     }
     staged.commit(path).map_err(|e| e.to_string())?;
     Ok(Some(saved))
@@ -378,8 +494,9 @@ mod tests {
         .unwrap()
         .1;
         let incoming = parse("appearance.scale=110\nappearance.opacity=90\nwindows.apps.'foo.bar'='other'\nwindows.apps.new='new'", Source::Transfer).unwrap().1;
-        let (new, skipped) = merge(old, &user, incoming.clone()).unwrap();
-        assert_eq!(skipped, 2);
+        let (new, changes) = merge(old, &user, incoming.clone()).unwrap();
+        assert_eq!((changes.skipped, changes.added, changes.changed), (2, 1, 1));
+        assert!(!changes.preview(1).contains("foo.bar"));
         let new = new.unwrap();
         let table = new.parse::<Table>().unwrap();
         assert_eq!(table["clipboard"]["exclude"].as_str(), Some("private"));
@@ -387,8 +504,57 @@ mod tests {
         assert!(table["appearance"].get("scale").is_none());
         assert!(table["windows"]["apps"].get("foo.bar").is_none());
         assert_eq!(table["windows"]["apps"]["new"].as_str(), Some("new"));
-        assert_eq!(merge(&new, &user, incoming).unwrap(), (None, 2));
+        let (again, changes) = merge(&new, &user, incoming).unwrap();
+        assert!(again.is_none());
+        assert_eq!((changes.skipped, changes.unchanged), (2, 2));
         assert!(merge("broken=", &user, Assignments::new()).is_err());
+    }
+
+    #[test]
+    fn restore_previews_without_values_and_keeps_both_snapshots() {
+        let dir = std::env::temp_dir().join(format!("kanade-restore-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        let old = "appearance.scale=110\nappearance.opacity=90";
+        let saved = "# retained\nappearance.scale=100\nclipboard.exclude='private'";
+        create(&path, old).unwrap();
+        let original = backup(&path, saved).unwrap();
+        let preview = restore_into(&path, "0", true).unwrap();
+        assert!(preview.contains("Add 1, change 1, remove 1"));
+        assert!(!preview.contains("private"));
+        assert_eq!(read(&path).unwrap(), old);
+        assert!(!dir.join("settings.toml.bak.1").exists());
+        restore_into(&path, "0", false).unwrap();
+        assert_eq!(read(&path).unwrap(), saved);
+        assert_eq!(read(&original).unwrap(), saved);
+        assert_eq!(read_backup(&path, "1").unwrap(), old);
+        restore_into(&path, "0", false).unwrap();
+        assert!(!dir.join("settings.toml.bak.2").exists());
+        restore_into(&path, "1", false).unwrap();
+        assert_eq!(read(&path).unwrap(), old);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn invalid_or_untrusted_backups_never_replace_settings() {
+        let dir =
+            std::env::temp_dir().join(format!("kanade-invalid-backup-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("settings.toml");
+        create(&path, "").unwrap();
+        backup(&path, "appearance.scale='private'").unwrap();
+        let public = backup(&path, "appearance.scale=110").unwrap();
+        fs::set_permissions(public, fs::Permissions::from_mode(0o644)).unwrap();
+        std::os::unix::fs::symlink(&path, dir.join("settings.toml.bak.2")).unwrap();
+        for number in ["0", "1", "2", "3", "../0", "1000"] {
+            for preview in [true, false] {
+                let error = restore_into(&path, number, preview).unwrap_err();
+                assert!(!error.contains("'private'"));
+            }
+        }
+        assert_eq!(read(&path).unwrap(), "");
+        assert!(!dir.join("settings.toml.bak.3").exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
