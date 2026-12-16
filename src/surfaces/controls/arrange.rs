@@ -51,7 +51,7 @@ fn toolbar(draft: &[Placed], chosen: usize) -> Vec<(At, f32, bool)> {
         bar.push((At::Later, BUTTON, false));
     }
 
-    if (0..draft.len()).any(|to| tiles::swapped(draft, chosen, to).is_some()) {
+    if Mode::Swap.available(draft, chosen) {
         bar.push((At::Swap, 56.0, false));
     }
 
@@ -76,16 +76,109 @@ fn tray(draft: &[Placed]) -> Vec<(Tile, bool)> {
         .collect()
 }
 
-const LAYOUT_WIDTH: f32 = (WIDTH - GAP * Layout::ALL.len() as f32) / (Layout::ALL.len() + 1) as f32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Edit,
+    Swap,
+    Pair,
+}
+
+impl Mode {
+    fn apply(self, draft: &[Placed], from: usize, to: usize) -> Option<(Vec<Placed>, usize)> {
+        match self {
+            Self::Edit => None,
+            Self::Swap => Some((tiles::swapped(draft, from, to)?, to)),
+            Self::Pair => {
+                if from == to {
+                    return None;
+                }
+                let pair = [draft.get(from)?.tile, draft.get(to)?.tile];
+                let mut next: Vec<_> = pair
+                    .map(|tile| Placed {
+                        tile,
+                        size: Size::Half,
+                    })
+                    .into();
+                next.extend(draft.iter().filter(|p| !pair.contains(&p.tile)).copied());
+                tiles::fits(&next).then_some((next, 0))
+            }
+        }
+    }
+
+    fn available(self, draft: &[Placed], chosen: usize) -> bool {
+        (0..draft.len()).any(|to| self.apply(draft, chosen, to).is_some())
+    }
+}
+
+fn compact(draft: &[Placed]) -> Option<Vec<Placed>> {
+    let mut next = draft.to_vec();
+    for placed in &mut next {
+        placed.size = if placed.tile.sizes().contains(&Size::Icon) {
+            Size::Icon
+        } else {
+            Size::Half
+        };
+    }
+    (next != draft && tiles::fits(&next)).then_some(next)
+}
+
+fn suggested(low: bool, focused: bool, playing: bool) -> Layout {
+    if low {
+        Layout::Power
+    } else if focused {
+        Layout::Focus
+    } else if playing {
+        Layout::Studio
+    } else {
+        Layout::Default
+    }
+}
+
+// Sample only on activation. No subscriptions to track metadata or changes to the open draft.
+fn suggestion() -> Layout {
+    use crate::sources::playback::Remote;
+    suggested(
+        super::visible(Tile::PowerProfile)
+            && super::modules::on("battery")
+            && super::BatteryLevel::read()
+                .draining_percent()
+                .is_some_and(|percent| percent <= 20),
+        super::visible(Tile::Focus) && super::quiet::Quiet::read().on,
+        super::visible(Tile::Media)
+            && Remote::read()
+                .keys
+                .as_ref()
+                .is_some_and(|keys| keys.playing),
+    )
+}
+
+pub fn header_targets(draft: &[Placed], chosen: usize, mode: Mode) -> Vec<(At, f32)> {
+    let mut targets = vec![(At::Back, 0.0)];
+    if mode == Mode::Edit {
+        if Mode::Pair.available(draft, chosen) {
+            targets.push((At::Pair, 0.53));
+        }
+        if compact(draft).is_some() {
+            targets.push((At::Compact, 0.73));
+        }
+        targets.push((At::Done, 1.0));
+    } else {
+        targets.push((At::Swap, 1.0));
+    }
+    targets
+}
+
+const CHOICES: usize = Layout::ALL.len() + 2;
+const LAYOUT_WIDTH: f32 = (WIDTH + GAP) / CHOICES as f32 - GAP;
 
 fn layouts() -> impl Iterator<Item = (At, &'static str)> {
-    Layout::ALL
+    [(At::Suggest, "Suggest")]
         .into_iter()
-        .map(|layout| (At::Layout(layout), layout.label()))
+        .chain(Layout::ALL.map(|layout| (At::Layout(layout), layout.label())))
         .chain([(At::Restore, "Restore")])
 }
 
-pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32)>> {
+pub fn rows(draft: &[Placed], chosen: usize, mode: Mode) -> Vec<Vec<(At, f32)>> {
     let mut rows = Vec::new();
     let mut index = 0;
 
@@ -95,7 +188,7 @@ pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32
         let mut targets = Vec::new();
 
         for (placed, width) in row.iter().zip(widths) {
-            if !swapping || index == chosen || tiles::swapped(draft, chosen, index).is_some() {
+            if mode == Mode::Edit || index == chosen || mode.apply(draft, chosen, index).is_some() {
                 targets.push((At::Pick(placed.tile), (left + width / 2.0) / WIDTH));
             }
             index += 1;
@@ -107,7 +200,7 @@ pub fn rows(draft: &[Placed], chosen: usize, swapping: bool) -> Vec<Vec<(At, f32
         }
     }
 
-    if swapping {
+    if mode != Mode::Edit {
         return rows;
     }
 
@@ -218,7 +311,7 @@ fn motion(tile: Tile, width: f32, point: Point) {
     let Some(Subsurface::Arrange {
         draft,
         chosen,
-        swapping: false,
+        mode: Mode::Edit,
         drag,
         ..
     }) = &mut focus.sub
@@ -264,7 +357,7 @@ fn drop_tile(tile: Tile, released: bool) {
 pub fn view(
     draft: &[Placed],
     chosen: usize,
-    swapping: bool,
+    mode: Mode,
     drag: Option<&Drag>,
     ring: Option<&At>,
 ) -> Column {
@@ -272,14 +365,32 @@ pub fn view(
     let preview = active.and_then(|d| d.preview.as_ref());
     let on = |at: At| ring == Some(&at);
 
+    let picking = mode != Mode::Edit;
+    let targets = header_targets(draft, chosen, mode);
+    let action = |text, width, at: At| {
+        let enabled = targets.iter().any(|(target, _)| *target == at);
+        if enabled {
+            pill(text, width, false, on(at.clone()), Some(at))
+        } else {
+            pill(text, width, false, false, None)
+                .opacity(DISABLED)
+                .semantics(|| {
+                    Semantics::new(Role::Button, node(&at))
+                        .label(text)
+                        .disabled(true)
+                })
+        }
+    };
     let header = Row::new(children![
         Row::new(children![
-            if swapping {
+            if picking {
                 list::back(on(At::Back))
             } else {
                 pill("Cancel", HIDE, false, on(At::Back), Some(At::Back))
             },
-            Text::new(if swapping {
+            Text::new(if mode == Mode::Pair {
+                "Pair in first row"
+            } else if mode == Mode::Swap {
                 "Swap with another tile"
             } else {
                 match (active, preview) {
@@ -296,10 +407,19 @@ pub fn view(
         ])
         .gap(8.0)
         .align(Center),
-        if swapping {
-            pill("Cancel", HIDE, false, on(At::Swap), Some(At::Swap))
+        if picking || active.is_some() {
+            Row::new(children![if picking {
+                pill("Cancel", HIDE, false, on(At::Swap), Some(At::Swap))
+            } else {
+                pill("Save", DONE, true, on(At::Done), Some(At::Done))
+            }])
         } else {
-            pill("Save", DONE, true, on(At::Done), Some(At::Done))
+            Row::new(children![
+                action("Pair", 52.0, At::Pair),
+                action("Compact", 76.0, At::Compact),
+                pill("Save", DONE, true, on(At::Done), Some(At::Done))
+            ])
+            .gap(GAP)
         },
     ])
     .width(WIDTH)
@@ -319,11 +439,11 @@ pub fn view(
                 placed,
                 width,
                 index == chosen,
-                swapping && index != chosen && tiles::swapped(draft, chosen, index).is_none(),
+                picking && index != chosen && mode.apply(draft, chosen, index).is_none(),
                 on(At::Pick(placed.tile)),
-                !swapping,
+                !picking,
             );
-            if !swapping {
+            if !picking {
                 let tile = placed.tile;
                 tile_face = tile_face
                     .identity(("arrange", tile.name()))
@@ -352,7 +472,7 @@ pub fn view(
         grid.push(Box::new(Row::new(faces).gap(SWITCH_GAP)));
     }
 
-    if swapping {
+    if picking {
         return Column::new(children![header, Column::new(grid).gap(SWITCH_GAP)])
             .width(WIDTH)
             .gap(SWITCH_GAP);
@@ -418,6 +538,9 @@ fn node(at: &At) -> &'static str {
     match at {
         At::Back => "back",
         At::Swap => "swap",
+        At::Pair => "pair",
+        At::Compact => "compact",
+        At::Suggest => "suggest",
         At::Earlier => "earlier",
         At::Later => "later",
         At::Resize(Size::Half) => "half",
@@ -577,7 +700,7 @@ pub fn press(focus: Focus, at: At) -> Focus {
     let Some(Subsurface::Arrange {
         draft,
         chosen,
-        swapping,
+        mode,
         original,
         ..
     }) = focus.sub.clone()
@@ -585,13 +708,13 @@ pub fn press(focus: Focus, at: At) -> Focus {
         return focus;
     };
 
-    if swapping {
+    if mode != Mode::Edit {
         return match at {
-            At::Swap => focus.swap_mode(false),
+            At::Swap => focus.arrange_mode(Mode::Edit),
             At::Pick(tile) => match draft.iter().position(|placed| placed.tile == tile) {
-                Some(to) if to == chosen => focus.swap_mode(false),
-                Some(to) => match tiles::swapped(&draft, chosen, to) {
-                    Some(next) => focus.arranged(next, to).swap_mode(false),
+                Some(to) if to == chosen => focus.arrange_mode(Mode::Edit),
+                Some(to) => match mode.apply(&draft, chosen, to) {
+                    Some((next, index)) => focus.arranged(next, index).arrange_mode(Mode::Edit),
                     None => focus,
                 },
                 None => focus,
@@ -607,9 +730,13 @@ pub fn press(focus: Focus, at: At) -> Focus {
             Some(at) => focus.arranged(draft, at),
             None => focus,
         },
-        At::Swap if (0..draft.len()).any(|to| tiles::swapped(&draft, chosen, to).is_some()) => {
-            focus.swap_mode(true)
-        }
+        At::Swap if Mode::Swap.available(&draft, chosen) => focus.arrange_mode(Mode::Swap),
+        At::Pair if Mode::Pair.available(&draft, chosen) => focus.arrange_mode(Mode::Pair),
+        At::Compact => match compact(&draft) {
+            Some(next) => focus.arranged(next, chosen),
+            None => focus,
+        },
+        At::Suggest => focus.arranged(suggestion().tiles().to_vec(), 0),
         At::Earlier => match tiles::moved(&draft, chosen, -1) {
             Some(draft) => focus.arranged(draft, chosen - 1),
             None => focus,
@@ -703,7 +830,7 @@ mod tests {
         ];
         let focus = Focus::default().of(1, true).arrange(custom.clone());
         let original = focus.sub.clone();
-        let grid = focus.grid(rows(&custom, 0, false), false);
+        let grid = focus.grid(rows(&custom, 0, Mode::Edit), false);
         let (focus, _) = focus.step(Key::End, &grid).unwrap();
         let (focus, _) = focus.step(Key::Left, &grid).unwrap();
         let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
@@ -713,11 +840,91 @@ mod tests {
         assert!(
             matches!(&focus.sub, Some(Subsurface::Arrange { draft, chosen: 0, .. }) if draft == &studio)
         );
-        let grid = focus.grid(rows(&studio, 0, false), false);
+        let grid = focus.grid(rows(&studio, 0, Mode::Edit), false);
         let (focus, _) = focus.step(Key::Right, &grid).unwrap();
         let (focus, action) = focus.step(Key::Space, &grid).unwrap();
         assert_eq!(action, Some(Act::Press(At::Restore)));
         assert_eq!(press(focus, At::Restore).sub, original);
+    }
+
+    #[test]
+    fn keyboard_pairs_compact_tiles_without_losing_the_original() {
+        let original = Focus::default()
+            .of(1, true)
+            .arrange(tiles::DEFAULT.to_vec());
+        let focus = press(original.clone(), At::Compact);
+        let compacted = compact(&tiles::DEFAULT).unwrap();
+        assert_eq!(compacted[..2], tiles::DEFAULT[..2]);
+        assert!(compacted[2..].iter().all(|p| p.size == Size::Icon));
+        assert_eq!(
+            focus.sub,
+            original.clone().arranged(compacted.clone(), 0).sub
+        );
+        let focus = press(focus, At::Pick(Tile::Dnd));
+        let grid = focus.grid(rows(&compacted, 3, Mode::Edit), false);
+        let (focus, _) = focus.step(Key::Home, &grid).unwrap();
+        let (focus, _) = focus.step(Key::Right, &grid).unwrap();
+        let (focus, action) = focus.step(Key::Enter, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::Pair)));
+        let pairing = press(focus.clone(), At::Pair);
+        let grid = pairing.grid(rows(&compacted, 3, Mode::Pair), false);
+        assert_eq!(
+            pairing.clone().step(Key::Escape, &grid).unwrap().0.sub,
+            focus.sub
+        );
+        let (pairing, _) = pairing.step(Key::End, &grid).unwrap();
+        let (pairing, action) = pairing.step(Key::Space, &grid).unwrap();
+        assert_eq!(action, Some(Act::Press(At::Pick(Tile::Focus))));
+        let paired = press(pairing, At::Pick(Tile::Focus));
+        let Some(Subsurface::Arrange {
+            draft,
+            chosen: 0,
+            mode: Mode::Edit,
+            ..
+        }) = &paired.sub
+        else {
+            panic!("pair should select the first tile")
+        };
+        assert_eq!(
+            draft.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            [
+                "dnd",
+                "focus",
+                "wifi",
+                "bluetooth",
+                "caffeine:icon",
+                "night-light:icon"
+            ]
+        );
+        assert_eq!(press(paired, At::Restore).sub, original.sub);
+    }
+
+    #[test]
+    fn pair_excludes_a_target_that_would_require_a_fourth_row() {
+        let draft = [
+            "wifi",
+            "bluetooth",
+            "caffeine:full",
+            "dnd:icon",
+            "focus:full",
+        ]
+        .map(|s| Placed::parse(s).unwrap());
+        assert!(tiles::fits(&draft));
+        assert!(Mode::Pair.apply(&draft, 0, 3).is_none());
+        assert!(
+            !rows(&draft, 0, Mode::Pair)
+                .into_iter()
+                .flatten()
+                .any(|(at, _)| at == At::Pick(Tile::Dnd))
+        );
+    }
+
+    #[test]
+    fn low_battery_takes_priority_over_focus_and_playback() {
+        assert_eq!(suggested(true, true, true), Layout::Power);
+        assert_eq!(suggested(false, true, true), Layout::Focus);
+        assert_eq!(suggested(false, false, true), Layout::Studio);
+        assert_eq!(suggested(false, false, false), Layout::Default);
     }
 
     #[test]
@@ -786,7 +993,7 @@ mod tests {
             .of(1, true)
             .arrange(tiles::DEFAULT.to_vec());
         let swapping = press(focus.clone(), At::Swap);
-        let grid = swapping.grid(rows(&tiles::DEFAULT, 0, true), false);
+        let grid = swapping.grid(rows(&tiles::DEFAULT, 0, Mode::Swap), false);
         let (cancelled, _) = swapping.clone().step(Key::Escape, &grid).unwrap();
         assert_eq!(cancelled.sub, focus.sub);
         assert!(cancelled.out().sub.is_none());
@@ -802,7 +1009,7 @@ mod tests {
                 original: tiles::DEFAULT.to_vec(),
                 draft: expected,
                 chosen: 5,
-                swapping: false,
+                mode: Mode::Edit,
                 drag: None
             })
         );
