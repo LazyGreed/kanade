@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use super::Compositor;
 use super::encode::Encoding;
 
 // the recorder and the program that joins the segments of a paused recording
@@ -230,12 +231,20 @@ impl Source {
 }
 
 /*
- * the arguments of `wf-recorder` for one segment, encoded as `encoding` says. Damage
- * tracked (no `-D`), as only that is a cast to niri, so the privacy cluster shows it. An area is named by its geometry alone: the recorder
- * finds the output it lies on
+ * Umbriel needs continuous frames on still screens. Keep damage tracking everywhere
+ * else, as niri counts only damage-tracked captures for its privacy indicator.
  */
-pub fn recorder(source: &Source, audio: Audio, file: &str, encoding: &Encoding) -> Vec<String> {
+pub fn recorder(
+    compositor: Compositor,
+    source: &Source,
+    audio: Audio,
+    file: &str,
+    encoding: &Encoding,
+) -> Vec<String> {
     let mut arguments = encoding.recorder();
+    if compositor == Compositor::Umbriel {
+        arguments.push(String::from("--no-damage"));
+    }
 
     match source {
         Source::Output(name) => arguments.extend([String::from("-o"), name.clone()]),
@@ -418,6 +427,7 @@ pub fn joiner<'a>(list: &'a str, joined: &'a str) -> [&'a str; 17] {
 #[cfg(test)]
 mod tests {
     use super::super::encode::{Encoder, Kind, QUIET, Quality};
+    use super::Compositor::{Niri, Umbriel};
     use super::*;
 
     #[test]
@@ -568,9 +578,35 @@ mod tests {
         let fixed = Source::FixedWindow(rect);
         assert!(fixed.said().contains("does not follow"));
         assert_eq!(
-            recorder(&fixed, Audio::None, "test.mp4", &vaapi()),
-            recorder(&Source::Area(rect), Audio::None, "test.mp4", &vaapi())
+            recorder(Umbriel, &fixed, Audio::None, "test.mp4", &vaapi()),
+            recorder(
+                Umbriel,
+                &Source::Area(rect),
+                Audio::None,
+                "test.mp4",
+                &vaapi()
+            )
         );
+    }
+
+    #[test]
+    fn only_umbriel_requests_frames_on_a_still_screen() {
+        let rect = Rect::parse("10,20 640x480").unwrap();
+        for source in [
+            Source::Output("DP-1".into()),
+            Source::Area(rect),
+            Source::FixedWindow(rect),
+        ] {
+            for compositor in [Umbriel, Niri, Compositor::None] {
+                let args = recorder(compositor, &source, Audio::None, "test.mp4", &vaapi());
+                assert_eq!(
+                    args.iter()
+                        .filter(|arg| matches!(arg.as_str(), "--no-damage" | "-D"))
+                        .count(),
+                    usize::from(compositor == Umbriel)
+                );
+            }
+        }
     }
 
     #[test]
@@ -592,11 +628,11 @@ mod tests {
         };
 
         assert_eq!(
-            recorder(&screen, Audio::None, "/v/a.mp4", &encoding),
+            recorder(Niri, &screen, Audio::None, "/v/a.mp4", &encoding),
             with(&["-o", "DP-1", "-f", "/v/a.mp4"])
         );
         assert_eq!(
-            recorder(&area, Audio::System, "/v/a.mp4", &encoding),
+            recorder(Niri, &area, Audio::System, "/v/a.mp4", &encoding),
             with(&[
                 "-g",
                 "10,20 640x480",
@@ -606,11 +642,11 @@ mod tests {
             ])
         );
         assert_eq!(
-            recorder(&screen, Audio::Mic, "/v/a.mp4", &encoding),
+            recorder(Niri, &screen, Audio::Mic, "/v/a.mp4", &encoding),
             with(&["-o", "DP-1", "--audio=@DEFAULT_SOURCE@", "-f", "/v/a.mp4"])
         );
         assert_eq!(
-            recorder(&screen, Audio::Both, "/v/a.mp4", &encoding),
+            recorder(Niri, &screen, Audio::Both, "/v/a.mp4", &encoding),
             with(&[
                 "-o",
                 "DP-1",
@@ -633,7 +669,7 @@ mod tests {
 
             for audio in [Audio::None, Audio::System, Audio::Mic, Audio::Both] {
                 assert!(
-                    !recorder(&screen, audio, "f", &encoding)
+                    !recorder(Niri, &screen, audio, "f", &encoding)
                         .iter()
                         .any(|argument| argument == "-D" || argument == "--no-damage")
                 );

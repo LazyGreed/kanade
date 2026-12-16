@@ -13,6 +13,7 @@ pub(super) fn spawn(serial: u64, segment: u32) {
                 (
                     source,
                     take.audio,
+                    take.compositor,
                     runtime.machine.phase(),
                     take.segment(segment),
                     (take.software.is_some(), take.no_va),
@@ -23,7 +24,7 @@ pub(super) fn spawn(serial: u64, segment: u32) {
         }
     };
 
-    let (source, audio, phase, file, (software, no_va), recording) = chosen;
+    let (source, audio, compositor, phase, file, (software, no_va), recording) = chosen;
 
     // a stop or a lock came while it was handed over: nothing is recorded, not even a microphone
     if matches!(phase, Phase::Running { stopping: true, .. }) {
@@ -58,8 +59,10 @@ pub(super) fn spawn(serial: u64, segment: u32) {
         gives_way(serial, &why);
     }
 
-    // the frame the call waits for can only come now, the probe having taken part of its wait
-    RUNTIME.locked().postpone();
+    // Keep Umbriel's pending reply inside the original IPC deadline, including any fallback.
+    if compositor != Compositor::Umbriel {
+        RUNTIME.locked().postpone();
+    }
 
     eprintln!("capture: encoding with {}", encoding.encoder);
 
@@ -75,7 +78,7 @@ pub(super) fn spawn(serial: u64, segment: u32) {
             let file = file
                 .to_str()
                 .ok_or_else(|| format!("{} is not UTF-8", file.display()))?;
-            let arguments = plan::recorder(&source, audio, file, &encoding);
+            let arguments = plan::recorder(compositor, &source, audio, file, &encoding);
             let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
 
             wake::hold_file(RECORDER, &arguments)

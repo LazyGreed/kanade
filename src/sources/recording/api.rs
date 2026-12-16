@@ -93,12 +93,16 @@ pub enum Status {
     Failed { path: String, why: String },
 }
 
+pub(super) const PENDING: &str = "First frame pending. Check with `kanade capture record status` or stop with `kanade capture record stop`.";
+
 impl fmt::Display for Status {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Status::Idle => write!(f, "not recording"),
             Status::Picking => write!(f, "choosing an area to record"),
-            Status::Starting { what, path } => write!(f, "starting to record {what} to {path}"),
+            Status::Starting { what, path } => {
+                write!(f, "starting to record {what} to {path}\n{PENDING}")
+            }
             Status::Recording { what, path } => write!(f, "recording {what} to {path}"),
             Status::Paused { what, path } => write!(f, "paused recording {what} to {path}"),
             Status::Finishing { path } => write!(f, "finishing {path}"),
@@ -110,8 +114,8 @@ impl fmt::Display for Status {
 }
 
 /*
- * does what `request` asks. A start answers `later` with the path once the first frame is written,
- * a stop once the file is saved
+ * does what `request` asks. A start returns a path after the first frame or a pending
+ * acknowledgement on Umbriel. A stop answers once the file is saved.
  */
 pub fn request(request: Request, later: Later) {
     if request == Request::Status {
@@ -178,6 +182,7 @@ pub(super) fn ask_for(request: Request, later: &Later) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn resolve_source(target: Target) -> Result<Option<Source>, String> {
     resolve_for(target, compositor::active().capture())
 }
@@ -236,7 +241,6 @@ fn resolve_for(
 
 #[test]
 fn capture_rejects_unavailable_targets_before_starting_helpers() {
-    use compositor::Compositor;
     let unavailable = Compositor::None.capture();
     assert!(resolve_for(Target::Screen, unavailable).is_err());
     assert!(resolve_for(Target::Window(None), unavailable).is_err());
@@ -261,12 +265,30 @@ fn capture_rejects_unavailable_targets_before_starting_helpers() {
     );
 }
 
+#[test]
+fn only_a_pending_status_includes_first_frame_guidance() {
+    let what = String::from("DP-1");
+    let path = String::from("/v/file.mp4");
+    let pending = Status::Starting {
+        what: what.clone(),
+        path: path.clone(),
+    }
+    .to_string();
+    assert!(pending.starts_with("starting to record DP-1 to /v/file.mp4"));
+    assert!(pending.contains("kanade capture record stop"));
+    assert_eq!(
+        Status::Recording { what, path }.to_string(),
+        "recording DP-1 to /v/file.mp4"
+    );
+}
+
 // starts recording what `start` says, to a path `later` is answered with
 pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
     let Start { target, audio } = start;
     let pick = target == Target::Area(None);
 
-    let source = resolve_source(target)?;
+    let compositor = compositor::active();
+    let source = resolve_for(target, compositor.capture())?;
 
     let dir = capture::home(FOLDER).ok_or("no recording folder: HOME is not set")?;
 
@@ -314,6 +336,7 @@ pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
     runtime.issued.push(path.clone());
     runtime.ended = None;
     runtime.take = Some(Take {
+        compositor,
         path: path.clone(),
         parts,
         source,
@@ -342,7 +365,7 @@ pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
     }
 
     later.unsettled(format!(
-        "no frame was written within {}s; it may still record to {path}",
+        "no frame confirmed within {}s for {path}. {PENDING}",
         LATER.as_secs()
     ));
     runtime.waiting.push((Wait::End, later.clone()));
@@ -378,6 +401,19 @@ pub(super) fn pause(later: &Later) -> Result<(), String> {
         Phase::Running { segment, .. } => framed(&take.segment(segment)),
         _ => false,
     };
+    if !framed
+        && take.compositor == Compositor::Umbriel
+        && matches!(
+            runtime.machine.phase(),
+            Phase::Running {
+                pausing: false,
+                stopping: false,
+                ..
+            }
+        )
+    {
+        return Err(format!("Cannot pause yet. {PENDING}"));
+    }
 
     later.unsettled(format!(
         "the segment did not finish within {}s; the recording may still pause",
@@ -393,12 +429,12 @@ pub(super) fn pause(later: &Later) -> Result<(), String> {
     Ok(())
 }
 
-// starts the next segment, answering `later` with the path once it has its first frame
+// starts the next segment with the same first-frame wait as the first segment
 pub(super) fn resume(later: &Later) -> Result<(), String> {
     let mut runtime = RUNTIME.locked();
 
     later.unsettled(format!(
-        "no frame was written within {}s; it may still record to {}",
+        "no frame confirmed within {}s for {}. {PENDING}",
         LATER.as_secs(),
         runtime.path()
     ));

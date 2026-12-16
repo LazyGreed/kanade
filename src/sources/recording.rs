@@ -10,8 +10,8 @@
 //!
 //! niri hands a recorder a frame only once the screen changes, and on a still screen that is often
 //! the island the draw thread, which answers IPC, would draw, so neither `start` nor `stop` waits on
-//! the recorder: each is answered later (`Later`), `start` once the file has its first frame and
-//! `stop` once it is saved.
+//! the recorder. A start normally returns its path once a frame is written. Umbriel can
+//! acknowledge dispatch earlier if the MP4 is still buffering. Stop waits for the save.
 //!
 //! wf-recorder is a holder: one recording runs while it does. The first segment is written
 //! to the recording's own file, so one that is never paused is there from its first frame; segments
@@ -76,6 +76,7 @@ use self::plan::MUXER;
 pub(crate) use self::plan::Source;
 pub use self::plan::{Audio, ENCODER, JOINER, RECORDER, Rect};
 use super::capture::{self, COPY, SHOW, SHOWN, region};
+use super::compositor::Compositor;
 use super::json::Json;
 use super::niri::{self, Heard};
 use super::wake::{self, Failed, NOT_FOUND};
@@ -747,6 +748,7 @@ mod tests {
 
     fn window_take() -> Take {
         Take {
+            compositor: Compositor::Niri,
             path: String::from("/h/a.mp4"),
             parts: PathBuf::from("/h/.a.parts"),
             source: Some(Source::Window {
