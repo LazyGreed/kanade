@@ -3,16 +3,15 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 use std::time::Instant;
 
-use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
-    BindGroupDescriptor, BindGroupEntry, Buffer, BufferUsages, LoadOp, Operations,
-    RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
+    BindGroupDescriptor, BindGroupEntry, LoadOp, Operations, RenderPassColorAttachment,
+    RenderPassDescriptor, StoreOp, Texture,
 };
 
 use crate::graphics::{self, Area, Transform, VALUE_ROWS};
 
 use super::shader::Shader;
-use super::{Gpu, texture};
+use super::{Gpu, texture, upload::Input};
 
 // every shader's time counts from when the first one was drawn
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -89,15 +88,26 @@ impl Gpu {
 
         let time = START.elapsed().as_secs_f32();
 
-        let size = self.uniform([area.width, area.height, 0.0, 0.0]);
-        let time = self.uniform([time, 0.0, 0.0, 0.0]);
+        let size = self.frame.upload(
+            &self.device,
+            Input::Size,
+            &[area.width, area.height, 0.0, 0.0],
+        );
+        let time = self
+            .frame
+            .upload(&self.device, Input::Time, &[time, 0.0, 0.0, 0.0]);
 
-        let placement = self.uniform_rows([
-            [area.x, area.y, area.width, area.height],
-            [transform.sx, transform.kx, transform.tx, 0.0],
-            [transform.ky, transform.sy, transform.ty, 0.0],
-            [layer.width() as f32, layer.height() as f32, 0.0, 0.0],
-        ]);
+        let placement = self.frame.upload(
+            &self.device,
+            Input::Placement,
+            [
+                [area.x, area.y, area.width, area.height],
+                [transform.sx, transform.kx, transform.tx, 0.0],
+                [transform.ky, transform.sy, transform.ty, 0.0],
+                [layer.width() as f32, layer.height() as f32, 0.0, 0.0],
+            ]
+            .as_flattened(),
+        );
 
         // the shader always reads every row, so the ones left out are 0
         let mut rows = [[0.0; 4]; VALUE_ROWS];
@@ -106,7 +116,9 @@ impl Gpu {
             *row = *value;
         }
 
-        let values = self.uniform_rows(rows);
+        let values = self
+            .frame
+            .upload(&self.device, Input::Values, rows.as_flattened());
 
         let inputs = self.device.create_bind_group(&BindGroupDescriptor {
             label: None,
@@ -158,25 +170,5 @@ impl Gpu {
             // the six corners of the rectangle's two triangles
             pass.draw(0..6, 0..1);
         }
-    }
-
-    fn uniform(&self, values: [f32; 4]) -> Buffer {
-        self.uniform_rows([values])
-    }
-
-    fn uniform_rows<const ROWS: usize>(&self, rows: [[f32; 4]; ROWS]) -> Buffer {
-        let mut bytes = Vec::new();
-
-        for row in rows {
-            for value in row {
-                bytes.extend(value.to_ne_bytes());
-            }
-        }
-
-        self.device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &bytes,
-            usage: BufferUsages::UNIFORM,
-        })
     }
 }
