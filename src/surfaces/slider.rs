@@ -2,6 +2,7 @@
 //! Media and Controls, and the screen's brightness, the microphone's volume and an app's on
 //! Controls.
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -11,10 +12,12 @@ use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{Center, Color, Cursor, Rectangle, Stack, Start, children, request_frame};
 use kanade_runtime::{MutexExt, Widget, service::Service};
 
+use crate::island::motion::{Mode, Spring};
+use crate::island::timings::Timings;
 use crate::modules;
 use crate::sources::audio::{self, Mixer, Node};
+use crate::theme;
 use crate::theme::space::TARGET;
-use crate::theme::{self, DISABLED};
 use crate::view::bar;
 
 // percent per wheel line
@@ -116,6 +119,123 @@ pub(crate) fn capsule_knob_x(width: f32, fraction: f32, height: f32, knob: f32) 
     (fill - knob - inset).clamp(inset.min(max_x), max_x)
 }
 
+fn bar_size(thumb: f32, width: f32) -> f32 {
+    (THUMB * knob_size(thumb, CAPSULE_HEIGHT) / CAPSULE_KNOB).min(width.max(0.0))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ThumbSurface {
+    Media,
+    Controls,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ThumbId {
+    surface: ThumbSurface,
+    visit: u64,
+    slider: Slider,
+    capsule: bool,
+}
+
+struct Thumb {
+    id: ThumbId,
+    since: Instant,
+    spring: Spring<1>,
+    seen: bool,
+}
+
+#[derive(Default)]
+struct Thumbs {
+    current: Option<(ThumbSurface, u64)>,
+    entries: Vec<Thumb>,
+}
+
+impl Thumbs {
+    fn begin(&mut self, surface: ThumbSurface, visit: Option<u64>) {
+        self.current = visit.map(|v| (surface, v));
+        // A fading surface may be drawn alongside the incoming one.
+        self.entries.retain_mut(|entry| match visit {
+            Some(v) => {
+                entry.id.surface == surface
+                    && entry.id.visit == v
+                    && std::mem::take(&mut entry.seen)
+            }
+            None => entry.id.surface != surface,
+        });
+    }
+
+    fn id(&self, slider: Slider, capsule: bool) -> Option<ThumbId> {
+        let (surface, visit) = self.current?;
+        Some(ThumbId {
+            surface,
+            visit,
+            slider,
+            capsule,
+        })
+    }
+
+    fn sample(
+        &mut self,
+        id: ThumbId,
+        visible: bool,
+        asked: Option<Instant>,
+        timings: Timings,
+        now: Instant,
+    ) -> (f32, bool) {
+        let rest = if visible { CAPSULE_REST } else { 0.0 };
+        let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) else {
+            self.entries.push(Thumb {
+                id,
+                since: Instant::now(),
+                spring: Spring::new([rest], timings.motion),
+                seen: true,
+            });
+            return (rest, false);
+        };
+        entry.seen = true;
+        // Device requests are shared, but only input since this thumb appeared can pulse it.
+        let age = asked.filter(|at| *at >= entry.since).map(|at| at.elapsed());
+        let pressed = age.is_some_and(|age| age < CAPSULE_PRESS);
+        let held = !id.capsule && !visible && age.is_some_and(|age| age < THUMB_STAYS);
+        let target = if pressed {
+            1.0
+        } else if held {
+            CAPSULE_REST
+        } else {
+            rest
+        };
+        let (value, moving) = sample_spring(&mut entry.spring, target, timings, now);
+        (value, moving || pressed || held)
+    }
+}
+
+thread_local! {
+    static THUMBS: RefCell<Thumbs> = RefCell::default();
+}
+
+pub(super) fn begin_thumbs(surface: ThumbSurface, visit: Option<u64>) {
+    THUMBS.with_borrow_mut(|state| state.begin(surface, visit));
+}
+
+pub(super) fn sample_spring(
+    spring: &mut Spring<1>,
+    target: f32,
+    timings: Timings,
+    now: Instant,
+) -> (f32, bool) {
+    if timings.motion == Mode::Reduced {
+        *spring = Spring::new([target], Mode::Reduced);
+    } else if spring.target() != [target] {
+        let response = if target > spring.target()[0] {
+            timings.expand
+        } else {
+            timings.collapse
+        };
+        spring.aim([target], response, timings.motion, now);
+    }
+    (spring.at(now)[0].clamp(0.0, 1.0), !spring.settled(now))
+}
+
 impl Slider {
     // the Module without which nothing reads or sets its device
     fn module(self) -> &'static str {
@@ -134,36 +254,30 @@ impl Slider {
         }
     }
 
-    fn is_active(self) -> bool {
-        let held = ASKED
+    pub(super) fn thumb(self, capsule: bool, ring: bool) -> f32 {
+        let timings = crate::config::get().animation_timings();
+        let asked = ASKED
             .locked()
             .as_ref()
-            .is_some_and(|asked| asked.slider == self && asked.at.elapsed() < THUMB_STAYS);
-
-        // the thumb goes a moment after the last move, so one more frame draws it away
-        if held {
+            .filter(|a| a.slider == self)
+            .map(|a| a.at);
+        let hovered = *HOVERED.locked();
+        let (value, moving) = THUMBS.with_borrow_mut(|state| {
+            let Some(id) = state.id(self, capsule) else {
+                return (0.0, false);
+            };
+            state.sample(
+                id,
+                ring || hovered == Some(id),
+                asked,
+                timings,
+                kanade_runtime::clock::now(),
+            )
+        });
+        if moving {
             request_frame();
         }
-
-        let hovered = HOVERED.locked().is_some_and(|slider| slider == self);
-
-        held || hovered
-    }
-
-    pub(super) fn thumb_target(self, ring: bool, since: Option<Instant>) -> f32 {
-        if let Some(since) = since
-            && ASKED.locked().as_ref().is_some_and(|asked| {
-                asked.slider == self && asked.at >= since && asked.at.elapsed() < CAPSULE_PRESS
-            })
-        {
-            // Wake for release even if focus or hover keeps the thumb visible.
-            request_frame();
-            1.0
-        } else if ring || *HOVERED.locked() == Some(self) {
-            CAPSULE_REST
-        } else {
-            0.0
-        }
+        value
     }
 
     // 0 to 100, as the device last reported it; past 100 for an app amplified
@@ -192,11 +306,14 @@ impl Slider {
      */
     pub fn bar_ringed(self, width: f32, fraction: f32, tone: Color, ring: bool) -> Rectangle {
         let fraction = clamp_fraction(fraction);
-        let active = ring || self.is_active();
+        let thumb = self.thumb(false, ring);
+        let id = THUMBS.with_borrow(|state| state.id(self, false));
         let roles = theme::island();
 
-        let track: Box<dyn Widget> = if active {
-            let at = thumb_offset(width, fraction, THUMB);
+        let track: Box<dyn Widget> = if thumb > 0.0 {
+            let size = bar_size(thumb, width);
+            let at = thumb_offset(width, fraction, size);
+            let opacity = (thumb / CAPSULE_REST).min(1.0);
 
             Box::new(
                 Stack::new(children![
@@ -206,12 +323,12 @@ impl Slider {
                         .align_child(Start, Center)
                         .child(bar(width, fraction, tone)),
                     Rectangle::new()
-                        .width(THUMB)
-                        .height(THUMB)
-                        .radius(THUMB / 2.0)
-                        .fill(roles.on_surface)
-                        .border(1.5, theme::faded(roles.surface, 0.85))
-                        .translate(at, (TARGET - THUMB) / 2.0),
+                        .width(size)
+                        .height(size)
+                        .radius(size / 2.0)
+                        .fill(theme::faded(roles.on_surface, opacity))
+                        .border(1.5, theme::faded(roles.surface, 0.85 * opacity))
+                        .translate(at, (TARGET - size) / 2.0),
                 ])
                 .width(width)
                 .height(TARGET),
@@ -226,7 +343,7 @@ impl Slider {
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
             .semantics(move || Semantics::new(Role::Slider, self.semantics_name()).level(fraction))
-            .on_hover(move |inside| set_hovered(self, inside))
+            .on_hover(move |inside| set_hovered(id, inside))
             .on_drag(move |point| {
                 crate::view::claim();
                 self.set(drag_percent(point.x, width));
@@ -293,6 +410,7 @@ impl Slider {
             ));
         }
 
+        let id = THUMBS.with_borrow(|state| state.id(self, true));
         let pill = Rectangle::new()
             .width(width)
             .height(CAPSULE_HEIGHT)
@@ -308,7 +426,7 @@ impl Slider {
             .align_child(Start, Center)
             .cursor(Cursor::Pointer)
             .semantics(move || Semantics::new(Role::Slider, self.semantics_name()).level(fraction))
-            .on_hover(move |inside| set_hovered(self, inside))
+            .on_hover(move |inside| set_hovered(id, inside))
             .on_drag(move |point| {
                 crate::view::claim();
                 self.set(drag_percent(point.x, width));
@@ -331,7 +449,6 @@ impl Slider {
             .width(width)
             .height(TARGET)
             .align_child(Start, Center)
-            .opacity(DISABLED)
             .child(track)
     }
 
@@ -401,7 +518,8 @@ impl Slider {
     }
 }
 
-fn set_hovered(slider: Slider, inside: bool) {
+fn set_hovered(slider: Option<ThumbId>, inside: bool) {
+    let Some(slider) = slider else { return };
     let mut hovered = HOVERED.locked();
     let next = if inside {
         Some(slider)
@@ -431,7 +549,7 @@ struct Asked {
 }
 
 static ASKED: Mutex<Option<Asked>> = Mutex::new(None);
-static HOVERED: Mutex<Option<Slider>> = Mutex::new(None);
+static HOVERED: Mutex<Option<ThumbId>> = Mutex::new(None);
 
 #[cfg(test)]
 mod tests {
@@ -515,6 +633,73 @@ mod tests {
                         assert!((x + knob / 2.0 - center).abs() < 0.0001);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn thumb_reverses_in_place_and_reduced_motion_settles_immediately() {
+        let mut thumbs = Thumbs::default();
+        thumbs.begin(ThumbSurface::Media, Some(1));
+        let id = thumbs.id(Slider::Speaker, false).unwrap();
+        let normal = Timings::default();
+        let reduced = Timings {
+            motion: Mode::Reduced,
+            ..normal
+        };
+        let now = Instant::now();
+        let mid = now + Duration::from_millis(45);
+        assert_eq!(thumbs.sample(id, false, None, normal, now), (0.0, false));
+        assert_eq!(thumbs.sample(id, true, None, normal, now), (0.0, true));
+        let (pose, moving) = thumbs.sample(id, true, None, normal, mid);
+        assert!(moving && pose > 0.0 && pose < CAPSULE_REST);
+        assert_eq!(thumbs.sample(id, false, None, normal, mid), (pose, true));
+        assert_eq!(
+            thumbs.sample(id, true, None, reduced, mid),
+            (CAPSULE_REST, false)
+        );
+        assert_eq!(thumbs.sample(id, false, None, reduced, mid), (0.0, false));
+        assert_eq!(thumbs.sample(id, false, None, normal, mid), (0.0, false));
+    }
+
+    #[test]
+    fn speaker_feedback_is_local_to_the_visible_thumb_and_visit() {
+        let mut thumbs = Thumbs::default();
+        let timings = Timings {
+            motion: Mode::Reduced,
+            ..Timings::default()
+        };
+        thumbs.begin(ThumbSurface::Media, Some(1));
+        let media = thumbs.id(Slider::Speaker, false).unwrap();
+        thumbs.sample(media, false, None, timings, Instant::now());
+        let input = Instant::now();
+        assert_eq!(
+            thumbs.sample(media, false, Some(input), timings, input),
+            (1.0, true)
+        );
+        thumbs.begin(ThumbSurface::Controls, Some(1));
+        let mixer = thumbs.id(Slider::Speaker, false).unwrap();
+        assert!(media != mixer && mixer != thumbs.id(Slider::Speaker, true).unwrap());
+        assert_eq!(
+            thumbs.sample(mixer, false, Some(input), timings, input),
+            (0.0, false)
+        );
+        thumbs.begin(ThumbSurface::Media, None);
+        assert!(thumbs.id(Slider::Speaker, false).is_none());
+        assert_eq!(thumbs.entries.len(), 1);
+        thumbs.begin(ThumbSurface::Controls, Some(2));
+        assert!(thumbs.entries.is_empty());
+    }
+
+    #[test]
+    fn standard_thumb_grows_without_moving_the_level_or_overflowing() {
+        assert_eq!(bar_size(CAPSULE_REST, 200.0), THUMB);
+        assert!(bar_size(1.0, 200.0) > THUMB);
+        for width in [0.0, 6.0, 200.0] {
+            for phase in [0.1, CAPSULE_REST, 1.0] {
+                let size = bar_size(phase, width);
+                assert_eq!(thumb_offset(width, 0.5, size) + size / 2.0, width / 2.0);
+                assert!(thumb_offset(width, 1.0, size) + size <= width);
             }
         }
     }

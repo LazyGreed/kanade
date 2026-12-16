@@ -49,6 +49,7 @@ const WINDOW: &str = "settings";
 pub struct Settings {
     // the page that shows
     page: &'static str,
+    page_visit: u64,
 
     // what the search field holds; any shows what matches it in place of the page
     query: String,
@@ -282,6 +283,9 @@ pub fn pages() -> impl Iterator<Item = &'static str> {
 
 // the page of this name, or the one showing a Module's settings, as pages were named before
 pub fn page(name: &str) -> Option<&'static str> {
+    if name == "doctor" {
+        return Some(health::PAGE);
+    }
     if matches!(name, "compositor" | "keyboard" | "shortcuts") {
         return Some(layout::route_page(
             "compositor",
@@ -377,6 +381,7 @@ pub fn open(page: Option<&'static str>) {
         // A pending trim runs before the event loop creates the requested window.
         settings.visit_active = true;
         settings.refused = None;
+        settings.page_visit = settings.page_visit.wrapping_add(1);
         settings.page = layout::route_page(
             page.unwrap_or(settings.page),
             crate::sources::compositor::active(),
@@ -617,6 +622,7 @@ pub(crate) fn turn_to(page: &'static str) {
     let page = layout::route_page(page, crate::sources::compositor::active());
     {
         let mut settings = Settings::write();
+        settings.page_visit = settings.page_visit.wrapping_add(1);
         settings.page = page;
         settings.query.clear();
         settings.hovered.clear();

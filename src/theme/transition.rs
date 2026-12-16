@@ -68,6 +68,10 @@ fn sample(
             duration: config.animation_duration(FADE),
         };
     }
+    if shown == target && fade.from != target {
+        // Quantization can reach the destination before the nominal end of the fade.
+        fade.from = target;
+    }
     (shown, shown != target)
 }
 
@@ -91,14 +95,30 @@ fn blend(a: ThemeRoles, b: ThemeRoles, t: f32) -> ThemeRoles {
         }
     };
     let primary = foreground(a.primary, b.primary, surface, 3.0);
+    let on_surface = foreground(a.on_surface, b.on_surface, surface, 4.5);
+    let on_surface_variant = foreground(a.on_surface_variant, b.on_surface_variant, surface, 4.5);
+    // A raised step can cross the ink switch before the base surface does.
+    let container = |from, to| {
+        let fill = interpolate(from, to, t);
+        let ground = over(fill, surface);
+        if [on_surface, on_surface_variant]
+            .into_iter()
+            .all(|ink| contrast(over(ink, ground), ground) >= 4.5)
+            && contrast(primary, ground) >= 3.0
+        {
+            fill
+        } else {
+            surface
+        }
+    };
     ThemeRoles {
         primary,
         on_primary: foreground(a.on_primary, b.on_primary, primary, 4.5),
         surface,
-        on_surface: foreground(a.on_surface, b.on_surface, surface, 4.5),
-        on_surface_variant: foreground(a.on_surface_variant, b.on_surface_variant, surface, 4.5),
-        surface_container: interpolate(a.surface_container, b.surface_container, t),
-        surface_container_high: interpolate(a.surface_container_high, b.surface_container_high, t),
+        on_surface,
+        on_surface_variant,
+        surface_container: container(a.surface_container, b.surface_container),
+        surface_container_high: container(a.surface_container_high, b.surface_container_high),
         outline: interpolate(a.outline, b.outline, t),
     }
 }
@@ -127,10 +147,16 @@ mod tests {
                     let t = step as f32 / 100.0;
                     let frame = blend(from, to, t);
                     assert_eq!(frame.surface, interpolate(from.surface, to.surface, t));
-                    for ink in [frame.on_surface, frame.on_surface_variant] {
-                        assert!(contrast(over(ink, frame.surface), frame.surface) >= 4.5);
+                    for ground in [
+                        frame.surface,
+                        over(frame.surface_container, frame.surface),
+                        frame.track(),
+                    ] {
+                        for ink in [frame.on_surface, frame.on_surface_variant] {
+                            assert!(contrast(over(ink, ground), ground) >= 4.5);
+                        }
+                        assert!(contrast(frame.primary, ground) >= 3.0);
                     }
-                    assert!(contrast(frame.primary, frame.surface) >= 3.0);
                     assert!(contrast(frame.on_primary, frame.primary) >= 4.5);
                 }
             }
@@ -177,6 +203,24 @@ mod tests {
             config.animation_speed = 50;
             assert_eq!(sample(&mut outputs, "a", &config, DARK, end), (DARK, false));
         }
+    }
+
+    #[test]
+    fn a_one_channel_change_stays_settled_after_rounding() {
+        let mut outputs = HashMap::new();
+        let config = Config::default();
+        let start = Instant::now();
+        use crate::theme::tint;
+        let from = tint::roles(tint::NEUTRAL);
+        let to = ThemeRoles {
+            outline: Color::rgba(255, 255, 255, from.outline.alpha() + 1),
+            ..from
+        };
+        sample(&mut outputs, "a", &config, from, start);
+        assert!(sample(&mut outputs, "a", &config, to, start).1);
+        let now = start + FADE * 3 / 4;
+        assert_eq!(sample(&mut outputs, "a", &config, to, now), (to, false));
+        assert_eq!(outputs["a"].from, to);
     }
 
     #[test]

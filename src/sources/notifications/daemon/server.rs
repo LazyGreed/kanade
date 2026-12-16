@@ -64,8 +64,14 @@ pub fn run() {
                 if !attached && !ever_owned {
                     return;
                 }
+                {
+                    let mut notes = Notifications::write();
+                    if !ever_owned {
+                        notes.restore_snoozes(super::persistence::path());
+                    }
+                    notes.running = attached;
+                }
                 ever_owned |= attached;
-                Notifications::write().running = attached;
                 super::super::wake();
             }
             MethodEvent::Method(method) if attached => answer(&method),
@@ -145,9 +151,16 @@ fn notify(method: &Method) {
         effects: rules::Effects::default(),
     };
 
-    // the rules in effect as it arrives decide what it does, for good; app silence applies
-    // only when none matched
-    let rules = config::get().notification_rules.clone();
+    apply_rules(&mut notification, &config::get().notification_rules);
+
+    let replaces_id = replaces_id.number() as u32;
+    let id = Notifications::write().add(notification, replaces_id);
+    super::super::wake();
+
+    method.reply(&[Argument::from(id)]);
+}
+
+pub(super) fn apply_rules(notification: &mut Notification, rules: &[rules::Rule]) {
     let fields = Fields {
         app: &notification.app_name,
         desktop_entry: &notification.desktop_entry,
@@ -155,8 +168,8 @@ fn notify(method: &Method) {
         summary: &notification.summary,
     };
     let effects = super::super::policy::quiet_app(
-        rules::resolve(&rules, fields),
-        rules::matched(&rules, fields),
+        rules::resolve(rules, fields),
+        rules::matched(rules, fields),
         super::super::silence::covers(&notification.app_name, &notification.desktop_entry),
     );
 
@@ -165,13 +178,6 @@ fn notify(method: &Method) {
     }
 
     notification.effects = effects;
-
-    let replaces_id = replaces_id.number() as u32;
-
-    let id = Notifications::write().add(notification, replaces_id);
-    super::super::wake();
-
-    method.reply(&[Argument::from(id)]);
 }
 
 /*

@@ -19,15 +19,17 @@ Notifications from the same app appear in a stack with the newest message on top
 
 The dismiss button or Backspace on a stack or group heading dismisses the whole group. With filters active, this affects only matching notifications. Expand the group to dismiss a single card.
 
+For five seconds after dismissing a card or stack, click **Undo** or press Ctrl+Z outside search and reply fields. Undo restores the most recent dismissal first. Each dismissal has its own deadline. **Clear all** and `kanade notifications clear` cannot be undone.
+
 Filtering hides Live Activities and replaces **Clear all** with **Reset filters**. Resetting keeps your history. `kanade notifications clear` dismisses all notifications even when a filter is active.
 
 ## Snooze or swipe a card
 
 Expand a stack first. Choose **Snooze 10m** to hide one card and its banner for ten minutes. You can also reach Snooze with Tab and press Enter. The latest update from the same app returns with its actions and original timestamp. Banner and sound settings still apply.
 
-Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Snooze timers live in memory and end when Kanade exits.
+Snoozed cards count toward the history limits. Clearing all notifications, closing one from the sending app or reaching the history limit can remove a card before it returns. Kanade saves only the deadlines in the owner-only file `$XDG_STATE_HOME/kanade/notification-snoozes` (normally `~/.local/state/kanade/notification-snoozes`). After a restart, each reminder returns as **Snoozed notification** from Kanade, without the original message or actions.
 
-Drag a card’s picture or text left or right. A cross appears as you drag. Release inside the window once the cross changes to **Dismiss**. Move at least 64 logical pixels horizontally and at least twice as far sideways as vertically. Drag back until the label disappears to cancel. A swipe never dismisses a whole stack.
+Drag a card’s picture or text left or right, moving at least twice as far sideways as vertically. Release inside the window when **Dismiss** appears at 64 logical pixels, or flick at least 36 logical pixels at an average of 800 logical pixels per second or faster. A pause of 50 milliseconds or more rules out a short flick. Reverse direction to cancel. A swipe dismisses only that card.
 
 ## Filter by app
 

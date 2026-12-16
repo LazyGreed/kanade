@@ -6,8 +6,8 @@ use std::sync::Arc;
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Align, Bitmap, Button, Center, Color, Column, Cursor, End, Image, Padding, Parent, Rectangle,
-    Reveal, Row, Size, SpaceBetween, Stack, Start, Text, TextInput, Widget, children, draw_svg,
+    Bitmap, Button, Center, Color, Column, Cursor, Image, Padding, Parent, Rectangle, Reveal, Row,
+    Size, SpaceBetween, Stack, Start, Text, TextInput, Widget, children, draw_svg,
 };
 use toml::Value;
 
@@ -36,6 +36,8 @@ use super::{
     MatchReason, MatchScore, content, modules_view, niri_page, outputs_page, place_page,
     row_stop_id, umbriel_page,
 };
+
+mod motion;
 
 pub(crate) const ENTRY: f32 = 40.0;
 pub(crate) const FIELD: f32 = 36.0;
@@ -98,6 +100,16 @@ pub(crate) fn change_all(changes: Vec<(Vec<String>, Option<Value>)>) {
 
 pub(crate) fn hover_wash(roles: &Palette) -> Color {
     roles.inset
+}
+
+fn interactive(control: Rectangle, id: &str, settings: &Settings, roles: &Palette) -> Rectangle {
+    let control = motion::tactile(control, id);
+    let amount = motion::hover(id, settings.is_hovered(id));
+    if amount > 0.0 {
+        control.fill(theme::faded(hover_wash(roles), amount))
+    } else {
+        control
+    }
 }
 
 pub(crate) fn hover_primary(roles: &Palette) -> Color {
@@ -323,7 +335,6 @@ pub(crate) fn found_heading(
     let row = flow(path, content() - 16.0, 8.0);
     let width = fixed(Widget::width(&row)) + 2.0 * 8.0;
     let id = format!("open {name} {title}");
-    let hovered = settings.is_hovered(&id);
     let hover_id = id.clone();
 
     let press = move || {
@@ -348,11 +359,7 @@ pub(crate) fn found_heading(
         })
         .on_click(left(press))
         .child(row);
-    let control = if hovered {
-        control.fill(hover_wash(roles))
-    } else {
-        control
-    };
+    let control = interactive(control, &id, settings, roles);
 
     outlined(
         control,
@@ -509,18 +516,24 @@ pub(crate) fn row_view_detailed(
  */
 pub(crate) fn health_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let waiting = health::needing(&settings.health);
+    let total = settings
+        .health
+        .iter()
+        .filter(|check| check.verdict != Verdict::Info)
+        .count();
 
     let summary = if settings.health_loading {
         String::from("Checking\u{2026}")
     } else if !settings.health_loaded {
         String::from("Not checked yet")
+    } else if total == 0 {
+        String::from("No checks available")
     } else if waiting == 0 {
-        format!("All {} checks pass", settings.health.len())
+        format!("All {total} checks pass")
+    } else if waiting == 1 {
+        format!("1 of {total} checks needs attention")
     } else {
-        format!(
-            "{waiting} of {} checks need attention",
-            settings.health.len()
-        )
+        format!("{waiting} of {total} checks need attention")
     };
     let ink = if waiting > 0 && !settings.health_loading {
         roles.warning
@@ -555,6 +568,7 @@ pub(crate) fn health_view(settings: &Settings, roles: &Palette) -> Box<dyn Widge
     let body = content() - VERDICT - 10.0;
     for check in &settings.health {
         let (word, ink) = match check.verdict {
+            Verdict::Info => ("INFO", roles.graphite),
             Verdict::Ok => ("OK", roles.graphite),
             Verdict::Warn => ("WARN", roles.warning),
             Verdict::Fail => ("FAIL", roles.critical),
@@ -904,7 +918,6 @@ pub(crate) fn labeled(
         let press = move || turn_to_setting(page, &target_stop);
         let id = format!("jump to {page} {}", label.node);
         let keyboard = move || turn_to_setting(page, &stop_id);
-        let hovered = settings.is_hovered(&id);
         let hover_id = id.clone();
 
         let room = fixed(Widget::width(&title_text))
@@ -917,7 +930,7 @@ pub(crate) fn labeled(
         .gap(6.0)
         .align(Center);
 
-        let mut btn = Rectangle::new()
+        let btn = Rectangle::new()
             .width(fixed(Widget::width(&title_row)) + 8.0)
             .height(fixed(Widget::height(&title_row)).max(24.0))
             .padding(sides(4.0))
@@ -928,12 +941,8 @@ pub(crate) fn labeled(
             .on_click(left(press))
             .child(title_row);
 
-        if hovered {
-            btn = btn.fill(hover_wash(roles));
-        }
-
         outlined(
-            btn,
+            interactive(btn, &id, settings, roles),
             ring::register(Stop::new(id).press(keyboard)),
             None,
             roles,
@@ -1043,13 +1052,12 @@ pub(crate) fn labeled(
     // Keep the row at the same stack index across hover changes so target keys stay stable.
     const OVERHANG: f32 = 12.0;
     let hover_id = label.hover_id;
-    let mut wash = Rectangle::new()
+    let wash = Rectangle::new()
         .width(content() + 2.0 * OVERHANG)
         .height(height)
-        .translate(-OVERHANG, 0.0);
-    if settings.is_hovered(&hover_id) {
-        wash = wash.fill(hover_wash(roles));
-    }
+        .translate(-OVERHANG, 0.0)
+        .fill(hover_wash(roles))
+        .opacity(motion::hover(&hover_id, settings.is_hovered(&hover_id)));
     let row = row.on_hover(move |inside| hover(hover_id.clone(), inside));
     Box::new(Stack::new(children![wash, row]).width(content()))
 }
@@ -1062,7 +1070,6 @@ pub(crate) fn copy_key_row(
     roles: &Palette,
 ) -> Box<dyn Widget> {
     let id = format!("copy {key}");
-    let hovered = settings.is_hovered(&id);
     let hover_id = id.clone();
     // the row shows the key with an origin marker, e.g. "island.autohide  (Settings override)"; copy the bare key
     let copy = key.split_once("  (").map(|(key, _)| key).unwrap_or(key);
@@ -1094,11 +1101,7 @@ pub(crate) fn copy_key_row(
                 .align(Center),
         );
 
-    let control = if hovered {
-        control.fill(hover_wash(roles))
-    } else {
-        control
-    };
+    let control = interactive(control, &id, settings, roles);
 
     let key_text = Text::new(key)
         .size(theme::text::LABEL_SMALL)
@@ -1591,9 +1594,7 @@ pub(crate) fn position(
         let (cell_width, cell_height) = if sideways { (24.0, 44.0) } else { (48.0, 24.0) };
         let selectable = active && !(combined_position && sideways);
         let id = format!("place {edge_key} {} {}", to.0, to.1);
-        let hovered = settings.is_hovered(&id);
-
-        let mut cell = Rectangle::new()
+        let cell = Rectangle::new()
             .width(cell_width)
             .height(cell_height)
             .semantics(|| {
@@ -1602,10 +1603,6 @@ pub(crate) fn position(
                     .disabled(!selectable)
             })
             .align_child(Center, Center);
-
-        if hovered && selectable {
-            cell = cell.fill(roles.paper);
-        }
 
         let cell = cell.child(
             Rectangle::new()
@@ -1770,12 +1767,12 @@ pub(crate) fn entry_line(
     roles: &Palette,
 ) -> Rectangle {
     let hover_id = format!("entry {text}");
-    let hovered = settings.is_hovered(&hover_id);
+    let hovered = motion::hover(&hover_id, settings.is_hovered(&hover_id));
 
     let entry = Rectangle::new()
         .width(content())
         .height(ENTRY)
-        .fill(if hovered { roles.paper } else { roles.inset })
+        .fill(theme::mix(roles.inset, roles.paper, hovered))
         .padding(sides(12.0))
         .semantics(|| Semantics::new(Role::Item, "entry").content(text))
         .align_child(Start, Center)
@@ -1805,9 +1802,10 @@ pub(crate) fn switch(
     roles: &Palette,
     press: impl Fn() + 'static,
 ) -> Box<dyn Widget> {
-    let hovered = settings.is_hovered(&id);
+    let position = motion::value(&id, f32::from(on));
+    let hover = motion::hover(&id, settings.is_hovered(&id));
     let track = pressed(
-        switch_track(on, hovered, roles),
+        switch_pose(on, position, hover, roles),
         id.clone(),
         press,
         TARGET / 2.0,
@@ -1824,41 +1822,43 @@ pub(crate) fn switch(
 }
 
 pub(crate) fn switch_track(on: bool, hovered: bool, roles: &Palette) -> Rectangle {
+    switch_pose(on, f32::from(on), f32::from(hovered), roles)
+}
+
+fn switch_pose(on: bool, position: f32, hover: f32, roles: &Palette) -> Rectangle {
     const KNOB: f32 = 18.0;
-    const TRACK_H: f32 = 24.0;
-
-    let track = Rectangle::new()
-        .width(44.0)
-        .height(TRACK_H)
-        .radius(TRACK_H / 2.0)
-        .padding(3.0);
-
-    let (track, knob, end) = if on {
-        let fill = if hovered {
-            hover_primary(roles)
-        } else {
-            roles.cobalt
-        };
-        (track.fill(fill), roles.paper, Align::from(End))
-    } else {
-        let fill = if hovered { roles.paper } else { roles.inset };
-        (
-            track.fill(fill).border(1.0, roles.graphite),
-            if hovered { roles.ink } else { roles.graphite },
-            Align::from(Start),
-        )
-    };
-
-    track
+    const HEIGHT: f32 = 24.0;
+    const WIDTH: f32 = 44.0;
+    let off = theme::mix(roles.inset, roles.paper, hover);
+    let active = theme::mix(roles.cobalt, hover_primary(roles), hover);
+    let knob = theme::mix(roles.graphite, roles.ink, hover);
+    Rectangle::new()
+        .width(WIDTH)
+        .height(HEIGHT)
+        .radius(HEIGHT / 2.0)
+        .padding((HEIGHT - KNOB) / 2.0)
+        .fill(theme::mix(off, active, position))
+        .border(1.0, theme::faded(roles.graphite, 1.0 - position))
         .semantics(|| Semantics::new(Role::Toggle, "switch").checked(on))
-        .align_child(end, Center)
+        .align_child(Start, Center)
         .child(
             Rectangle::new()
                 .width(KNOB)
                 .height(KNOB)
                 .radius(KNOB / 2.0)
-                .fill(knob),
+                .translate((WIDTH - HEIGHT) * position, 0.0)
+                .fill(theme::mix(knob, roles.paper, position)),
         )
+}
+
+#[test]
+fn switch_motion_keeps_track_geometry() {
+    let roles = Palette::for_tone(crate::look::Tone::Dark);
+    for position in [0.0, 0.5, 1.0] {
+        let track = switch_pose(true, position, position, &roles);
+        assert_eq!(fixed(Widget::width(&track)), 44.0);
+        assert_eq!(fixed(Widget::height(&track)), 24.0);
+    }
 }
 
 pub(crate) fn option_group(segments: Vec<Box<dyn Widget>>, roles: &Palette) -> Rectangle {
@@ -1891,7 +1891,11 @@ pub(crate) fn segmented(
         .map(|&option| {
             let here = option == chosen;
             let seg_id = format!("{id} {option}");
-            let hovered = settings.is_hovered(&seg_id);
+            let hovered = if enabled {
+                motion::hover(&seg_id, settings.is_hovered(&seg_id))
+            } else {
+                0.0
+            };
             let hover_seg = seg_id.clone();
             let text = Text::new(humanize(options, option))
                 .size(theme::text::LABEL)
@@ -1910,7 +1914,7 @@ pub(crate) fn segmented(
                 })
                 .align_child(Center, Center);
             let segment = if enabled {
-                segment
+                motion::tactile(segment, &seg_id)
                     .cursor(Cursor::Pointer)
                     .on_hover(move |inside| hover(hover_seg.clone(), inside))
                     .on_click(left(move || choose(option)))
@@ -1919,15 +1923,9 @@ pub(crate) fn segmented(
             };
             let segment = segment.child(text);
             let segment = if here {
-                if hovered {
-                    segment.fill(hover_primary(roles))
-                } else {
-                    segment.fill(roles.cobalt)
-                }
-            } else if hovered && enabled {
-                segment.fill(hover_wash(roles))
+                segment.fill(theme::mix(roles.cobalt, hover_primary(roles), hovered))
             } else {
-                segment
+                segment.fill(theme::faded(hover_wash(roles), hovered))
             };
             let segment = if enabled {
                 segment
@@ -1988,7 +1986,7 @@ pub(crate) fn cards(
         .map(|&option| {
             let here = option == chosen;
             let key = format!("{id} {option}");
-            let hovered = settings.is_hovered(&key);
+            let hovered = motion::hover(&key, settings.is_hovered(&key));
             let choose = choose.clone();
             let caption = Text::new(humanize(options, option))
                 .size(theme::text::LABEL)
@@ -1999,38 +1997,40 @@ pub(crate) fn cards(
                 labels.push(Box::new(Icon::Check.on(13.0, roles.link)));
             }
             let diagram = preview(option);
+            let width = width.max(fixed(diagram.width()));
             let diagram_height = (fixed(diagram.height()) + 12.0).min(66.0);
-            let frame = Rectangle::new()
-                .width(width)
-                .height(diagram_height + 31.0 + 3.0)
-                .semantics(|| Semantics::new(Role::Tab, option).selected(here))
-                .cursor(Cursor::Pointer)
-                .on_hover(move |inside| hover(key.clone(), inside))
-                .on_click(left(move || choose(option)))
-                .child(Column::new(children![
-                    Rectangle::new()
-                        .width(width)
-                        .height(diagram_height)
-                        .fill(roles.inset)
-                        .align_child(Center, Center)
-                        .child(diagram),
-                    Rectangle::new()
-                        .width(width)
-                        .height(31.0)
-                        .fill(if hovered { roles.inset } else { roles.paper })
-                        .align_child(Center, Center)
-                        .child(Row::new(labels).gap(6.0).align(Center)),
-                    Rectangle::new()
-                        .width(width)
-                        .height(if here { 3.0 } else { 1.0 })
-                        .fill(if here {
-                            roles.cobalt
-                        } else if hovered {
-                            roles.ink
-                        } else {
-                            roles.graphite
-                        }),
-                ]));
+            let frame = motion::tactile(
+                Rectangle::new()
+                    .width(width)
+                    .height(diagram_height + 31.0 + 3.0),
+                &key,
+            )
+            .semantics(|| Semantics::new(Role::Tab, option).selected(here))
+            .cursor(Cursor::Pointer)
+            .on_hover(move |inside| hover(key.clone(), inside))
+            .on_click(left(move || choose(option)))
+            .child(Column::new(children![
+                Rectangle::new()
+                    .width(width)
+                    .height(diagram_height)
+                    .fill(roles.inset)
+                    .align_child(Center, Center)
+                    .child(diagram),
+                Rectangle::new()
+                    .width(width)
+                    .height(31.0)
+                    .fill(theme::mix(roles.paper, roles.inset, hovered))
+                    .align_child(Center, Center)
+                    .child(Row::new(labels).gap(6.0).align(Center)),
+                Rectangle::new()
+                    .width(width)
+                    .height(if here { 3.0 } else { 1.0 })
+                    .fill(if here {
+                        roles.cobalt
+                    } else {
+                        theme::mix(roles.graphite, roles.ink, hovered)
+                    }),
+            ]));
             Box::new(frame) as Box<dyn Widget>
         })
         .collect();
@@ -2068,6 +2068,7 @@ thread_local! {
 }
 
 pub(in crate::settings) fn release_drawings() {
+    motion::clear();
     DRAWINGS.take();
 }
 
@@ -2291,6 +2292,8 @@ pub(crate) fn stepper(
     };
     let divider = || Rectangle::new().width(1.0).height(inside).fill(roles.rule);
 
+    let fraction = value.saturating_sub(least) as f32 / most.saturating_sub(least).max(1) as f32;
+    let level = motion::value(id, fraction.min(1.0));
     let less = side("less", "\u{2212}", value.saturating_sub(step));
     let token = ring::register(
         Stop::new(format!("field {id}"))
@@ -2315,23 +2318,30 @@ pub(crate) fn stepper(
                 Row::new(children![
                     less,
                     divider(),
-                    Rectangle::new()
-                        .width(middle)
-                        .height(inside)
-                        .padding(sides(8.0))
-                        .align_child(Start, Center)
-                        .child(
-                            Row::new(children![
-                                TextInput::new(id)
-                                    .width(NUMBER)
-                                    .size(theme::text::LABEL)
-                                    .color(roles.ink)
-                                    .on_submit(typed),
-                                unit,
-                            ])
-                            .gap(4.0)
-                            .align(Center),
-                        ),
+                    Stack::new(children![
+                        Rectangle::new()
+                            .width(middle)
+                            .height(inside)
+                            .padding(sides(8.0))
+                            .align_child(Start, Center)
+                            .child(
+                                Row::new(children![
+                                    TextInput::new(id)
+                                        .width(NUMBER)
+                                        .size(theme::text::LABEL)
+                                        .color(roles.ink)
+                                        .on_submit(typed),
+                                    unit,
+                                ])
+                                .gap(4.0)
+                                .align(Center),
+                            ),
+                        Rectangle::new()
+                            .width((middle - 16.0) * level)
+                            .height(2.0)
+                            .translate(8.0, inside - 4.0)
+                            .fill(roles.cobalt),
+                    ]),
                     divider(),
                     side("more", "+", value + step),
                 ])
@@ -2529,6 +2539,10 @@ pub(super) fn input_field(
     )
 }
 
+pub(super) fn focus_color(token: u64, roles: &Palette) -> Color {
+    theme::mix(roles.link, roles.cobalt, motion::focus(token))
+}
+
 /*
  * a control with an edge of its own, which the ring takes the place of: 2 px in the ring's color
  * where `resting` is a 1 px edge, or none. Moved into view when the ring arrives
@@ -2540,7 +2554,10 @@ pub(crate) fn outlined(
     roles: &Palette,
 ) -> Box<dyn Widget> {
     match (ring, resting) {
-        (Some(token), _) => Box::new(Reveal::new(control.border(RING, roles.cobalt), token)),
+        (Some(token), _) => Box::new(Reveal::new(
+            control.border(RING, focus_color(token, roles)),
+            token,
+        )),
         (None, Some(edge)) => Box::new(control.border(1.0, edge)),
         (None, None) => Box::new(control),
     }
@@ -2565,7 +2582,10 @@ pub(crate) fn halo(
         .child(control);
 
     match ring {
-        Some(token) => Box::new(Reveal::new(around.border(RING, roles.cobalt), token)),
+        Some(token) => Box::new(Reveal::new(
+            around.border(RING, focus_color(token, roles)),
+            token,
+        )),
         None => Box::new(around),
     }
 }
@@ -2593,19 +2613,19 @@ pub(crate) fn button_styled(
 ) -> Box<dyn Widget> {
     let id = id.into();
     let hover_id = id.clone();
-    let hovered = settings.is_hovered(&id);
+    let control = if wash {
+        interactive(control, &id, settings, roles)
+    } else {
+        motion::tactile(control, &id)
+    };
     let press: Rc<dyn Fn()> = Rc::new(press);
     let click = press.clone();
     let token = ring::register(Stop::new(id).press(move || press()));
 
-    let mut control = control
+    let control = control
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(hover_id.clone(), inside))
         .on_click(left(move || click()));
-
-    if hovered && wash {
-        control = control.fill(hover_wash(roles));
-    }
 
     outlined(control, token, resting, roles)
 }
@@ -2621,7 +2641,11 @@ pub(crate) fn pill(
     press: fn(),
 ) -> Box<dyn Widget> {
     let id = format!("pill {node}");
-    let hovered = enabled && settings.is_hovered(&id);
+    let hovered = if enabled {
+        motion::hover(&id, settings.is_hovered(&id))
+    } else {
+        0.0
+    };
     let text = Text::new(word)
         .size(theme::text::LABEL)
         .color(if primary { roles.paper } else { roles.ink })
@@ -2634,9 +2658,9 @@ pub(crate) fn pill(
         .child(text);
 
     let control = if primary {
-        control.fill(if hovered { roles.link } else { roles.ink })
+        control.fill(theme::mix(roles.ink, roles.link, hovered))
     } else {
-        control.fill(if hovered { roles.inset } else { roles.paper })
+        control.fill(theme::mix(roles.paper, roles.inset, hovered))
     };
     let control = if enabled {
         control
@@ -2667,6 +2691,7 @@ pub(crate) fn pressed(
     corner: f32,
     roles: &Palette,
 ) -> Box<dyn Widget> {
+    let control = motion::tactile(control, &id);
     let hover_id = id.clone();
     let press: Rc<dyn Fn()> = Rc::new(press);
     let click = press.clone();

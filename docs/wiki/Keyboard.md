@@ -104,11 +104,11 @@ With `launcher.commands` and the corresponding Module enabled, these exact names
 | Text editing | Backspace and Delete remove a character, or a word with Ctrl. Ctrl+C copies and Ctrl+X cuts except in password fields. Ctrl+V pastes one line, up to 64 KiB. |
 | Dock menu | Up/Down select a row. Enter or Space activates it. Delete or Backspace closes the selected window on niri. Escape closes the menu. |
 | Media | Arrows and Tab select a player, timeline, playback button, speaker or Controls. Enter or Space activates it. Left/Right seek five seconds on the timeline or adjust volume on the speaker. |
-| Notifications | Arrows and Tab select a card or stack. Enter or Space activates it. Backspace dismisses the card or entire stack. Click a reply field, type and press Enter to send or Escape to leave. |
+| Notifications | Arrows and Tab select a card or stack. Enter or Space activates it. Backspace dismisses the card or entire stack. Ctrl+Z outside text fields undoes a dismissal within five seconds. Click a reply field, type and press Enter to send or Escape to leave. |
 | Launcher | Type to search. Up/Down, Home and End select a result. Enter activates it. Ctrl+1 through Ctrl+9 activate a result by number. Drag to select query text. Ctrl+C copies, Ctrl+V pastes and Ctrl+X leaves the query alone. |
 | Launcher actions | Ctrl+K opens actions for the selected result. Up/Down select one. Enter, Space or Ctrl+1 through Ctrl+9 run it. Escape or Ctrl+K returns to the results. |
 | Launcher shortcuts | Type `@` for Wallpapers, `:` for Emoji, `>` for Clipboard or `?` for commands. Try `?lock` for Lock Screen. |
-| Clipboard | Type to search. Arrows, Tab, Home and End move between entries, pins, delete buttons and Clear all. Enter uses the selected control. Hold Enter on Clear all for 0.7 seconds to clear unpinned history. |
+| Clipboard | Type to search. Arrows, Tab, Home and End move between entries, pins, delete buttons and Clear all. Ctrl+N cycles through collections and all pins. Enter uses the selected control. Hold Enter on Clear all for 0.7 seconds to clear unpinned history. |
 | Wallpapers | Type a filename. Arrows, Tab, Home and End select a picture or Shuffle. Page Up/Down move a page without wrapping. Enter sets the wallpaper and keeps the picker open. |
 | Keys | Type to search compositor and Kanade shortcuts. Up/Down, Tab, Home and End move through matches. |
 | Calendar | Left/Right move a day, Up/Down a week, n/p a month. Home or t jumps to today. Tab or Enter opens the agenda. Up/Down select an event. Tab, Enter or Escape returns to the month. |
@@ -116,7 +116,7 @@ With `launcher.commands` and the corresponding Module enabled, these exact names
 | Timer | Arrows and Tab select Pause, Resume, Skip or Cancel. Enter or Space activates the selection. |
 | Capture | Arrows and Tab select a capture mode, audio source or recording control. Enter or Space activates it. The audio selector cycles through none, system, mic and mix. |
 | Window | Arrows and Tab select Consume right, Expel bottom, Maximize, Float, a width (⅓, ½, ⅔ or Preset) or a workspace. Enter or Space applies it. |
-| Strip | Arrows and Tab move between columns and stacked windows across workspaces on the focused monitor. Enter or Space focuses the window and closes the Island. |
+| Strip | Type to filter by app ID or window title. Arrows and Tab move between matches. Enter focuses a window. Escape clears the filter or closes the overview. |
 | Emoji | Type a name or shortcode. Space adds a space. Arrows and Tab select a tile. Page Up/Down move a page. Enter copies and closes. If you see Not copied, the picker stays open. |
 | Annotate | Drag to draw with the selected tool. Undo or Ctrl+Z reverses the last edit. Save writes a copy. Escape leaves the text tool or closes without saving. |
 | Screen time | Up/Down, Tab, Home and End select an app in today’s list. The wheel scrolls. Enable the screen-time module first. |

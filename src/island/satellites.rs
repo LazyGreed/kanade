@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::activity::{Activity, Frame, Id};
+use super::geometry::{self, Canvas, Hang, Rect};
 use super::motion::{Mode, Spring};
 
 // what a Satellite draws: an Activity's, or the count of the ones past the bound
@@ -82,15 +83,23 @@ impl Dot {
         self.faded = self.opacity(now);
         self.ink_faded = self.content_opacity(now);
         if self.presence.mode() != mode {
-            self.presence = Spring::new([self.presence.at(now)[0]], mode);
-            self.slot = Spring::new([self.slot.at(now)[0]], mode);
-            self.slot.to([self.place as f32], response, now);
+            self.slot = Spring::new([self.place as f32], mode);
+            // A mode switch at rest changes no opacity and needs no fade.
+            if self.leaving == leaving && self.presence.settled(now) && self.ink.settled(now) {
+                self.presence = Spring::new(self.presence.target(), mode);
+                self.ink = Spring::new([1.0], mode);
+                return;
+            }
         }
         self.leaving = leaving;
+        self.aim(response, mode, now);
+    }
+
+    fn aim(&mut self, response: Duration, mode: Mode, now: Instant) {
         self.presence
-            .to([if leaving { 0.0 } else { 1.0 }], response, now);
-        self.ink = Spring::new([0.0], self.presence.mode());
-        let response = if self.presence.mode() == Mode::Reduced {
+            .aim([if self.leaving { 0.0 } else { 1.0 }], response, mode, now);
+        self.ink = Spring::new([0.0], mode);
+        let response = if mode == Mode::Reduced {
             response
         } else {
             response.mul_f32(0.6)
@@ -106,12 +115,26 @@ pub struct Shown<'a> {
 
     // where it stands, 0 nearest the body, between places while it slides
     pub slot: f32,
+    pub leaving: bool,
 
     // how far out from under the body, 0 to 1
     pub presence: f32,
 
     pub opacity: f32,
     pub content_opacity: f32,
+}
+
+impl Shown<'_> {
+    pub fn placement(&self, body: Rect, hang: Hang, canvas: Canvas) -> Rect {
+        geometry::satellite_rect(
+            body,
+            hang,
+            canvas,
+            self.slot,
+            self.presence,
+            matches!(self.mark, Mark::Overflow(_)),
+        )
+    }
 }
 
 impl Satellites {
@@ -139,17 +162,8 @@ impl Satellites {
             .retain(|dot| !(dot.leaving && dot.presence.settled(now)));
 
         for dot in &mut self.dots {
-            if dot.presence.mode() != mode {
-                dot.go(
-                    dot.leaving,
-                    if dot.leaving { leave } else { enter },
-                    mode,
-                    now,
-                );
-            }
             let staying = marks.iter().any(|mark| mark.key() == dot.mark.key());
-
-            if !staying && !dot.leaving {
+            if !staying && (!dot.leaving || dot.presence.mode() != mode) {
                 dot.go(true, leave, mode, now);
             }
         }
@@ -160,41 +174,35 @@ impl Satellites {
                 .iter_mut()
                 .find(|dot| dot.mark.key() == mark.key())
             else {
-                let mut presence = Spring::new([0.0], mode);
-                presence.to([1.0], enter, now);
-                let mut ink = Spring::new([0.0], mode);
-                ink.to(
-                    [1.0],
-                    if mode == Mode::Reduced {
-                        enter
-                    } else {
-                        enter.mul_f32(0.6)
-                    },
-                    now,
-                );
-
-                self.dots.push(Dot {
+                let mut dot = Dot {
                     mark,
                     place,
                     slot: Spring::new([place as f32], mode),
-                    presence,
+                    presence: Spring::new([0.0], mode),
                     faded: 0.0,
-                    ink,
+                    ink: Spring::new([0.0], mode),
                     ink_faded: 0.0,
                     leaving: false,
-                });
+                };
+                dot.aim(enter, mode, now);
+                self.dots.push(dot);
                 continue;
             };
 
             dot.mark = mark;
 
-            if dot.leaving {
+            if dot.leaving || dot.presence.mode() != mode {
                 dot.go(false, enter, mode, now);
             }
 
             if dot.place != place {
                 dot.place = place;
-                dot.slot.to([place as f32], enter, now);
+                let slide = if mode == Mode::Reduced {
+                    Duration::ZERO
+                } else {
+                    enter
+                };
+                dot.slot.to([place as f32], slide, now);
             }
         }
     }
@@ -209,6 +217,7 @@ impl Satellites {
             .chain(staying)
             .map(|dot| Shown {
                 mark: &dot.mark,
+                leaving: dot.leaving,
                 slot: dot.slot.at(now)[0],
                 presence: dot.presence.at(now)[0].clamp(0.0, 1.0),
                 opacity: dot.opacity(now).clamp(0.0, 1.0),
@@ -219,9 +228,10 @@ impl Satellites {
     }
 
     pub fn settled(&self, now: Instant) -> bool {
-        self.dots
-            .iter()
-            .all(|dot| dot.presence.settled(now) && dot.slot.settled(now) && dot.ink.settled(now))
+        self.dots.iter().all(|dot| {
+            dot.presence.settled(now)
+                && (dot.leaving || (dot.slot.settled(now) && dot.ink.settled(now)))
+        })
     }
 
     // Shape alpha can still change after Reduced geometry has snapped. Coverage must follow it.
@@ -235,9 +245,8 @@ impl Satellites {
     // whether a dot still moves; under Reduced motion they are already where they go
     pub fn moving(&self, now: Instant) -> bool {
         self.dots.iter().any(|dot| {
-            [&dot.presence, &dot.slot]
-                .into_iter()
-                .any(|spring| spring.mode() == Mode::Spring && !spring.settled(now))
+            dot.presence.mode() == Mode::Spring
+                && (!dot.presence.settled(now) || (!dot.leaving && !dot.slot.settled(now)))
         })
     }
 }
@@ -287,6 +296,24 @@ mod tests {
         let end = back + Duration::from_secs(2);
         assert!(satellites.settled(end));
         assert_eq!(pose(&satellites, end), [0.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn switching_modes_at_rest_needs_no_frames() {
+        let start = Instant::now();
+        let response = Duration::from_millis(150);
+        let fade = Duration::from_millis(40);
+        let mut satellites = Satellites::default();
+        let marks = || vec![Mark::Overflow(2)];
+        satellites.follow(marks(), response, response, fade, Mode::Spring, start);
+        let now = start + Duration::from_secs(1);
+        for mode in [Mode::Reduced, Mode::Spring] {
+            satellites.follow(marks(), response, response, fade, mode, now);
+            assert_eq!(pose(&satellites, now), [0.0, 1.0, 1.0, 1.0]);
+            assert!(satellites.settled(now));
+            assert!(!satellites.moving(now));
+            assert!(!satellites.visibility_pending(now));
+        }
     }
 
     #[test]

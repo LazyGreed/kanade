@@ -20,7 +20,7 @@ const WHITE: Color = Color::WHITE;
 mod surface;
 mod transition;
 
-pub(crate) use surface::pane_effects;
+pub(crate) use surface::effects as pane_effects;
 
 struct Frame {
     name: String,
@@ -60,7 +60,7 @@ impl Drop for Output {
     }
 }
 
-fn current() -> Arc<Config> {
+pub(crate) fn current() -> Arc<Config> {
     OUTPUT
         .with_borrow(|frame| frame.as_ref().map(|frame| frame.config.clone()))
         .unwrap_or_else(crate::config::get)
@@ -235,18 +235,13 @@ pub fn island() -> ThemeRoles {
 pub(crate) fn paper() -> Option<Palette> {
     let a = &current().appearance;
     (a.finish == Finish::Paper).then(|| {
-        let mut palette = Palette::notebook(a.tone);
+        let palette = Palette::notebook(a.tone);
         let roles = island();
-        if roles.primary != palette.cobalt {
-            palette.link = roles.primary;
+        if roles == palette.shell() && !a.high_contrast {
+            palette
+        } else {
+            Palette::from_roles(roles, a.tone, a.high_contrast)
         }
-        palette.cobalt = roles.primary;
-        palette.rule = roles.outline;
-        palette.paper = roles.surface;
-        palette.inset = roles.surface_container;
-        palette.ink = roles.on_surface;
-        palette.graphite = roles.on_surface_variant;
-        palette
     })
 }
 
@@ -273,12 +268,14 @@ pub(crate) fn corner(a: &Appearance, finish: Finish, radius: f32) -> f32 {
 }
 
 pub(crate) fn blur_enabled() -> bool {
-    let a = &current().appearance;
+    blur_enabled_for(&current().appearance)
+}
+
+pub(crate) fn blur_enabled_for(a: &Appearance) -> bool {
     a.blur_enabled && !a.high_contrast
 }
 
-pub(crate) fn pane_opacity() -> f32 {
-    let a = &current().appearance;
+pub(crate) fn pane_opacity(a: &Appearance) -> f32 {
     if a.high_contrast {
         1.0
     } else {
@@ -901,6 +898,28 @@ impl ThemeRoles {
         }
     }
 
+    pub(crate) fn faded_secondary(&self, pane: Color, opacity: f32) -> Color {
+        let minimum = if current().appearance.high_contrast {
+            7.0
+        } else {
+            4.5
+        };
+        let dark = over(pane, BLACK);
+        let light = over(pane, WHITE);
+        let weakest = |ink| contrast(over(ink, dark), dark).min(contrast(over(ink, light), light));
+        let variant = self.on_surface_variant;
+        [faded(variant, opacity), variant, self.on_surface]
+            .into_iter()
+            .find(|&ink| weakest(ink) >= minimum)
+            .unwrap_or_else(|| {
+                if weakest(BLACK) > weakest(WHITE) {
+                    BLACK
+                } else {
+                    WHITE
+                }
+            })
+    }
+
     // a quiet macOS hairline separator between rows or sections
     #[allow(dead_code)]
     pub fn divider(&self) -> Color {
@@ -1236,6 +1255,55 @@ mod tests {
     }
 
     #[test]
+    fn secondary_fade_checks_the_composited_ink() {
+        let mut appearance = Appearance::default();
+        appearance.surface = Some("#777777".into());
+        let custom = ISLAND_LIGHT.personalized(&appearance, None);
+        for high_contrast in [false, true] {
+            let mut config = Config::default();
+            config.appearance.high_contrast = high_contrast;
+            let _output = Output(OUTPUT.replace(Some(Frame {
+                name: String::from("launcher"),
+                config: Arc::new(config),
+                roles: OnceCell::new(),
+            })));
+            for roles in [ISLAND_LIGHT, ISLAND_DARK, custom] {
+                let ground = roles.surface;
+                let shown = over(roles.faded_secondary(ground, 0.85), ground);
+                let minimum = if high_contrast { 7.0_f32 } else { 4.5 };
+                assert!(
+                    contrast(shown, ground)
+                        >= minimum.min(contrast(contrasting_ink(ground), ground))
+                );
+            }
+            if !high_contrast {
+                assert_eq!(
+                    ISLAND_DARK.faded_secondary(ISLAND_DARK.surface, 0.85),
+                    faded(ISLAND_DARK.on_surface_variant, 0.85)
+                );
+                assert_eq!(
+                    ISLAND_LIGHT.faded_secondary(ISLAND_LIGHT.surface, 0.85),
+                    ISLAND_LIGHT.on_surface_variant
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_ink_stays_readable_over_blur_and_reduced_opacity() {
+        for roles in [ISLAND_DARK, ISLAND_LIGHT] {
+            for opacity in [1.0, 0.90] {
+                let pane = faded(roles.surface, crate::pane::BLUR_FILL * opacity);
+                let ink = roles.faded_secondary(pane, 0.85);
+                for backdrop in [BLACK, WHITE] {
+                    let ground = over(pane, backdrop);
+                    assert!(contrast(over(ink, ground), ground) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_control_edge_interpolates_to_the_composited_variant() {
         let roles = ThemeRoles {
             surface: Color::rgb(246, 246, 250),
@@ -1272,6 +1340,26 @@ mod tests {
             for ground in roles.grounds() {
                 assert!(contrast(roles.edge(), ground) >= 3.0, "edge on {ground:?}");
                 assert!(contrast(roles.ring(), ground) >= 3.0, "ring on {ground:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn paper_uses_visible_grounds_for_links_and_signals_during_a_tone_change() {
+        let mut config = Config::default();
+        config.appearance.finish = Finish::Paper;
+        config.appearance.tone = Tone::Light;
+        let dark = Palette::notebook(Tone::Dark).shell();
+        let _output = Output(OUTPUT.replace(Some(Frame {
+            name: String::from("paper"),
+            config: Arc::new(config),
+            roles: OnceCell::from(dark),
+        })));
+        let visible = paper().unwrap();
+        assert_eq!(visible.cobalt, dark.primary);
+        for ground in [visible.paper, visible.inset] {
+            for ink in [visible.link, visible.warning, visible.critical] {
+                assert!(contrast(ink, ground) >= 4.5);
             }
         }
     }

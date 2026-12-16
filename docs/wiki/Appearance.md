@@ -16,9 +16,11 @@ To save or share these choices, see [Presets](Presets.md).
 
 ## Theme Studio
 
-Open **Appearance** in Settings. In **Theme Studio**, enter the path to a local [preset](Presets.md) such as `examples/community/dusk.toml` in the source tree. Press Enter or choose **Import theme**. Remove `appearance.app_overrides` from the file before importing.
+In **Settings** under **Appearance**, choose **New theme** to start from your current appearance. To import a local [preset](Presets.md), enter its path and choose **Import theme**. Try `examples/community/dusk.toml` in the source tree. Remove `appearance.app_overrides` from the file before importing.
 
-Review the listed settings and sample. To adjust the accent, surface, foreground or gradient end, choose a swatch or type a `#RRGGBB` value. Fix any errors to enable **Apply**. **Cancel** discards the draft. **Apply** saves the listed settings together, so **Undo** restores them in one step.
+Check the Island preview and the contrast ratios for text and the pause icon. Choose a swatch or type a `#RRGGBB` value for the accent, surface, foreground or gradient end. Clearing a color leaves it out of the theme and shows your local color.
+
+**Apply** saves the listed settings together. **Undo** restores them in one step. To share the draft without applying it, enter a theme name and a new file path, then choose **Export**. **Cancel** discards the draft.
 
 ## Edit the palette
 

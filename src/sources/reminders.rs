@@ -521,6 +521,16 @@ struct Shown {
     said: Option<Reminder>,
 }
 
+impl Shown {
+    fn next_change(&self, now: i64) -> Option<i64> {
+        // A positive-offset alarm can outlive the starting-now window.
+        turns(self.to, now).or_else(|| {
+            let late = self.to.saturating_add(LATE);
+            (!self.ends && self.link.is_some() && now < late && late < self.until).then_some(late)
+        })
+    }
+}
+
 fn snooze_key(occurrence: &str, to: i64) -> String {
     format!("{occurrence}|z{to}")
 }
@@ -717,7 +727,7 @@ impl Monitor {
         let next = self
             .shown
             .iter()
-            .flat_map(|shown| [Some(shown.until), turns(shown.to, now)])
+            .flat_map(|shown| [Some(shown.until), shown.next_change(now)])
             .flatten()
             .chain(plan.next)
             .chain(self.expanded.map(|(_, at)| at + REEXPAND))
@@ -900,6 +910,30 @@ pub fn countdown(to: i64, now: i64) -> (String, String) {
     }
 }
 
+// Display names only. `meeting::link` has already vetted and normalized the link.
+fn provider(link: &str) -> Option<&'static str> {
+    let host = link
+        .strip_prefix("https://")?
+        .split(['/', '?', '#'])
+        .next()?;
+    let host = host.to_ascii_lowercase();
+    [
+        ("meet.google.com", "Google Meet"),
+        ("zoom.us", "Zoom"),
+        ("zoomgov.com", "Zoom"),
+        ("teams.microsoft.com", "Teams"),
+        ("teams.live.com", "Teams"),
+        ("webex.com", "Webex"),
+        ("meet.jit.si", "Jitsi"),
+        ("whereby.com", "Whereby"),
+    ]
+    .into_iter()
+    .find_map(|(domain, name)| {
+        (host == domain || host.strip_suffix(domain).is_some_and(|s| s.ends_with('.')))
+            .then_some(name)
+    })
+}
+
 // what a shown reminder says at `now`
 fn reads(shown: &Shown, now: i64) -> Reminder {
     if shown.key == MORE {
@@ -925,10 +959,17 @@ fn reads(shown: &Shown, now: i64) -> Reminder {
     let at = clock::local_time(shown.to)
         .map(|at| when(at, clock::local_time(now)))
         .unwrap_or_default();
-    let when = match shown.ends {
-        true => format!("Ends {at}, {left}"),
-        false => format!("{at}, {left}"),
+    let mut when = match (shown.ends, shown.link.is_some()) {
+        (true, _) => format!("Ends {at}, {left}"),
+        (false, false) => format!("{at}, {left}"),
+        (false, true) if now < shown.to => format!("Starts {left}"),
+        (false, true) if now < shown.to.saturating_add(LATE) => String::from("Starting now"),
+        (false, true) => format!("Started at {at}"),
     };
+    if let Some(name) = shown.link.as_deref().and_then(provider) {
+        when.push_str(" · ");
+        when.push_str(name);
+    }
 
     Reminder {
         title: if shown.title.is_empty() {
@@ -968,10 +1009,11 @@ fn activity(shown: &Shown, reminder: Reminder, now: i64) -> Activity {
     // Join first, as what the user came to do
     let mut actions = Vec::new();
 
-    if shown.link.is_some() {
+    if let Some(link) = &shown.link {
         actions.push(Action {
             key: String::from(JOIN),
-            label: String::from("Join"),
+            label: provider(link)
+                .map_or_else(|| String::from("Join"), |name| format!("Join {name}")),
         });
     }
 
@@ -1014,6 +1056,65 @@ mod tests {
     use super::*;
 
     const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn meeting_peek_switches_at_start_and_keeps_end_alarms_distinct() {
+        let mut shown = Shown {
+            key: String::from("review"),
+            title: String::from("Review"),
+            to: NOW,
+            ends: false,
+            until: NOW + LATE,
+            of: vec![],
+            link: super::super::meeting::link(&["https://us02web.ZOOM.us/j/123?pwd=secret"]),
+            said: None,
+        };
+        let soon = reads(&shown, NOW - 1);
+        assert_eq!(soon.when, "Starts in 1 min · Zoom");
+        assert!(!soon.when.contains("secret"));
+        assert_eq!(
+            activity(&shown, soon, NOW - 1).actions()[0].label,
+            "Join Zoom"
+        );
+        shown.until = NOW + LATE + 1;
+        for now in [NOW, NOW + LATE - 1] {
+            assert_eq!(reads(&shown, now).when, "Starting now · Zoom");
+            assert_eq!(shown.next_change(now), Some(NOW + LATE));
+        }
+        assert!(reads(&shown, NOW + LATE).when.starts_with("Started at "));
+        assert_eq!(shown.next_change(NOW + LATE), None);
+        shown.ends = true;
+        assert!(reads(&shown, NOW).when.starts_with("Ends "));
+        shown.ends = false;
+        shown.link = super::super::meeting::link(&["https://zoom.us.example/j/123"]);
+        let plain = reads(&shown, NOW);
+        assert!(plain.when.ends_with(", now"));
+        assert_eq!(activity(&shown, plain, NOW).actions()[0].key, OPEN);
+    }
+
+    #[test]
+    fn a_meeting_alarm_half_an_hour_after_start_shows_the_start_time() {
+        let mut meeting = event("review", NOW, &[Trigger::Start(1800)]);
+        meeting.link = super::super::meeting::link(&["https://meet.google.com/abc"]);
+        let now = NOW + 1800;
+        let plan = plan(&[meeting], &Fired::default(), None, now);
+        let due = &plan.show[0];
+        let shown = Shown {
+            key: due.occurrence.clone(),
+            title: due.title.clone(),
+            to: due.to,
+            ends: due.ends,
+            until: now + LATE,
+            of: vec![],
+            link: due.link.clone(),
+            said: None,
+        };
+        let at = when(clock::local_time(NOW).unwrap(), clock::local_time(now));
+        assert_eq!(
+            reads(&shown, now).when,
+            format!("Started at {at} · Google Meet")
+        );
+    }
 
     fn event(name: &str, start: i64, triggers: &[Trigger]) -> Candidate {
         Candidate {

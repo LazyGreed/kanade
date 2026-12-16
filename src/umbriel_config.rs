@@ -32,6 +32,14 @@ pub enum Reading {
     Unset,
 }
 
+pub(crate) struct Options(toml_edit::DocumentMut);
+
+impl Options {
+    pub(crate) fn read(&self, path: &str) -> Reading {
+        edit::get_in_doc(&self.0, path).map_or(Reading::Unset, Reading::Own)
+    }
+}
+
 /// Default Umbriel configuration template.
 pub const DEFAULT_CONFIG: &str = include_str!("../dist/umbriel/config.toml");
 
@@ -177,12 +185,13 @@ impl Editor<'_> {
         edit::get(&text, path)
     }
 
-    /// As `get`, in a form to match on.
-    pub fn read(&self, path: &str) -> Reading {
-        match self.get(path) {
-            Ok(val) => Reading::Own(val),
-            Err(_) => Reading::Unset,
-        }
+    /// Read all options from one snapshot. Unreadable options appear unset.
+    pub(crate) fn options(&self) -> Options {
+        let doc = fs::read_to_string(&self.file)
+            .ok()
+            .and_then(|text| edit::parse(&text).ok())
+            .unwrap_or_default();
+        Options(doc)
     }
 
     /// Sets `path` to `value`.
@@ -980,6 +989,28 @@ mod tests {
     }
 
     #[test]
+    fn options_share_one_snapshot_until_reload() {
+        let (config, state) = test_dir("options");
+        let editor = Editor {
+            file: config.join("config.toml"),
+            state,
+            validate: &fallback_syntax_validate,
+            now_ms,
+        };
+        fs::write(&editor.file, "\u{feff}[layout]\ngap = 8\nsizes = [1, 2]").unwrap();
+        let options = editor.options();
+        assert_eq!(options.read("layout.gap"), Reading::Own("8".into()));
+        fs::write(&editor.file, "layout.gap = 16").unwrap();
+        assert_eq!(options.read("layout.sizes[1]"), Reading::Own("2".into()));
+
+        let reloaded = editor.options();
+        assert_eq!(reloaded.read("layout.gap"), Reading::Own("16".into()));
+        assert_eq!(reloaded.read("layout.sizes[1]"), Reading::Unset);
+        fs::write(&editor.file, "[broken").unwrap();
+        assert_eq!(editor.options().read("layout.gap"), Reading::Unset);
+    }
+
+    #[test]
     fn editor_get_set_remove_undo_flow() {
         let (config_dir, state_dir) = test_dir("flow");
         let config_file = config_dir.join("config.toml");
@@ -1050,17 +1081,19 @@ gap = 8
         let res = editor.apply(&changes).unwrap();
         assert!(res.contains("layout.gap = 16"));
         assert!(res.contains("appearance.border_width = 3"));
-        assert_eq!(editor.read("layout.gap"), Reading::Own(String::from("16")));
+        let options = editor.options();
+        assert_eq!(options.read("layout.gap"), Reading::Own(String::from("16")));
         assert_eq!(
-            editor.read("appearance.border_width"),
+            options.read("appearance.border_width"),
             Reading::Own(String::from("3"))
         );
 
         let after_hash = editor.last_change_hash().unwrap();
         let undo_res = editor.undo_only(Some(&after_hash)).unwrap();
         assert!(undo_res.contains("undone"));
-        assert_eq!(editor.read("layout.gap"), Reading::Own(String::from("8")));
-        assert_eq!(editor.read("appearance.border_width"), Reading::Unset);
+        let options = editor.options();
+        assert_eq!(options.read("layout.gap"), Reading::Own(String::from("8")));
+        assert_eq!(options.read("appearance.border_width"), Reading::Unset);
     }
 
     #[test]
@@ -1079,7 +1112,7 @@ gap = 8
         assert!(editor.create_default().is_ok());
         assert!(config_file.exists());
         assert_eq!(
-            editor.read("layout.mode"),
+            editor.options().read("layout.mode"),
             Reading::Own(String::from("\"scrolling\""))
         );
 

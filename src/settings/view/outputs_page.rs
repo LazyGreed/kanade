@@ -308,6 +308,158 @@ fn display_preview_follows_overrides_and_reset() {
     assert_eq!(preview_label(&config.on("external").appearance), inherited);
 }
 
+const PROFILE_FIELDS: [&str; 3] = ["finish", "shape", "accent"];
+
+fn profile_edits(
+    name: &str,
+    style: Option<&crate::config::Appearance>,
+) -> Vec<crate::settings::file::Entry> {
+    let values = style.map(|a| [a.finish.name(), a.shape.name(), a.accent.name()]);
+    PROFILE_FIELDS
+        .into_iter()
+        .enumerate()
+        .map(|(index, field)| {
+            (
+                appearance_path(name, field),
+                values.map(|v| toml::Value::String(v[index].into())),
+            )
+        })
+        .collect()
+}
+
+fn profile_actions(
+    name: &str,
+    style: &crate::config::Appearance,
+    settings: &Settings,
+    roles: &Palette,
+) -> Column {
+    use crate::look::Profile;
+    // Resolve the built-in profiles once, before any display-specific contrast adjustment.
+    static PRESETS: std::sync::LazyLock<[(&str, crate::config::Appearance); 3]> =
+        std::sync::LazyLock::new(|| {
+            [
+                ("Studio", Profile::Studio),
+                ("Notebook", Profile::Notebook),
+                ("Glass", Profile::Glass),
+            ]
+            .map(|(title, profile)| {
+                let mut config = crate::config::Config::default();
+                config.appearance.profile = profile;
+                config.refresh_tone(0);
+                (title, config.appearance)
+            })
+        });
+    let mut actions = Vec::new();
+    for &(title, ref preset) in PRESETS.iter() {
+        let mut preview = style.clone();
+        preview.finish = if style.high_contrast {
+            preset.finish.solid(style.tone)
+        } else {
+            preset.finish
+        };
+        preview.shape = preset.shape;
+        preview.accent = preset.accent;
+        let sample = previews::finish_preview(preview.finish.name(), &preview);
+        let label = format!("Apply {title} to {name}: {}", preview_label(&preview));
+        let target = name.to_owned();
+        actions.push(button(
+            Rectangle::new()
+                .width(128.0)
+                .height(86.0)
+                .semantics(move || {
+                    Semantics::new(Role::Button, "output-profile").label(label.clone())
+                })
+                .align_child(Center, Center)
+                .child(
+                    Column::new(vec![
+                        sample,
+                        Box::new(
+                            Text::new(title)
+                                .size(theme::text::LABEL)
+                                .color(roles.link)
+                                .weight(theme::text::SEMIBOLD),
+                        ),
+                    ])
+                    .align(Center)
+                    .gap(4.0),
+                ),
+            format!("output {name} profile {title}"),
+            move || change_all(profile_edits(&target, Some(preset))),
+            Some(roles.rule),
+            settings,
+            roles,
+        ));
+    }
+    if PROFILE_FIELDS
+        .iter()
+        .any(|field| settings.set_here(&appearance_path(name, field)))
+    {
+        let target = name.to_owned();
+        actions.push(link(
+            format!("inherit output {name} profile"),
+            "inherit-profile",
+            "Inherit profile",
+            settings,
+            roles,
+            move || change_all(profile_edits(&target, None)),
+        ));
+    }
+    flow(actions, content(), 10.0)
+}
+
+#[test]
+fn display_profile_buttons_offer_inheritance_only_for_local_profile_edits() {
+    let mut settings = Settings::default();
+    let _output = theme::Output::for_test(settings.read.clone());
+    let roles = Palette::notebook(settings.read.appearance.tone);
+    for (field, can_reset) in [("tone", false), ("shape", true)] {
+        settings.file = format!(
+            "[output.DP-1.appearance]\n{field}='{}'",
+            if can_reset { "square" } else { "light" }
+        )
+        .parse()
+        .unwrap();
+        ring::begin();
+        let _ = profile_actions("DP-1", &settings.read.appearance, &settings, &roles);
+        for title in ["Studio", "Notebook", "Glass"] {
+            assert!(ring::has_stop(&format!("output DP-1 profile {title}")));
+        }
+        assert_eq!(ring::has_stop("inherit output DP-1 profile"), can_reset);
+    }
+}
+
+#[test]
+fn display_profile_only_changes_three_local_choices() {
+    use crate::config::{Config, apply_table};
+    let mut config = Config::default();
+    let table = "[appearance]\nfinish='paper'\n[output.'DP.1'.appearance]\ntone='light'\ncustom_accent='#aa3344'\nopacity=80".parse().unwrap();
+    assert!(apply_table(&mut config, &table).is_empty());
+    let mut glass = Config::default();
+    glass.appearance.profile = crate::look::Profile::Glass;
+    glass.refresh_tone(0);
+    let edits = profile_edits("DP.1", Some(&glass.appearance));
+    let reset = profile_edits("DP.1", None);
+    assert_eq!(edits.len(), 3);
+    let mut fields = toml::Table::new();
+    for ((path, value), (clear, removed)) in edits.into_iter().zip(reset) {
+        assert_eq!(path, clear);
+        assert_eq!(&path[..3], ["output", "DP.1", "appearance"]);
+        assert!(removed.is_none());
+        fields.insert(path[3].clone(), value.unwrap());
+    }
+    let mut overlay: toml::Table = "[output.'DP.1'.appearance]".parse().unwrap();
+    overlay["output"]["DP.1"]["appearance"] = toml::Value::Table(fields);
+    assert!(apply_table(&mut config, &overlay).is_empty());
+    let display = config.on("DP.1");
+    assert_eq!(
+        preview_label(&display.appearance),
+        "blur finish, light tone, rounded shape, wallpaper accent"
+    );
+    assert_eq!(display.appearance.custom_accent.as_deref(), Some("#aa3344"));
+    assert_eq!(display.appearance.opacity, 80);
+    assert_eq!(config.on("other").appearance.finish.name(), "paper");
+}
+
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     use crate::config::Kind;
     use toml::Value;
@@ -333,6 +485,13 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
         content(),
         10.0
     )];
+    rows.push(Box::new(wrapped(
+        Text::new("Apply a finish, corner style and accent to this display")
+            .size(theme::text::LABEL_SMALL)
+            .color(roles.graphite),
+        content(),
+    )));
+    rows.push(Box::new(profile_actions(name, style, settings, roles)));
     for field in ["finish", "tone", "shape", "accent", "custom_accent"] {
         let path = appearance_path(name, field);
         let saved = settings.set_here(&path);

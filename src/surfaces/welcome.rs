@@ -8,41 +8,165 @@ use std::time::{Duration, Instant};
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::{self, Service};
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{
-    Button, Center, Column, Cursor, Key, Padding, Rectangle, Row, Start, Text, children,
-};
+use kanade_runtime::{Center, Column, Cursor, Key, Rectangle, Row, Start, Text, children};
 
 use super::visit::Visited;
+use super::{Outline, on_left_only};
 use crate::atomic::{self, Mode};
 use crate::config;
 use crate::island::presentation::{Input, Presentation, Surface};
 use crate::island::service::IslandService;
+use crate::look::{Finish, Profile, ToneMode};
+use crate::settings::{self, file};
 use crate::theme;
 use crate::theme::space::INSET;
 use crate::view;
 
-const TITLES: [&str; 3] = ["Welcome to Kanade", "Open a Surface", "Find your keybinds"];
-const STEP_COUNT: usize = TITLES.len();
+const PAGES: &[(&str, &str)] = &[
+    (
+        "Welcome to Kanade",
+        "Controls and Launcher are one click away in the Island.",
+    ),
+    (
+        "Open a Surface",
+        "Media, timers, and alerts live in the Island. Click to open, right-click to pin.",
+    ),
+    (
+        "Find your keybinds",
+        "Open Keybinds from the Island to look up shortcuts.",
+    ),
+    (
+        "Appearance and motion",
+        "Click a choice to cycle it, or use Tab and Enter. Skip keeps your settings.",
+    ),
+];
 
-fn body(step: usize) -> String {
-    match step {
-        0 => String::from("Controls and Launcher are one click away in the Island."),
-        1 => String::from(
-            "Media, timers, and alerts live in the Island. Click to open, right-click to pin.",
-        ),
-        2 => String::from("Access Weather, Calendar, and Clipboard directly from the Island."),
-        _ => unreachable!(),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct State {
     visit: u64,
     step: usize,
+    focus: usize,
+    profile_controls_finish: bool,
+    finish: Option<Finish>,
+    reduced: Option<bool>,
+    failed: bool,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Next,
+    Appearance,
+    Motion,
+    Save,
+    Skip,
+}
+
+impl State {
+    fn current(visit: u64) -> Self {
+        Self::current_for(visit, &config::get().appearance)
+    }
+
+    fn current_for(visit: u64, appearance: &config::Appearance) -> Self {
+        let stored = *Self::read();
+        let current = stored.of(visit).with_profile(appearance);
+        if stored.visit != visit || current == stored {
+            return current;
+        }
+
+        // The read guard is gone. Recheck the visit before invalidating the stored draft.
+        let mut draft = Self::write();
+        if draft.visit != visit {
+            draft.quiet();
+            return Self::begin(visit).with_profile(appearance);
+        }
+        *draft = draft.with_profile(appearance);
+        *draft
+    }
+
+    fn with_profile(mut self, appearance: &config::Appearance) -> Self {
+        let controlled =
+            appearance.profile != Profile::Custom || appearance.profile_mode != ToneMode::Manual;
+        if controlled != self.profile_controls_finish {
+            let focused = self.actions()[self.focus];
+            self.profile_controls_finish = controlled;
+            self.finish = None;
+            self.focus = self
+                .actions()
+                .iter()
+                .position(|&a| a == focused)
+                .unwrap_or(0);
+        }
+        self
+    }
+
+    fn actions(self) -> &'static [Action] {
+        if self.step + 1 < PAGES.len() {
+            &[Action::Next, Action::Skip]
+        } else if self.profile_controls_finish {
+            &[Action::Motion, Action::Save, Action::Skip]
+        } else {
+            &[
+                Action::Appearance,
+                Action::Motion,
+                Action::Save,
+                Action::Skip,
+            ]
+        }
+    }
+
+    fn edits(self) -> Vec<file::Entry> {
+        let mut edits = Vec::new();
+        if let Some(finish) = self.finish {
+            edits.push((
+                settings::path("appearance.finish", None),
+                Some(finish.name().into()),
+            ));
+        }
+        if let Some(reduced) = self.reduced {
+            edits.push((settings::path("reduced_motion", None), Some(reduced.into())));
+        }
+        edits
+    }
+
+    fn activate(&mut self, save: impl FnOnce(Vec<file::Entry>) -> Result<(), String>) -> bool {
+        self.failed = false;
+        match self.actions()[self.focus] {
+            Action::Next => self.step += 1,
+            Action::Appearance => {
+                self.finish = match self.finish {
+                    None => Some(Finish::Mono),
+                    Some(Finish::Mono) => Some(Finish::Paper),
+                    Some(Finish::Paper) => Some(Finish::Blur),
+                    Some(Finish::Blur) => None,
+                }
+            }
+            Action::Motion => {
+                self.reduced = match self.reduced {
+                    None => Some(true),
+                    Some(true) => Some(false),
+                    Some(false) => None,
+                }
+            }
+            Action::Save => {
+                let edits = self.edits();
+                if !edits.is_empty()
+                    && let Err(why) = save(edits)
+                {
+                    eprintln!("kanade: could not save welcome settings: {why}");
+                    self.failed = true;
+                } else {
+                    return true;
+                }
+            }
+            Action::Skip => return true,
+        }
+        false
+    }
+}
+
 impl Service for State {
     fn new() -> Self {
-        State { visit: 0, step: 0 }
+        Self::default()
     }
     fn listen() {}
 }
@@ -51,7 +175,10 @@ impl Visited for State {
         self.visit
     }
     fn begin(visit: u64) -> Self {
-        State { visit, step: 0 }
+        Self {
+            visit,
+            ..Self::default()
+        }
     }
 }
 
@@ -106,11 +233,7 @@ pub fn start_after_focus() {
                 if marker().is_some_and(|marker| marker.exists()) {
                     return;
                 }
-                let monitor = crate::sources::niri::Niri::read()
-                    .seen
-                    .focused_output
-                    .clone();
-                if let Some(monitor) = monitor {
+                if let Some(monitor) = crate::sources::compositor::focused_output() {
                     /*
                      * offered in the same write that opens it, so the watcher that records
                      * completion never sees the tour offered and gone in between
@@ -158,101 +281,98 @@ fn record(marker: &Path) {
 }
 
 pub fn surface(open: bool, visit: u64) -> Rectangle {
-    let step = State::read().of(visit).step.min(STEP_COUNT - 1);
-    let title = TITLES[step];
-    let body = body(step);
-    let size = view::largest();
-
-    let action_label = if step + 1 < STEP_COUNT {
-        "Continue"
+    let state = State::current(visit);
+    let (title, hint) = PAGES[state.step];
+    let body = if state.failed {
+        "Couldn’t save settings. Try again or skip setup."
+    } else if state.step + 1 == PAGES.len() && state.profile_controls_finish {
+        "Your profile controls the finish. Use Tab and Enter to change motion or skip setup."
     } else {
-        "Finish"
+        hint
     };
-
-    let continue_badge = Rectangle::new()
-        .width(84.0)
-        .height(26.0)
-        .padding(Padding {
-            top: 4.0,
-            bottom: 4.0,
-            left: 12.0,
-            right: 12.0,
-        })
-        .radius(theme::panel_radius(13.0))
-        .fill(theme::island().primary)
-        .cursor(Cursor::Pointer)
-        .align_child(Center, Center)
-        .semantics(|| Semantics::new(Role::Button, "continue"))
-        .on_click(move |button| {
-            if button == Button::Left {
-                if step + 1 < STEP_COUNT {
-                    store(step + 1);
+    let size = view::largest();
+    let roles = theme::island();
+    let width = ((size.width - INSET * 2.0 - 10.0) / 2.0).clamp(1.0, 190.0);
+    let button = |index: usize| {
+        let focused = index == state.focus;
+        let (node, label) = match state.actions()[index] {
+            Action::Next => ("continue", "Continue"),
+            Action::Skip => ("close", "Skip"),
+            Action::Save => (
+                "save",
+                if state.finish.is_some() || state.reduced.is_some() {
+                    "Save and finish"
                 } else {
-                    press();
-                }
-            }
-        })
-        .child(
-            Text::new(action_label)
-                .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_primary)
-                .weight(theme::text::SEMIBOLD),
-        );
-
-    let close_badge = Rectangle::new()
-        .width(84.0)
-        .height(26.0)
-        .padding(Padding {
-            top: 4.0,
-            bottom: 4.0,
-            left: 12.0,
-            right: 12.0,
-        })
-        .radius(theme::panel_radius(13.0))
-        .fill(theme::island().surface_container_high)
-        .cursor(Cursor::Pointer)
-        .align_child(Center, Center)
-        .semantics(|| Semantics::new(Role::Button, "close"))
-        .on_click(|button| {
-            if button == Button::Left {
-                press();
-            }
-        })
-        .child(
-            Text::new("Close")
-                .size(theme::text::LABEL_SMALL)
-                .color(theme::island().on_surface_variant)
-                .weight(theme::text::MEDIUM),
-        );
-
+                    "Finish"
+                },
+            ),
+            Action::Appearance => (
+                "finish",
+                match state.finish {
+                    None => "Finish · Keep current",
+                    Some(Finish::Mono) => "Finish · Mono",
+                    Some(Finish::Paper) => "Finish · Paper",
+                    Some(Finish::Blur) => "Finish · Blur",
+                },
+            ),
+            Action::Motion => (
+                "motion",
+                match state.reduced {
+                    None => "Motion · Keep current",
+                    Some(true) => "Motion · Reduced",
+                    Some(false) => "Motion · Standard",
+                },
+            ),
+        };
+        Rectangle::new()
+            .width(width)
+            .height(34.0)
+            .identity((visit, state.step, node))
+            .radius(theme::panel_radius(17.0))
+            .fill(roles.surface_container_high)
+            .cursor(Cursor::Pointer)
+            .align_child(Center, Center)
+            .border_if(focused)
+            .semantics(|| {
+                Semantics::new(Role::Button, node)
+                    .label(label)
+                    .focused(focused)
+            })
+            .on_click(on_left_only(move || activate(state, index)))
+            .child(
+                Text::new(label)
+                    .size(theme::text::BODY)
+                    .color(roles.on_surface)
+                    .weight(theme::text::SEMIBOLD),
+            )
+    };
+    let mut content = children![
+        Text::new(title)
+            .size(theme::text::TITLE)
+            .color(roles.on_surface)
+            .weight(theme::text::SEMIBOLD),
+        Text::new(body)
+            .size(theme::text::BODY)
+            .color(roles.on_surface_variant)
+            .wrap(),
+    ];
+    let count = state.actions().len();
+    if count % 2 == 1 {
+        content.push(Box::new(button(0)));
+    }
+    for index in (count % 2..count).step_by(2) {
+        content.push(Box::new(
+            Row::new(children![button(index), button(index + 1)]).gap(10.0),
+        ));
+    }
     Rectangle::new()
         .width(size.width)
         .height(size.height)
         .padding(INSET)
         .align_child(Start, Start)
         .semantics(|| Semantics::new(Role::Region, "welcome"))
-        .on_click(|button| {
-            if button == Button::Left {
-                press();
-            }
-        })
-        .child(
-            Column::new(children![
-                Text::new(title)
-                    .size(theme::text::TITLE)
-                    .color(theme::island().on_surface)
-                    .weight(theme::text::SEMIBOLD),
-                Text::new(&body)
-                    .size(theme::text::BODY)
-                    .color(theme::island().on_surface_variant)
-                    .wrap(),
-                Row::new(children![continue_badge, close_badge])
-                    .gap(10.0)
-                    .align(Center),
-            ])
-            .gap(18.0)
-            .align(Center),
-        )
+        .on_click(on_left_only(move || press(visit)))
+        .child(Column::new(content).gap(18.0).align(Center))
         .inert(!open)
 }
 
@@ -262,57 +382,73 @@ pub fn surface(open: bool, visit: u64) -> Rectangle {
  * tour with no deadline. Collapsing and disarming as Escape does, since the press gave OnDemand the
  * focus while the pointer rests on the pill
  */
-fn press() {
-    let Some(monitor) = IslandService::read().expanded_on().map(str::to_owned) else {
+fn press(visit: u64) {
+    let mut island = IslandService::write();
+    if island.visit() != visit || island.surface() != Some(Surface::Welcome) {
+        return;
+    }
+    let Some(monitor) = island.expanded_on().map(str::to_owned) else {
         return;
     };
-
-    let mut island = IslandService::write();
     island.input(&monitor, Input::Collapse, Instant::now());
     island.set_armed(&monitor, false);
 }
 
+fn activate(mut state: State, index: usize) {
+    {
+        let island = IslandService::read();
+        if island.surface() != Some(Surface::Welcome)
+            || island.visit() != state.visit
+            || State::current(state.visit) != state
+        {
+            return;
+        }
+    }
+    state.focus = index;
+    if state.activate(|edits| {
+        file::set_all(edits, &[])
+            .map(drop)
+            .map_err(|error| error.why)
+    }) {
+        press(state.visit);
+    } else {
+        *State::write() = state;
+    }
+}
+
 pub fn key(monitor: &str, key: Key) -> bool {
-    let step = {
+    let mut state = {
         let island = IslandService::read();
         if island.presentation(monitor) != Presentation::Expanded(Surface::Welcome) {
             return false;
         }
-        State::read().of(island.visit()).step
+        State::current(island.visit())
     };
+    let count = state.actions().len();
     match key {
-        Key::Escape => {
-            view::collapse(monitor);
-            true
+        Key::Escape | Key::Character(_) => {
+            press(state.visit);
+            return true;
         }
-        Key::Right | Key::Enter | Key::Space if step + 1 < STEP_COUNT => {
-            store(step + 1);
-            true
+        Key::Enter | Key::Space => {
+            activate(state, state.focus);
+            return true;
         }
-        Key::Right | Key::Enter | Key::Space => {
-            view::collapse(monitor);
-            true
+        Key::Right if state.step + 1 < PAGES.len() => {
+            state.step += 1;
+            state.focus = 0;
         }
-        Key::Left if step > 0 => {
-            store(step - 1);
-            true
+        Key::Left if state.step > 0 => {
+            state.step -= 1;
+            state.focus = 0;
+            state.failed = false;
         }
-        // the tour takes no typing: a character at it was meant for the window beneath, as one at a
-        // held island the pointer never reached (`stray` in `src/view/input.rs`)
-        Key::Character(_) => {
-            view::collapse(monitor);
-            true
-        }
-        _ => false,
+        Key::Right | Key::Down | Key::Tab => state.focus = (state.focus + 1) % count,
+        Key::Up | Key::BackTab => state.focus = (state.focus + count - 1) % count,
+        _ => return false,
     }
-}
-
-fn store(step: usize) {
-    let visit = IslandService::read().visit();
-    let next = State { visit, step };
-    if *State::read() != next {
-        *State::write() = next;
-    }
+    *State::write() = state;
+    true
 }
 
 #[cfg(test)]
@@ -321,6 +457,113 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn only_save_writes_and_a_refusal_keeps_the_choices_for_retry() {
+        let mut state = State::begin(1);
+        while state.step + 1 < PAGES.len() {
+            assert!(!state.activate(|_| panic!()));
+        }
+        assert!(!state.activate(|_| panic!()));
+        assert_eq!(state.edits().len(), 1);
+        state.focus = 1;
+        assert!(!state.activate(|_| panic!()));
+        let draft = state;
+        state.focus = 2;
+        assert!(!state.activate(|_| Err("read-only".into())));
+        assert!(state.failed);
+        assert!(state.activate(|edits| {
+            assert_eq!(
+                edits,
+                vec![
+                    (
+                        settings::path("appearance.finish", None),
+                        Some("mono".into())
+                    ),
+                    (settings::path("reduced_motion", None), Some(true.into()))
+                ]
+            );
+            Ok(())
+        }));
+        assert!(!state.failed);
+        assert_eq!(state.edits(), draft.edits());
+    }
+
+    #[test]
+    fn skip_interruption_and_unchanged_finish_leave_settings_alone() {
+        let mut state = State {
+            step: PAGES.len() - 1,
+            ..State::begin(1)
+        };
+        state.focus = 2;
+        assert!(state.activate(|_| panic!()));
+        state.focus = 1;
+        assert!(!state.activate(|_| panic!()));
+        assert_eq!(state.of(2), State::begin(2));
+        state.focus = 3;
+        assert!(state.activate(|_| panic!()));
+    }
+
+    #[test]
+    fn notebook_keeps_paper_and_only_saves_motion_after_a_profile_change() {
+        let mut state = State {
+            step: PAGES.len() - 1,
+            ..State::begin(1)
+        };
+        assert!(!state.activate(|_| panic!()));
+        assert_eq!(state.finish, Some(Finish::Mono));
+        let mut cfg = config::Config::default();
+        cfg.appearance.profile = Profile::Notebook;
+        cfg.refresh_tone(43_200);
+        assert_eq!(cfg.appearance.finish, Finish::Paper);
+        state = state.with_profile(&cfg.appearance);
+        assert_eq!(
+            state.actions(),
+            &[Action::Motion, Action::Save, Action::Skip]
+        );
+        assert!(!state.activate(|_| panic!()));
+        state.focus = 1;
+        let mut saved = Vec::new();
+        assert!(state.activate(|edits| {
+            saved = edits;
+            Ok(())
+        }));
+        assert_eq!(
+            saved,
+            vec![(settings::path("reduced_motion", None), Some(true.into()))]
+        );
+        state.focus = 2;
+        assert!(state.activate(|_| panic!()));
+        cfg.appearance.profile = Profile::Custom;
+        cfg.appearance.profile_mode = ToneMode::Schedule;
+        assert_eq!(state.with_profile(&cfg.appearance), state);
+        cfg.appearance.profile_mode = ToneMode::Manual;
+        state = state.with_profile(&cfg.appearance);
+        assert_eq!(state.focus, 3);
+        assert!(state.activate(|_| panic!()));
+    }
+
+    #[test]
+    fn rendering_notebook_then_custom_without_input_discards_the_pending_finish() {
+        let mut draft = State {
+            step: PAGES.len() - 1,
+            ..State::begin(42)
+        };
+        assert!(!draft.activate(|_| panic!()));
+        assert_eq!(draft.finish, Some(Finish::Mono));
+        *State::write() = draft;
+
+        let mut appearance = config::Appearance::default();
+        appearance.profile = Profile::Notebook;
+        State::current_for(41, &appearance);
+        assert_eq!(*State::read(), draft);
+        State::current_for(42, &appearance);
+        appearance.profile = Profile::Custom;
+        let current = State::current_for(42, &appearance);
+        assert_eq!(current, *State::read());
+        assert!(current.edits().is_empty());
+        assert_eq!(current.actions()[current.focus], Action::Motion);
+    }
 
     fn temporary(name: &str) -> PathBuf {
         let dir =

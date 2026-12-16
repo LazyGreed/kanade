@@ -138,8 +138,23 @@ pub(super) fn effective_roles(
 ) -> ThemeRoles {
     let wallpaper = palettes.map(|p| p.for_tone(tone).primary);
     shell_roles(palettes, a.finish, tone)
-        .personalized(a, wallpaper)
+        .personalized(a, wallpaper.map(ambient_color))
         .accented(a, wallpaper)
+}
+
+// Cap HSL saturation at one third by mixing toward gray at the same lightness.
+fn ambient_color(color: Color) -> Color {
+    let [r, g, b] = [color.red(), color.green(), color.blue()];
+    let low = r.min(g).min(b);
+    let high = r.max(g).max(b);
+    let sum = u16::from(low) + u16::from(high);
+    let limit = sum.min(510 - sum) as f32 / 3.0;
+    let spread = f32::from(high - low);
+    if spread <= limit {
+        return color;
+    }
+    let gray = (sum / 2) as u8;
+    theme::mix(Color::rgb(gray, gray, gray), color, limit / spread)
 }
 
 fn shell_roles(palettes: Option<&Palettes>, finish: Finish, tone: Tone) -> ThemeRoles {
@@ -778,10 +793,11 @@ mod tests {
             assert_eq!(plain.surface, surface);
             assert_eq!(plain.on_surface, hex("#eeeedd").unwrap());
             let lit = effective_roles(Some(&palettes), &a, tone);
-            assert_eq!(
-                lit.surface,
-                theme::mix(surface, palettes.for_tone(tone).primary, 0.24)
-            );
+            let light = match tone {
+                Tone::Dark => hex("#bbccdd").unwrap(),
+                Tone::Light => palettes.light.primary,
+            };
+            assert_eq!(lit.surface, theme::mix(surface, light, 0.24));
         }
         a.high_contrast = true;
         let protected = effective_roles(Some(&palettes), &a, Tone::Light);
@@ -789,6 +805,34 @@ mod tests {
         a.foreground = None;
         a.ambient = 0;
         assert_eq!(protected, effective_roles(Some(&palettes), &a, Tone::Light));
+    }
+
+    #[test]
+    fn ambient_softens_vivid_wallpaper_without_changing_accents_or_grays() {
+        let palettes = parse(&palette_json("#99ccff")).unwrap();
+        let mut a = Appearance::default();
+        a.surface = Some("#101010".into());
+        a.accent = crate::look::Accent::Wallpaper;
+        a.ambient = 100;
+        let roles = |a: &Appearance| effective_roles(Some(&palettes), a, Tone::Dark);
+        let surface = hex("#101010").unwrap();
+        let lit = roles(&a);
+        assert_eq!(
+            lit.surface,
+            theme::mix(surface, hex("#bbccdd").unwrap(), 0.24)
+        );
+        assert_eq!(lit.primary, palettes.dark.primary);
+
+        a.accent = crate::look::Accent::Custom;
+        a.custom_accent = Some("#ffee99".into());
+        assert_eq!(roles(&a).surface, lit.surface);
+        assert_eq!(roles(&a).primary, hex("#ffee99").unwrap());
+        a.ambient = 0;
+        assert_eq!(roles(&a).surface, surface);
+        for value in [0, 128, 255] {
+            let gray = Color::rgb(value, value, value);
+            assert_eq!(ambient_color(gray), gray);
+        }
     }
 
     #[test]

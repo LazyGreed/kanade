@@ -6,7 +6,9 @@ The overview and dock can show live window contents, including windows on other 
 
 On Niri, Kanade starts a short window cast and reads one frame through PipeWire and GStreamer. This needs Niri’s ScreenCast service, `gst-launch-1.0`, the PipeWire and GL plugins, and working EGL support. Previews are suppressed during other casts reported by Niri. On Umbriel, Kanade uses `grim -T` when the window ID matches a foreign toplevel handle. Neither path copies a screenshot to your clipboard or crops the visible desktop.
 
-Click a window to focus it, or use the arrow keys and press Enter. If the selection is hidden, the first arrow key or Enter reveals it. Escape closes the overview. A pinned overview stays open after selection.
+Click a window to focus it, or use the arrow keys and press Enter. If the selection is hidden, the first arrow key or Enter reveals it. A pinned overview stays open after selection.
+
+Type part of a window title or app ID to filter the overview regardless of case. Press Enter to focus a match. While filtering, you can’t drag windows or use workspace actions. Escape clears the filter, then a second Escape closes the overview.
 
 Use **−** and **+** or press `-` and `+` (or `=`) to change thumbnail size from 60% to 180% in steps of 20 percentage points. You can also scroll over the zoom controls. Scroll up to zoom in or down to zoom out. Click the percentage or press `0` to reset to 100%.
 

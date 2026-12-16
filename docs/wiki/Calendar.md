@@ -4,6 +4,8 @@ Open the month with `kanade calendar open`. Click a date to select it. A dot mar
 
 Press Tab or Enter to focus the selected day’s agenda if it has events. Up and Down select an event. Tab, Enter or Escape returns to the month. Changing days resets selection to the first event. With no calendar files, Enter opens Settings.
 
+For a meeting reminder, hover over the [Island](Island.md) and choose **Join** to open the meeting link. The Peek names recognized providers on the button, such as **Join Zoom**. The countdown changes to **Starting now** for the first five minutes. Later reminders show the start time. End alarms show when the meeting ends.
+
 ## Add a local event
 
 Press `a`, type one line and press Enter to save. Escape cancels. Try these on the selected day, or start with a date to choose another day.

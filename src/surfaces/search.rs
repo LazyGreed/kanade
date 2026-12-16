@@ -5,6 +5,7 @@ use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, Padding, Rectangle, Row, Size, Start, Text, Widget, children,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::icon::Icon;
 use crate::theme::space::TARGET;
@@ -99,32 +100,22 @@ pub(super) fn tail(query: &str, width: f32) -> Text {
         return whole;
     }
 
-    let letters: Vec<char> = query.chars().collect();
-    let shown = |cut: usize| -> String {
-        std::iter::once('\u{2026}')
-            .chain(letters[cut..].iter().copied())
-            .collect()
-    };
+    text(&truncated_tail(query, |shown| fits(&text(shown))))
+}
 
-    /*
-     * each letter left out narrows the text, so the cut that fits is halved into: a probe measures
-     * its candidate once, where trying every cut in turn measured the same letters again and again
-     */
-    let (mut low, mut high) = (1usize, letters.len());
-    let mut cut = letters.len();
-
-    while low <= high {
-        let middle = low + (high - low) / 2;
-
-        if fits(&text(&shown(middle))) {
-            cut = middle;
-            high = middle - 1;
-        } else {
-            low = middle + 1;
-        }
+fn truncated_tail(query: &str, fits: impl Fn(&str) -> bool) -> String {
+    if !fits("…") {
+        return String::new();
     }
 
-    text(&shown(cut))
+    let cuts: Vec<_> = query
+        .grapheme_indices(true)
+        .skip(1)
+        .map(|(i, _)| i)
+        .collect();
+    let first = cuts.partition_point(|&i| !fits(&format!("…{}", &query[i..])));
+    let start = cuts.get(first).copied().unwrap_or(query.len());
+    format!("…{}", &query[start..])
 }
 
 // what it means, `width` by `height` where the list goes: its icon, a title and a detail line
@@ -208,4 +199,23 @@ pub fn settings_pill(monitor: &str, page: &'static str) -> Rectangle {
 pub fn open_settings(monitor: &str, page: &'static str) {
     crate::settings::open(Some(page));
     crate::view::collapse(monitor);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_tail_keeps_whole_graphemes() {
+        // Count scalars so a partial cluster would fit in the smaller budget.
+        for cluster in ["e\u{301}", "\u{1f469}\u{200d}\u{1f4bb}", "界"] {
+            let query = format!("prefix{cluster}末");
+            let width = cluster.chars().count() + 2;
+            let show = |room| truncated_tail(&query, |s| s.chars().count() <= room);
+            assert_eq!(show(width), format!("…{cluster}末"));
+            assert_eq!(show(width - 1), "…末");
+            assert_eq!(show(1), "…");
+            assert_eq!(show(0), "");
+        }
+    }
 }

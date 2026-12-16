@@ -15,17 +15,16 @@ pub struct Source {
     pub chroma: f32,
 }
 
-// no wallpaper known: a cool slate, barely tinted
+// Missing and near-gray sources use the same cool slate.
 pub const NEUTRAL: Source = Source {
     hue: 265.0,
     chroma: 0.0,
 };
 
-// the source chroma at and above which the ramp takes its full tint
-const FULL: f32 = 0.05;
-
-// the share of the tint a grey wallpaper keeps, so the pane never reads as pure grey or black
-const LEAST: f32 = 0.4;
+// Near gray, a single channel rounding error can swing the measured hue.
+const ACHROMATIC: f32 = 0.015;
+const FULL: f32 = 0.10;
+const SLATE_SHARE: f32 = 0.4;
 
 // L and C of the surface, and the lightness of each step above it
 const SURFACE: (f32, f32) = (0.16, 0.05);
@@ -42,9 +41,16 @@ impl Source {
         }
     }
 
-    // how much of the tint the ramp takes, 0.4 to 1
-    fn share(self) -> f32 {
-        (self.chroma / FULL).clamp(LEAST, 1.0)
+    fn ramp(self) -> impl Fn(f32, f32) -> Color {
+        let t = ((self.chroma - ACHROMATIC) / (FULL - ACHROMATIC)).clamp(0.0, 1.0);
+        let weight = t * t * (3.0 - 2.0 * t);
+        // Blend the Oklab axes so hues opposite slate can pass through gray.
+        let slate = SLATE_SHARE * (1.0 - weight);
+        let (slate_b, slate_a) = NEUTRAL.hue.to_radians().sin_cos();
+        let (source_b, source_a) = self.hue.to_radians().sin_cos();
+        let a = slate * slate_a + weight * source_a;
+        let b = slate * slate_b + weight * source_b;
+        move |lightness, chroma| from_oklab(lightness, chroma * a, chroma * b)
     }
 }
 
@@ -53,8 +59,7 @@ impl Source {
  * nearly white, and one accent, `primary`, light enough to stand on the surface
  */
 pub fn roles(source: Source) -> ThemeRoles {
-    let share = source.share();
-    let color = |lightness: f32, chroma: f32| oklch(lightness, chroma * share, source.hue);
+    let color = source.ramp();
     let (lightness, chroma) = SURFACE;
 
     ThemeRoles {
@@ -75,8 +80,7 @@ pub fn roles(source: Source) -> ThemeRoles {
  * surface
  */
 pub fn paper(source: Source) -> ThemeRoles {
-    let share = source.share();
-    let color = |lightness: f32, chroma: f32| oklch(lightness, chroma * share, source.hue);
+    let color = source.ramp();
 
     ThemeRoles {
         primary: color(0.32, 0.075),
@@ -96,12 +100,6 @@ pub fn lit(surface: Color) -> Color {
     let lift = if lightness > 0.6 { 0.018 } else { 0.032 };
 
     from_oklab((lightness + lift).min(1.0), a, b)
-}
-
-fn oklch(lightness: f32, chroma: f32, hue: f32) -> Color {
-    let hue = hue.to_radians();
-
-    from_oklab(lightness, chroma * hue.cos(), chroma * hue.sin())
 }
 
 fn oklab(color: Color) -> [f32; 3] {
@@ -211,6 +209,51 @@ mod tests {
                 );
                 assert!(contrast(ramp.primary, ground) >= 4.5, "{source:?}");
             }
+        }
+    }
+
+    #[test]
+    fn blur_keeps_cool_slate_surfaces_without_a_wallpaper() {
+        assert_eq!(roles(NEUTRAL).surface, Color::rgb(9, 13, 22));
+        assert_eq!(paper(NEUTRAL).surface, Color::rgb(240, 242, 246));
+    }
+
+    #[test]
+    fn tint_is_continuous_across_the_hue_opposite_slate() {
+        for ramp in RAMPS {
+            let primary = |hue| {
+                let source = Source {
+                    hue,
+                    chroma: 0.0575,
+                };
+                let color = ramp(source).primary;
+                [color.red(), color.green(), color.blue()]
+            };
+            for (a, b) in primary(84.99).into_iter().zip(primary(85.01)) {
+                assert!(a.abs_diff(b) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn near_gray_is_hue_independent_and_muted_sources_keep_less_tint() {
+        for ramp in RAMPS {
+            let neutral = ramp(NEUTRAL);
+            for color in [Color::BLACK, Color::WHITE, Color::rgb(127, 129, 128)] {
+                assert_eq!(ramp(Source::of(color)), neutral);
+            }
+            for hue in [30.0, 140.0, 270.0] {
+                let palette = |chroma| ramp(Source { hue, chroma });
+                assert_eq!(palette(ACHROMATIC), neutral);
+                let chroma = |c| Source::of(palette(c).primary).chroma;
+                assert!(chroma(0.05) < chroma(FULL));
+                assert_eq!(palette(FULL), palette(0.25));
+            }
+            // Aligned hues gain chroma throughout the blend. Opposing hues can cancel.
+            let slate = |chroma| ramp(Source { chroma, ..NEUTRAL });
+            let chroma = |c| Source::of(slate(c).primary).chroma;
+            assert!(chroma(0.0) < chroma(0.05));
+            assert!(chroma(0.05) < chroma(FULL));
         }
     }
 

@@ -753,6 +753,14 @@ impl Board {
             .min()
     }
 
+    // A badge change can update a live bar, but cannot start one or extend its lifetime.
+    fn launcher_detail(&mut self, id: &str, detail: String) {
+        if let Some(entry) = self.live.get_mut(id) {
+            entry.job.detail = detail;
+            entry.held = true;
+        }
+    }
+
     // no longer live, done at the full progress it reached, as a finished notification is
     pub fn complete(&mut self, id: &str) -> Result<Job, String> {
         let mut job = self.end(id, Ended::Done, None)?;
@@ -1082,10 +1090,22 @@ pub fn show(
 // ends the live Activity `id` as done at 100%, if it is live: a progress that jumps to its end
 // would otherwise end showing the last step it was told
 pub fn finish(id: &str) {
+    finish_with_detail(id, None);
+}
+
+pub(super) fn launcher_detail(id: &str, detail: String) {
+    BOARD.locked().launcher_detail(id, detail);
+    CHANGED.notify_one();
+}
+
+pub(super) fn finish_with_detail(id: &str, detail: Option<String>) {
     let now = Instant::now();
     let mut board = BOARD.locked();
 
-    if let Ok(job) = board.complete(id) {
+    if let Ok(mut job) = board.complete(id) {
+        if let Some(detail) = detail {
+            job.detail = detail;
+        }
         IslandService::write().post(activity(id, job, Vec::new()), now);
         CHANGED.notify_one();
     }
@@ -1877,6 +1897,21 @@ mod tests {
             assert_eq!(Request::parse(&["start", id, "t"]), None, "{id}");
             assert_eq!(Request::parse(&["end", id]), None, "{id}");
         }
+    }
+
+    #[test]
+    fn launcher_counts_repost_without_extending_or_restarting_progress() {
+        let now = Instant::now();
+        let mut board = Board::new();
+        let id = "launcher.a.desktop";
+        board.start(id, String::from("A"), now).expect("room");
+        board.launcher_detail(id, String::from("2 items"));
+        assert!(board.flush(now).is_empty());
+        assert_eq!(board.flush(now + REPOST)[0].1.detail, "2 items");
+        let stale = Duration::from_secs(60);
+        assert_eq!(board.expire(now + stale, stale), [id]);
+        board.launcher_detail(id, String::from("1 item"));
+        assert!(board.live.is_empty());
     }
 
     #[test]

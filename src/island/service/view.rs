@@ -174,6 +174,13 @@ impl IslandService {
     }
 
     pub fn compact_width(&self, monitor: &str, content: Option<&Content>) -> f32 {
+        // A shown form lays out at its own width, even while fading out. Hit testing
+        // passes None and always needs the Compact segment width.
+        if let Some(content) = content
+            && content.presentation == Presentation::Peek
+        {
+            return geometry::peek_width(content);
+        }
         let island = self.get(monitor);
         if let Some(content) = content
             && island
@@ -484,6 +491,12 @@ impl IslandService {
             .map_or(1.0, |spring| spring.progress(now));
 
         island.content.shown(progress)
+    }
+
+    pub fn media_peek(&self, monitor: &str, now: Instant) -> Option<&(Id, Track)> {
+        let island = self.get(monitor);
+        let peek = island.media_peek.as_ref()?;
+        (!island.shape.as_ref()?.settled(now)).then_some(peek)
     }
 
     pub fn surface_offset(&self, monitor: &str, now: Instant) -> f32 {

@@ -38,7 +38,7 @@ use crate::island::service::IslandService;
 use crate::later::Later;
 use crate::modules;
 use crate::sources::audio::{self as sound, Direction, Mixer, Switching};
-use crate::sources::battery::Remaining;
+use crate::sources::battery::{BatteryLevel, Remaining};
 use crate::sources::bluetooth::{self as bluez, Adapter, Prompt, Request};
 use crate::sources::caffeine;
 use crate::sources::charge_limit::{self, ChargeLimit};
@@ -52,7 +52,7 @@ use crate::sources::privacy::{self, Privacy};
 use crate::sources::system::Radio;
 use crate::sources::wifi::{self as wireless, Join, Networks};
 use crate::theme::space::{INSET, TARGET};
-use crate::theme::{self, DISABLED, radius};
+use crate::theme::{self, radius};
 use crate::tiles::{self, Placed, Size, Tile};
 use crate::view::rise;
 
@@ -69,6 +69,7 @@ use motion::Control;
 // the content's width, which every row fills
 const WIDTH: f32 = geometry::CONTROLS.width - 2.0 * INSET;
 
+const DISABLED: f32 = 0.75;
 const HEADER: f32 = 20.0;
 const GAP: f32 = 8.0;
 
@@ -187,7 +188,17 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
 
 // every target of `focus`'s level, read now
 fn targets(focus: &Focus) -> Vec<Vec<(At, f32)>> {
-    focus.grid(rows(focus.sub.as_ref()), sharing().is_some())
+    let mute = focus.sub.is_none()
+        && modules::on("privacy")
+        && cluster::on()
+        && can_mute(&Privacy::read());
+    focus.grid_with_capture(rows(focus.sub.as_ref()), sharing().is_some(), mute)
+}
+
+fn can_mute(privacy: &Privacy) -> bool {
+    privacy.sensors.as_ref().is_some_and(|s| s.microphone)
+        && modules::on("audio")
+        && !Audio::read().microphone_muted()
 }
 
 /*
@@ -329,7 +340,7 @@ fn header_title() -> Text {
 pub(crate) fn hud_space() -> Option<(f32, f32)> {
     if Focus::read().sub.is_some()
         || (modules::on("privacy") && cluster::on() && Privacy::read().any())
-        || (modules::on("battery") && Remaining::read().said().is_some())
+        || battery().is_some()
     {
         return None;
     }
@@ -339,22 +350,52 @@ pub(crate) fn hud_space() -> Option<(f32, f32)> {
     Some((INSET + title + ICON_GAP, INSET + HEADER + ICON_GAP))
 }
 
+fn battery() -> Option<(Option<u8>, String)> {
+    if !modules::on("battery") {
+        return None;
+    }
+    let percent = BatteryLevel::read().percent;
+    let status = Remaining::read().said();
+    let label = match (percent, status) {
+        (Some(p), Some(status)) => format!("{p}% · {status}"),
+        (Some(p), None) => format!("{p}%"),
+        (None, status) => status?,
+    };
+    Some((percent, label))
+}
+
 fn header(ring: Option<&At>) -> Row {
     let mut header = children![header_title().color(theme::island().on_surface)];
 
     // the dots only mark a capture, so the apps behind them are named here
     if modules::on("privacy") && cluster::on() {
-        header.extend(capturing(&Privacy::read(), ring == Some(&At::Stop)));
+        header.extend(capturing(&Privacy::read(), ring));
     }
 
     // Give capture names and Stop sharing the full header when privacy is active.
-    if let Some(left) = (header.len() == 1 && modules::on("battery"))
-        .then(|| Remaining::read().said())
-        .flatten()
+    if header.len() == 1
+        && let Some((percent, label)) = battery()
     {
         header.push(Box::new(Rectangle::new().width(Parent).height(HEADER)));
+        if let Some(percent) = percent {
+            let roles = theme::island();
+            header.push(Box::new(
+                Rectangle::new()
+                    .width(32.0)
+                    .height(6.0)
+                    .radius(3.0)
+                    .fill(roles.surface_container_high)
+                    .child(
+                        Rectangle::new()
+                            .width(32.0 * f32::from(percent) / 100.0)
+                            .height(6.0)
+                            .radius(3.0)
+                            .fill(roles.primary),
+                    ),
+            ));
+        }
         header.push(Box::new(
-            Text::new(left)
+            Text::new(label)
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface_variant)
                 .weight(theme::text::MEDIUM),
@@ -396,7 +437,7 @@ fn pencil(ring: bool) -> Rectangle {
  * capture; niri cannot say who casts, so a cast is a window's or a screen's and no app's. At the
  * end Stop sharing, only while a PipeWire cast runs, `ring` saying the ring is on it
  */
-fn capturing(privacy: &Privacy, ring: bool) -> Option<Box<dyn Widget>> {
+fn capturing(privacy: &Privacy, ring: Option<&At>) -> Option<Box<dyn Widget>> {
     if !privacy.any() {
         return None;
     }
@@ -424,9 +465,30 @@ fn capturing(privacy: &Privacy, ring: bool) -> Option<Box<dyn Widget>> {
         ));
     }
 
-    if sharing().is_some() {
+    let mute = can_mute(privacy);
+    let stop_cast = !privacy.sessions.is_empty();
+    if mute || stop_cast {
         row.push(Box::new(Rectangle::new().width(Parent).height(HEADER)));
-        row.push(Box::new(stop(ring)));
+    }
+    if mute {
+        row.push(Box::new(
+            Rectangle::new()
+                .width(HEADER)
+                .height(HEADER)
+                .radius(HEADER / 2.0)
+                .fill(theme::island().surface_container_high)
+                .align_child(Center, Center)
+                .border_if(ring == Some(&At::MuteMic))
+                .cursor(Cursor::Pointer)
+                .semantics(|| {
+                    Semantics::new(Role::Button, "mute-mic").label("Mute default microphone")
+                })
+                .on_click(super::on_left(|| click(Act::Press(At::MuteMic))))
+                .child(Icon::MicrophoneMuted.draw(14.0)),
+        ));
+    }
+    if stop_cast {
+        row.push(Box::new(stop(ring == Some(&At::Stop))));
     }
 
     Some(Box::new(Row::new(row).width(Parent).gap(6.0).align(Center)))
@@ -1330,17 +1392,16 @@ fn profiles(ring: Option<&At>) -> Rectangle {
         .align_child(Center, Center)
         .child(Icon::Bolt.draw(20.0));
 
-    let row = Rectangle::new()
+    let bolt = if profiles.available.is_empty() {
+        bolt.opacity(DISABLED)
+    } else {
+        bolt
+    };
+    Rectangle::new()
         .width(WIDTH)
         .height(TRACK)
         .align_child(Start, Center)
-        .child(Row::new(children![bolt, track]).gap(ICON_GAP).align(Center));
-
-    if profiles.available.is_empty() {
-        row.opacity(DISABLED)
-    } else {
-        row
-    }
+        .child(Row::new(children![bolt, track]).gap(ICON_GAP).align(Center))
 }
 
 fn segment(profile: Profile, width: f32, active: bool, available: bool, ring: bool) -> Rectangle {
@@ -1668,6 +1729,12 @@ fn act(focus: Focus, act: Act, visit: u64) -> Focus {
  */
 fn press(focus: Focus, at: At, visit: u64) -> Focus {
     let switched = match at {
+        At::MuteMic => {
+            if modules::on("privacy") && cluster::on() && can_mute(&Privacy::read()) {
+                Audio::set_microphone_muted(true);
+            }
+            None
+        }
         At::Stop => {
             if let Some(sessions) = sharing() {
                 privacy::stop_sharing(&sessions);
@@ -1951,6 +2018,21 @@ pub fn follow() {
 mod tests {
     use super::*;
     use crate::island::presentation::Input;
+
+    #[test]
+    fn microphone_shortcut_keeps_stop_and_edit_reachable() {
+        let focus = Focus::default();
+        let header = |mute| {
+            focus
+                .grid_with_capture(vec![], true, mute)
+                .remove(0)
+                .into_iter()
+                .map(|(at, _)| at)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(header(true), [At::MuteMic, At::Stop, At::Edit]);
+        assert_eq!(header(false), [At::Stop, At::Edit]);
+    }
 
     #[test]
     fn paper_focus_follows_the_drawn_switch_fill_in_both_directions() {

@@ -25,6 +25,7 @@ mod focus;
 mod model;
 mod reply;
 mod swipe;
+mod undo;
 
 #[cfg(test)]
 mod tests;
@@ -143,6 +144,8 @@ pub fn fit() {
 
 // at start: the body follows the notifications and the stacks open from now on
 pub fn start() {
+    service::watch::<Notifications>(undo::prune);
+    service::watch::<undo::Pending>(fit);
     service::watch::<Notifications>(fit);
     service::watch::<Daemon>(fit);
     service::watch::<Focus>(fit);

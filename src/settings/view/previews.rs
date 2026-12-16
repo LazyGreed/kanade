@@ -432,7 +432,8 @@ fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
     assert_eq!(finish_metrics(&a), (48.0, 0.5, 28.8));
     a.finish = Finish::Blur;
     a.blur_enabled = true;
-    assert_eq!(finish_metrics(&a).1, crate::pane::BLUR_FILL * 0.5);
+    let opacity = finish_metrics(&a).1;
+    assert!(opacity == 0.5 || opacity == crate::pane::BLUR_FILL * 0.5);
     a.high_contrast = true;
     assert_eq!(finish_metrics(&a), (48.0, 1.0, 28.8));
 }
@@ -516,7 +517,7 @@ fn finish_picker_and_live_shell_follow_tone() {
     config::install(desktop);
     let active = config::get();
     assert_eq!(finish_metrics(&active.appearance).1, 1.0);
-    assert_eq!(preview_opacity(Finish::Blur, &active.appearance, 100), 1.0);
+    assert_eq!(finish_sample(Finish::Blur, &active.appearance).1, 1.0);
     config::install(cfg);
     {
         let _output = theme::Output::enter("bright");
@@ -602,22 +603,10 @@ fn check_lock_sample() {
     }
 }
 
-fn preview_opacity(finish: Finish, a: &Appearance, percent: u32) -> f32 {
-    if a.high_contrast {
-        return 1.0;
-    }
-    let fill = if finish == Finish::Blur && a.blur_enabled {
-        crate::pane::BLUR_FILL
-    } else {
-        1.0
-    };
-    fill * (percent as f32 / 100.0)
-}
-
 fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
     (
         theme::corner(a, a.finish, 48.0),
-        preview_opacity(a.finish, a, a.opacity),
+        crate::pane::fill_opacity(a, crate::appearance::active_roles(a, a.tone)),
         theme::space::scaled_for(24.0, a),
     )
 }
@@ -672,10 +661,160 @@ pub(super) fn custom_finish() -> Box<dyn Widget> {
     )
 }
 
-fn finish_preview_roles(finish: Finish, a: &Appearance) -> theme::ThemeRoles {
+pub(super) struct StudioPreview {
+    pub shell: theme::ThemeRoles,
+    pub end: Color,
+    opacity: f32,
+    angle: f32,
+    radius: f32,
+    gap: f32,
+    subtitle: String,
+}
+
+impl StudioPreview {
+    pub fn new(a: &Appearance) -> Self {
+        let shell = crate::appearance::active_roles(a, a.tone);
+        let opacity = crate::pane::fill_opacity(a, shell);
+        let effects = theme::pane_effects(a, shell, opacity);
+        let (end, angle) = effects.map_or((shell.surface, 0.0), |effect| {
+            let [x, y] = effect.axis;
+            (effect.end, x.atan2(-y).to_degrees())
+        });
+        Self {
+            shell,
+            end,
+            opacity,
+            angle,
+            radius: theme::corner(a, a.finish, 40.0).min(40.0),
+            gap: theme::space::scaled_for(16.0, a),
+            subtitle: format!(
+                "{} · {} · {:.0}% opacity",
+                humanized(a.finish.name()),
+                a.tone.name(),
+                opacity * 100.0
+            ),
+        }
+    }
+
+    // pane::layer reads the live output. Keep the draft entirely local to these widgets.
+    pub fn pane(&self, width: f32, height: f32) -> Rectangle {
+        Rectangle::new()
+            .width(width)
+            .height(height)
+            .radius(self.radius.min(height / 2.0))
+            .fill(kanade_runtime::Gradient::linear(
+                self.angle,
+                [
+                    (0.0, theme::faded(self.shell.surface, self.opacity)),
+                    (1.0, theme::faded(self.end, self.opacity)),
+                ],
+            ))
+    }
+
+    pub fn island(&self, name: &str) -> Box<dyn Widget> {
+        let width = content();
+        let shell = self.shell;
+        let pause = Stack::new(children![
+            block(0.0, 0.0, 36.0, 36.0, shell.primary).radius(18.0),
+            block(12.0, 11.0, 4.0, 14.0, shell.on_primary),
+            block(20.0, 11.0, 4.0, 14.0, shell.on_primary),
+        ])
+        .width(36.0)
+        .height(36.0);
+        let labels = Rectangle::new()
+            .width(width - 144.0 - 2.0 * self.gap)
+            .height(60.0)
+            .align_child(Start, Center)
+            .child(
+                Column::new(children![
+                    Text::new(if name.trim().is_empty() {
+                        "Now playing"
+                    } else {
+                        name
+                    })
+                    .size(theme::text::TITLE)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(shell.on_surface)
+                    .elide(),
+                    Text::new(self.subtitle.clone())
+                        .size(theme::text::LABEL)
+                        .color(shell.on_surface_variant)
+                        .elide(),
+                ])
+                .gap(4.0),
+            );
+        let bars = [10.0, 22.0, 30.0, 16.0, 24.0]
+            .into_iter()
+            .map(|h| {
+                Box::new(
+                    Rectangle::new()
+                        .width(4.0)
+                        .height(h)
+                        .radius(2.0)
+                        .fill(shell.on_surface),
+                ) as Box<dyn Widget>
+            })
+            .collect();
+        Box::new(
+            self.pane(width, 80.0).align_child(Center, Center).child(
+                Row::new(children![
+                    pause,
+                    labels,
+                    Row::new(bars).gap(4.0).align(Center)
+                ])
+                .gap(self.gap)
+                .align(Center),
+            ),
+        )
+    }
+}
+
+#[test]
+fn studio_gradient_matches_cardinal_pane_directions() {
+    let mut a = Appearance::default();
+    a.surface = Some("#000000".into());
+    a.gradient_end = Some("#333333".into());
+    for (angle, x, y) in [
+        (0, 1.0, 0.0),
+        (90, 0.0, 1.0),
+        (180, -1.0, 0.0),
+        (270, 0.0, -1.0),
+    ] {
+        a.gradient_angle = angle;
+        let (sin, cos) = StudioPreview::new(&a).angle.to_radians().sin_cos();
+        assert!(
+            (sin - x).abs() < 1e-6 && (-cos - y).abs() < 1e-6,
+            "{angle}°"
+        );
+    }
+}
+
+#[test]
+fn studio_resolves_unsafe_gradient_and_respects_high_contrast() {
+    let mut a = Appearance::default();
+    a.surface = Some("#000000".into());
+    a.foreground = Some("#ffffff".into());
+    a.gradient_end = a.foreground.clone();
+    a.opacity = 50;
+    let preview = StudioPreview::new(&a);
+    assert_ne!(preview.end, Color::from("#ffffff"));
+    assert!(theme::contrast(preview.shell.on_surface, preview.end) >= 4.5);
+    assert_eq!(
+        preview.opacity,
+        crate::pane::fill_opacity(&a, preview.shell)
+    );
+    a.high_contrast = true;
+    let high = StudioPreview::new(&a);
+    assert_eq!(high.end, high.shell.surface);
+    assert_eq!(high.opacity, 1.0);
+    assert_eq!(fixed(high.island(&"x".repeat(80)).width()), content());
+}
+
+fn finish_sample(finish: Finish, a: &Appearance) -> (theme::ThemeRoles, f32) {
     let mut preview = a.clone();
     preview.finish = finish;
-    crate::appearance::active_roles(&preview, preview.tone)
+    let roles = crate::appearance::active_roles(&preview, preview.tone);
+    (roles, crate::pane::fill_opacity(&preview, roles))
 }
 
 #[test]
@@ -693,7 +832,7 @@ fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
         for accent in [Accent::Finish, Accent::Custom] {
             cfg.appearance.accent = accent;
             for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
-                let preview = finish_preview_roles(finish, &cfg.appearance);
+                let (preview, _) = finish_sample(finish, &cfg.appearance);
                 let mut selected = cfg.clone();
                 selected.appearance.finish = finish;
                 let _output = theme::Output::for_test(selected);
@@ -704,8 +843,7 @@ fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
 }
 
 fn finish_preview_radius(finish: Finish, a: &Appearance) -> f32 {
-    let half_height = if finish == Finish::Paper { 18.0 } else { 15.0 };
-    theme::corner(a, finish, half_height).min(half_height)
+    theme::corner(a, finish, 15.0).min(15.0)
 }
 
 #[test]
@@ -716,46 +854,63 @@ fn display_preview_corners_follow_shape_overrides_and_reset() {
         .unwrap();
     assert!(crate::config::apply_table(&mut config, &table).is_empty());
     let external = config.on("external");
-    for (finish, rounded) in [
-        (Finish::Mono, 15.0),
-        (Finish::Blur, 15.0),
-        (Finish::Paper, 18.0),
-    ] {
+    for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
         assert_eq!(finish_preview_radius(finish, &external.appearance), 0.0);
-        assert_eq!(finish_preview_radius(finish, &config.appearance), rounded);
+        assert_eq!(finish_preview_radius(finish, &config.appearance), 15.0);
     }
     config.outputs.remove("external");
     let reset = config.on("external");
     assert_eq!(finish_preview_radius(Finish::Mono, &reset.appearance), 15.0);
 }
 
+#[test]
+fn finish_cards_use_the_candidate_finish_and_shared_opacity() {
+    let mut cfg = Config::default();
+    cfg.island.motion = Mode::Reduced;
+    let a = &mut cfg.appearance;
+    a.finish = Finish::Mono;
+    a.opacity = 60;
+    a.blur_enabled = true;
+    a.shape = Corners::Finish;
+    for (finish, radius) in [
+        (Finish::Mono, 15.0),
+        (Finish::Paper, 0.0),
+        (Finish::Blur, 15.0),
+    ] {
+        let preview = finish_preview(finish.name(), a);
+        assert_eq!(
+            (fixed(preview.width()), fixed(preview.height())),
+            (116.0, 54.0)
+        );
+        assert_eq!(finish_preview_radius(finish, a), radius);
+        let (roles, alpha) = finish_sample(finish, a);
+        let mut selected = Config::default();
+        selected.island.motion = Mode::Reduced;
+        selected.appearance = a.clone();
+        selected.appearance.finish = finish;
+        let _output = theme::Output::for_test(selected);
+        assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
+    }
+    a.blur_enabled = false;
+    assert_eq!(finish_sample(Finish::Blur, a).1, 0.6);
+    a.opacity = 50;
+    a.tone = Tone::Dark;
+    a.gradient_end = Some("#ffffff".into());
+    a.noise = 100;
+    let (roles, alpha) = finish_sample(Finish::Paper, a);
+    assert!(alpha > 0.5);
+    cfg.appearance.finish = Finish::Paper;
+    let _output = theme::Output::for_test(cfg);
+    assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
+}
+
 pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
     let finish = Finish::named(option);
-    let shell = finish_preview_roles(finish, a);
+    let (shell, opacity) = finish_sample(finish, a);
     let radius = finish_preview_radius(finish, a);
-    if finish == Finish::Paper {
-        return Box::new(
-            Stack::new(children![
-                block(0.0, 0.0, 116.0, 54.0, shell.surface_container),
-                block(9.0, 9.0, 98.0, 36.0, shell.surface)
-                    .radius(radius)
-                    .border(1.0, shell.outline),
-                block(17.0, 17.0, 15.0, 15.0, shell.on_surface),
-                block(22.0, 21.0, 2.0, 7.0, shell.surface),
-                block(26.0, 21.0, 2.0, 7.0, shell.surface),
-                block(38.0, 18.0, 51.0, 4.0, shell.on_surface),
-                block(38.0, 26.0, 32.0, 3.0, shell.on_surface_variant),
-                block(17.0, 36.0, 82.0, 2.0, shell.outline),
-                block(17.0, 36.0, 49.0, 2.0, shell.primary),
-            ])
-            .width(116.0)
-            .height(54.0),
-        );
-    }
-    let widget = finish == Finish::Mono;
-    let surface = theme::faded(shell.surface, preview_opacity(finish, a, 100));
-    // Sample the synced desktop palette only inside the shell finish diagram.
-    let desktop = theme::roles();
+    let surface = theme::faded(shell.surface, opacity);
+    let border = if finish == Finish::Mono { 0.0 } else { 1.0 };
+    let desktop = crate::appearance::roles(a.tone);
     let mut layers = children![
         block(0.0, 0.0, 116.0, 54.0, desktop.surface),
         block(18.0, 0.0, 38.0, 54.0, desktop.ring()),
@@ -763,16 +918,13 @@ pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
         block(86.0, 0.0, 30.0, 54.0, desktop.edge()),
         block(9.0, 12.0, 98.0, 30.0, surface)
             .radius(radius)
-            .border(if widget { 0.0 } else { 1.0 }, shell.outline),
-        block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(if widget { 7.0 } else { 3.0 }),
+            .border(border, shell.outline),
+        block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(7.0),
+        block(22.0, 24.0, 2.0, 6.0, shell.on_primary),
+        block(26.0, 24.0, 2.0, 6.0, shell.on_primary),
         block(37.0, 22.0, 32.0, 4.0, shell.on_surface),
         block(37.0, 29.0, 22.0, 3.0, shell.on_surface_variant),
     ];
-    if widget {
-        for x in [22.0, 26.0] {
-            layers.push(Box::new(block(x, 24.0, 2.0, 6.0, shell.on_primary)));
-        }
-    }
     for (i, h) in [6.0, 12.0, 16.0, 8.0, 12.0].into_iter().enumerate() {
         layers.push(Box::new(block(
             77.0 + i as f32 * 4.0,

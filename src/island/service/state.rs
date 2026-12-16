@@ -1,5 +1,18 @@
 use super::*;
 
+fn activity_layout(layout: &'static str, frame: &Frame) -> &'static str {
+    let ongoing = frame
+        .primary
+        .as_ref()
+        .filter(|a| Frame::browsable(a))
+        .map(Activity::kind);
+    match (layout, ongoing) {
+        ("media", Some(Kind::Media)) | ("timers", Some(Kind::Timer)) => "expanded",
+        ("media" | "timers", _) => "auto",
+        _ => layout,
+    }
+}
+
 impl IslandService {
     /*
      * a Preempt Activity arriving collapses the open Surface it shows on, an
@@ -547,7 +560,38 @@ impl IslandService {
             .map(Activity::id);
         let index = ids.iter().position(|id| Some(*id) == current).unwrap_or(0);
         let step = if backwards { ids.len() - 1 } else { 1 };
-        let next = ids[(index + step) % ids.len()];
+        self.select_activity(monitor, ids[(index + step) % ids.len()], now);
+    }
+
+    pub fn reveal_overflow(&mut self, monitor: &str, now: Instant) {
+        if self.overview() || self.expanded(monitor) || self.presentations.auth_open() {
+            return;
+        }
+        let mut stack = self.stack(monitor, now, false);
+        if self.floats(monitor, &stack) {
+            stack = self.stack(monitor, now, true);
+        }
+        if !stack.primary.as_ref().is_some_and(Frame::browsable) {
+            return;
+        }
+        let selected = self.get(monitor).selected.as_ref();
+        let visible = stack.clone().select(selected);
+        let entries = &stack.satellites;
+        // Continue past the selected entry so repeated clicks reach every hidden activity.
+        let start = entries
+            .iter()
+            .position(|a| Some(a.id()) == selected)
+            .map_or(0, |i| i + 1);
+        if let Some(next) = entries[start..].iter().chain(&entries[..start]).find(|a| {
+            Frame::browsable(a)
+                && Some(a.id()) != selected
+                && !visible.satellites.iter().any(|shown| shown.id() == a.id())
+        }) {
+            self.select_activity(monitor, next.id(), now);
+        }
+    }
+
+    fn select_activity(&mut self, monitor: &str, next: &Id, now: Instant) {
         self.presentations.browse(monitor, next);
         let island = self.island(monitor);
         island.selected = Some(next.clone());
@@ -640,7 +684,8 @@ impl IslandService {
         self.untouched.can_browse = browsable(&untouched);
         let untouched_satellite = untouched.satellites.first().cloned();
 
-        self.presentations.set_frame(None, &untouched, self.layout);
+        self.presentations
+            .set_frame(None, &untouched, activity_layout(self.layout, &untouched));
 
         let frames: Vec<_> = self
             .islands
@@ -661,7 +706,7 @@ impl IslandService {
 
         for (monitor, frame, _) in &frames {
             self.presentations
-                .set_frame(Some(monitor), frame, self.layout);
+                .set_frame(Some(monitor), frame, activity_layout(self.layout, frame));
         }
 
         /*
@@ -872,5 +917,48 @@ impl IslandService {
         self.islands
             .entry(monitor.to_owned())
             .or_insert_with(|| self.untouched.clone())
+    }
+}
+
+#[test]
+fn activity_layout_tracks_the_primary_and_yields_to_alerts() {
+    use super::super::activity::fixture::persistent;
+
+    let now = Instant::now();
+    for motion in [Mode::Spring, Mode::Reduced] {
+        let mut island = IslandService::for_inspection(
+            Timings {
+                motion,
+                ..Timings::default()
+            },
+            Hang::default(),
+            now,
+        );
+        let media = persistent(Id::new(Kind::Media, "player"), Priority::Media);
+        let timer = persistent(Id::new(Kind::Timer, "tea"), Priority::Ongoing);
+        let alert = persistent(Id::new(Kind::Timer, "alarm"), Priority::Critical);
+        island.post(media.clone(), now);
+        island.layout = "media";
+        island.sync(now);
+        assert_eq!(island.presentation("inspection"), Presentation::Peek);
+        assert_eq!(island.presentation("other"), Presentation::Peek);
+        island.post(timer.clone(), now);
+        assert_eq!(island.presentation("inspection"), Presentation::Split);
+        island.layout = "timers";
+        island.sync(now);
+        assert_eq!(island.presentation("inspection"), Presentation::Peek);
+        island.post(alert.clone(), now);
+        assert_eq!(island.presentation("inspection"), Presentation::Split);
+        assert_eq!(
+            island.frame("inspection", now).primary.as_ref(),
+            Some(&alert)
+        );
+        island.withdraw(alert.id(), now);
+        assert_eq!(island.presentation("inspection"), Presentation::Peek);
+        island.withdraw(timer.id(), now);
+        assert_eq!(island.presentation("inspection"), Presentation::Compact);
+        island.withdraw(media.id(), now);
+        assert_eq!(island.presentation("inspection"), Presentation::Rest);
+        assert_eq!(island.deadline(), None);
     }
 }

@@ -6,8 +6,10 @@ mod body;
 mod shader;
 
 pub use self::blob::{Dot, blob};
-pub use self::blur::{FILL as BLUR_FILL, behind as blurred, blurs};
+#[cfg(test)]
+pub use self::blur::FILL as BLUR_FILL;
 pub(crate) use self::blur::{banner_shadows, island_shadows};
+pub use self::blur::{behind as blurred, blurs};
 pub use self::body::{Body, Join};
 pub use self::shader::{shader, shadow_shader};
 
@@ -59,10 +61,11 @@ pub(crate) fn tray_layer(pane: Pane) -> Rectangle {
 
 fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
     let roles = theme::island();
+    let a = &theme::current().appearance;
     let mut values = shader_values_for(
         &pane,
         roles,
-        blur::translucent(),
+        blur::translucent(a),
         theme::pane_edge(),
         theme::pane_rim(),
         theme::pane_outer_border(),
@@ -70,8 +73,8 @@ fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
     if tray {
         values[BODY_ROW + 2][2] = 1.0;
     }
-    values[FILL_ROW][3] *= theme::pane_opacity();
-    if let Some(effects) = theme::pane_effects(roles, values[FILL_ROW][3]) {
+    values[FILL_ROW][3] *= theme::pane_opacity(a);
+    if let Some(effects) = theme::pane_effects(a, roles, values[FILL_ROW][3]) {
         values[FILL_ROW][3] = effects.opacity;
         let [x, y] = effects.axis;
         let span = (x.abs() * pane.width + y.abs() * pane.height).max(f32::EPSILON);
@@ -157,10 +160,18 @@ fn shader_values_for(
  */
 pub fn body_fill() -> Color {
     let roles = theme::island();
-    let base = if blur::translucent() { blur::FILL } else { 1.0 };
-    let opacity = base * theme::pane_opacity();
-    let alpha = theme::pane_effects(roles, opacity).map_or(opacity, |effects| effects.opacity);
+    let alpha = fill_opacity(&theme::current().appearance, roles);
     theme::faded(roles.surface, alpha)
+}
+
+pub(crate) fn fill_opacity(a: &crate::config::Appearance, roles: theme::ThemeRoles) -> f32 {
+    let base = if blur::translucent(a) {
+        blur::FILL
+    } else {
+        1.0
+    };
+    let opacity = base * theme::pane_opacity(a);
+    theme::pane_effects(a, roles, opacity).map_or(opacity, |effects| effects.opacity)
 }
 
 fn rgba(color: Color) -> [f32; 4] {
@@ -226,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn paper_has_only_a_flat_fill_and_a_rule() {
+    fn paper_keeps_its_rule_without_glass_lighting() {
         let pane = Pane {
             width: 440.0,
             height: 224.0,

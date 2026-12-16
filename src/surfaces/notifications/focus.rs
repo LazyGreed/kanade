@@ -14,7 +14,8 @@ use crate::view;
 use super::super::ring::Ring;
 use super::super::store;
 use super::model::{CardKey, Entry, Filter, Press, rows};
-use super::reply::{reply_field, typing};
+use super::reply::{Field, SLOTS, reply_field, typing};
+use super::undo;
 use super::{
     ACTIONS, CARD, FOOTER, HEAD, HEADER, REPLY, SEARCH, SNOOZE_MINUTES, STACK, STATE, WHEEL,
     card_gap, room, section_gap,
@@ -390,6 +391,16 @@ pub fn key(monitor: &str, key: Key) -> bool {
             typing(monitor);
             return true;
         }
+        Key::Shortcut('z')
+            if !searching && !(0..SLOTS).any(|slot| TextInput::is_focused(Field(slot).name())) =>
+        {
+            let Some(due) = undo::latest() else {
+                return false;
+            };
+            run(monitor, Press::Undo(due));
+            typing(monitor);
+            return true;
+        }
         Key::Shortcut('k') => {
             run(monitor, Press::Critical);
             typing(monitor);
@@ -551,17 +562,14 @@ fn run(monitor: &str, press: Press) {
         Press::LiveOpen => view::open(monitor, Surface::Controls, false),
         Press::Live { id, serial, key } => live::act(&key, &format!("{id}#{serial}")),
         Press::None => {}
-        Press::Dismiss(card) => Notifications::dismiss_version(card.id, card.version),
+        Press::Dismiss(card) => undo::dismiss(vec![card]),
         Press::Snooze(card) => Notifications::snooze(
             card.id,
             card.version,
             Instant::now() + Duration::from_secs(SNOOZE_MINUTES * 60),
         ),
-        Press::DismissAll(cards) => {
-            for card in cards {
-                Notifications::dismiss_version(card.id, card.version);
-            }
-        }
+        Press::DismissAll(cards) => undo::dismiss(cards),
+        Press::Undo(due) => undo::restore(due),
         Press::Reply(card) => {
             if card.current()
                 && let Some(field) = reply_field(monitor, card)

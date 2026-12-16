@@ -51,9 +51,10 @@ pub enum Subsurface {
 // what the ring can be on, by what it is rather than where, so a network moving keeps it
 #[derive(Debug, Clone, PartialEq)]
 pub enum At {
-    // the top level: the header's Stop sharing while a PipeWire cast runs and its pencil, which
+    // the top level: the header's mute and Stop sharing controls and its pencil, which
     // arranges the tiles, then a radio's switch's knob and the rest of its tile, which opens its
     // sub-surface
+    MuteMic,
     Stop,
     Edit,
     WifiSwitch,
@@ -171,7 +172,12 @@ impl Service for Focus {
  * Up and Down go to the nearest one. `rows` are a sub-surface's, top first, under its header, or at
  * the top level the tiles'; `stop` says a cast can be stopped
  */
-fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<Vec<(At, f32)>> {
+fn grid(
+    sub: Option<&Subsurface>,
+    rows: Vec<Vec<(At, f32)>>,
+    stop: bool,
+    mute: bool,
+) -> Vec<Vec<(At, f32)>> {
     match sub {
         // `rows` are the tiles' rows, then the sliders and the profiles
         None => {
@@ -180,6 +186,9 @@ fn grid(sub: Option<&Subsurface>, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<
             // the header's, above the rest and apart from where the ring starts
             let mut header = Vec::new();
 
+            if mute {
+                header.push((At::MuteMic, if stop { 0.62 } else { 0.90 }));
+            }
             if stop {
                 header.push((At::Stop, 0.8));
             }
@@ -237,8 +246,18 @@ impl Focus {
      * the targets of the level this focus is on. Taken from the focus itself, never a stored one,
      * which may be an earlier visit's sub-surface while this visit starts at the top level
      */
+    pub fn grid_with_capture(
+        &self,
+        rows: Vec<Vec<(At, f32)>>,
+        stop: bool,
+        mute: bool,
+    ) -> Vec<Vec<(At, f32)>> {
+        grid(self.sub.as_ref(), rows, stop, mute)
+    }
+
+    #[cfg(test)]
     pub fn grid(&self, rows: Vec<Vec<(At, f32)>>, stop: bool) -> Vec<Vec<(At, f32)>> {
-        grid(self.sub.as_ref(), rows, stop)
+        self.grid_with_capture(rows, stop, false)
     }
 
     // a listing sub-surface: its header, then rows that scroll

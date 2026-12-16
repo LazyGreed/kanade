@@ -63,7 +63,7 @@ impl<'a> Scope<'a> {
             Self::Calculate(term) => Calculator.find(term),
             Self::Files(term) if !term.is_empty() && modules::on("files-surface") => combined(term),
             Self::Recent(term) | Self::Files(term) if modules::on("files-surface") => {
-                provider::ordered(files(&Shelf::read().files, term), term)
+                ordered_files(files(&Shelf::read().files, term), term)
             }
             Self::Clips(term) if !term.is_empty() && modules::on("clipboard-surface") => {
                 clips(Clipboard::read().entries(), term)
@@ -178,9 +178,27 @@ fn merged(recent: &[Recent], local: &[Recent], term: &str) -> Vec<Answer> {
         term,
         "Local",
     ));
-    let mut answers = provider::ordered(answers, term);
+    let mut answers = ordered_files(answers, term);
     answers.truncate(64);
     answers
+}
+
+fn ordered_files(answers: Vec<Answer>, term: &str) -> Vec<Answer> {
+    let mut answers = provider::ordered(answers, term);
+    if !term.is_empty() {
+        let term = term.to_lowercase();
+        answers.sort_by_cached_key(|answer| (answer.fit, !exact_stem(answer, &term)));
+    }
+    answers
+}
+
+pub(super) fn exact_stem(answer: &Answer, lowercase_term: &str) -> bool {
+    answer.fit == Fit::Prefix
+        && matches!(answer.action, Action::File(_))
+        && Path::new(&answer.title)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.to_lowercase() == lowercase_term)
 }
 
 fn files(recent: &[Recent], term: &str) -> Vec<Answer> {
@@ -229,6 +247,7 @@ fn clips(entries: &[Entry], term: &str) -> Vec<Answer> {
 mod tests {
     use super::*;
     use crate::sources::clipboard::Content;
+    use crate::surfaces::launcher::rank::learned_first;
 
     #[test]
     fn history_requires_a_scope_and_search_text() {
@@ -279,6 +298,27 @@ mod tests {
         assert_eq!(ranked[1].detail, "Recent · Desktop");
         assert_eq!(ranked[2].detail, "Local · Downloads");
         assert!(merged(&recent, &local, "missing").is_empty());
+    }
+
+    #[test]
+    fn exact_stems_outrank_longer_prefixes_but_follow_literal_names() {
+        let [prefix, stem, literal] =
+            ["rePorting.pdf", "Report.pdf", "report"].map(|name| Recent {
+                name: name.into(),
+                folder: "Docs".into(),
+                path: format!("/Docs/{name}").into(),
+                modified: 0,
+            });
+        let answers = merged(&[prefix], &[stem, literal], "REPORT");
+        assert_eq!(
+            answers.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+            ["report", "Report.pdf", "rePorting.pdf"]
+        );
+
+        // The global scorer rewards the camel-case boundary in rePorting.
+        let mut ranked = provider::ordered(answers, "REPORT");
+        learned_first(&mut ranked, "REPORT", 0, &Default::default());
+        assert_eq!(ranked[1].title, "Report.pdf");
     }
 
     #[test]

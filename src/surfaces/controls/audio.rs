@@ -32,7 +32,7 @@ enum Line<'a> {
     Microphone,
     Device(&'a Device, Direction),
     Stream(&'a Stream, usize, usize),
-    Choice(&'a Stream, Option<&'a Device>),
+    Choice(&'a Stream, Option<&'a Device>, usize),
 
     // the app's output or microphone
     Route(&'a Stream, &'a [Device], bool),
@@ -48,7 +48,7 @@ impl Line<'_> {
             Line::Device(device, Direction::Input) => (3, Some(device.node), None),
             Line::Stream(stream, ..) => (4, Some(stream.node), None),
             Line::Route(stream, ..) => (5, Some(stream.node), None),
-            Line::Choice(stream, d) => (6, Some(stream.node), d.map(|d| d.node)),
+            Line::Choice(stream, d, _) => (6, Some(stream.node), d.map(|d| d.node)),
         }
     }
     fn at(self) -> At {
@@ -59,7 +59,7 @@ impl Line<'_> {
             Line::Device(device, Direction::Input) => At::Input(device.node),
             Line::Stream(stream, ..) => At::Stream(stream.node),
             Line::Route(stream, ..) => At::Route(stream.node),
-            Line::Choice(stream, d) => At::Destination(stream.node, d.map(|d| d.node)),
+            Line::Choice(stream, d, _) => At::Destination(stream.node, d.map(|d| d.node)),
         }
     }
 }
@@ -194,8 +194,10 @@ fn lines(mixer: &Mixer, view: View) -> Vec<Line<'_>> {
             lines.push(Line::Stream(stream, i + 1, group.len()));
             lines.push(Line::Route(stream, devices, open));
             if open {
-                lines.push(Line::Choice(stream, None));
-                lines.extend(devices.iter().map(|d| Line::Choice(stream, Some(d))));
+                lines.push(Line::Choice(stream, None, 0));
+                for (i, device) in devices.iter().enumerate() {
+                    lines.push(Line::Choice(stream, Some(device), i + 1));
+                }
             }
         }
     }
@@ -541,7 +543,7 @@ fn row(
         ),
         Line::Device(device, direction) => self::device(device, direction, switching, at, ring),
         Line::Route(stream, devices, expanded) => route(stream, devices, expanded, at, ring),
-        Line::Choice(stream, device) => {
+        Line::Choice(stream, device, index) => {
             let selected = stream.target == device.map(|d| d.node);
             let name = device.map_or("System default", |d| d.name.as_str());
             let mut trailing = Vec::<Box<dyn Widget>>::new();
@@ -549,7 +551,7 @@ fn row(
                 trailing.push(Box::new(Icon::Check.on(ICON, theme::island().primary)));
             }
             // Slide the label inside its full, stationary hit target.
-            let indent = BADGE + 16.0 + 16.0 * reveal;
+            let indent = BADGE + 16.0 + 16.0 * motion::choice_reveal(reveal, index);
             list::row(
                 Box::new(Rectangle::new().width(indent).height(BADGE)),
                 name,

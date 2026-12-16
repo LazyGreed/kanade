@@ -196,9 +196,13 @@ fn swipe_dismisses_only_on_horizontal_release_and_never_opens_after_a_drag() {
         (40.0, 0.0, true, false, true),
         (2.0, 1.0, true, false, false),
     ] {
-        swipe.motion(source, Point::default());
-        swipe.motion(source, Point { x, y });
-        assert_eq!(swipe.ready(), ready);
+        swipe.motion(
+            source,
+            Point::default(),
+            now - std::time::Duration::from_millis(200),
+        );
+        swipe.motion(source, Point { x, y }, now);
+        assert_eq!(swipe.ready(now), ready);
         let shift = swipe.shift(source);
         assert_eq!(shift.abs() >= SWIPE_DISTANCE, ready);
         if y == 80.0 || !suppress {
@@ -232,8 +236,8 @@ fn swipe_dismisses_only_on_horizontal_release_and_never_opens_after_a_drag() {
             None
         );
     }
-    swipe.motion(source, Point::default());
-    swipe.motion(source, Point { x: 100.0, y: 0.0 });
+    swipe.motion(source, Point::default(), now);
+    swipe.motion(source, Point { x: 100.0, y: 0.0 }, now);
     assert!(!swipe.finish(
         Source {
             version: 5,
@@ -243,7 +247,7 @@ fn swipe_dismisses_only_on_horizontal_release_and_never_opens_after_a_drag() {
         &config,
         now
     ));
-    swipe.motion(source, Point::default());
+    swipe.motion(source, Point::default(), now);
     assert!(!swipe.finish(source, true, &config, now));
     assert!(swipe.suppress.is_some());
 }

@@ -59,8 +59,7 @@ const POOL_IDLE: Duration = Duration::from_secs(3);
 
 pub(crate) type PoolTimer = Box<dyn FnOnce()>;
 
-// The two Vello renderers share a lifetime on the UI thread. Only a visit trim
-// arms eviction. Subsequent draws move that one deadline until rendering stops.
+// Only visit trims arm full eviction. Draws move the deadline until rendering stops.
 #[derive(Default)]
 struct PoolIdle {
     deadline: Option<Instant>,
@@ -133,6 +132,13 @@ mod pool_tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn motionless_visit_does_not_arm_full_pool_eviction() {
+        let mut pool = PoolIdle::default();
+        pool.used(Instant::now());
+        assert!(pool.timer.is_none());
+    }
 
     #[test]
     fn reopening_and_continuous_use_move_one_deadline() {

@@ -123,11 +123,14 @@ const ESTIMATE: Duration = Duration::from_secs(30);
 // UPower's estimate in whole minutes: how long on battery power, or until full while charging
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Remaining {
-    // no UPower, no battery, or UPower cannot say, as when it is full or has not settled
+    // no known status or discharge estimate
     #[default]
     Unknown,
     Empty(u32),
     Full(u32),
+    Charged,
+    Charging,
+    PluggedIn,
 }
 
 impl Remaining {
@@ -144,10 +147,14 @@ impl Remaining {
             (value.number() >= 60.0).then(|| (value.number() / 60.0) as u32)
         };
 
-        match (reading.draining, reading.charging) {
-            (true, _) => minutes("TimeToEmpty").map_or(Remaining::Unknown, Remaining::Empty),
-            (_, true) => minutes("TimeToFull").map_or(Remaining::Unknown, Remaining::Full),
-            _ => Remaining::Unknown,
+        match reading.state {
+            Remaining::Charging => {
+                minutes("TimeToFull").map_or(Remaining::Charging, Remaining::Full)
+            }
+            _ if reading.draining => {
+                minutes("TimeToEmpty").map_or(Remaining::Unknown, Remaining::Empty)
+            }
+            state => state,
         }
     }
 
@@ -155,6 +162,9 @@ impl Remaining {
     pub fn said(self) -> Option<String> {
         let (minutes, then) = match self {
             Remaining::Unknown => return None,
+            Remaining::Charged => return Some("Full".into()),
+            Remaining::Charging => return Some("Charging".into()),
+            Remaining::PluggedIn => return Some("Plugged in".into()),
             Remaining::Empty(minutes) => (minutes, "left"),
             Remaining::Full(minutes) => (minutes, "to full"),
         };
@@ -188,6 +198,7 @@ struct Reading {
 
     // plugged in, as Rest shows it; `Not charging` is plugged in, usually because it is full
     charging: bool,
+    state: Remaining,
 }
 
 impl Reading {
@@ -242,6 +253,15 @@ impl Reading {
             percent,
             draining,
             charging,
+            state: if !charging {
+                Remaining::Unknown
+            } else if cells.iter().all(|cell| cell.status == "Full") {
+                Remaining::Charged
+            } else if cells.iter().any(|cell| cell.status == "Charging") {
+                Remaining::Charging
+            } else {
+                Remaining::PluggedIn
+            },
         }
     }
 }
@@ -596,8 +616,11 @@ pub fn follow() {
                 let estimate = Remaining::estimate(reading);
                 let mut remaining = Remaining::write();
 
-                *remaining = estimate;
-                remaining.quiet();
+                if *remaining == estimate {
+                    remaining.quiet();
+                } else {
+                    *remaining = estimate;
+                }
                 estimated = Some(Instant::now());
             }
 
@@ -623,6 +646,7 @@ mod tests {
             percent: Some(percent),
             draining: true,
             charging: false,
+            state: Remaining::Unknown,
         }
     }
 
@@ -630,6 +654,7 @@ mod tests {
         Reading {
             draining: false,
             charging: true,
+            state: Remaining::Charging,
             ..draining(percent)
         }
     }
@@ -731,6 +756,19 @@ mod tests {
         let unsure = Reading::of(&[cell("Unknown", Some(3), None)]);
         assert!(!unsure.draining);
         assert_eq!(charge(None, unsure, AT), None);
+    }
+
+    #[test]
+    fn plugged_in_status_distinguishes_full_charging_and_held() {
+        for (status, label) in [
+            ("Full", "Full"),
+            ("Charging", "Charging"),
+            ("Not charging", "Plugged in"),
+        ] {
+            let reading = Reading::of(&[cell(status, Some(95), None)]);
+            assert!(reading.charging);
+            assert_eq!(reading.state.said().as_deref(), Some(label));
+        }
     }
 
     #[test]

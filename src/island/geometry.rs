@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 
-use super::activity::Id;
+use super::activity::{Activity, Detail, Id};
 use super::arbiter::SATELLITES;
 use super::presentation::{Content, Presentation, Segment, Surface};
 
@@ -185,7 +185,7 @@ pub const COMPACT: Shape = Shape {
 };
 
 /*
- * Compact and the top Satellite's segment after it, as wide as a Peek, so a Peek out of it only
+ * Compact and the top Satellite's segment after it, as wide as a standard Peek, so that Peek only
  * grows down and the Satellites beside it stay where they are
  */
 pub const SPLIT: Shape = Shape {
@@ -196,6 +196,13 @@ pub const SPLIT: Shape = Shape {
 
 // the trailing segment, inset in the body's round end like a Satellite grown into it
 pub const SEGMENT_INSET: f32 = 4.0;
+
+pub fn peek_width(content: &Content) -> f32 {
+    match content.activity.as_ref().map(Activity::detail) {
+        Some(Detail::Volume(_) | Detail::Brightness(_) | Detail::Keyboard(_)) => 268.0,
+        _ => PEEK.width,
+    }
+}
 
 pub const PEEK: Shape = Shape {
     width: 300.0,
@@ -499,6 +506,12 @@ impl Sizes {
     }
 
     pub fn content_target(&self, content: &Content, visit: u64, holds: Holds) -> Shape {
+        if content.presentation == Presentation::Peek {
+            return Shape {
+                width: peek_width(content),
+                ..PEEK
+            };
+        }
         with_compact(
             self.target(content.presentation, visit, holds),
             content.presentation,
@@ -924,6 +937,25 @@ pub fn trailing(hang: Hang, compact: f32) -> Rect {
  * it inside the canvas while it fades beyond Peek; at `presence` 0 it tucks under the body's end.
  */
 pub fn satellite(body: Rect, hang: Hang, canvas: Canvas, slot: f32, presence: f32) -> Rect {
+    // Slot-only callers estimate reach from the stack's occupied places.
+    satellite_rect(
+        body,
+        hang,
+        canvas,
+        slot,
+        presence,
+        slot >= SATELLITES as f32,
+    )
+}
+
+pub fn satellite_rect(
+    body: Rect,
+    hang: Hang,
+    canvas: Canvas,
+    slot: f32,
+    presence: f32,
+    overflow: bool,
+) -> Rect {
     let step = SATELLITE_GAP + slot * (SATELLITE + SATELLITE_GAP);
 
     if hang.sideways() {
@@ -949,7 +981,15 @@ pub fn satellite(body: Rect, hang: Hang, canvas: Canvas, slot: f32, presence: f3
     let peek = self::body(PEEK, hang, canvas);
     let height = body.height.min(PEEK.height);
 
-    let (placed, tucked) = if hang.across() == Side::End {
+    // On narrow centered outputs the overflow fits beside the opposite end.
+    let (placed, tucked) = if hang.across() == Side::Middle
+        && overflow
+        && peek.right() + SATELLITES_REACH > canvas.width
+        && peek.x >= SATELLITE_GAP + SATELLITE
+    {
+        let end = body.x.max(peek.x);
+        (end - SATELLITE_GAP - SATELLITE, end)
+    } else if hang.across() == Side::End {
         let end = body.x.max(peek.x);
 
         (end - step - SATELLITE, end)
@@ -992,6 +1032,34 @@ mod tests {
 
         // an output with no size yet holds any
         assert_eq!(fitted(asked, [(0.0, 0.0)].into_iter()), asked);
+    }
+
+    #[test]
+    fn peek_keeps_all_three_dots_inside_narrow_windows() {
+        for (side, width) in [
+            (Side::Middle, 500.0),
+            (Side::Start, 432.0),
+            (Side::End, 432.0),
+        ] {
+            let hang = Hang {
+                side,
+                ..Hang::default()
+            };
+            let canvas = Canvas::around(DEFAULT_LARGEST, hang).within(width, 800.0);
+            let card = body(PEEK, hang, canvas);
+            let mut occupied = vec![card];
+            for slot in 0..=SATELLITES {
+                let dot = satellite(card, hang, canvas, slot as f32, 1.0);
+                assert!(dot.x >= 0.0 && dot.right() <= canvas.width);
+                for other in &occupied {
+                    assert!(
+                        dot.right() + SATELLITE_GAP <= other.x
+                            || other.right() + SATELLITE_GAP <= dot.x
+                    );
+                }
+                occupied.push(dot);
+            }
+        }
     }
 
     // the widest strip fits a body as narrow as the output leaves it, down to what the rest of the Peek needs

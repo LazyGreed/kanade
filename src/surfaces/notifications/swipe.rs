@@ -1,11 +1,10 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::{Center, Column, Point, Rectangle, Row, Stack, Start, children};
 
 use crate::icon::Icon;
 use crate::island::motion::{Mode, Spring};
-use crate::sources::notifications::Notifications;
 use crate::theme::{self, radius};
 use crate::view;
 
@@ -13,7 +12,7 @@ use super::super::on_left;
 use super::card::lines;
 use super::chrome::pill_label;
 use super::focus::{Part, click};
-use super::model::Card;
+use super::model::{Card, Press};
 use super::{CARD, CARD_INSET, TILE, TILE_GAP};
 
 // A drag survives redraws but belongs to only one visit and one version of a card.
@@ -25,11 +24,16 @@ pub(super) struct Source {
 }
 
 pub(super) const SWIPE_DISTANCE: f32 = 64.0;
+const FLICK_DISTANCE: f32 = 36.0;
+const FLICK_SPEED: f32 = 800.0; // pixels per second
+const PAUSE: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 pub(super) struct Swipe {
     source: Option<Source>,
-    origin: Point,
+    started: Option<Instant>,
+    last_motion: Option<Instant>,
+    rejected: bool,
     dx: f32,
     dy: f32,
     moved: bool,
@@ -44,21 +48,46 @@ impl Service for Swipe {
 }
 
 impl Swipe {
-    pub(super) fn motion(&mut self, source: Source, point: Point) {
+    pub(super) fn motion(&mut self, source: Source, point: Point, now: Instant) {
         if self.source != Some(source) {
             *self = Self {
                 source: Some(source),
-                origin: point,
+                started: Some(now),
+                last_motion: Some(now),
                 ..Self::default()
             };
         }
-        self.dx = point.x - self.origin.x;
-        self.dy = point.y - self.origin.y;
+        if self.moved && (point.x - self.dx) * self.dx.signum() < 0.0 {
+            self.rejected = true;
+        }
+        if point.x != self.dx
+            && let Some(last) = self.last_motion.replace(now)
+            && now.saturating_duration_since(last) >= PAUSE
+        {
+            // A nudge after a pause cannot revive a flick. Distance still counts.
+            self.started = None;
+        }
+        self.dx = point.x;
+        self.dy = point.y;
         self.moved |= self.dx.hypot(self.dy) >= 6.0;
+        self.rejected |= self.moved && !self.horizontal();
     }
 
-    pub(super) fn ready(&self) -> bool {
-        self.dx.abs() >= SWIPE_DISTANCE && self.horizontal()
+    pub(super) fn ready(&self, now: Instant) -> bool {
+        if self.rejected || self.source.is_none() {
+            return false;
+        }
+        let distance = self.dx.abs();
+        if distance >= SWIPE_DISTANCE {
+            return true;
+        }
+        let (Some(start), Some(last)) = (self.started, self.last_motion) else {
+            return false;
+        };
+        distance >= FLICK_DISTANCE
+            && last > start
+            && now.saturating_duration_since(last) < PAUSE
+            && distance >= FLICK_SPEED * now.saturating_duration_since(start).as_secs_f32()
     }
 
     fn horizontal(&self) -> bool {
@@ -89,7 +118,7 @@ impl Swipe {
             return false;
         }
         let shift = self.shift(source);
-        let dismiss = released && self.ready();
+        let dismiss = released && self.ready(now);
         let timings = config.animation_timings();
         if !dismiss && shift != 0.0 && timings.motion == Mode::Spring {
             let mut spring = Spring::new([shift], timings.motion);
@@ -112,21 +141,26 @@ pub(super) fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Re
     };
     let (shift, ready) = {
         let swipe = Swipe::read();
+        let now = Instant::now();
         let active = swipe.shift(source);
-        let shift = if let Some(shift) = swipe.returning(
-            source,
-            Instant::now(),
-            crate::config::get().animation_timings().motion,
-        ) {
+        let shift = if let Some(shift) =
+            swipe.returning(source, now, crate::config::get().animation_timings().motion)
+        {
             kanade_runtime::request_frame();
             shift
         } else {
             active
         };
-        (shift, active.abs() >= SWIPE_DISTANCE)
+        let ready = active != 0.0 && swipe.ready(now);
+        if ready && active.abs() < SWIPE_DISTANCE {
+            kanade_runtime::request_frame();
+        }
+        (shift, ready)
     };
     let monitor = monitor.to_owned();
     let press = card.press(Part::Body);
+    let key = card.key();
+    let output = monitor.clone();
     let width = TILE + TILE_GAP + words;
     let height = CARD - 2.0 * CARD_INSET;
     let body = Row::new(children![
@@ -151,17 +185,21 @@ pub(super) fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Re
         .height(height)
         .clip()
         .identity(source)
-        .on_drag(move |point| Swipe::write().motion(source, point))
-        .on_drag_end(move |released| {
-            if Swipe::write().finish(source, released, &crate::config::get(), Instant::now()) {
-                Notifications::dismiss_version(source.id, source.version);
-            }
-        })
-        .on_click(on_left(move || {
-            if Swipe::read().suppress != Some(source) {
-                click(&monitor, press.clone());
-            }
-        }));
+        .on_click_drag(
+            move || Swipe::write().motion(source, Point::default(), Instant::now()),
+            move |x, y| Swipe::write().motion(source, Point { x, y }, Instant::now()),
+            move |released| {
+                let mut swipe = Swipe::write();
+                let dismiss = swipe.finish(source, released, &crate::config::get(), Instant::now());
+                let consumed = swipe.suppress == Some(source);
+                drop(swipe);
+                if dismiss {
+                    click(&output, Press::Dismiss(key));
+                }
+                consumed
+            },
+        )
+        .on_click(on_left(move || click(&monitor, press.clone())));
     if shift == 0.0 {
         return target.child(content);
     }
@@ -175,7 +213,7 @@ pub(super) fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Re
         .fill(theme::faded(roles.primary, if ready { 0.24 } else { 0.12 }))
         .translate(if shift < 0.0 { width + shift } else { 0.0 }, 0.0)
         .align_child(Center, Center);
-    let cue = if ready {
+    let cue = if ready && shift.abs() >= SWIPE_DISTANCE {
         cue.child(pill_label("Dismiss").color(roles.primary))
     } else {
         cue.child(Icon::Dismiss.on(16.0, roles.primary))
@@ -185,4 +223,49 @@ pub(super) fn swipable(monitor: &str, visit: u64, card: &Card, words: f32) -> Re
             .width(width)
             .height(height),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_deliberate_flick_can_finish_short_of_the_distance_threshold() {
+        let source = Source {
+            visit: 1,
+            id: 2,
+            version: 3,
+        };
+        let config = crate::config::Config::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for (first, end, elapsed, release, expected) in [
+            ((18.0, 0.0), 40.0, 40, 42, true),
+            ((-18.0, 0.0), -40.0, 40, 42, true),
+            ((18.0, 0.0), 35.0, 20, 21, false),
+            ((18.0, 0.0), 40.0, 40, 95, false),
+            ((60.0, 0.0), 61.0, 70, 71, false),
+            ((60.0, 0.0), 64.0, 70, 71, true),
+            ((18.0, 0.0), 40.0, 200, 200, false),
+            ((18.0, 14.0), 40.0, 40, 42, false),
+            ((45.0, 0.0), 40.0, 40, 42, false),
+            ((-18.0, 0.0), 40.0, 40, 42, false),
+        ] {
+            let mut swipe = Swipe::default();
+            swipe.motion(source, Point::default(), start);
+            swipe.motion(
+                source,
+                Point {
+                    x: first.0,
+                    y: first.1,
+                },
+                at(10),
+            );
+            swipe.motion(source, Point { x: end, y: 0.0 }, at(elapsed));
+            assert_eq!(swipe.ready(at(release)), expected);
+            assert_eq!(swipe.finish(source, true, &config, at(release)), expected);
+            assert!(swipe.suppress == Some(source));
+            assert!(!swipe.finish(source, true, &config, at(release)));
+        }
+    }
 }

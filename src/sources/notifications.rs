@@ -458,8 +458,9 @@ pub fn follow() {
             if deadline.is_some_and(|due| due <= at) {
                 drop(notifications);
                 let rules = config::get().notification_rules.clone();
-                Notifications::write()
-                    .resume_due(at, |note| silence::silenced_without_rule(note, &rules));
+                Notifications::write().resume_due(at, &rules, |note| {
+                    silence::silenced_without_rule(note, &rules)
+                });
                 continue;
             }
 

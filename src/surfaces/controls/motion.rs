@@ -5,21 +5,20 @@ use std::time::Instant;
 use kanade_runtime::{clock, request_frame};
 
 use super::{Slider, Tile};
-use crate::island::motion::{Mode, Spring};
+use crate::island::motion::Spring;
 use crate::island::timings::Timings;
 use crate::sources::audio::Node;
+use crate::surfaces::slider::{ThumbSurface, begin_thumbs, sample_spring};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Control {
     Tile(Tile),
-    Thumb(Slider),
     Route(Node),
 }
 
 struct Entry {
     control: Control,
     spring: Spring<1>,
-    since: Instant,
     seen: bool,
 }
 
@@ -65,25 +64,13 @@ impl Motion {
                 self.entries.push(Entry {
                     control,
                     spring: Spring::new([initial], timings.motion),
-                    since: Instant::now(),
                     seen: true,
                 });
                 self.entries.last_mut().unwrap()
             }
         };
         entry.seen = true;
-        let spring = &mut entry.spring;
-        if timings.motion == Mode::Reduced {
-            *spring = Spring::new([target], Mode::Reduced);
-        } else if spring.target() != [target] {
-            let response = if target > spring.target()[0] {
-                timings.expand
-            } else {
-                timings.collapse
-            };
-            spring.aim([target], response, timings.motion, now);
-        }
-        (spring.at(now)[0].clamp(0.0, 1.0), !spring.settled(now))
+        sample_spring(&mut entry.spring, target, timings, now)
     }
 }
 
@@ -92,20 +79,18 @@ thread_local! {
 }
 
 pub(super) fn begin(visit: Option<u64>) {
+    begin_thumbs(ThumbSurface::Controls, visit);
     MOTION.with_borrow_mut(|motion| motion.begin(visit));
 }
 
+// Use the route's spring and the full picker order so scrolling never starts a new reveal.
+pub(super) fn choice_reveal(progress: f32, index: usize) -> f32 {
+    let delay = index.min(4) as f32 * 0.09;
+    ((progress - delay) / (1.0 - delay)).clamp(0.0, 1.0)
+}
+
 pub(super) fn thumb(slider: Slider, ring: bool) -> f32 {
-    // Media and the mixer share ASKED. Only pulse for input received while this capsule was visible.
-    let control = Control::Thumb(slider);
-    let since = MOTION.with_borrow(|motion| {
-        motion
-            .entries
-            .iter()
-            .find(|entry| entry.control == control)
-            .map(|entry| entry.since)
-    });
-    sample(control, slider.thumb_target(ring, since))
+    slider.thumb(true, ring)
 }
 
 pub(super) fn sample(control: Control, target: f32) -> f32 {
@@ -121,6 +106,7 @@ pub(super) fn sample(control: Control, target: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::island::motion::Mode;
     use std::time::Duration;
 
     #[test]
@@ -149,11 +135,7 @@ mod tests {
         let end = start + Duration::from_secs(1);
         let mut motion = Motion::default();
         motion.begin(Some(1));
-        for control in [
-            Control::Tile(Tile::Dnd),
-            Control::Thumb(Slider::Brightness),
-            Control::Route(Node::of(1)),
-        ] {
+        for control in [Control::Tile(Tile::Dnd), Control::Route(Node::of(1))] {
             motion.sample(control, 0.0, timings, start);
             assert_eq!(motion.sample(control, 1.0, timings, start), (0.0, true));
             let (pose, moving) = motion.sample(control, 1.0, timings, mid);
@@ -161,6 +143,17 @@ mod tests {
             assert_eq!(motion.sample(control, 0.0, timings, mid), (pose, true));
             assert_eq!(motion.sample(control, 0.0, timings, end), (0.0, false));
         }
+    }
+
+    #[test]
+    fn picker_choices_stagger_but_finish_with_the_route() {
+        assert_eq!(choice_reveal(0.05, 0), 0.05);
+        assert_eq!(choice_reveal(0.05, 1), 0.0);
+        for index in 0..4 {
+            assert!(choice_reveal(0.5, index) > choice_reveal(0.5, index + 1));
+        }
+        assert_eq!(choice_reveal(0.5, 4), choice_reveal(0.5, 100));
+        assert_eq!(choice_reveal(1.0, 100), 1.0);
     }
 
     #[test]

@@ -65,6 +65,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now kanade.service
 ```
 
+## First start
+
+On the last page of the welcome tour, click **Finish · Keep current** or **Motion · Keep current** to cycle through the choices, or use Tab and Enter. **Save and finish** saves only the choices you changed. **Skip** closes the tour and keeps your existing settings.
+
 ## Check your session
 
 ```sh

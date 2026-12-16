@@ -2,7 +2,7 @@
 //! signal, `com.canonical.Unity.LauncherEntry.Update(app_uri, properties)`, which Chromium and
 //! Firefox downloads, Nautilus and others send on the session bus. An entry whose `progress-visible`
 //! is true is a live Activity titled with the app's name; it ends as done at full, and goes
-//! when the entry hides it. `count` and `urgent` are not shown.
+//! when the entry hides it. A visible count adds an item count to the detail.
 //!
 //! Any process on the session bus can send the signal, so what comes in is bounded as a client's
 //! `kanade activity` is: the app is named by a `.desktop` file id of a small alphabet, at most two
@@ -13,7 +13,7 @@
 //! D-Bus could not name (an id with a hyphen), says nothing and is taken as before. The thread
 //! blocks on the signal, so it adds no idle wakeup.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::desktop;
@@ -41,18 +41,14 @@ pub struct Progress {
 
     // 0 to 1
     pub amount: f64,
+    count_visible: bool,
+    count: u16,
 }
 
 impl Progress {
-    // takes `progress-visible` and `progress` from the signal's properties, if present and of the
-    // right kind; says whether either was there
+    // Only a progress property starts or refreshes an Activity. Counts may change separately.
     fn apply(&mut self, properties: &Value) -> bool {
         let mut told = false;
-
-        if let Value::Bool(visible) = properties.get("progress-visible") {
-            self.visible = *visible;
-            told = true;
-        }
 
         if let Value::Number(amount) = properties.get("progress") {
             // a NaN or an out-of-range amount is no more than the ends of the bar
@@ -64,12 +60,47 @@ impl Progress {
             told = true;
         }
 
+        if let Value::Bool(visible) = properties.get("progress-visible") {
+            self.visible = *visible;
+            if !self.visible {
+                self.amount = 0.0;
+            }
+            told = true;
+        }
+
+        if let Value::Bool(visible) = properties.get("count-visible") {
+            self.count_visible = *visible;
+        }
+        if let Value::Number(count) = properties.get("count")
+            && count.is_finite()
+            && count.fract() == 0.0
+        {
+            self.count = count.clamp(0.0, 1000.0) as u16;
+        }
+
         told
+    }
+
+    fn items(self) -> u16 {
+        if self.count_visible { self.count } else { 0 }
+    }
+
+    fn detail(self) -> String {
+        match self.items() {
+            0 => String::new(),
+            1 => String::from("1 item"),
+            1000 => String::from("999+ items"),
+            count => format!("{count} items"),
+        }
     }
 
     /// The bar in whole percent.
     pub fn percent(self) -> u8 {
-        (self.amount * 100.0).round() as u8
+        if self.amount >= 1.0 {
+            100
+        } else {
+            ((self.amount * 100.0).round() as u8).min(99)
+        }
     }
 }
 
@@ -91,9 +122,83 @@ fn live_id(app: &str) -> String {
     format!("{}{app}", live::LAUNCHER)
 }
 
+// Badges may arrive before the bar. Keep them separate so they cannot fill the live slots.
+#[derive(Default)]
+struct Pending(VecDeque<(String, Progress)>);
+
+impl Pending {
+    fn take(&mut self, app: &str) -> Option<Progress> {
+        let index = self.0.iter().position(|(id, _)| id == app)?;
+        self.0.remove(index).map(|(_, progress)| progress)
+    }
+
+    fn store(&mut self, app: &str, progress: Progress) {
+        if progress != Progress::default() {
+            if self.0.len() == TRACKED {
+                self.0.pop_front();
+            }
+            self.0.push_back((app.to_owned(), progress));
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Update {
+    Show(u8, String),
+    Detail(String),
+    Hide,
+    Finish(String),
+}
+
+#[derive(Default)]
+struct Entries {
+    tracked: HashMap<String, Progress>,
+    pending: Pending,
+}
+
+impl Entries {
+    fn update(&mut self, app: &str, properties: &Value) -> Option<Update> {
+        let active = self.tracked.get(app).copied();
+        let mut progress = active
+            .or_else(|| self.pending.take(app))
+            .unwrap_or_default();
+        let refresh = progress.apply(properties);
+
+        if !refresh {
+            if let Some(before) = active {
+                self.tracked.insert(app.to_owned(), progress);
+                return (before.items() != progress.items())
+                    .then(|| Update::Detail(progress.detail()));
+            }
+            self.pending.store(app, progress);
+            return None;
+        }
+
+        if !progress.visible {
+            self.tracked.remove(app);
+            self.pending.store(app, progress);
+            return active.map(|_| Update::Hide);
+        }
+
+        if progress.amount >= 1.0 {
+            self.tracked.remove(app);
+            progress.amount = 0.0;
+            self.pending.store(app, progress);
+            return active.map(|_| Update::Finish(progress.detail()));
+        }
+
+        if active.is_none() && self.tracked.len() >= TRACKED {
+            self.pending.store(app, progress);
+            return None;
+        }
+        self.tracked.insert(app.to_owned(), progress);
+        Some(Update::Show(progress.percent(), progress.detail()))
+    }
+}
+
 /// Runs on its own thread for good, or ends at once without a session bus.
 pub fn follow() {
-    let mut tracked: HashMap<String, Progress> = HashMap::new();
+    let mut entries = Entries::default();
     let mut names = Names::default();
     let mut senders = Senders::default();
 
@@ -110,30 +215,18 @@ pub fn follow() {
             continue;
         }
 
-        if !tracked.contains_key(app) && tracked.len() >= TRACKED {
+        let Some(update) = entries.update(app, properties) else {
             continue;
-        }
-
-        let progress = tracked.entry(app.to_owned()).or_default();
-
-        if !progress.apply(properties) {
-            continue;
-        }
-
-        let progress = *progress;
+        };
         let id = live_id(app);
-
-        if !progress.visible {
-            tracked.remove(app);
-            live::withdraw(&id);
-        } else if progress.amount >= 1.0 {
-            tracked.remove(app);
-            live::finish(&id);
-        } else {
-            let name = names.of(app);
-
-            // refused past the Activities allowed; the next update asks again
-            let _ = live::show(&id, &name, "", progress.percent(), None);
+        match update {
+            Update::Hide => live::withdraw(&id),
+            Update::Finish(detail) => live::finish_with_detail(&id, Some(detail)),
+            Update::Detail(detail) => live::launcher_detail(&id, detail),
+            Update::Show(percent, detail) => {
+                // refused past the Activities allowed; the next update asks again
+                let _ = live::show(&id, &names.of(app), &detail, percent, None);
+            }
         }
     }
 }
@@ -304,12 +397,136 @@ mod tests {
     }
 
     #[test]
-    fn the_signal_is_read_for_the_two_properties_and_nothing_else() {
+    fn a_badge_waits_for_visible_progress_without_starting_an_activity() {
+        let mut entries = Entries::default();
+        let badge = properties(&[
+            ("count", Value::Number(3.0)),
+            ("count-visible", Value::Bool(true)),
+        ]);
+        let bar = properties(&[
+            ("progress-visible", Value::Bool(true)),
+            ("progress", Value::Number(0.2)),
+        ]);
+        let app = "a.desktop";
+        assert_eq!(entries.update(app, &badge), None);
+        assert!(entries.tracked.is_empty());
+        assert_eq!(
+            entries.update(app, &bar),
+            Some(Update::Show(20, "3 items".into()))
+        );
+        assert!(entries.pending.0.is_empty());
+
+        for index in 0..=TRACKED {
+            assert_eq!(entries.update(&format!("{index}.desktop"), &badge), None);
+        }
+        assert_eq!(entries.pending.0.len(), TRACKED);
+        assert_eq!(
+            entries.update("0.desktop", &bar),
+            Some(Update::Show(20, String::new()))
+        );
+    }
+
+    #[test]
+    fn hiding_progress_preserves_the_badge_but_resets_the_amount() {
+        let app = "a.desktop";
+        let amount = properties(&[("progress", Value::Number(0.7))]);
+        let hide = properties(&[
+            ("progress-visible", Value::Bool(false)),
+            ("count-visible", Value::Bool(true)),
+            ("count", Value::Number(3.0)),
+        ]);
+        let show = properties(&[("progress-visible", Value::Bool(true))]);
+        for active in [false, true] {
+            let mut entries = Entries::default();
+            assert_eq!(entries.update(app, &amount), None);
+            if active {
+                assert_eq!(
+                    entries.update(app, &show),
+                    Some(Update::Show(70, String::new()))
+                );
+            }
+            assert_eq!(entries.update(app, &hide), active.then_some(Update::Hide));
+            assert!(entries.tracked.is_empty());
+            assert_eq!(
+                entries.update(app, &show),
+                Some(Update::Show(0, "3 items".into()))
+            );
+        }
+    }
+
+    #[test]
+    fn completion_keeps_the_badge_and_waits_for_progress_to_restart() {
+        let mut entries = Entries::default();
+        let app = "a.desktop";
+        let start = properties(&[
+            ("progress-visible", Value::Bool(true)),
+            ("count-visible", Value::Bool(true)),
+            ("count", Value::Number(1.0)),
+        ]);
+        let finish = properties(&[
+            ("progress", Value::Number(1.0)),
+            ("count", Value::Number(2.0)),
+        ]);
+        let badge = properties(&[("count", Value::Number(3.0))]);
+        let amount = properties(&[("progress", Value::Number(0.4))]);
+        assert_eq!(
+            entries.update(app, &start),
+            Some(Update::Show(0, "1 item".into()))
+        );
+        assert_eq!(
+            entries.update(app, &finish),
+            Some(Update::Finish("2 items".into()))
+        );
+        assert_eq!(entries.update(app, &badge), None);
+        assert!(entries.tracked.is_empty());
+        assert_eq!(entries.pending.0[0].1.percent(), 0);
+        assert_eq!(
+            entries.update(app, &amount),
+            Some(Update::Show(40, "3 items".into()))
+        );
+        assert_eq!(entries.update(app, &badge), None);
+        let clear = properties(&[("count-visible", Value::Bool(false))]);
+        assert_eq!(
+            entries.update(app, &clear),
+            Some(Update::Detail(String::new()))
+        );
+    }
+
+    #[test]
+    fn count_changes_keep_the_bar_and_respect_visibility_and_bounds() {
+        let mut progress = Progress::default();
+        assert!(progress.apply(&properties(&[
+            ("progress-visible", Value::Bool(true)),
+            ("progress", Value::Number(0.999)),
+            ("count", Value::Number(1.0)),
+        ])));
+        assert_eq!(progress.detail(), "");
+        assert!(!progress.apply(&properties(&[("count-visible", Value::Bool(true))])));
+        assert_eq!(progress.detail(), "1 item");
+        for (count, detail) in [
+            (3.0, "3 items"),
+            (f64::NAN, "3 items"),
+            (1.5, "3 items"),
+            (i64::MAX as f64, "999+ items"),
+            (-1.0, ""),
+            (1.0, "1 item"),
+        ] {
+            assert!(!progress.apply(&properties(&[("count", Value::Number(count))])));
+            assert_eq!(progress.detail(), detail);
+        }
+        assert!(!progress.apply(&properties(&[("count-visible", Value::Bool(false))])));
+        assert_eq!(progress.detail(), "");
+        assert_eq!((progress.visible, progress.percent()), (true, 99));
+    }
+
+    #[test]
+    fn only_progress_properties_refresh_the_bar() {
         let mut progress = Progress::default();
 
         // a count alone says nothing of progress
         assert!(!progress.apply(&properties(&[("count", Value::Number(3.0))])));
-        assert_eq!(progress, Progress::default());
+        assert!(!progress.visible);
+        assert_eq!(progress.detail(), "");
 
         assert!(progress.apply(&properties(&[
             ("progress-visible", Value::Bool(true)),

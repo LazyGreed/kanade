@@ -32,6 +32,7 @@ use crate::shadow;
 use crate::surfaces;
 use crate::theme;
 
+mod artwork;
 mod bar;
 mod covered;
 mod entrance;
@@ -247,13 +248,23 @@ fn reservation_depth(
     }
 }
 
+fn visibility_probe(visible: bool) -> LayerWindow {
+    LayerWindow::new()
+        .width(WindowSize::Full)
+        .height(WindowSize::Full)
+        .visible(visible)
+}
+
 /*
  * keeps windows off the Island's strip of the output: an empty window a pixel wide on its edge, as
  * layer-shell reserves the thickness of a window held to one edge
  */
 pub fn reserve(_monitor: &Monitor) -> LayerWindow {
-    let place = config::get().island_placement();
     let reserved = reserved();
+    if kanade_runtime::visibility_only() {
+        return visibility_probe(reserved > 0.0);
+    }
+    let place = config::get().island_placement();
 
     // held to its edge alone, so the runtime reserves its thickness off that edge
     let (width, height, vertical, horizontal) = if place.anchor.sideways() {
@@ -283,7 +294,6 @@ pub fn reserve(_monitor: &Monitor) -> LayerWindow {
  */
 pub fn dismiss(monitor: &Monitor) -> LayerWindow {
     let island = IslandService::read();
-    let covered = covered(monitor, || island.overview());
     let active = !island.overview()
         && !matches!(
             island.presentation(&monitor.name),
@@ -291,11 +301,9 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
         )
         && (island.expanded(&monitor.name) || island.pinned(&monitor.name));
     if kanade_runtime::visibility_only() {
-        return LayerWindow::new()
-            .width(WindowSize::Full)
-            .height(WindowSize::Full)
-            .visible(active);
+        return visibility_probe(active);
     }
+    let covered = covered(monitor, || island.overview());
     let name = monitor.name.clone();
     let hovered = name.clone();
     let visit = island.visit();
@@ -392,17 +400,20 @@ pub fn island(monitor: &Monitor) -> LayerWindow {
     crate::umbriel_config::rules::with_surface("kanade", || build_island(monitor))
 }
 
+// Even a probe must remember a raised Surface until its closing morph settles.
+fn probe_without_frame(monitor: &str, covered: bool, expanded: bool, settled: bool) -> bool {
+    if covered && !expanded {
+        return false;
+    }
+    raise(monitor, covered && expanded, settled);
+    true
+}
+
 fn build_island(monitor: &Monitor) -> LayerWindow {
     // reading subscribes this window to island changes
     let island = IslandService::read();
 
     let now = clock::now();
-    let _on = shape::On::take(monitor);
-    let content = island.content(&monitor.name, now);
-
-    let presentation = island.presentation(&monitor.name);
-    let session = session_opacity(presentation, &content);
-
     /*
      * a fullscreen window covers the Island, which there waits on the Overlay layer, hidden, as niri
      * would send it frames only about once a second under the window: the OSD, or a Surface opened
@@ -410,6 +421,17 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
      * layer over every window
      */
     let covered = covered(monitor, || island.overview());
+    let settled = island.settled(&monitor.name, now);
+    let presentation = island.presentation(&monitor.name);
+    let expanded = matches!(presentation, Presentation::Expanded(_));
+    let probing = kanade_runtime::visibility_only();
+    if probing && probe_without_frame(&monitor.name, covered, expanded, settled) {
+        return visibility_probe(true);
+    }
+
+    let _on = shape::On::take(monitor);
+    let content = island.content(&monitor.name, now);
+    let session = session_opacity(presentation, &content);
     let frame = island.frame(&monitor.name, now);
     // the OSD's own: Transient, so a debug post of any Feedback cannot hold it over the window;
     // suppressed when floats() suppresses the OSD over a Peek, Surface, or uncovered Banner
@@ -417,24 +439,16 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         primary.priority() == Priority::Feedback
             && matches!(primary.lifetime(), Lifetime::Transient(_))
     }) && !island.floats(&monitor.name, &frame);
-    let settled = island.settled(&monitor.name, now);
-    let raised = raise(
-        &monitor.name,
-        covered && (feedback || island.expanded(&monitor.name)),
-        settled,
-    );
+    let raised = raise(&monitor.name, covered && (feedback || expanded), settled);
 
     // Probes only decide whether hiding needs an immediate commit. The session
     // layer owns the whole output even during the outgoing fade.
-    if kanade_runtime::visibility_only() {
-        return LayerWindow::new()
-            .width(WindowSize::Full)
-            .height(WindowSize::Full)
-            .visible(session.is_some() || !covered || raised);
+    if probing {
+        return visibility_probe(session.is_some() || raised);
     }
 
     let keyboard = island.keyboard(&monitor.name);
-    let files_open = island.presentation(&monitor.name) == Presentation::Expanded(Surface::Files);
+    let files_open = presentation == Presentation::Expanded(Surface::Files);
     let canvas = canvas(monitor);
     let place = config::get().island_placement();
     let hang = place.anchor.hang();
@@ -540,7 +554,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     }
 
     // `island.autohide`: idle, it slides past its edge, leaving a strip there that brings it back
-    let idle = island.presentation(&monitor.name) == Presentation::Rest
+    let idle = presentation == Presentation::Rest
         && frame.satellites.is_empty()
         && !island.inside(&monitor.name)
         && !island.pulling(&monitor.name)
@@ -575,11 +589,13 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let launcher_open =
         island.presentation(&monitor.name) == Presentation::Expanded(Surface::Launcher);
 
+    let cover = artwork::shared(&island, &monitor.name, body_rect.height, now);
     let (holder, room) = form_holder(
         &island,
         monitor,
         content,
         (body_rect, hang),
+        cover.as_ref().map(|(_, shift)| *shift),
         cluster.as_ref(),
         now,
     );
@@ -617,8 +633,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
                 .child(under),
         )]),
     };
-    layers.push(nothing());
-
+    layers.push(cover.map_or_else(nothing, |(art, _)| Box::new(art)));
     layers.push(Box::new(holder));
 
     let sideways = hang.sideways() && cluster::at_end(presentation);
@@ -669,12 +684,9 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             .child(Stack::new(shadow)),
     )];
 
-    /*
-     * the body grows over the Satellites as they fade, and they never take the pointer. They come
-     * and go, but only about a body smaller than Media's, and rarely mid-press
-     */
+    let mut badge = None;
     if !island.overview() {
-        under.extend(satellites(
+        let (dots, overflow) = satellites(
             island.satellites(&monitor.name),
             &monitor.name,
             body_rect,
@@ -682,7 +694,9 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             canvas,
             shape,
             now,
-        ));
+        );
+        under.extend(dots);
+        badge = overflow.map(|at| scene.in_window(at));
     }
 
     let mut layers = vec![canvas_at(vec![
@@ -702,6 +716,23 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             .map(|(laid, shell)| dock_icons(laid, shell, origin, area, track)),
     );
 
+    if let Some(at) = badge {
+        let output = monitor.name.clone();
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(at.width)
+                .height(at.height)
+                .translate(at.x, at.y)
+                .identity(("overflow", &output))
+                .cursor(kanade_runtime::Cursor::Pointer)
+                .semantics(|| Semantics::new(Role::Button, "Show next hidden activity"))
+                .on_click(move |button| {
+                    if button == Button::Left {
+                        IslandService::write().reveal_overflow(&output, Instant::now());
+                    }
+                }),
+        ));
+    }
     let window = scene.window();
 
     let mut content = Rectangle::new()
@@ -727,6 +758,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let reach: Vec<_> = scene
         .reach(pose, still)
         .into_iter()
+        .chain(badge)
         .map(input_area)
         .collect();
 
@@ -861,6 +893,7 @@ fn form_holder(
     monitor: &Monitor,
     content: [Option<(Content, f32)>; 2],
     (body, hang): (Rect, geometry::Hang),
+    cover_shift: Option<f32>,
     cluster: Option<&Cluster>,
     now: Instant,
 ) -> (Rectangle, f32) {
@@ -871,7 +904,7 @@ fn form_holder(
         .width(body.width)
         .height(body.height)
         .translate(island.surface_offset(&monitor.name, now), 0.0);
-    let mut holder = if room > 0.0 && !hang.sideways() {
+    let mut holder = if cover_shift.is_some() || room > 0.0 && !hang.sideways() {
         holder.align_child(Start, Start)
     } else {
         holder.align_child(Center, Start)
@@ -902,13 +935,25 @@ fn form_holder(
                 island.swap(&monitor.name, now),
                 now,
             )
-            .or_else(|| small_form(island, &content, island.track(&monitor.name), now))
-            .or_else(|| surface(&monitor.name, &content, island, now))
+            .or_else(|| {
+                small_form(
+                    island,
+                    &content,
+                    island.track(&monitor.name),
+                    now,
+                    cover_shift.is_some(),
+                )
+            })
+            .or_else(|| surface(&monitor.name, &content, island, now, cover_shift.is_some()))
             .or_else(|| surfaces::tray::strip(&monitor.name, content.presentation))
             .or_else(|| rest(&monitor.name, &content))
             .or_else(|| placeholder(&content))
         {
-            let form = if !matches!(content.presentation, Presentation::Expanded(_))
+            let form = if let Some(shift) = cover_shift
+                && content.presentation == Presentation::Peek
+            {
+                form.translate(shift, 0.0)
+            } else if !matches!(content.presentation, Presentation::Expanded(_))
                 && config::get().animation_timings().motion == crate::island::motion::Mode::Spring
             {
                 let mut target = shape::shape(content.presentation);
@@ -1119,6 +1164,17 @@ fn hover_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probes_keep_raised_state_until_settled_and_check_covered_fades() {
+        let monitor = "probe-transition";
+        assert!(probe_without_frame(monitor, true, true, true));
+        assert!(!probe_without_frame(monitor, true, false, false));
+        assert!(raise(monitor, false, false));
+        assert!(probe_without_frame(monitor, false, false, true));
+        assert!(!raise(monitor, false, false));
+        assert!(!probe_without_frame(monitor, true, false, true));
+    }
 
     #[test]
     fn session_owns_the_output_through_the_fade_but_yields_to_auth() {

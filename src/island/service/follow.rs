@@ -1,4 +1,5 @@
 use super::*;
+use crate::island::fade::InPlace;
 
 // the island morphs to `content` and its Satellites to `marks`, unless already headed there
 pub(super) fn follow(
@@ -109,6 +110,25 @@ pub(super) fn follow(
     };
 
     let phase = spring.progress(now);
+    // A fast second click can still be showing an unrelated outgoing form.
+    island.media_peek = match (from, presentation) {
+        (Presentation::Peek, Presentation::Expanded(Surface::Media)) => {
+            island.content.target().activity.as_ref()
+        }
+        (Presentation::Expanded(Surface::Media), Presentation::Peek) => content.activity.as_ref(),
+        (Presentation::Peek, Presentation::Peek) => content.activity.as_ref().filter(|activity| {
+            island.media_peek.as_ref().is_some_and(|(id, previous)| {
+                activity.id() == id && track.as_ref().is_some_and(|next| previous.in_place(next))
+            })
+        }),
+        _ => None,
+    }
+    .filter(|_| island.content.outgoing(phase).is_none() || island.media_peek.is_some())
+    .and_then(|activity| match activity.detail() {
+        Detail::Media(track) if track.art.is_some() => Some((activity.id().clone(), track.clone())),
+        _ => None,
+    });
+
     let outgoing_width = island
         .content
         .outgoing(phase)

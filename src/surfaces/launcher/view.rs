@@ -169,7 +169,7 @@ fn field(
                     .child(
                         Text::new(placeholder)
                             .size(QUERY)
-                            .color(theme::faded(roles.on_surface_variant, 0.85))
+                            .color(roles.faded_secondary(crate::pane::body_fill(), 0.85))
                             .weight(theme::text::MEDIUM)
                             .elide(),
                     ),

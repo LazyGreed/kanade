@@ -3,6 +3,7 @@
 
 mod image_hint;
 mod notification;
+mod persistence;
 mod server;
 
 pub use notification::{Action, Notification, Urgency};
@@ -17,6 +18,7 @@ pub struct Notifications {
 
     // Keep the original bus identity, actions and image under the same history bounds.
     snoozed: HashMap<u32, Instant>,
+    snooze_file: Option<std::path::PathBuf>,
 
     // the spec keeps 0 for "no notification", so ids start at 1
     next_id: u32,
@@ -51,7 +53,10 @@ fn oldest(list: &[Notification], app: &str, new: u32) -> Vec<u32> {
 
     let of_app = oldest
         .iter()
-        .filter(|notification| notification.app_name == app);
+        // Local reminders can come from many apps. Only the global bound applies to them.
+        .filter(|notification| {
+            !persistence::local(notification.id) && notification.app_name == app
+        });
     let over_app = (of_app.clone().count() + 1).saturating_sub(PER_APP);
     let mut closing: Vec<u32> = of_app.take(over_app).map(|n| n.id).collect();
 
@@ -86,6 +91,7 @@ impl Service for Notifications {
         Self {
             list: Vec::new(),
             snoozed: HashMap::new(),
+            snooze_file: None,
             next_id: 1,
             next_version: 1,
             running: false,
@@ -125,6 +131,7 @@ impl Notifications {
             return false;
         }
         self.snoozed.insert(id, until);
+        self.save_snoozes();
         true
     }
 
@@ -132,14 +139,26 @@ impl Notifications {
         self.snoozed.values().copied().min()
     }
 
-    pub(super) fn resume_due(&mut self, now: Instant, quiet: impl Fn(&Notification) -> bool) {
+    pub(super) fn resume_due(
+        &mut self,
+        now: Instant,
+        rules: &[super::rules::Rule],
+        quiet: impl Fn(&Notification) -> bool,
+    ) {
+        let before = self.snoozed.len();
         for note in &mut self.list {
             if self.snoozed.get(&note.id).is_some_and(|due| *due <= now) {
                 self.snoozed.remove(&note.id);
-                if quiet(note) {
+                if persistence::local(note.id) {
+                    note.urgency = Urgency::Normal;
+                    server::apply_rules(note, rules);
+                } else if quiet(note) {
                     note.effects = super::policy::quiet_app(note.effects.clone(), false, true);
                 }
             }
+        }
+        if before != self.snoozed.len() {
+            self.save_snoozes();
         }
     }
 
@@ -189,20 +208,18 @@ impl Notifications {
     }
 
     pub fn clear() {
-        {
-            let mut notifications = Self::write();
-
-            let mut ids = Vec::new();
-
-            for notification in &notifications.list {
-                ids.push(notification.id);
-            }
-
-            for id in ids {
-                notifications.close(id, Reason::Dismissed);
-            }
-        }
+        Self::write().clear_all();
         super::wake();
+    }
+
+    fn clear_all(&mut self) {
+        if !self.snoozed.is_empty() {
+            self.snoozed.clear();
+            self.save_snoozes();
+        }
+        for id in self.list.iter().map(Notification::id).collect::<Vec<_>>() {
+            self.close(id, Reason::Dismissed);
+        }
     }
 
     /*
@@ -305,17 +322,16 @@ impl Notifications {
         notification.version = self.next_version;
         self.next_version += 1;
 
-        if let Some(old) = self.list.iter_mut().find(|old| old.id == replaces_id) {
+        if !persistence::local(replaces_id)
+            && let Some(old) = self.list.iter_mut().find(|old| old.id == replaces_id)
+        {
             notification.id = replaces_id;
 
             // Progress updates from the same sender wait with the card. A replacement
             // excluded from history must follow the normal banner expiry path immediately.
-            if !notification.effects.history
+            let cancel = !notification.effects.history
                 || notification.sender != old.sender
-                || notification.app_name != old.app_name
-            {
-                self.snoozed.remove(&replaces_id);
-            }
+                || notification.app_name != old.app_name;
 
             if notification.sender != old.sender {
                 notification.sender = old.sender.clone();
@@ -327,6 +343,9 @@ impl Notifications {
             let app = notification.app_name.clone();
 
             *old = notification;
+            if cancel && self.snoozed.remove(&replaces_id).is_some() {
+                self.save_snoozes();
+            }
 
             // a replacement may name another app, so the bounds are of the app it names now
             self.trim(&app, replaces_id);
@@ -334,9 +353,16 @@ impl Notifications {
             return replaces_id;
         }
 
-        let id = self.next_id;
-
-        self.next_id += 1;
+        let id = loop {
+            let id = self.next_id;
+            self.next_id += 1;
+            if persistence::local(self.next_id) {
+                self.next_id = 1;
+            }
+            if !self.list.iter().any(|note| note.id == id) {
+                break id;
+            }
+        };
 
         notification.id = id;
 
@@ -357,6 +383,9 @@ impl Notifications {
     }
 
     fn close(&mut self, id: u32, reason: Reason) {
+        if persistence::local(id) && matches!(reason, Reason::Closed) {
+            return;
+        }
         let Some(index) = self
             .list
             .iter()
@@ -365,12 +394,16 @@ impl Notifications {
             return;
         };
 
-        self.snoozed.remove(&id);
+        if self.snoozed.remove(&id).is_some() {
+            self.save_snoozes();
+        }
         let closed = self.list.remove(index);
 
         image_hint::remove(&closed.image);
 
-        server::announce_closed(id, reason);
+        if !persistence::local(id) {
+            server::announce_closed(id, reason);
+        }
     }
 }
 
@@ -380,33 +413,16 @@ mod tests {
 
     use super::*;
     use crate::sources::notifications::rules::Effects;
-    use crate::sources::sound::Hints;
 
     fn notification(history: bool) -> Notification {
         Notification {
-            id: 0,
             app_name: String::new(),
-            desktop_entry: String::new(),
-            category: String::new(),
             summary: String::new(),
-            body: String::new(),
-            icon: String::new(),
-            image: String::new(),
-            urgency: Urgency::Normal,
-            actions: Vec::new(),
-            has_default: false,
-            reply: None,
-            sender: String::new(),
-            resident: false,
-            sound: Hints::default(),
-            value: None,
-            timeout: None,
-            received: SystemTime::UNIX_EPOCH,
-            version: 0,
             effects: Effects {
                 history,
                 ..Effects::default()
             },
+            ..persistence::reminder(SystemTime::UNIX_EPOCH)
         }
     }
 
@@ -477,12 +493,12 @@ mod tests {
         assert!(notes.defer(id, original, due));
         notes.add(message("update"), id);
         assert_eq!(notes.next_return(), Some(due));
-        notes.resume_due(now, |_| panic!("early return"));
+        notes.resume_due(now, &[], |_| panic!("early return"));
         assert_eq!(notes.active().count(), 0);
         assert_eq!(notes.list().len(), 1);
-        notes.resume_due(due, |_| false);
+        notes.resume_due(due, &[], |_| false);
         assert_eq!(notes.next_return(), None);
-        notes.resume_due(due, |_| panic!("duplicate return"));
+        notes.resume_due(due, &[], |_| panic!("duplicate return"));
         assert!(!notes.defer(id, original, due));
         let returned = notes.active().next().unwrap();
         assert_eq!(returned.id(), id);
@@ -505,7 +521,7 @@ mod tests {
         }
         assert_eq!(notes.next_return(), Some(due));
         notes.close(first, Reason::Closed);
-        notes.resume_due(due, |_| true);
+        notes.resume_due(due, &[], |_| true);
         assert_eq!(notes.next_return(), Some(later));
         let quiet = notes.active().next().unwrap();
         assert_eq!(quiet.id(), second);
@@ -514,7 +530,7 @@ mod tests {
         notes.add(notification(false), third);
         assert_eq!(notes.next_return(), None);
         assert!(!notes.defer(third, version(&notes, third), later));
-        notes.resume_due(later, |_| panic!("stale deadline"));
+        notes.resume_due(later, &[], |_| panic!("stale deadline"));
         assert_eq!(
             notes.active().map(Notification::id).collect::<Vec<_>>(),
             [second, third]

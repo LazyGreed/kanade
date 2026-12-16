@@ -1,6 +1,6 @@
 # Launcher
 
-Type an app name, a setting, a system action, or a calculation. After two characters, Launcher also searches recent and local files. Each file shows its folder. Literal names rank ahead of initials, and a file found in both lists appears once. When match quality and learned preferences tie, opening a result takes priority over running a command.
+Type an app name, a setting, a system action, or a calculation. After two characters, Launcher also searches recent and local files. Each file shows its folder. Literal names rank ahead of initials. For example, `report` ranks ahead of `Report.pdf`, then `Reporting.pdf`, when you search for `report`. A file found in both lists appears once. When match quality and learned preferences tie, opening a result takes priority over running a command.
 
 | Search | What appears | Enter |
 | --- | --- | --- |

@@ -12,13 +12,16 @@ pub fn collect_targets(scroll_area: &ScrollArea, area: Area, targets: &mut Vec<T
     let farthest = scroll_area.farthest(area);
     let wheel = scroll_area.wheel;
 
+    let duration = scroll_area.smooth_duration;
     let on_scroll = move |scroll: Scroll| {
-        let current = offsets::get(id).clamp(0.0, farthest);
-        let moved = scroll.y * wheel;
-
-        let offset = (current + moved).clamp(0.0, farthest);
-
-        offsets::set(id, offset);
+        offsets::scroll(
+            id,
+            scroll.y,
+            wheel,
+            farthest,
+            duration,
+            std::time::Instant::now(),
+        );
     };
 
     let handlers = Handlers {
@@ -39,9 +42,13 @@ pub fn collect_targets(scroll_area: &ScrollArea, area: Area, targets: &mut Vec<T
 
     let first = targets.len();
 
+    let offset = scroll_area
+        .painted
+        .get()
+        .unwrap_or_else(|| offsets::get(id).clamp(0.0, farthest));
     scroll_area
         .child
-        .collect_targets(scroll_area.child_area(area), targets);
+        .collect_targets(scroll_area.child_area(area, offset), targets);
 
     nest(&mut targets[first..], 0);
 

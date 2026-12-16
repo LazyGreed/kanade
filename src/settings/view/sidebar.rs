@@ -1,9 +1,10 @@
+use std::cell::Cell;
 use std::sync::OnceLock;
 
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
-    Center, Column, Cursor, Padding, Parent, Rectangle, Row, ScrollArea, Start, Text, TextInput,
-    Widget, children,
+    Center, Column, Cursor, Padding, Parent, Rectangle, Reveal, Row, ScrollArea, Start, Text,
+    TextInput, Widget, children,
 };
 
 use crate::icon::Icon;
@@ -14,15 +15,15 @@ use crate::theme::{self, Palette};
 
 use super::{FIELD, fixed, hairline, hover_wash, left, outlined, scroll_id, sides};
 
-pub(crate) const COMPACT_BREAKPOINT: f32 = 820.0;
-pub(crate) const RAIL: f32 = 64.0;
-const MIN_SIDEBAR: f32 = 208.0;
-const MAX_SIDEBAR: f32 = 274.0;
-pub(crate) const SIDE_INSET: f32 = 14.0;
-const NAV_INSET: f32 = 8.0;
-const GLYPH: f32 = 16.0;
-const GAP: f32 = 10.0;
-pub(crate) const RAIL_NAV: f32 = 42.0;
+const COMPACT_BREAKPOINT: f32 = 820.0;
+const RAIL: f32 = 134.0;
+const MIN_SIDEBAR: f32 = 260.0;
+const MAX_SIDEBAR: f32 = 316.0;
+const SIDE_INSET: f32 = 14.0;
+const NAV_INSET: f32 = 10.0;
+const GLYPH: f32 = 18.0;
+const GAP: f32 = 12.0;
+const ROW_HEIGHT: f32 = 44.0;
 
 pub(crate) fn is_compact() -> bool {
     let (width, _) = kanade_runtime::window_size();
@@ -30,15 +31,21 @@ pub(crate) fn is_compact() -> bool {
 }
 
 pub(crate) fn sidebar_width() -> f32 {
+    let width = kanade_runtime::window_size().0;
     if is_compact() {
         RAIL
     } else {
-        expanded_sidebar()
+        let width = if width > 0.0 { width } else { super::WIDTH };
+        expanded_sidebar().min(width - (super::MIN_WIDTH - RAIL))
     }
 }
 
+fn side_pad() -> f32 {
+    if is_compact() { 6.0 } else { SIDE_INSET }
+}
+
 fn nav_width() -> f32 {
-    expanded_sidebar() - 2.0 * SIDE_INSET
+    sidebar_width() - 2.0 * side_pad()
 }
 
 fn expanded_sidebar() -> f32 {
@@ -50,7 +57,9 @@ fn expanded_sidebar() -> f32 {
 }
 
 fn nav_label(title: &str, weight: u16) -> Text {
-    Text::new(title).size(theme::text::BODY).weight(weight)
+    Text::new(title)
+        .size(theme::text::BODY_LARGE)
+        .weight(weight)
 }
 
 fn expanded_width(measure: impl Fn(&str, u16) -> f32) -> f32 {
@@ -85,49 +94,43 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
             }),
     );
 
-    let compact = is_compact();
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
-
     let mut group = "";
     for page in visible {
+        let mut entry: Vec<Box<dyn Widget>> = Vec::new();
         if page.group != group {
-            let prev = group;
-            group = page.group;
-
-            if !prev.is_empty() {
+            if !group.is_empty() {
                 items.push(Box::new(super::space(6.0)));
-                items.push(Box::new(hairline(
-                    if compact { RAIL_NAV } else { nav_width() },
-                    roles,
-                )));
+                items.push(Box::new(hairline(nav_width(), roles)));
             }
-            if !compact {
-                items.push(Box::new(
-                    Rectangle::new()
-                        .width(nav_width())
-                        .height(30.0)
-                        .padding(sides(NAV_INSET))
-                        .align_child(Start, Center)
-                        .child(
-                            Text::new(group.to_uppercase())
-                                .size(theme::text::LABEL_SMALL)
-                                .weight(theme::text::SEMIBOLD)
-                                .color(roles.graphite),
-                        ),
-                ));
-            }
+            group = page.group;
+            entry.push(Box::new(
+                Rectangle::new()
+                    .width(nav_width())
+                    .height(30.0)
+                    .padding(sides(NAV_INSET))
+                    .align_child(Start, Center)
+                    .child(
+                        Text::new(group.to_uppercase())
+                            .size(theme::text::LABEL_SMALL)
+                            .weight(theme::text::SEMIBOLD)
+                            .color(roles.graphite),
+                    ),
+            ));
         }
-
-        items.push(nav(page, settings, pages, roles));
+        entry.push(nav(page, settings, pages, roles));
+        // Reveal the group heading with its first page, but outline only the page itself.
+        let entry = Column::new(entry).width(nav_width());
+        if page.name == settings.page {
+            let token = reveal_token(settings.page_visit, pages, kanade_runtime::window_size());
+            items.push(Box::new(Reveal::new(entry, token)));
+        } else {
+            items.push(Box::new(entry));
+        }
     }
 
-    let (sidebar_w, nav_w, side_pad) = if compact {
-        (RAIL, RAIL_NAV, (RAIL - RAIL_NAV) / 2.0)
-    } else {
-        (expanded_sidebar(), nav_width(), SIDE_INSET)
-    };
-
-    let list = Column::new(items).width(nav_w);
+    let side_pad = side_pad();
+    let list = Column::new(items).width(nav_width());
     let list_h = fixed(Widget::height(&list));
     let padded_list = Rectangle::new()
         .width(Parent)
@@ -142,7 +145,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
         .child(list);
 
     Rectangle::new()
-        .width(sidebar_w)
+        .width(sidebar_width())
         .height(Parent)
         .fill(roles.paper)
         .padding(Padding {
@@ -156,6 +159,7 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
                 brand(roles),
                 search,
                 ScrollArea::new(scroll_id("pages"), padded_list)
+                    .smooth_duration(super::scroll_duration())
                     .width(Parent)
                     .height(Parent),
             ])
@@ -168,7 +172,12 @@ pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
 
 fn brand(roles: &Palette) -> Box<dyn Widget> {
     if is_compact() {
-        return Box::new(Text::new("K").size(26.0).weight(700).color(roles.ink));
+        return Box::new(
+            Text::new("Settings")
+                .size(18.0)
+                .weight(700)
+                .color(roles.ink),
+        );
     }
     let name = Text::new("Kanade").size(24.0).weight(700).color(roles.ink);
     let context = Text::new("Settings")
@@ -225,8 +234,8 @@ fn search_field(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         return search_input(nav_width(), roles);
     }
     let field = Rectangle::new()
-        .width(RAIL_NAV)
-        .height(RAIL_NAV)
+        .width(nav_width())
+        .height(ROW_HEIGHT)
         .fill(if settings.is_hovered("search") {
             roles.inset
         } else {
@@ -237,7 +246,16 @@ fn search_field(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         .on_hover(|inside| hover("search", inside))
         .semantics(|| Semantics::new(Role::Button, "Search").label("Find a setting"))
         .on_click(left(ring::focus_search))
-        .child(Icon::Search.on(18.0, roles.ink));
+        .child(
+            Row::new(children![
+                Icon::Search.on(16.0, roles.ink),
+                Text::new("Search")
+                    .size(theme::text::LABEL)
+                    .color(roles.ink)
+            ])
+            .gap(8.0)
+            .align(Center),
+        );
     outlined(field, token, Some(roles.graphite), roles)
 }
 
@@ -257,54 +275,53 @@ fn nav(
     let name = page.name;
     let shown = name == settings.page;
     let here = shown && !settings.searching();
+    let selected = super::transitions::selection(name, here);
     let hovered = settings.is_hovered(name);
     let compact = is_compact();
-    let height = if compact { RAIL_NAV } else { 34.0 };
     let ink = if here || hovered {
         roles.ink
     } else {
         roles.graphite
     };
-    let icon = page.icon.on(
-        if compact { 18.0 } else { GLYPH },
-        if here { roles.cobalt } else { ink },
-    );
+    let weight = if here {
+        theme::text::SEMIBOLD
+    } else {
+        theme::text::MEDIUM
+    };
+    let label = if compact {
+        Text::new(page.title)
+            .size(theme::text::LABEL)
+            .weight(weight)
+    } else {
+        nav_label(page.title, weight)
+    };
+    let inset = if compact { 6.0 } else { NAV_INSET };
+    let width = nav_width() - 2.0 * inset - if compact { 0.0 } else { GLYPH + GAP };
+    let label = super::wrapped(label.color(ink), width);
+    let height = ROW_HEIGHT.max(fixed(Widget::height(&label)) + 12.0);
     let mut children = children![
-        Rectangle::new().width(3.0).height(height).fill(if here {
-            roles.cobalt
-        } else if hovered {
-            roles.inset
-        } else {
-            roles.paper
-        }),
-        Rectangle::new()
-            .width(if compact { 9.0 } else { NAV_INSET - 3.0 })
-            .height(1.0),
-        icon,
+        Rectangle::new().width(3.0).height(height).fill(theme::mix(
+            if hovered { roles.inset } else { roles.paper },
+            roles.cobalt,
+            selected
+        )),
+        Rectangle::new().width(inset - 3.0).height(1.0),
     ];
     if !compact {
-        children.push(Box::new(Rectangle::new().width(GAP).height(1.0)));
         children.push(Box::new(
-            nav_label(
-                page.title,
-                if here {
-                    theme::text::SEMIBOLD
-                } else {
-                    theme::text::MEDIUM
-                },
-            )
-            .color(ink)
-            .elide(),
+            page.icon.on(GLYPH, theme::mix(ink, roles.cobalt, selected)),
         ));
+        children.push(Box::new(Rectangle::new().width(GAP).height(1.0)));
     }
+    children.push(Box::new(label));
     let row = Rectangle::new()
-        .width(if compact { RAIL_NAV } else { nav_width() })
+        .width(nav_width())
         .height(height)
-        .fill(if here || hovered {
-            hover_wash(roles)
-        } else {
-            roles.paper
-        })
+        .fill(theme::mix(
+            roles.paper,
+            hover_wash(roles),
+            if hovered { 1.0 } else { selected },
+        ))
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(name, inside))
         .semantics(|| {
@@ -317,7 +334,25 @@ fn nav(
             turn_to(name)
         }))
         .child(Row::new(children).width(Parent).align(Center));
-    outlined(row, ring.filter(|_| shown), None, roles)
+    Box::new(match ring.filter(|_| shown) {
+        Some(token) => row.border(super::RING, super::focus_color(token, roles)),
+        None => row,
+    })
+}
+
+// Arrow keys change pages without re-entering the focus stop. Reveal once per visit,
+// focus arrival or resize, leaving manual scrolling alone between those events.
+fn reveal_token(visit: u64, focus: Option<u64>, size: (f32, f32)) -> u64 {
+    type Destination = (u64, Option<u64>, (f32, f32));
+    thread_local! {
+        static LAST: Cell<Destination> = const { Cell::new((0, None, (0.0, 0.0))) };
+        static TOKEN: Cell<u64> = const { Cell::new(0) };
+    }
+    let next = (visit, focus, size);
+    if LAST.replace(next) != next {
+        TOKEN.set(TOKEN.get().wrapping_add(1));
+    }
+    TOKEN.get()
 }
 
 #[cfg(test)]
@@ -325,16 +360,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn direct_open_and_arrow_steps_reveal_once_per_visit() {
+        let size = (920.0, 420.0);
+        let direct = reveal_token(1, None, size);
+        assert_eq!(direct, reveal_token(1, None, size));
+        assert_ne!(direct, reveal_token(2, None, size));
+        let focused = reveal_token(2, Some(3), size);
+        let down = reveal_token(3, Some(3), size);
+        assert_ne!(focused, down);
+        assert_eq!(down, reveal_token(3, Some(3), size));
+        assert_ne!(down, reveal_token(3, Some(3), (680.0, 420.0)));
+    }
+
+    #[test]
     fn expanded_sidebar_reserves_padding_for_both_label_weights() {
         for wider in [theme::text::MEDIUM, theme::text::SEMIBOLD] {
             let width = expanded_width(|title, weight| {
                 if title == "Notifications & privacy" && weight == wider {
-                    179.4
+                    199.4
                 } else {
                     150.0
                 }
             });
-            assert_eq!(width, 250.0);
+            assert_eq!(width, 278.0);
         }
         assert_eq!(expanded_width(|_, _| 120.0), MIN_SIDEBAR);
         assert_eq!(expanded_width(|_, _| 400.0), MAX_SIDEBAR);

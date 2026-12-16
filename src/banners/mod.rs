@@ -64,6 +64,7 @@ const EXPANDED_LINES: usize = 8;
  */
 const PARTS: f32 = 0.3;
 const TAKES: f32 = 0.6;
+const DRAG_LIMIT: f32 = WIDTH * 0.7;
 
 // how small a fading Banner starts
 const FADE_SCALE: f32 = 0.92;
@@ -726,7 +727,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
             ));
 
             // nearly in place, it takes the pointer; going, it takes none
-            if placed.out >= TAKES && !placed.leaving {
+            if takes_input(placed) {
                 areas.push(outward(at));
             }
         }
@@ -1324,6 +1325,10 @@ struct CardView<'a> {
     roles: &'a ThemeRoles,
 }
 
+fn takes_input(placed: &motion::Placed) -> bool {
+    !placed.leaving && placed.out >= TAKES && placed.slide.abs() <= DRAG_LIMIT
+}
+
 fn drawn(placed: &motion::Placed, look: &Look, view: CardView<'_>) -> Rectangle {
     let at = look.at;
 
@@ -1334,19 +1339,26 @@ fn drawn(placed: &motion::Placed, look: &Look, view: CardView<'_>) -> Rectangle 
             radius: look.radius,
             united: None,
         })),
+        // The pane shader cuts its own outline. Only the content needs a clip.
         Box::new(
-            card(placed, view)
-                .opacity(look.says)
-                .inert(placed.leaving || placed.out < TAKES),
+            Rectangle::new()
+                .width(at.width)
+                .height(at.height)
+                .radius(look.radius)
+                .continuous()
+                .clip()
+                .align_child(Start, Start)
+                .child(
+                    card(placed, view)
+                        .opacity(look.says)
+                        .inert(!takes_input(placed)),
+                ),
         ),
     ];
 
     Rectangle::new()
         .width(at.width)
         .height(at.height)
-        .radius(look.radius)
-        .continuous()
-        .clip()
         .align_child(Start, Start)
         .translate(at.x, at.y)
         .opacity(look.seen)
@@ -1473,7 +1485,7 @@ fn card(placed: &motion::Placed, view: CardView<'_>) -> Rectangle {
         Box::new(
             Text::new(age)
                 .size(theme::text::LABEL_SMALL)
-                .color(theme::faded(roles.on_surface_variant, 0.8))
+                .color(roles.on_surface_variant)
                 .weight(theme::text::MEDIUM),
         ),
     ])
@@ -1543,6 +1555,7 @@ fn card(placed: &motion::Placed, view: CardView<'_>) -> Rectangle {
         )));
     }
 
+    let start_output = monitor.to_owned();
     let drag_output = monitor.to_owned();
     let release_output = monitor.to_owned();
     let default = banner.default;
@@ -1554,7 +1567,11 @@ fn card(placed: &motion::Placed, view: CardView<'_>) -> Rectangle {
         .align_child(Start, Start)
         .identity(key)
         .on_click_drag(
-            || {},
+            move || {
+                interact(&start_output, |motion| {
+                    motion.begin_drag(key, Instant::now())
+                });
+            },
             move |dx, dy| {
                 interact(&drag_output, |motion| motion.drag(key, dx, dy));
             },

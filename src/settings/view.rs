@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::Duration;
 
 pub(crate) use kanade_runtime::service::Service;
 pub(crate) use kanade_runtime::ui::{Role, Semantics};
@@ -32,6 +33,7 @@ mod place_page;
 mod previews;
 mod search;
 mod sidebar;
+mod transitions;
 mod umbriel_page;
 
 pub(crate) use controls::*;
@@ -79,6 +81,7 @@ pub fn window() -> Window {
     place::sync_inputs(&settings);
 
     let canvas = roles.paper;
+    let left = column_left() + transitions::begin(&settings);
     Window::new()
         .title("Kanade Settings")
         .size(WIDTH, HEIGHT)
@@ -95,7 +98,7 @@ pub fn window() -> Window {
                     .width(Parent)
                     .height(Parent)
                     .fill(canvas)
-                    .child(main(&settings, &roles)),
+                    .child(main(&settings, &roles, left)),
             ])
             .width(Parent)
             .height(Parent),
@@ -117,18 +120,27 @@ fn key(key: Key) {
     ring::key(key);
 }
 
+fn scroll_duration() -> Duration {
+    let config = crate::config::get();
+    if config.island.motion == crate::island::motion::Mode::Reduced {
+        Duration::ZERO
+    } else {
+        config.animation_duration(ScrollArea::DEFAULT_SMOOTH_DURATION)
+    }
+}
+
 // the header, the page or the search's results, the footer
-fn main(settings: &Settings, roles: &Palette) -> Column {
+fn main(settings: &Settings, roles: &Palette, left: f32) -> Column {
     let page = PAGES
         .iter()
         .find(|page| page.name == settings.page)
         .unwrap_or(&PAGES[0]);
 
-    let searching = !settings.query.trim().is_empty();
+    let searching = settings.searching();
     let title = if searching { "Search" } else { page.title };
 
     // built in the order the keyboard goes through them
-    let header = header(page, settings, title, roles);
+    let header = header(page, settings, title, roles, left);
     let body = if searching {
         results(settings, roles)
     } else {
@@ -146,16 +158,10 @@ fn main(settings: &Settings, roles: &Palette) -> Column {
             Rectangle::new()
                 .width(Parent)
                 .height(body_h)
-                .padding(Padding {
-                    top: 0.0,
-                    right: 0.0,
-                    bottom: 0.0,
-
-                    // a window wider than the column reads well at centers it
-                    left: column_left(),
-                })
+                .padding(Padding { left, ..sides(0.0) })
                 .child(body),
         )
+        .smooth_duration(scroll_duration())
         .width(Parent)
         .height(Parent),
         hairline(Parent, roles),
@@ -177,7 +183,13 @@ fn short_window() -> bool {
     height > 0.0 && height < 540.0
 }
 
-fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette) -> Rectangle {
+fn header(
+    page: &'static Page,
+    settings: &Settings,
+    title: &str,
+    roles: &Palette,
+    left: f32,
+) -> Rectangle {
     let short = short_window();
     let mut lines = children![space(HEADER_INSET)];
     let compact_search = is_compact() && (ring::is_at("search") || settings.searching());
@@ -219,10 +231,7 @@ fn header(page: &'static Page, settings: &Settings, title: &str, roles: &Palette
     Rectangle::new()
         .width(Parent)
         .height(fixed(Widget::height(&column)))
-        .padding(Padding {
-            left: column_left(),
-            ..sides(0.0)
-        })
+        .padding(Padding { left, ..sides(0.0) })
         .child(column)
 }
 
@@ -255,13 +264,26 @@ fn page_body(page: &'static Page, settings: &Settings, roles: &Palette) -> Colum
         if index > 0 && (section.rows.len() == 1 || section.title.is_empty()) {
             items.push(Box::new(hairline(content(), roles)));
         }
-        items.push(Box::new(section_view(
-            section.title,
-            section.rows.iter().collect(),
-            settings,
-            None,
-            roles,
-        )));
+        items.push(Box::new(ScrollArea::viewport_row(|| {
+            let section = section_view(
+                section.title,
+                section.rows.iter().collect(),
+                settings,
+                None,
+                roles,
+            );
+            let measured = fixed(Widget::height(&section));
+            let height = transitions::height(index, measured);
+            let frame = Rectangle::new()
+                .width(content())
+                .height(height)
+                .child(section);
+            if height < measured {
+                frame.clip()
+            } else {
+                frame
+            }
+        })));
     }
 
     // the binds are a list the file gives, not the layout's static rows, so the page adds them
