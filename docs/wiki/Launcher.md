@@ -25,6 +25,20 @@ Conversions work offline. Try `units: 32 °F` to see Celsius and kelvin, or `uni
 
 These prefixes keep the search local even when nothing matches. Clipboard history appears only after a search term follows `clip:`. To paste a restored entry, return to the destination app and press its paste shortcut.
 
+## Action chains
+
+Type `chain: dnd + dimmer` and press **Enter** to review both steps. Check the numbered list, then press **Enter** on **Confirm** to run them in order. **Esc** cancels before dispatch. A disabled step, refusal or missing confirmation stops the chain. Earlier steps stay in effect. Check the current state before retrying a toggle.
+
+Use two to four enabled commands separated by `+`, with at most 128 bytes after the prefix. The allowed commands are `dnd`, `caffeine`, `night light`, `volume up`, `volume down`, `brightness up` and `brightness down`. The first three toggle their setting. Full command titles and exact aliases such as `dimmer` also work. Chains require Launcher commands. No shell, quicklinks, clipboard operations or session actions run in a chain.
+
+## Offline intent search
+
+Try `apps: browse the web`, `settings: second screen` or `actions: quiet time`. Related results rank below literal matches and above typos. Intent matching stays on the device and never searches clipboard history. Use a prefix to keep unmatched queries out of browser suggestions.
+
+Optionally set `KANADE_LAUNCHER_EXAMPLES` in Kanade’s environment before startup. For example, `browser=look things up;terminal=open my console;dnd=meeting time` adds three local examples. Use lowercase words. Each intent ranks by its nearest example with at least two thirds of the distinct words shared across the two phrases. The launcher reads up to 64 examples of 128 bytes each and ignores the entire value above 8192 bytes. No model download is needed.
+
+Supported labels are `browser`, `terminal`, `mail`, `displays`, `appearance`, `health`, `dnd`, `caffeine`, `night light`, `dimmer` and `quieter`. Examples only rank existing results. They cannot define commands or chain steps.
+
 ## Files
 
 When Files is enabled, opening Launcher refreshes the [Files](Files.md) recent list and checks `~/Documents`, `~/Desktop`, and `~/Downloads` in the background. The local scan checks up to 256 directory entries per folder. It skips hidden files, symbolic links, and subfolders. File contents stay unread. Combined searches return up to 64 matching files. Combine words from a folder and filename with `files:documents budget`.

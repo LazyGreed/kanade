@@ -70,6 +70,15 @@ pub fn of(answer: &Answer, apps: &[App], pinned: &[String]) -> Panel {
         }
     }
 
+    if let Action::Chain(chain) = &answer.action {
+        for (index, title) in chain.titles().enumerate() {
+            offers.push(Offer {
+                label: format!("{}. {title}", index + 1),
+                detail: String::new(),
+                act: None,
+            });
+        }
+    }
     if answer.action.needs_review() {
         if matches!(answer.action, Action::Run(_)) {
             offers.push(copied(&answer.action));
@@ -100,7 +109,7 @@ fn pressing(answer: &Answer) -> Offer {
         Action::Focus(_) => "Switch to",
         Action::Open(_) | Action::File(_) => "Open",
         Action::Restore(_) => "Restore to clipboard",
-        Action::Run(_) => "Run",
+        Action::Run(_) | Action::Chain(_) => "Run",
         Action::Copy(_) => "Copy",
         Action::Choose(_) => "Choose",
         Action::Browse(_) => "Open in the browser",
@@ -138,6 +147,7 @@ fn copied(action: &Action) -> Offer {
     match action {
         Action::Launch(_, id) | Action::Perform(_, id, _) => copies("Copy id", id.clone()),
         Action::Focus(id) => copies("Copy id", id.to_string()),
+        Action::Chain(_) => cannot("Review the steps instead"),
         Action::Run(verb) => copies("Copy command", verb.join(" ")),
         Action::Open(destination) => copies("Copy id", destination.name().to_owned()),
         Action::File(path) => copies("Copy path", path.clone()),

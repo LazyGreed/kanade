@@ -28,6 +28,36 @@ use super::rank::{Found, forget, found_at, gathered, grouped, learned_first, off
 use super::state::{Highlight, Intent, Pressing, Search};
 use super::windows;
 
+#[test]
+fn chain_scope_and_intents_stay_with_their_providers() {
+    assert_eq!(
+        local::Scope::parse("Chain: dnd + dimmer"),
+        Some(local::Scope::Chain("dnd + dimmer"))
+    );
+    let apps = [named("Firefox", "Browser"), named("Go Online", "")];
+    let rows = provider::ranked(&[&AppsProvider(&apps)], "go online");
+    assert_eq!(rows[0].title, "Go Online");
+    assert_eq!(rows[1].title, "Firefox");
+    assert_eq!(rows[1].fit, Fit::Intent(0));
+    assert!(
+        super::destinations::settings_matches("second screen")
+            .iter()
+            .any(|row| row.title == "Displays")
+    );
+    let commands = Commands {
+        notifications: true,
+        session: true,
+        ..Commands::default()
+    };
+    let rows = commands.find_any("quiet time");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].action,
+        Action::Run(&["notifications", "dnd", "toggle"])
+    );
+    assert!(Commands::default().find_any("quiet time").is_empty());
+}
+
 // a list of one answer, as the search tests step over
 fn one() -> Layout {
     Layout::plain(1)
