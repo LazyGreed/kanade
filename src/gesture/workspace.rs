@@ -1,7 +1,8 @@
 use kanade_runtime::service::Service;
 
-use crate::sources::compositor::{self, Compositor};
+use crate::sources::compositor;
 use crate::sources::niri::{self, Niri, WorkspaceInfo};
+use crate::sources::umbriel::Umbriel;
 use crate::{lock, sources::live};
 
 fn neighbor(rows: &[WorkspaceInfo], next: bool) -> Option<(u64, u64)> {
@@ -24,32 +25,79 @@ fn neighbor(rows: &[WorkspaceInfo], next: bool) -> Option<(u64, u64)> {
     Some((current.id, target.id))
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Debug)]
 struct Step {
-    backend: Compositor,
-    stream: u64,
+    // Sway and Hyprland also publish through the Niri stream.
+    stream: Option<u64>,
     from: u64,
     to: u64,
+    output: String,
+    index: u32,
+}
+
+fn plan(rows: &[WorkspaceInfo], next: bool, stream: Option<u64>) -> Option<Step> {
+    let (from, to) = neighbor(rows, next)?;
+    let target = rows.iter().find(|row| row.id == to)?;
+    let output = target.output.clone()?;
+    let index = target.index;
+    if stream.is_none()
+        && (!(1..=64).contains(&index)
+            || rows
+                .iter()
+                .filter(|row| row.output == target.output && row.index == index)
+                .count()
+                != 1)
+    {
+        return None;
+    }
+    Some(Step {
+        stream,
+        from,
+        to,
+        output,
+        index,
+    })
 }
 
 fn step(next: bool) -> Option<Step> {
-    let backend = compositor::active();
-    match backend {
-        Compositor::Niri => (),
-        Compositor::None if compositor::workspace_backend().is_some() => (),
-        _ => return None,
+    {
+        let state = Umbriel::read();
+        if state.connected {
+            return plan(&state.seen.workspaces, next, None);
+        }
     }
     let state = Niri::read();
     if !state.is_connected() {
         return None;
     }
-    let (from, to) = neighbor(&state.seen.workspaces, next)?;
-    Some(Step {
-        backend,
-        stream: state.stream_id,
-        from,
-        to,
-    })
+    plan(&state.seen.workspaces, next, Some(state.stream_id))
+}
+
+fn focus(target: &Step) -> bool {
+    if target.stream.is_none() {
+        return std::process::Command::new("umbriel")
+            .args([
+                "msg",
+                "workspace-switch",
+                "--index",
+                &target.index.to_string(),
+                "--output",
+                &target.output,
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+    }
+    let result = if compositor::workspace_backend().is_some() {
+        compositor::focus_workspace(target.to)
+    } else {
+        let request =
+            serde_json::json!({"Action":{"FocusWorkspace":{"reference":{"Id":target.to}}}});
+        niri::act(&request.to_string())
+    };
+    matches!(result, Ok(niri::Acted::Done))
 }
 
 pub(super) fn switch(name: &str, next: bool) -> Result<(), String> {
@@ -61,14 +109,9 @@ pub(super) fn switch(name: &str, next: bool) -> Result<(), String> {
             if step(next).as_ref() != Some(&target) || super::drawing() || lock::holds() {
                 return;
             }
-            let result = if target.backend == Compositor::Niri {
-                let request =
-                    serde_json::json!({"Action":{"FocusWorkspace":{"reference":{"Id":target.to}}}});
-                niri::act(&request.to_string())
-            } else {
-                compositor::focus_workspace(target.to)
-            };
-            if !matches!(result, Ok(niri::Acted::Done)) && !lock::holds() {
+            if focus(&target) {
+                super::settle(target.output, target.index);
+            } else if !lock::holds() {
                 live::gesture(&name, "Workspace focus unconfirmed");
             }
         })
@@ -79,6 +122,27 @@ pub(super) fn switch(name: &str, next: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn umbriel_rejects_ambiguous_or_out_of_range_destinations_and_detects_reindexing() {
+        let row = |id, index| WorkspaceInfo {
+            id,
+            index,
+            output: Some("A".into()),
+            name: None,
+            is_active: id == 1,
+            is_focused: id == 1,
+        };
+        let mut rows = [row(1, 1), row(2, 64), row(3, 64)];
+        assert_eq!(plan(&rows, true, None), None);
+        let before = plan(&rows[..2], true, None).unwrap();
+        assert_eq!((before.to, before.index), (2, 64));
+        rows[1].index = 3;
+        assert_ne!(plan(&rows[..2], true, None), Some(before));
+        rows[1].index = 65;
+        assert_eq!(plan(&rows[..2], true, None), None);
+        assert!(plan(&rows[..2], true, Some(1)).is_some());
+    }
 
     #[test]
     fn sparse_indices_stay_on_the_focused_output_without_wrapping() {

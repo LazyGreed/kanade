@@ -155,6 +155,11 @@ enum Phase {
     Idle,
     Drawing(Drawing),
     Fading(Fading),
+    Workspace {
+        monitor: String,
+        index: u32,
+        since: Instant,
+    },
 }
 
 struct Drawing {
@@ -385,6 +390,56 @@ impl Fading {
         let left = self.until.duration_since(now);
         Some(left.as_secs_f32() / length.as_secs_f32().max(f32::EPSILON))
     }
+}
+
+const WORKSPACE_HOLD: Duration = Duration::from_millis(450);
+
+// The switch worker wakes the view once the stationary label can fade.
+fn settle(monitor: String, index: u32) {
+    if lock::holds() {
+        return;
+    }
+    let mut gesture = Gesture::write();
+    if matches!(gesture.phase, Phase::Drawing(_)) {
+        gesture.quiet();
+        return;
+    }
+    let since = Instant::now();
+    gesture.phase = Phase::Workspace {
+        monitor,
+        index,
+        since,
+    };
+    drop(gesture);
+    thread::sleep(WORKSPACE_HOLD);
+    let mut gesture = Gesture::write();
+    if !matches!(gesture.phase, Phase::Workspace { since: start, .. } if start == since) {
+        gesture.quiet();
+    }
+}
+
+fn workspace_badge(index: u32, level: f32) -> Rectangle {
+    let roles = theme::island();
+    Rectangle::new()
+        .width(Parent)
+        .height(Parent)
+        .padding(56.0)
+        .align_child(Center, Start)
+        .child(
+            Rectangle::new()
+                .width(200.0)
+                .height(40.0)
+                .radius(theme::radius::ROW)
+                .fill(roles.surface)
+                .opacity(level)
+                .align_child(Center, Center)
+                .child(
+                    Text::new(format!("Workspace {index}"))
+                        .size(theme::text::TITLE)
+                        .weight(theme::text::MEDIUM)
+                        .color(roles.on_surface),
+                ),
+        )
 }
 
 // the overlay stops taking input at once and shows the stroke fading out
@@ -653,10 +708,35 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let now = Instant::now();
     let reduced = config::get().island.motion == Motion::Reduced;
 
+    let base = LayerWindow::new()
+        .width(Full)
+        .height(Full)
+        .layer(Layer::Overlay)
+        .space(Zone::Ignore)
+        .namespace("kanade-gesture");
+
     let shown = {
         let gesture = Gesture::read();
 
         match &gesture.phase {
+            Phase::Workspace {
+                monitor: output,
+                index,
+                since,
+            } if *output == monitor.name && !lock::holds() => {
+                let elapsed = now.saturating_duration_since(*since);
+                if elapsed < WORKSPACE_HOLD {
+                    return base.click_through().child(workspace_badge(*index, 1.0));
+                }
+                let elapsed = elapsed - WORKSPACE_HOLD;
+                let fade = fade_length(&config::get());
+                if !reduced && elapsed < fade {
+                    let level = 1.0 - elapsed.as_secs_f32() / fade.as_secs_f32();
+                    request_frame();
+                    return base.click_through().child(workspace_badge(*index, level));
+                }
+                None
+            }
             Phase::Drawing(drawing) if drawing.monitor == monitor.name => {
                 Some((drawing.stroke.clone(), 1.0, Some(hint(drawing))))
             }
@@ -669,13 +749,6 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             _ => None,
         }
     };
-
-    let base = LayerWindow::new()
-        .width(Full)
-        .height(Full)
-        .layer(Layer::Overlay)
-        .space(Zone::Ignore)
-        .namespace("kanade-gesture");
 
     let Some((stroke, level, hint)) = shown else {
         return base
