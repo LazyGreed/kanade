@@ -611,9 +611,9 @@ pub fn extent() -> Option<Extent> {
 }
 
 fn worked(pieces: &[Piece], size: Size, most: f32, along: Along) -> Extent {
-    let canvas = Canvas::of(pieces, size, most);
+    let canvas = Canvas::of(&resting(pieces, size), size, most);
     let wings = wings(pieces, size, along);
-    let swell = |side: &[Piece], rest: &Row| (widest(side, size, most) - rest.width).max(0.0);
+    let swell = |rest: &Row| (widest(rest, size, most) - rest.width).max(0.0);
 
     Extent {
         width: canvas.width,
@@ -623,8 +623,7 @@ fn worked(pieces: &[Piece], size: Size, most: f32, along: Along) -> Extent {
         inset: size.inset(),
         before: wings.before,
         after: wings.after,
-        swell: swell(&pieces[..wings.cut], &wings.left)
-            .max(swell(&pieces[wings.cut..], &wings.right)),
+        swell: swell(&wings.left).max(swell(&wings.right)),
         rise: size.icon * (most - 1.0),
     }
 }
@@ -664,8 +663,8 @@ fn wings(pieces: &[Piece], size: Size, along: Along) -> Wings {
         }
     }
 
-    let left = spans(&pieces[..cut], size, &vec![1.0; cut]);
-    let right = spans(&pieces[cut..], size, &vec![1.0; pieces.len() - cut]);
+    let left = resting(&pieces[..cut], size);
+    let right = resting(&pieces[cut..], size);
     let reach = |row: &Row, any: bool| {
         if any {
             row.width - 2.0 * size.inset() + size.gap
@@ -731,8 +730,8 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let along = place.anchor.sits();
     let far = matches!(place.anchor.edge, Edge::Bottom | Edge::Right);
 
-    let canvas = Canvas::of(&pieces, size, most);
-    let rest = spans(&pieces, size, &vec![1.0; pieces.len()]);
+    let rest = resting(&pieces, size);
+    let canvas = Canvas::of(&rest, size, most);
     let rest_left = canvas.left(along, rest.width, None);
 
     let (covered, crossing) = if merged {
@@ -774,28 +773,14 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
 
     let extra = grow * (most - 1.0);
 
-    // where along the row at rest the pointer is, so the icon that grows most is the one under it
     let cursor = pointer.and_then(|_| pointer_at(&monitor.name, config.island.motion, now, size));
-    let at = cursor.map(|(_, x)| {
-        under(
-            &pieces,
-            size,
-            canvas,
-            along,
-            x - rest_left,
-            rest_left,
-            extra,
-        )
-    });
-
-    let scales = at.map_or_else(
-        || vec![1.0; pieces.len()],
-        |at| scales(&pieces, size, at, extra),
-    );
-    let row = spans(&pieces, size, &scales);
+    let grown = cursor
+        .filter(|_| extra > 0.0)
+        .map(|(_, x)| rest.grown(size, along, x - rest_left, extra));
+    let row = grown.as_ref().unwrap_or(&rest);
 
     // the point under the pointer stays under it as the row grows around it
-    let held = cursor.map(|(target, _)| hold_cursor(&rest, &row, rest_left, target));
+    let held = cursor.map(|(target, _)| hold_cursor(&rest, row, rest_left, target));
     let left = canvas.left(along, row.width, held);
 
     let strip_y = strip_y(far, size, canvas.height, shown);
@@ -843,7 +828,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     } else {
         pieces.as_slice()
     };
-    for ((piece, span), scale) in icons.iter().zip(&row.spans).zip(&scales) {
+    for (piece, span) in icons.iter().zip(&row.spans) {
         let x = left + span.x;
 
         match piece {
@@ -880,8 +865,8 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                         motion: config.island.motion,
                     }
                 });
-                let side = size.icon * scale;
-                let item_lift = icon_lift(*scale, most);
+                let side = span.width;
+                let item_lift = icon_lift(side / size.icon, most);
 
                 let at = axes.rect(Rect {
                     x,
@@ -928,7 +913,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
          * icon: a click just past the icons still reaches the window there
          */
         let tallest = if pointer.is_some_and(|pointer| pointer.inside) {
-            scales.iter().copied().fold(1.0, f32::max)
+            row.tallest(size)
         } else {
             1.0
         };
@@ -943,7 +928,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
         Some(axes.rect(Rect {
             x: left.floor(),
             y,
-            width: row.width.ceil() + 1.0,
+            width: (left + row.width).ceil() - left.floor(),
             height,
         }))
     };
@@ -1021,21 +1006,23 @@ pub(crate) fn between(
     let extra = pointer.map_or(0.0, |pointer| pointer.grow(config.island.motion, now))
         * (config.magnify.most() - 1.0)
         * unfold.min(1.0);
-    let (grown_before, grown_after) = pointer
-        .zip(pointer_at(&monitor.name, config.island.motion, now, size))
-        .map_or_else(
-            || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
-            |(_, (_, x))| {
-                (
-                    swell(&pieces[..wings.cut], size, body.x - x, extra, true),
-                    swell(&pieces[wings.cut..], size, x - body.right(), extra, false),
-                )
-            },
-        );
-    let (left, right) = (
-        spans(&pieces[..wings.cut], size, &grown_before),
-        spans(&pieces[wings.cut..], size, &grown_after),
-    );
+    let grown = pointer
+        .filter(|_| extra > 0.0)
+        .and_then(|_| pointer_at(&monitor.name, config.island.motion, now, size))
+        .map(|(_, x)| {
+            (
+                wings
+                    .left
+                    .grown(size, Along::Right, wings.left.width + (x - body.x), extra),
+                wings
+                    .right
+                    .grown(size, Along::Left, x - body.right(), extra),
+            )
+        });
+    let (left, right) = match &grown {
+        Some((left, right)) => (left, right),
+        None => (&wings.left, &wings.right),
+    };
     let swelled = (
         left.width - wings.left.width,
         right.width - wings.right.width,
@@ -1129,14 +1116,14 @@ pub(crate) fn between(
 
     for (index, piece) in pieces.iter().enumerate() {
         let before = index < wings.cut;
-        let (span, near, scale) = if before {
+        let (span, near) = if before {
             let span = left.spans[index];
             let near = pieces[index + 1..wings.cut]
                 .iter()
                 .filter(|piece| **piece == Piece::Icon)
                 .count();
 
-            (span, near, grown_before[index])
+            (span, near)
         } else {
             let span = right.spans[index - wings.cut];
             let near = pieces[wings.cut..index]
@@ -1144,7 +1131,7 @@ pub(crate) fn between(
                 .filter(|piece| **piece == Piece::Icon)
                 .count();
 
-            (span, near, grown_after[index - wings.cut])
+            (span, near)
         };
 
         // where it stands with the icons all out, and how far out of the body it is
@@ -1202,13 +1189,13 @@ pub(crate) fn between(
                 }
 
                 // growing out of the Island, from a little smaller
-                let grown = size.icon * scale;
+                let grown = span.width;
                 let side = if folds {
                     grown * (0.7 + 0.3 * alpha)
                 } else {
                     grown
                 };
-                let item_lift = icon_lift(scale, config.magnify.most());
+                let item_lift = icon_lift(grown / size.icon, config.magnify.most());
                 let at = Rect {
                     x: x + (grown - side) / 2.0,
                     y: slot_y(far, size, shell.strip + lift, side + item_lift),
@@ -1241,11 +1228,7 @@ pub(crate) fn between(
     // from the edge down to the plate's far side, or the tallest icon's, so a click just short of an icon reaches it
     let area = {
         let tallest = if pointer.is_some_and(|pointer| pointer.inside) {
-            grown_before
-                .iter()
-                .chain(&grown_after)
-                .copied()
-                .fold(1.0, f32::max)
+            left.tallest(size).max(right.tallest(size))
         } else {
             1.0
         };
@@ -1263,7 +1246,7 @@ pub(crate) fn between(
         let area = Rect {
             x: plate.rect.x.floor(),
             y,
-            width: plate.rect.width.ceil() + 1.0,
+            width: plate.rect.right().ceil() - plate.rect.x.floor(),
             height,
         };
 
@@ -1665,17 +1648,13 @@ fn band(monitor: &Monitor, place: Placement, items: &[Item], beyond: f32) -> Opt
     let most = config.magnify.most();
     let size = Size::of(config.dock_size);
     let pieces = pieces(items);
-    let canvas = Canvas::of(&pieces, size, most);
+    let canvas = Canvas::of(&resting(&pieces, size), size, most);
 
     Some(dock_strip(
         (monitor.width as f32, monitor.height as f32),
         place.anchor,
         canvas.width,
-        reach(
-            place.anchor.sits(),
-            canvas.width,
-            widest(&pieces, size, most),
-        ),
+        reach(place.anchor.sits(), canvas.width, canvas.widest),
         island_room(place.anchor),
         depth(size) + size.icon * (most - 1.0) + beyond,
     ))
@@ -2514,12 +2493,12 @@ mod tests {
     fn centered_icon_keeps_the_cursor_while_the_wave_catches_up() {
         let pieces = [Piece::Icon; 7];
         let size = Size::of(DockSize::Medium);
-        let canvas = Canvas::of(&pieces, size, Magnify::Large.most());
-        let rest = spans(&pieces, size, &[1.0; 7]);
+        let rest = resting(&pieces, size);
+        let canvas = Canvas::of(&rest, size, Magnify::Large.most());
         let origin = canvas.left(Along::Center, rest.width, None);
         let target = origin + rest.spans[4].x + 2.0;
         for wave in [rest.spans[1].x, rest.spans[3].x, target - origin] {
-            let row = spans(&pieces, size, &scales(&pieces, size, wave, 1.0));
+            let row = rest.grown(size, Along::Center, wave, 1.0);
             let held = hold_cursor(&rest, &row, origin, target);
             let left = canvas.left(Along::Center, row.width, Some(held));
             let slot = row.spans[4];
@@ -2540,11 +2519,18 @@ mod tests {
     fn magnification_curve_is_symmetric_and_bounded() {
         let pieces = vec![Piece::Icon; 7];
         let size = Size::of(DockSize::Medium);
-        let rest = spans(&pieces, size, &vec![1.0; pieces.len()]);
+        let rest = resting(&pieces, size);
         let center_x = rest.width / 2.0;
         let extra = Magnify::Classic.most() - 1.0;
 
-        let s = scales(&pieces, size, center_x, extra);
+        let scales = |extra| {
+            rest.grown(size, Along::Center, center_x, extra)
+                .spans
+                .iter()
+                .map(|span| span.width / size.icon)
+                .collect::<Vec<_>>()
+        };
+        let s = scales(extra);
         assert_eq!(s.len(), pieces.len());
 
         // strictly bounded in [1.0, 1.0 + extra]
@@ -2568,7 +2554,7 @@ mod tests {
         assert!(s[3] > s[2] && s[2] >= s[1] && s[1] >= s[0]);
 
         // zero extra magnification leaves all icons at 1.0
-        let flat = scales(&pieces, size, center_x, 0.0);
+        let flat = scales(0.0);
         for &val in &flat {
             assert!((val - 1.0).abs() < 1e-5, "expected flat 1.0, got {val}");
         }

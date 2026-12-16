@@ -579,7 +579,8 @@ impl SmoothedPointer {
     fn sample(&self, mode: Mode, now: Instant, size: Size) -> (f32, f32) {
         // A fast sweep should never leave the wave peaking several icons behind.
         let lag = size.icon * 0.4;
-        let wave = self.spring.at_in(mode, now)[0].clamp(self.target - lag, self.target + lag);
+        let delta = self.spring.at_in(mode, now)[0] - self.target;
+        let wave = self.target + lag * (delta / lag).tanh();
         (self.target, wave)
     }
 }
