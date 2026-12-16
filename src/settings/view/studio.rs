@@ -1,4 +1,6 @@
 use std::fmt::Write;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,6 +9,7 @@ use kanade_runtime::{Bitmap, Image, clock, draw_svg, request_frame};
 use super::controls::save_number;
 use super::transitions::{Easing, Leg};
 use super::*;
+use crate::atomic;
 use crate::config::{self, Choices};
 use crate::island::motion::Mode;
 
@@ -14,6 +17,241 @@ const MODES: Choices = Choices::labeled(&["spring", "bezier"], &[("bezier", "Cub
 const DEFAULT: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
 const PAD: f32 = 14.0;
 const HEIGHT: f32 = 164.0;
+
+const NAME: &str = "studio preset name";
+const MAX_PRESETS: usize = 8;
+const MAX_BYTES: u64 = 4096;
+type Curves = Vec<(String, Easing)>;
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && name.chars().count() <= 16
+        && !name.chars().any(char::is_control)
+}
+
+fn valid_curve(curve: Easing) -> bool {
+    match curve {
+        Easing::Spring(d) => (0.2..=1.0).contains(&d),
+        Easing::Bezier(points) => points.into_iter().all(|v| (0.0..=1.0).contains(&v)),
+    }
+}
+
+fn preset_path() -> io::Result<PathBuf> {
+    let home = std::env::var("HOME").ok();
+    config::base("XDG_STATE_HOME", ".local/state", home.as_deref())
+        .map(|dir| dir.join("kanade/studio.json"))
+        .ok_or(io::ErrorKind::NotFound.into())
+}
+
+fn load_presets(path: &Path) -> io::Result<Curves> {
+    let file = match std::fs::File::open(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        other => other?,
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let curves: Curves = serde_json::from_slice(&bytes)?;
+    if curves.len() > MAX_PRESETS
+        || curves.iter().enumerate().any(|(i, (name, curve))| {
+            !valid_name(name) || !valid_curve(*curve) || curves[..i].iter().any(|(n, _)| n == name)
+        })
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(curves)
+}
+
+fn write_presets(path: &Path, curves: &Curves) -> io::Result<()> {
+    atomic::write(path, &serde_json::to_vec(curves)?, atomic::Mode::Private)
+}
+
+fn change_preset(
+    curves: &mut Curves,
+    name: &str,
+    curve: Option<Easing>,
+) -> Result<(), &'static str> {
+    if !valid_name(name) {
+        return Err("Use 1 to 16 characters for the preset name.");
+    }
+    let existing = curves.iter().position(|(n, _)| n == name);
+    match (existing, curve) {
+        (_, Some(value)) if !valid_curve(value) => {
+            return Err("Curve is outside the supported range.");
+        }
+        (Some(i), Some(value)) => curves[i].1 = value,
+        (Some(i), None) => {
+            curves.remove(i);
+        }
+        (None, None) => return Err("Enter the name of a saved preset to delete it."),
+        (None, Some(_)) if curves.len() >= MAX_PRESETS => {
+            return Err("Eight presets saved. Replace or delete one first.");
+        }
+        (None, Some(value)) => curves.push((name.to_owned(), value)),
+    }
+    Ok(())
+}
+
+struct Presets {
+    curves: Option<Curves>,
+    busy: bool,
+    message: &'static str,
+}
+
+impl Service for Presets {
+    const LISTENS: bool = !cfg!(test);
+
+    fn new() -> Self {
+        Self {
+            curves: None,
+            busy: true,
+            message: "Loading presets…",
+        }
+    }
+
+    fn listen() {
+        let result = preset_path().and_then(|path| load_presets(&path));
+        let mut state = Self::write();
+        state.busy = false;
+        state.message = if result.is_ok() {
+            ""
+        } else {
+            "Could not read studio.json. Check the file and restart Kanade."
+        };
+        state.curves = result.ok();
+    }
+}
+
+fn edit_preset(name: String, curve: Option<Easing>) {
+    let mut state = Presets::write();
+    if state.busy {
+        return;
+    }
+    let Some(mut next) = state.curves.clone() else {
+        return;
+    };
+    if let Err(message) = change_preset(&mut next, name.trim(), curve) {
+        state.message = message;
+        return;
+    }
+    state.busy = true;
+    state.message = "Saving presets…";
+    let worker = std::thread::Builder::new()
+        .name("studio-save".into())
+        .spawn(move || {
+            let saved = preset_path().and_then(|path| write_presets(&path, &next));
+            let mut state = Presets::write();
+            state.busy = false;
+            if saved.is_ok() {
+                state.curves = Some(next);
+                state.message = if curve.is_some() {
+                    "Preset saved."
+                } else {
+                    "Preset deleted."
+                };
+            } else {
+                state.message = "Could not save presets. Your library is unchanged.";
+            }
+        });
+    if worker.is_err() {
+        state.busy = false;
+        state.message = "Could not start saving presets.";
+    }
+}
+
+fn restore(name: &str, curve: Easing) {
+    TextInput::set_text(NAME, name);
+    update(|s| {
+        s.drag = None;
+        s.damping = None;
+        s.cubic = matches!(curve, Easing::Bezier(_));
+        if let Easing::Bezier(handles) = curve {
+            s.handles = handles;
+        }
+    });
+    if let Easing::Spring(damping) = curve {
+        save_number("animation.damping", (damping * 100.0).round() as u64);
+    }
+}
+
+fn preset_rows(curve: Easing, settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
+    let state = Presets::read();
+    let mut items = Vec::new();
+    if let Some(curves) = &state.curves {
+        items.push(readonly(
+            "Preset name · Saving an existing name replaces it".into(),
+            roles,
+        ));
+        let mut edits = vec![text_field(NAME, 168.0, "Preset name", roles, move |name| {
+            edit_preset(name, Some(curve))
+        })];
+        edits.push(text_button(
+            "studio save".into(),
+            "Save preset",
+            "Save preset",
+            settings,
+            roles,
+            move || edit_preset(TextInput::text(NAME), Some(curve)),
+        ));
+        if !curves.is_empty() {
+            edits.push(text_button(
+                "studio delete".into(),
+                "Delete preset",
+                "Delete preset",
+                settings,
+                roles,
+                || edit_preset(TextInput::text(NAME), None),
+            ));
+        }
+        items.push(Box::new(flow(edits, content(), 6.0)));
+        if !curves.is_empty() {
+            let buttons = curves
+                .iter()
+                .enumerate()
+                .map(|(index, (name, curve))| {
+                    let curve = *curve;
+                    let name = name.clone();
+                    let kind = match curve {
+                        Easing::Spring(_) => "Spring",
+                        Easing::Bezier(_) => "Bézier",
+                    };
+                    let label = Text::new(format!("{name} · {kind}"))
+                        .size(theme::text::BODY)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(roles.ink);
+                    let width = (fixed(Widget::width(&label)) + 16.0).min(content());
+                    button(
+                        Rectangle::new()
+                            .width(width)
+                            .height(30.0)
+                            .align_child(Center, Center)
+                            .semantics(|| {
+                                Semantics::new(
+                                    Role::Button,
+                                    format!("Restore {kind} preset {name}"),
+                                )
+                            })
+                            .padding(sides(8.0))
+                            .child(label.elide()),
+                        format!("studio restore {index}"),
+                        move || restore(&name, curve),
+                        Some(roles.graphite),
+                        settings,
+                        roles,
+                    )
+                })
+                .collect();
+            items.push(Box::new(flow(buttons, content(), 6.0)));
+        }
+    }
+    if !state.message.is_empty() {
+        items.push(readonly(state.message.into(), roles));
+    }
+    items
+}
 
 #[derive(Default)]
 struct Studio {
@@ -30,6 +268,7 @@ thread_local! {
 }
 
 pub(super) fn clear() {
+    TextInput::set_text(NAME, "");
     STUDIO.replace(Studio {
         handles: DEFAULT,
         ..Studio::default()
@@ -334,11 +573,59 @@ pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>>
             items.push(Box::new(flow(fields, content(), 6.0)));
         }
     }
+    items.extend(preset_rows(curve, settings, roles));
     children![
         Column::new(items)
             .width(content())
             .gap(theme::space::scaled(6.0))
     ]
+}
+
+#[test]
+fn presets_round_trip_and_reject_damaged_state() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("kanade-studio-presets-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("studio.json");
+    assert!(load_presets(&path).unwrap().is_empty());
+    let curves = vec![
+        ("Quiet".into(), Easing::Spring(0.95)),
+        ("Déclic".into(), Easing::Bezier(DEFAULT)),
+    ];
+    write_presets(&path, &curves).unwrap();
+    assert_eq!(load_presets(&path).unwrap(), curves);
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+    for bad in [
+        r#"[["x",{"Spring":0.19}]]"#,
+        r#"[["x",{"Bezier":[0,0,1,1.1]}]]"#,
+        r#"[["x",{"Spring":1}],["x",{"Spring":0.5}]]"#,
+        r#"[[" ",{"Spring":1}]]"#,
+        "[",
+        &format!("[]{}", " ".repeat(MAX_BYTES as usize)),
+    ] {
+        std::fs::write(&path, bad).unwrap();
+        assert!(load_presets(&path).is_err());
+    }
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn full_library_allows_replacement_and_deletion() {
+    let mut curves = Vec::new();
+    let spring = Some(Easing::Spring(0.2));
+    for bad in ["", "two\nlines", "longer than sixteen"] {
+        assert!(change_preset(&mut curves, bad, spring).is_err());
+    }
+    assert!(change_preset(&mut curves, "bad", Some(Easing::Spring(f32::NAN))).is_err());
+    for i in 0..MAX_PRESETS {
+        change_preset(&mut curves, &i.to_string(), spring).unwrap();
+    }
+    assert!(change_preset(&mut curves, "extra", spring).is_err());
+    change_preset(&mut curves, "0", Some(Easing::Bezier(DEFAULT))).unwrap();
+    assert_eq!(curves[0].1, Easing::Bezier(DEFAULT));
+    change_preset(&mut curves, "0", None).unwrap();
+    assert_eq!(curves.len(), MAX_PRESETS - 1);
 }
 
 #[test]
