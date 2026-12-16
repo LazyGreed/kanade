@@ -136,7 +136,10 @@ impl FrameEncoder {
 
     fn submit(&mut self, queue: &Queue) -> vello::wgpu::SubmissionIndex {
         self.atlas_used = false;
-        let encoder = self.encoder.take().expect("a recorded pass");
+        let Some(encoder) = self.encoder.take() else {
+            // A skipped present pass still needs a submission index for retirement.
+            return queue.submit([]);
+        };
         if let Some(belt) = &mut self.uploads.belt {
             belt.finish_and_recall_on_submit(&encoder);
         }
