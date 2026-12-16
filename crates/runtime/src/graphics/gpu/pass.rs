@@ -4,11 +4,13 @@ use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBindingType,
-    BufferUsages, ColorTargetState, ColorWrites, CommandEncoder, Device, FragmentState, LoadOp,
-    Operations, PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, ShaderModule, ShaderStages, StoreOp, TextureFormat,
+    BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, LoadOp, Operations,
+    PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, ShaderModule, ShaderStages, StoreOp, TextureFormat,
     TextureSampleType, TextureView, TextureViewDimension, VertexState, include_wgsl,
 };
+
+use super::{FrameEncoder, upload::Input};
 
 /*
  * a fragment shader from passes.wgsl reading the source at device coordinates
@@ -95,18 +97,18 @@ impl Pass {
     pub fn run(
         &self,
         device: &Device,
-        encoder: &mut CommandEncoder,
+        frame: &mut FrameEncoder,
         source: &TextureView,
         target: &TextureView,
         settings: [f32; 4],
     ) {
-        self.run_scissored(device, encoder, source, target, settings, None);
+        self.run_scissored(device, frame, source, target, settings, None);
     }
 
     pub(super) fn run_scissored(
         &self,
         device: &Device,
-        encoder: &mut CommandEncoder,
+        frame: &mut FrameEncoder,
         source: &TextureView,
         target: &TextureView,
         settings: [f32; 4],
@@ -121,8 +123,8 @@ impl Pass {
             return;
         };
         let clip = scissor.and_then(|s| s.fractional_bounds);
+        let uniform = [settings, clip.unwrap_or_default()];
         let create = || {
-            let uniform = [settings, clip.unwrap_or_default()];
             device.create_buffer_init(&BufferInitDescriptor {
                 label: None,
                 contents: uniform
@@ -136,7 +138,7 @@ impl Pass {
         let settings = match (settings, clip) {
             ([1.0, y @ (0.0 | 1.0), 0.0, 0.0], None) => self.opaque[y as usize].get_or_init(create),
             _ => {
-                dynamic = create();
+                dynamic = frame.upload(device, Input::Settings, uniform.as_flattened());
                 &dynamic
             }
         };
@@ -167,10 +169,12 @@ impl Pass {
             },
         };
 
-        let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            color_attachments: &[Some(attachment)],
-            ..Default::default()
-        });
+        let mut pass = frame
+            .acquire(device)
+            .begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[Some(attachment)],
+                ..Default::default()
+            });
 
         if [width, height] != target_size {
             pass.set_scissor_rect(x, y, width, height);

@@ -1,13 +1,12 @@
-use vello::wgpu::util::{BufferInitDescriptor, DeviceExt};
 use vello::wgpu::{
-    BindGroupDescriptor, BindGroupEntry, BindingResource, BufferUsages, Device, LoadOp, Operations,
-    Queue, RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
+    BindGroupDescriptor, BindGroupEntry, BindingResource, Device, LoadOp, Operations, Queue,
+    RenderPassColorAttachment, RenderPassDescriptor, StoreOp, Texture,
 };
 
 use ttf_parser::Face;
 
 use crate::graphics::Color;
-use crate::graphics::gpu::{FrameEncoder, texture};
+use crate::graphics::gpu::{FrameEncoder, texture, upload::Input};
 
 use super::Quads;
 use super::clip::Clips;
@@ -104,28 +103,13 @@ impl Quads {
             return;
         }
 
-        let numbers: Vec<u8> = self
-            .waiting
-            .drain(..)
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
-
-        let quads = device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &numbers,
-            usage: BufferUsages::STORAGE,
-        });
-
-        let size: Vec<u8> = [canvas.width() as f32, canvas.height() as f32, 0.0, 0.0]
-            .iter()
-            .flat_map(|value| value.to_ne_bytes())
-            .collect();
-
-        let size = device.create_buffer_init(&BufferInitDescriptor {
-            label: None,
-            contents: &size,
-            usage: BufferUsages::UNIFORM,
-        });
+        let quads = frame.upload(device, Input::Quads, &self.waiting);
+        self.waiting.clear();
+        let size = frame.upload(
+            device,
+            Input::Canvas,
+            &[canvas.width() as f32, canvas.height() as f32, 0.0, 0.0],
+        );
 
         let atlas = texture::view(self.atlas.texture());
 
