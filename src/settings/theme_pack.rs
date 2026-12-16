@@ -190,8 +190,13 @@ impl Settings {
 #[derive(Default)]
 pub(super) struct Gallery {
     pub bundled: Vec<Draft>,
-    pub local: Vec<Draft>,
-    pub status: Option<String>,
+    local: Option<LocalGallery>,
+}
+
+struct LocalGallery {
+    visit: u64,
+    drafts: Vec<Draft>,
+    status: String,
 }
 
 impl Service for Gallery {
@@ -223,6 +228,13 @@ impl Service for Gallery {
 }
 
 impl Gallery {
+    pub(super) fn local(&self, settings: &Settings) -> Option<(&[Draft], &str)> {
+        self.local
+            .as_ref()
+            .filter(|local| local.visit == settings.visit_generation)
+            .map(|local| (local.drafts.as_slice(), local.status.as_str()))
+    }
+
     fn scan(folder: &Path) -> Result<(Vec<Draft>, String), String> {
         let entries =
             std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -269,11 +281,14 @@ pub(super) fn browse() {
     let result = folder
         .ok_or_else(|| "Enter a theme folder path.".to_owned())
         .and_then(|folder| Gallery::scan(&folder));
-    Settings::write().theme_error = None;
-    let mut gallery = Gallery::write();
-    let (local, status) = result.unwrap_or_else(|error| (Vec::new(), error));
-    gallery.local = local;
-    gallery.status = Some(status);
+    let mut settings = Settings::write();
+    settings.theme_error = None;
+    let (drafts, status) = result.unwrap_or_else(|error| (Vec::new(), error));
+    Gallery::write().local = Some(LocalGallery {
+        visit: settings.visit_generation,
+        drafts,
+        status,
+    });
 }
 
 pub(super) fn import() {
@@ -386,6 +401,24 @@ mod tests {
             assert!(draft.changes(&base).is_some());
         }
         assert!(base.appearance.surface.is_none());
+    }
+
+    #[test]
+    fn reopening_studio_hides_the_previous_folder_and_drafts() {
+        let mut settings = Settings::default();
+        let mut gallery = Gallery::new();
+        gallery.local = Some(LocalGallery {
+            visit: settings.visit_generation,
+            drafts: vec![gallery.bundled[0].clone()],
+            status: "Local themes (1) · /private/themes".into(),
+        });
+        let (drafts, status) = gallery.local(&settings).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert!(status.contains("/private/themes"));
+
+        settings.release_fonts_and_health();
+        assert!(gallery.local(&settings).is_none());
+        assert!(!gallery.bundled.is_empty());
     }
 
     #[test]
