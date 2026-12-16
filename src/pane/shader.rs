@@ -99,6 +99,19 @@ fn sweep(dir: &Path) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn satellite_shader_uses_ordered_coverage_and_no_clock() {
+        let source = include_str!("../blob.wgsl");
+        assert!(source.contains("smoothstep(-aa, aa, -d)"));
+        assert!(!source.contains("textureSample"));
+        assert!(
+            source
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .all(|line| !line.contains("time"))
+        );
+    }
+
+    #[test]
     fn embedded_pane_and_shadow_shaders_define_clock_free_fragment_entrypoints() {
         for source in [include_str!("../pane.wgsl"), include_str!("../shadow.wgsl")] {
             assert_eq!(source.matches("@fragment").count(), 1);

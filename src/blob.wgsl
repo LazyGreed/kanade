@@ -34,7 +34,7 @@ fn liquid_union(a: f32, b: f32, k: f32) -> f32 {
 // DPI-aware subpixel coverage from a signed distance, crisp on both 1x and HiDPI displays.
 fn cover(d: f32) -> f32 {
     let aa = clamp(fwidth(d) * 0.75, 0.35, 1.0);
-    return smoothstep(aa, -aa, d);
+    return smoothstep(-aa, aa, -d);
 }
 
 // Deterministic interleaved gradient noise for 8-bit anti-banding (no clock, zero idle frames).
