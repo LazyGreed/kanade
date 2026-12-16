@@ -58,11 +58,11 @@ struct Moving {
     stored: Option<Spot>,
     from: Rect,
 
-    // whether the pointer is still down on it
+    // Pointer held or keyboard preview awaiting confirmation.
     held: bool,
 
     // Pointer position on the output at press time, independent of subsequent redraws.
-    press: Point,
+    press: Option<Point>,
     to: Rect,
     guides: Guides,
     followers: Vec<Member>,
@@ -158,7 +158,7 @@ impl Places {
         room: Room<'_>,
         point: Point,
     ) {
-        if self.cancelled.contains(monitor) {
+        if self.cancelled.contains(monitor) || self.key_preview(monitor) {
             return;
         }
         let held = self
@@ -174,7 +174,7 @@ impl Places {
                     stored,
                     from: drawn,
                     held: true,
-                    press: point,
+                    press: Some(point),
                     to: drawn,
                     guides: Guides::default(),
                     followers: room.members.to_vec(),
@@ -184,7 +184,10 @@ impl Places {
             return;
         };
 
-        let delta = (point.x - at.press.x, point.y - at.press.y);
+        let Some(press) = at.press else {
+            return;
+        };
+        let delta = (point.x - press.x, point.y - press.y);
         let bounds = at.bounds();
         let (target, guides) = room.align(bounds, delta);
         let to = if at.followers.is_empty() {
@@ -198,6 +201,39 @@ impl Places {
         };
         self.moving
             .insert(monitor.to_owned(), Moving { to, guides, ..at });
+    }
+
+    fn key_preview(&self, monitor: &str) -> bool {
+        self.moving(monitor)
+            .is_some_and(|at| at.held && at.press.is_none())
+    }
+
+    fn step(&mut self, monitor: &str, member: Member, room: Room<'_>, delta: (f32, f32)) {
+        if self.cancelled.contains(monitor) {
+            return;
+        }
+        if let Some(at) = self.moving.get_mut(monitor).filter(|at| at.held) {
+            if at.press.is_none() && at.face == member.face && at.stored == member.stored {
+                (at.to, at.guides) = room.align(at.to, delta);
+            }
+            return;
+        }
+        let (to, guides) = room.align(member.from, delta);
+        if to != member.from {
+            self.moving.insert(
+                monitor.to_owned(),
+                Moving {
+                    face: member.face,
+                    stored: member.stored,
+                    from: member.from,
+                    held: true,
+                    press: None,
+                    to,
+                    guides,
+                    followers: Vec::new(),
+                },
+            );
+        }
     }
 
     pub(super) fn positioned(&self, monitor: &str, face: &str, stored: Option<Spot>) -> bool {
@@ -231,7 +267,9 @@ impl Places {
 
     fn cancel(&mut self, monitor: &str) {
         if self.moving(monitor).is_some_and(|at| at.held) {
-            self.cancelled.insert(monitor.to_owned());
+            if !self.key_preview(monitor) {
+                self.cancelled.insert(monitor.to_owned());
+            }
             self.back(monitor);
         }
     }
@@ -620,6 +658,29 @@ pub fn drag(
  * target went away, and one on an output that is gone, writes nothing: the face goes back
  */
 pub fn release(monitor: &str, released: bool) {
+    if !Places::read().key_preview(monitor) {
+        finish(monitor, released);
+    }
+}
+
+pub(super) fn resize_key(monitor: &str, member: Member, room: Room<'_>, key: super::Key) -> bool {
+    use super::Key;
+    let delta = match key {
+        Key::Left => (-16.0, 0.0),
+        Key::Right => (16.0, 0.0),
+        Key::Up => (0.0, -16.0),
+        Key::Down => (0.0, 16.0),
+        Key::Enter if Places::read().key_preview(monitor) => {
+            finish(monitor, true);
+            return true;
+        }
+        _ => return false,
+    };
+    Places::write().step(monitor, member, room, delta);
+    true
+}
+
+fn finish(monitor: &str, released: bool) {
     if !released || !Monitors::read().has(monitor) {
         let mut places = Places::write();
         places.cancelled.remove(monitor);
@@ -721,6 +782,49 @@ mod tests {
     const WIDTH: f32 = 420.0;
     const MONITOR: &str = "eDP-1";
     const OTHER: &str = "HDMI-A-1";
+
+    #[test]
+    fn keyboard_resize_snaps_cancels_and_commits_the_next_preview() {
+        let mut places = Places::default();
+        let from = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: WIDTH,
+            height: 150.0,
+        };
+        let member = Member {
+            face: "clock",
+            stored: None,
+            from,
+        };
+        let peers = [Rect { x: 540.0, ..from }];
+        let room = Room {
+            resize: Some((Corner::TopLeft, 150.0)),
+            peers: &peers,
+            ..room(None)
+        };
+        places.step(MONITOR, member, room, (16.0, 0.0));
+        assert_eq!(
+            places.guides(MONITOR, "clock", None).unwrap().x,
+            Some(540.0)
+        );
+        assert_eq!(places.moving(MONITOR).unwrap().to.right(), 540.0);
+        places.cancel(MONITOR);
+        assert!(places.moving(MONITOR).is_none());
+        for _ in 0..2 {
+            places.step(MONITOR, member, room, (0.0, 16.0));
+        }
+        let (_, initial, saved) = places.let_go(MONITOR).unwrap();
+        assert_eq!(initial, kept(from));
+        assert_eq!(
+            saved,
+            kept(Rect {
+                height: 182.0,
+                ..from
+            })
+        );
+        assert_eq!(places.moving(MONITOR).unwrap().edits(MONITOR).len(), 1);
+    }
 
     #[test]
     fn group_stops_at_the_last_face_and_cancel_restores_both() {

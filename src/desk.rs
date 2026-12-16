@@ -299,11 +299,15 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let mut areas: Vec<InputArea> = Vec::new();
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
+    let mut selected = None;
     let backgrounds = backgrounds::Backgrounds::read();
     let mut ordered: Vec<_> = faces.into_iter().enumerate().collect();
     ordered.sort_by_key(|(_, (name, _, _))| editor.layer(name));
     for (index, (name, height, face)) in ordered {
         let rect = rects[index];
+        if editor.single() == Some(name) {
+            selected = Some((members[index], height));
+        }
         let plugin = PLUGINS.contains(&name);
         let editable = editable_face(name, config.desk_edit);
         let content = if editable {
@@ -392,6 +396,50 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     if let Some((rect, guides)) = preview {
         draw_guides(&mut layers, rect, guides, output);
     }
+    let mut peers = Vec::new();
+    if let Some((member, height)) = selected {
+        peers.extend(
+            members
+                .iter()
+                .filter(|m| m.face != member.face)
+                .map(|m| m.from),
+        );
+        for fixed in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let handle = corner_handle(member.from, fixed);
+            let face = member.face;
+            let pulled = match fixed {
+                Corner::TopLeft => "bottom right",
+                Corner::TopRight => "bottom left",
+                Corner::BottomLeft => "top right",
+                Corner::BottomRight => "top left",
+            };
+            areas.push(view::input_area(handle));
+            layers.push(Box::new(
+                grip(
+                    member,
+                    handle,
+                    monitor,
+                    Some((fixed, height)),
+                    Vec::new(),
+                    editor.grid,
+                    peers.clone(),
+                )
+                .translate(handle.x, handle.y)
+                .identity((face, "corner", fixed.name()))
+                .semantics(move || {
+                    Semantics::new(Role::Button, format!("Resize {face} from {pulled}"))
+                })
+                .fill(theme::DESK_BACKING)
+                .border(1.0, theme::ON_SCENE)
+                .radius(5.0),
+            ));
+        }
+    }
     if edit {
         editor.controls(&monitor.name, output, &mut layers, &mut areas);
     }
@@ -421,6 +469,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     if card || moving || media {
         let name = monitor.name.clone();
         let ring = media;
+        let screen = monitor.clone();
 
         window = window.on_key(move |key| {
             // Escape puts a face being moved back where it stood, and keeps a note being typed
@@ -436,8 +485,31 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 return;
             }
 
-            if edit && place::keyboard(&name) && editor.key(&name, key) {
-                return;
+            if edit && place::keyboard(&name) {
+                if editor.key(&name, key) {
+                    return;
+                }
+                if let Some((member, height)) = selected
+                    && matches!(
+                        key,
+                        Key::Left | Key::Right | Key::Up | Key::Down | Key::Enter
+                    )
+                    && place::resize_key(
+                        &name,
+                        member,
+                        place::Room {
+                            island: island_area(&screen),
+                            output,
+                            members: &[],
+                            grid: editor.grid,
+                            peers: &peers,
+                            resize: Some((corner, height)),
+                        },
+                        key,
+                    )
+                {
+                    return;
+                }
             }
 
             // the ring is the pointer's focus, not a keybind: no player, no button to visit
@@ -529,6 +601,25 @@ fn draw_guides(
                     .fill(ink),
             ));
         }
+    }
+}
+
+// Keep corner targets outside the face so short rows retain their move grip.
+fn corner_handle(rect: Rect, fixed: Corner) -> Rect {
+    let side = place::HANDLE;
+    Rect {
+        x: if fixed.left() {
+            rect.right()
+        } else {
+            rect.x - side
+        },
+        y: if fixed.top() {
+            rect.bottom() - side / 2.0
+        } else {
+            rect.y - side / 2.0
+        },
+        width: side,
+        height: side,
     }
 }
 
@@ -1255,6 +1346,41 @@ fn glyph(letter: char) -> Option<([u8; theme::dots::ROWS], usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corner_handles_leave_short_faces_and_each_other_accessible() {
+        let rect = Rect {
+            x: 48.0,
+            y: 48.0,
+            width: WIDTH,
+            height: LINE,
+        };
+        let corners = [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ];
+        for (i, fixed) in corners.into_iter().enumerate() {
+            let target = corner_handle(rect, fixed);
+            assert!(!place::over(target, rect));
+            assert_eq!(
+                if fixed.left() {
+                    target.x
+                } else {
+                    target.right()
+                },
+                if fixed.left() { rect.right() } else { rect.x }
+            );
+            assert_eq!(
+                target.y + target.height / 2.0,
+                if fixed.top() { rect.bottom() } else { rect.y }
+            );
+            for &other in &corners[..i] {
+                assert!(!place::over(target, corner_handle(rect, other)));
+            }
+        }
+    }
 
     #[test]
     fn resize_marks_share_each_diagonal_and_keep_the_handle_center() {
