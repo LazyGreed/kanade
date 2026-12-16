@@ -43,7 +43,7 @@ pub(super) struct Session {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Source {
+pub(super) struct Source {
     session: Session,
     workspace: u64,
     window: u64,
@@ -170,6 +170,67 @@ pub(super) fn cancel() -> bool {
 }
 
 impl Source {
+    pub(super) fn pick(visit: u64, snapshot: &Seen, at: Option<At>) -> Result<Self, &'static str> {
+        let Some(At::Window(window)) = at else {
+            return Err("Select a window first");
+        };
+        let stream = snapshot.stream.ok_or("Clear the filter to move windows")?;
+        if !stream.moves(window) {
+            return Err("Umbriel can move only the focused window");
+        }
+        let workspace = snapshot
+            .windows
+            .iter()
+            .find(|w| w.id == window)
+            .and_then(|w| w.workspace_id)
+            .ok_or("Window no longer available")?;
+        let source = Self {
+            session: Session {
+                visit,
+                stream,
+                layout: 0,
+            },
+            window,
+            workspace,
+            position: None,
+        };
+        if source
+            .destinations(snapshot, &snapshot.workspaces)
+            .is_empty()
+        {
+            return Err("No other workspace available");
+        }
+        Ok(source)
+    }
+
+    pub(super) fn destinations(
+        self,
+        snapshot: &Seen,
+        rows: &[niri::WorkspaceInfo],
+    ) -> Vec<Vec<(At, f32)>> {
+        rows.iter()
+            .filter(|ws| self.valid(snapshot, Target::Workspace(ws.id)))
+            .map(|ws| {
+                vec![(
+                    At::MoveHere {
+                        workspace: ws.id,
+                        window: self.window,
+                        from: self.workspace,
+                    },
+                    0.5,
+                )]
+            })
+            .collect()
+    }
+
+    pub(super) fn original(self) -> At {
+        At::Window(self.window)
+    }
+
+    pub(super) fn send_to(self, workspace: u64) {
+        self.send(Target::Workspace(workspace))
+    }
+
     fn valid(self, snapshot: &Seen, target: Target) -> bool {
         snapshot.stream == Some(self.session.stream)
             && (target == Target::Close || self.session.stream.moves(self.window))
@@ -196,7 +257,13 @@ impl Source {
 
     fn end(self, released: bool) {
         let target = Pointer::write().finish(self, released);
-        let Some(target) = target else { return };
+        if let Some(target) = target {
+            self.send(target);
+        }
+    }
+
+    fn send(self, target: Target) {
+        let visit = self.session.visit;
         let current = move || {
             let island = IslandService::read();
             island.visit() == self.session.visit && island.surface() == Some(Surface::Strip)
@@ -205,7 +272,11 @@ impl Source {
             .name("strip-drop".into())
             .spawn(move || {
                 let snapshot = seen();
-                if crate::lock::holds() || !current() || !self.valid(&snapshot, target) {
+                if crate::lock::holds() || !current() {
+                    return;
+                }
+                if !self.valid(&snapshot, target) {
+                    super::notice(visit, "Layout changed. Select the window again");
                     return;
                 }
                 let (Stream::Niri(stream) | Stream::WorkspaceOnly(stream)) = self.session.stream
@@ -221,6 +292,7 @@ impl Source {
                     if let Err(err) =
                         umbriel::drop_window(self.window, self.workspace, target, current)
                     {
+                        super::notice(visit, "Umbriel could not apply this action");
                         eprintln!("strip: {err}");
                     }
                     return;
@@ -239,8 +311,10 @@ impl Source {
                 };
                 match result {
                     Ok(niri::Acted::Done) => {}
-                    Ok(niri::Acted::Unknown(_)) => eprintln!("strip: drop unconfirmed"),
-                    Err(_) => eprintln!("strip: drop failed"),
+                    Ok(niri::Acted::Unknown(_)) => {
+                        super::notice(visit, "Action unconfirmed by compositor")
+                    }
+                    Err(_) => super::notice(visit, "Window action failed"),
                 }
             });
     }
@@ -249,6 +323,8 @@ impl Source {
 #[derive(Clone, Copy)]
 pub(super) struct Interaction {
     session: Option<Session>,
+    pub preview: Option<(u64, Stream)>,
+    pub picker: Option<Source>,
     scrolling_guard: bool,
     pub window: Option<u64>,
     pub target: Option<u64>,
@@ -258,10 +334,6 @@ pub(super) struct Interaction {
 }
 
 impl Interaction {
-    pub(super) fn visit(self) -> Option<u64> {
-        self.session.map(|s| s.visit)
-    }
-
     pub fn read(session: Option<Session>) -> Self {
         let drag = Pointer::read()
             .drag
@@ -271,6 +343,8 @@ impl Interaction {
         let target = drag.and_then(|d| d.target);
         Self {
             session,
+            preview: session.map(|s| (s.visit, s.stream)),
+            picker: None,
             scrolling_guard,
             window: drag.map(|d| d.source.window),
             target: match target {
@@ -308,7 +382,26 @@ impl Interaction {
         }
     }
 
-    pub fn row(self, row: Rectangle, workspace: u64) -> Rectangle {
+    pub fn row(self, row: Rectangle, workspace: u64, name: &str) -> Rectangle {
+        if let Some(source) = self.picker {
+            if source.workspace == workspace || self.preview.is_none() {
+                return row;
+            }
+            return row
+                .cursor(Cursor::Pointer)
+                .identity(("strip destination", source, workspace))
+                .semantics(|| {
+                    kanade_runtime::ui::Semantics::new(
+                        kanade_runtime::ui::Role::Button,
+                        "strip_destination",
+                    )
+                    .label(format!("Move window to {name}"))
+                    .focused(self.target == Some(workspace))
+                })
+                .on_click(super::on_left(move || {
+                    super::finish_pick(source, Some(workspace))
+                }));
+        }
         let Some(session) = self.session else {
             return row;
         };
@@ -372,12 +465,18 @@ impl Interaction {
 
     pub fn tile(self, card: Rectangle, info: &niri::StripWindow) -> Rectangle {
         let window = info.id;
-        let workspace = info.workspace_id;
-        let (Some(session), Some(workspace)) = (self.session, workspace) else {
+        let Some((visit, stream)) = self.preview else {
+            return card;
+        };
+        if self.picker.is_some() {
+            return card;
+        }
+        let activate = move || click(At::Window(window), visit, stream);
+        let (Some(session), Some(workspace)) = (self.session, info.workspace_id) else {
             return card
                 .cursor(Cursor::Pointer)
-                .identity(("strip tile", window))
-                .on_click(super::on_left(move || click(At::Window(window))));
+                .identity(("strip tile", visit, stream, window))
+                .on_click(super::on_left(activate));
         };
         let source = Source {
             session,
@@ -397,8 +496,8 @@ impl Interaction {
         if !session.stream.moves(window) && !session.stream.closes() {
             return card
                 .cursor(Cursor::Pointer)
-                .identity(("strip tile", window))
-                .on_click(super::on_left(move || click(At::Window(window))));
+                .identity(("strip tile", visit, stream, window))
+                .on_click(super::on_left(activate));
         }
         card.identity(("strip tile", source))
             .cursor(if self.window.is_some() {
@@ -415,7 +514,7 @@ impl Interaction {
             .on_drag_end(move |released| source.end(released))
             .on_click(super::on_left(move || {
                 if Pointer::read().suppress_click != Some(source) {
-                    click(At::Window(window));
+                    activate();
                 }
             }))
     }
@@ -468,6 +567,65 @@ mod tests {
         assert_eq!(pointer.suppress_click, Some(SOURCE));
         pointer.motion(SOURCE, Point::default());
         assert_eq!(pointer.suppress_click, None);
+    }
+
+    #[test]
+    fn keyboard_pick_targets_occupied_and_empty_rows_by_id_and_rejects_reused_ids() {
+        use super::super::{
+            Filter,
+            tests::{info, window},
+        };
+        use kanade_runtime::Key;
+        let mut snapshot = Seen {
+            stream: Some(Stream::Niri(8)),
+            workspaces: vec![info(103, 1), info(301, 2), info(404, 3)],
+            windows: vec![window(712, 103, 1, 1, 600.0), window(808, 301, 1, 1, 600.0)],
+            ..Seen::default()
+        };
+        let source = Source::pick(3, &snapshot, Some(At::Window(712))).unwrap();
+        let grid = source.destinations(&snapshot, &snapshot.workspaces);
+        let focus = Filter::default().selection(&grid);
+        assert_eq!(
+            focus.ring(&grid),
+            Some(At::MoveHere {
+                window: 712,
+                from: 103,
+                workspace: 301
+            })
+        );
+        let (focus, action) = focus.step(Key::Down, &grid).unwrap();
+        assert_eq!(action, None);
+        assert_eq!(
+            focus.step(Key::Enter, &grid).unwrap().1,
+            Some(At::MoveHere {
+                window: 712,
+                from: 103,
+                workspace: 404
+            })
+        );
+        snapshot.stream = Some(Stream::Niri(9));
+        assert!(
+            source
+                .destinations(&snapshot, &snapshot.workspaces)
+                .is_empty()
+        );
+        snapshot.stream = Some(Stream::Umbriel {
+            active: Some(808),
+            close: true,
+        });
+        assert!(Source::pick(3, &snapshot, Some(At::Window(712))).is_err());
+        let picked = Source::pick(3, &snapshot, Some(At::Window(808))).unwrap();
+        snapshot.stream = Some(Stream::Umbriel {
+            active: Some(712),
+            close: true,
+        });
+        assert!(
+            picked
+                .destinations(&snapshot, &snapshot.workspaces)
+                .is_empty()
+        );
+        snapshot.stream = None;
+        assert!(Source::pick(3, &snapshot, Some(At::Window(712))).is_err());
     }
 
     #[test]

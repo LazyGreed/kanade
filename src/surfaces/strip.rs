@@ -2,7 +2,7 @@
 //! columns, each column its windows stacked, widths and heights from the compositor. A viewport
 //! frame marks what the monitor shows of the active workspace's strip; off-screen columns dim.
 //! Clicking a tile focuses that window and collapses the island; arrows move a 2D ring across
-//! columns and stacked tiles. Type to filter by app or title, Enter focuses, Escape clears then closes.
+//! columns and stacked tiles. Type to filter, Enter to focus, or Ctrl+M to choose a destination.
 
 mod drag;
 mod reorder;
@@ -82,6 +82,38 @@ fn seen() -> Seen {
 struct Filter {
     visit: u64,
     query: String,
+    picker: Option<drag::Source>,
+    notice: Option<&'static str>,
+    stream: Option<drag::Stream>,
+}
+
+fn notice(visit: u64, message: &'static str) {
+    if IslandService::read().visit() == visit {
+        let mut filter = Filter::write();
+        if filter.visit != visit {
+            *filter = Filter {
+                visit,
+                ..Filter::default()
+            };
+        }
+        filter.notice = Some(message);
+    }
+}
+
+fn finish_pick(source: drag::Source, destination: Option<u64>) {
+    let visit = IslandService::read().visit();
+    let mut filter = Filter::write();
+    if filter.visit != visit || filter.picker != Some(source) {
+        return;
+    }
+    filter.picker = None;
+    drop(filter);
+    *Focus::<At>::write() = Focus {
+        ring: super::ring::Ring::start(visit, true).onto(source.original()),
+    };
+    if let Some(workspace) = destination {
+        source.send_to(workspace);
+    }
 }
 
 impl Service for Filter {
@@ -98,7 +130,7 @@ impl Filter {
         } else {
             Self {
                 visit,
-                query: String::new(),
+                ..Self::default()
             }
         }
     }
@@ -498,10 +530,17 @@ fn reveal_workspace(strips: &[Strip], ring: Option<At>, visit: u64) -> Option<(u
 pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let filter = Filter::current(visit);
     let mut seen = seen();
+    let preview = seen.stream.filter(|_| open).map(|stream| (visit, stream));
     filter.apply(&mut seen);
     let workspaces = strip_workspaces(&seen);
     let strips = strips(&seen.windows, &workspaces);
-    let grid = navigation(&seen, &strips, &workspaces);
+    let grid = if let Some(source) = filter.picker {
+        let destinations = source.destinations(&seen, &workspaces);
+        seen.stream = None;
+        destinations
+    } else {
+        navigation(&seen, &strips, &workspaces)
+    };
 
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
@@ -533,7 +572,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     } else {
         None
     };
-    let interaction = Interaction::read(seen.stream.filter(|_| open).map(|stream| {
+    let mut interaction = Interaction::read(seen.stream.filter(|_| open).map(|stream| {
         use std::hash::{DefaultHasher, Hash, Hasher};
         // Changing row positions or revealing a keyboard selection cancels pointer capture.
         let mut layout = DefaultHasher::new();
@@ -559,6 +598,30 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             layout: layout.finish(),
         }
     }));
+    interaction.preview = preview;
+    interaction.picker = filter.picker;
+    let hint = if filter.picker.is_some() {
+        if grid.is_empty() {
+            interaction.preview = None;
+        }
+        if let Some(At::MoveHere { workspace, .. }) = ring {
+            interaction.target = Some(workspace);
+        }
+        Some(if grid.is_empty() {
+            "Move unavailable · Esc to cancel"
+        } else {
+            "↑ ↓ Workspace · Enter to move · Esc to cancel"
+        })
+    } else if let (Some(window), Some(drag::Stream::Umbriel { active, .. })) =
+        (interaction.window, seen.stream)
+        && active != Some(window)
+    {
+        Some("Close only")
+    } else if interaction.window.is_some() {
+        None
+    } else {
+        filter.notice
+    };
     let listed = Column::new(
         strips
             .iter()
@@ -605,7 +668,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         .semantics(region)
         .child(
             Column::new(vec![
-                Box::new(zoom::bar(percent, interaction, &filter.query)),
+                Box::new(zoom::bar(percent, interaction, &filter.query, hint)),
                 body,
             ])
             .gap(COLUMN_GAP)
@@ -674,9 +737,9 @@ fn workspace(
         ));
     }
 
-    if let Some(info) = info {
+    if let (Some(info), Some((visit, _))) = (info, interaction.preview) {
         for at in reorder::moves(seen, info) {
-            title_children.push(Box::new(reorder::button(at, ring, &name, seen)));
+            title_children.push(Box::new(reorder::button(at, ring, &name, seen, visit)));
         }
     }
     let header = Row::new(title_children)
@@ -686,7 +749,7 @@ fn workspace(
         .gap(COLUMN_GAP);
 
     let header: Box<dyn Widget> = if matches!(seen.stream, Some(drag::Stream::WorkspaceOnly(_)))
-        && interaction.visit().is_some()
+        && let Some((visit, stream)) = interaction.preview
         && let Some(at) = workspace_action(seen, strip.workspace)
     {
         Box::new(
@@ -699,7 +762,7 @@ fn workspace(
                 .semantics(|| {
                     Semantics::new(Role::Button, "strip_workspace").label("Focus workspace")
                 })
-                .on_click(on_left(move || click(at)))
+                .on_click(on_left(move || click(at, visit, stream)))
                 .child(header),
         )
     } else {
@@ -715,7 +778,7 @@ fn workspace(
             ])
             .width(WIDTH),
         );
-    interaction.row(row, strip.workspace)
+    interaction.row(row, strip.workspace, &format!("{output} · {name}"))
 }
 
 // the horizontal strip of one workspace: its columns and the viewport frame over the active one
@@ -860,9 +923,17 @@ fn strip_view(
     if strip.columns.is_empty() && strip.floating.is_empty() {
         let action = workspace_action(seen, strip.workspace);
         let label = match action {
+            _ if interaction.picker.is_some() => "Empty workspace",
             _ if interaction.target == Some(strip.workspace) => "Release to move here",
             Some(At::FocusWorkspace { .. }) => "Focus empty workspace",
             Some(At::MoveHere { .. }) => "Move focused window here",
+            _ if matches!(
+                seen.stream,
+                Some(drag::Stream::Umbriel { active: None, .. })
+            ) =>
+            {
+                "Focus a window in Umbriel to move it here"
+            }
             _ => "Empty workspace",
         };
         let empty = Rectangle::new()
@@ -876,13 +947,13 @@ fn strip_view(
                     .size(theme::text::LABEL_SMALL)
                     .color(roles.on_surface_variant),
             );
-        let empty = if let Some(at) = action.filter(|_| interaction.visit().is_some()) {
+        let empty = if let (Some(at), Some((visit, stream))) = (action, interaction.preview) {
             empty
                 .border_if(ring == Some(at))
                 .cursor(kanade_runtime::Cursor::Pointer)
                 .identity(("strip empty", at))
                 .semantics(|| Semantics::new(Role::Button, "strip_empty").content(label))
-                .on_click(on_left(move || click(at)))
+                .on_click(on_left(move || click(at, visit, stream)))
         } else {
             empty
         };
@@ -947,7 +1018,8 @@ fn tile(
     };
 
     let preview = interaction
-        .visit()
+        .preview
+        .map(|(visit, _)| visit)
         .filter(|_| width >= 36.0 && height >= 24.0)
         .and_then(|visit| crate::sources::windows::Windows::overview_preview(window.id, visit));
     let inset = TILE_INSET.min(width / 4.0);
@@ -1008,7 +1080,18 @@ fn tile(
             left: inset,
         })
         .align_child(Start, Center)
-        .semantics(|| Semantics::new(Role::Button, "strip_tile").content(&title));
+        .semantics(|| {
+            Semantics::new(
+                if interaction.picker.is_some() {
+                    Role::Region
+                } else {
+                    Role::Button
+                },
+                "strip_tile",
+            )
+            .content(&title)
+            .focused(ring)
+        });
     let card = interaction.tile(card, window);
     let card = if size >= 10.0 {
         if width < 70.0 || height < 16.0 {
@@ -1068,7 +1151,7 @@ fn activate_workspace(action: At, monitor: Option<&str>) {
     }
     let _ = std::thread::Builder::new().name("strip-workspace".into()).spawn(move || {
         let snapshot = seen();
-        if crate::lock::holds() || workspace_action(&snapshot, workspace) != Some(action) {
+        if crate::lock::holds() || IslandService::read().visit() != visit || workspace_action(&snapshot, workspace) != Some(action) {
             return;
         }
         match action {
@@ -1080,7 +1163,7 @@ fn activate_workspace(action: At, monitor: Option<&str>) {
                     niri::act(&request.to_string())
                 };
                 if !matches!(result, Ok(niri::Acted::Done)) {
-                    eprintln!("strip: workspace focus unconfirmed");
+                    notice(visit, "Workspace focus unconfirmed");
                 }
             }
             At::MoveHere { window, from, .. } => {
@@ -1089,6 +1172,7 @@ fn activate_workspace(action: At, monitor: Option<&str>) {
                     island.visit() == visit && island.surface() == Some(Surface::Strip)
                 };
                 if let Err(error) = umbriel::drop_window(window, from, umbriel::DropTarget::Workspace(workspace), current) {
+                    notice(visit, "Umbriel could not move the focused window");
                     eprintln!("strip: {error}");
                 }
             }
@@ -1109,14 +1193,19 @@ fn close_unpinned(monitor: Option<&str>) {
     }
 }
 
-fn focus_and_close(id: u64, monitor: Option<&str>) {
-    close_unpinned(monitor);
-    if !seen().windows.iter().any(|window| window.id == id) {
+fn focus_and_close(id: u64, monitor: Option<&str>, visit: u64, stream: Option<drag::Stream>) {
+    let current = move || {
+        let snapshot = seen();
+        !crate::lock::holds()
+            && IslandService::read().visit() == visit
+            && stream.is_some()
+            && snapshot.stream == stream
+            && snapshot.windows.iter().any(|window| window.id == id)
+    };
+    if !current() {
         return;
     }
-    let hex = if crate::sources::compositor::active()
-        == crate::sources::compositor::Compositor::Umbriel
-    {
+    let hex = if matches!(stream, Some(drag::Stream::Umbriel { .. })) {
         let Some(hex) = umbriel::window_hex(id) else {
             return;
         };
@@ -1124,11 +1213,15 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
     } else {
         None
     };
+    close_unpinned(monitor);
 
     // IPC answers may block, so focus off the view thread.
     let _ = std::thread::Builder::new()
         .name("strip-focus".into())
         .spawn(move || {
+            if !current() {
+                return;
+            }
             if let Some(hex) = hex {
                 if let Err(error) = umbriel::focus_window(&hex) {
                     eprintln!("strip: focus {id}: {error}");
@@ -1162,12 +1255,33 @@ pub fn key(monitor: &str, key: Key) -> bool {
         return true;
     }
     let mut filter = Filter::current(visit);
-    let edited = filter.edit(key);
     let mut seen = seen();
+    let stream = seen.stream;
+    if let Some(source) = filter.picker {
+        if matches!(key, Key::Escape | Key::Shortcut('m')) {
+            finish_pick(source, None);
+        } else {
+            let grid = source.destinations(&seen, &strip_workspaces(&seen));
+            let focus = Focus::<At>::read().of(visit, true);
+            if let Some((next, action)) = focus.step(key, &grid) {
+                if let Some(At::MoveHere { workspace, .. }) = action {
+                    finish_pick(source, Some(workspace));
+                } else {
+                    *Focus::<At>::write() = next;
+                }
+            }
+        }
+        IslandService::write().attend(monitor, std::time::Instant::now());
+        return true;
+    }
+    let edited = filter.edit(key);
     filter.apply(&mut seen);
     let workspaces = strip_workspaces(&seen);
     let grid = navigation(&seen, &strips(&seen.windows, &workspaces), &workspaces);
-    if edited {
+    let replaced = filter.stream.is_some() && filter.stream != stream;
+    filter.stream = stream.or(filter.stream);
+    filter.notice = None;
+    if edited || (replaced && key != Key::Escape) {
         drag::cancel();
         *Focus::<At>::write() = filter.selection(&grid);
         *Filter::write() = filter;
@@ -1176,6 +1290,27 @@ pub fn key(monitor: &str, key: Key) -> bool {
         return true;
     }
 
+    if key == Key::Shortcut('m') {
+        drag::cancel();
+        let held = IslandService::read().held(monitor);
+        let focus = Focus::<At>::read().of(visit, held);
+        if let Some(ring) = focus.ring.revealed(&grid, 0) {
+            *Focus::<At>::write() = Focus { ring };
+        } else {
+            match drag::Source::pick(visit, &seen, focus.ring(&grid)) {
+                Ok(source) => {
+                    filter.picker = Some(source);
+                    *Focus::<At>::write() =
+                        filter.selection(&source.destinations(&seen, &workspaces));
+                }
+                Err(reason) => filter.notice = Some(reason),
+            }
+        }
+        *Filter::write() = filter;
+        IslandService::write().attend(monitor, std::time::Instant::now());
+        return true;
+    }
+    *Filter::write() = filter;
     pad::key(
         monitor,
         Surface::Strip,
@@ -1183,13 +1318,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
         || grid.clone(),
         |focus, at| {
             match at {
-                At::Window(id) => focus_and_close(id, Some(monitor)),
+                At::Window(id) => focus_and_close(id, Some(monitor), visit, stream),
                 At::FocusWorkspace { .. } | At::MoveHere { .. } => {
                     activate_workspace(at, Some(monitor))
                 }
                 At::Move { .. } => {
                     if let Some(action) = reorder::plan(&seen, at) {
-                        action.send();
+                        action.send(visit);
                     }
                 }
             }
@@ -1199,10 +1334,16 @@ pub fn key(monitor: &str, key: Key) -> bool {
 }
 
 // the ring moved by a click lands hidden, as the pointer is what moves now
-pub fn click(at: At) {
+fn click(at: At, visit: u64, stream: drag::Stream) {
+    if IslandService::read().visit() != visit
+        || seen().stream != Some(stream)
+        || Filter::current(visit).picker.is_some()
+    {
+        return;
+    }
     pad::click(Surface::Strip, at, |focus, at| {
         match at {
-            At::Window(id) => focus_and_close(id, None),
+            At::Window(id) => focus_and_close(id, None, visit, Some(stream)),
             At::FocusWorkspace { .. } | At::MoveHere { .. } => activate_workspace(at, None),
             At::Move { .. } => {}
         }
@@ -1610,7 +1751,13 @@ mod tests {
             IslandService::read().presentation(monitor),
             Presentation::Expanded(Surface::Strip)
         );
-        focus_and_close(u64::MAX, Some(monitor));
+        let visit = IslandService::read().visit();
+        focus_and_close(u64::MAX, Some(monitor), visit, None);
+        assert_eq!(
+            IslandService::read().presentation(monitor),
+            Presentation::Expanded(Surface::Strip)
+        );
+        close_unpinned(Some(monitor));
         assert_ne!(
             IslandService::read().presentation(monitor),
             Presentation::Expanded(Surface::Strip)
@@ -1619,7 +1766,7 @@ mod tests {
         IslandService::write().open(monitor, Surface::Strip, Instant::now());
         IslandService::write().input(monitor, Input::RightClick(Segment::Primary), Instant::now());
         assert!(IslandService::read().pinned(monitor));
-        focus_and_close(u64::MAX, None);
+        close_unpinned(None);
         assert_eq!(
             IslandService::read().presentation(monitor),
             Presentation::Expanded(Surface::Strip)
