@@ -25,6 +25,7 @@ mod shape;
 mod shared;
 mod target;
 mod texture;
+mod upload;
 mod wait;
 
 use std::cell::{Cell, RefCell};
@@ -107,6 +108,7 @@ pub struct Gpu {
 pub(super) struct FrameEncoder {
     encoder: Option<CommandEncoder>,
     atlas_used: bool,
+    uploads: upload::Uploads,
 }
 
 impl FrameEncoder {
@@ -126,18 +128,19 @@ impl FrameEncoder {
     }
 
     pub(super) fn flush(&mut self, device: &Device, queue: &Queue) {
-        self.atlas_used = false;
-        if let Some(encoder) = self.encoder.take() {
-            let submission = queue.submit([encoder.finish()]);
+        if self.encoder.is_some() {
+            let submission = self.submit(queue);
             drain::intermediate_submission(device, Some(submission));
         }
     }
 
-    pub(super) fn take_or_create(&mut self, device: &Device) -> CommandEncoder {
+    fn submit(&mut self, queue: &Queue) -> vello::wgpu::SubmissionIndex {
         self.atlas_used = false;
-        self.encoder
-            .take()
-            .unwrap_or_else(|| device.create_command_encoder(&Default::default()))
+        let encoder = self.encoder.take().expect("a recorded pass");
+        if let Some(belt) = &mut self.uploads.belt {
+            belt.finish_and_recall_on_submit(&encoder);
+        }
+        queue.submit([encoder.finish()])
     }
 }
 

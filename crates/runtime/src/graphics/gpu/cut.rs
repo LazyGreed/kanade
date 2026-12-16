@@ -39,12 +39,10 @@ impl Gpu {
         let coverage = self.take_scratch(canvas.width(), canvas.height());
         self.render(scene, &coverage);
 
-        let encoder = self.frame.acquire(&self.device);
-
         // the shape still needs premultiplying, and its alpha is scaled by the strength
         self.erase.run(
             &self.device,
-            encoder,
+            &mut self.frame,
             &texture::view(&coverage),
             &texture::view(canvas),
             [strength, 1.0, 0.0, 0.0],
