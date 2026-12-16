@@ -259,7 +259,19 @@ mod tests {
         }
         assert!(completes(&["config", "restore", "*"], "--dry-run"));
         assert!(completes(&["community"], "catalog"));
-        for word in ["list", "search", "inspect", "import", "apply"] {
+        for word in [
+            "list",
+            "search",
+            "inspect",
+            "import",
+            "apply",
+            "install",
+            "install-file",
+            "installed",
+            "inspect-installed",
+            "apply-installed",
+            "uninstall",
+        ] {
             assert!(completes(&["community", "catalog"], word));
         }
         for word in [
@@ -267,6 +279,7 @@ mod tests {
             "run",
             "inspect-manifest",
             "enable",
+            "list",
             "inspect-named",
             "run-named",
             "disable",
