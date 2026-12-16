@@ -106,7 +106,8 @@ pub fn surface(
     }
 
     super::slider::begin_thumbs(super::slider::ThumbSurface::Media, open.then_some(visit));
-    let playback = Playback::read();
+    let snapshot = Playback::read();
+    let playback = snapshot.for_visit(open.then_some(visit));
     let shape = geometry::MEDIA;
     let width = shape.width - 2.0 * INSET;
 
@@ -1324,6 +1325,7 @@ fn grid(
     if let Some(Queue {
         revision,
         view: QueueView::Page { tracks, .. },
+        ..
     }) = &playback.queue
     {
         for track in tracks {
@@ -1499,7 +1501,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
         (island.visit(), island.held(monitor))
     };
 
-    let playback = Playback::read().clone();
+    let playback = Playback::read().for_visit(Some(visit)).into_owned();
     let lyrics = playback
         .shown
         .as_ref()
