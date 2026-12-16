@@ -223,11 +223,11 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             items.push(Box::new(notice(error, roles.warning)));
         }
         let themes = theme_pack::Gallery::read();
-        if let Some(status) = &themes.status {
-            items.push(readonly(status.clone(), roles));
-        }
-        if !themes.local.is_empty() {
-            items.push(gallery(&themes.local, "local", settings, roles));
+        if let Some((drafts, status)) = themes.local(settings) {
+            items.push(readonly(status.to_owned(), roles));
+            if !drafts.is_empty() {
+                items.push(gallery(drafts, "local", settings, roles));
+            }
         }
         items.push(Box::new(section_heading("Bundled themes", roles)));
         items.push(gallery(&themes.bundled, "bundled", settings, roles));
