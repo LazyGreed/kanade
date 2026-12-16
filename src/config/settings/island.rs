@@ -565,6 +565,32 @@ pub const ISLAND: &[Setting] = &[
         },
     },
     Setting {
+        key: "animation.damping",
+        label: "Custom damping",
+        help: "spring damping ratio for appearance.motion = \"custom\". Lower values bounce more. At 100% the spring settles without overshoot",
+        kind: Kind::Percent(
+            Range {
+                least: 20,
+                most: 100,
+            },
+            Field {
+                get: |config| config.spring_damping,
+                set: |config, percent| {
+                    config.spring_damping = percent;
+                    if config.custom_motion {
+                        config.island.damping = percent as f32 / 100.0;
+                    }
+                },
+            },
+        ),
+        tail: Tail {
+            hint: Some(
+                "Editing selects Custom. Lower values bounce more. At 100% there’s no overshoot",
+            ),
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "animation.speed",
         label: "Animation speed",
         help: "100% is unchanged; higher values are faster. Interaction delays and countdowns do not change",
@@ -583,12 +609,25 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.motion",
         label: "Spring character",
-        help: "how the Island and Dock settle: \"bouncy\" like macOS, \"smooth\" with no overshoot, \"snappy\", or \"playful\"",
+        help: "how the Island and Dock settle: \"bouncy\" like macOS, \"smooth\" with no overshoot, \"snappy\", \"playful\", or \"custom\" using animation.damping",
         kind: Kind::Choice(
-            Choices::named(Bounce::NAMES),
+            Choices::named(&["bouncy", "smooth", "snappy", "playful", "custom"]),
             Field {
-                get: |config| Bounce::of(config.island.damping).name(),
-                set: |config, name| config.island.damping = Bounce::named(name).damping(),
+                get: |config| {
+                    if config.custom_motion {
+                        "custom"
+                    } else {
+                        Bounce::of(config.island.damping).name()
+                    }
+                },
+                set: |config, name| {
+                    config.custom_motion = name == "custom";
+                    config.island.damping = if config.custom_motion {
+                        config.spring_damping as f32 / 100.0
+                    } else {
+                        Bounce::named(name).damping()
+                    };
+                },
             },
         ),
         tail: Tail {
