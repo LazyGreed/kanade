@@ -30,6 +30,7 @@ pub struct Focus {
     // none is the first part: the newest card, or Do Not Disturb with none
     pub(super) ring: Ring<At>,
     pub(super) filter: Filter,
+    pub(super) timeline: bool,
 
     // the stacks open, by `group`
     pub(super) open: Vec<u64>,
@@ -60,6 +61,7 @@ impl Focus {
         } else {
             Focus {
                 ring: Ring::start(visit, held),
+                timeline: self.timeline,
                 ..Focus::default()
             }
         }
@@ -132,6 +134,7 @@ pub(super) enum Look {
 pub(super) struct Shape {
     pub(super) item: Item,
     pub(super) look: Look,
+    pub(super) heading: bool,
     pub(super) actions: usize,
 
     // the sender takes a typed reply, so the card has a field for it
@@ -151,6 +154,15 @@ impl Shape {
     }
 
     pub(super) fn height(&self) -> f32 {
+        self.body_height()
+            + if self.heading {
+                super::DATE_HEIGHT
+            } else {
+                0.0
+            }
+    }
+
+    pub(super) fn body_height(&self) -> f32 {
         match (self.look, self.actions) {
             (Look::Stack, _) => CARD + STACK,
             (Look::Head, _) => HEAD,
@@ -415,6 +427,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
             typing(monitor);
             return true;
         }
+        Key::Shortcut('t')
+            if !searching && !(0..SLOTS).any(|slot| TextInput::is_focused(Field(slot).name())) =>
+        {
+            run(monitor, Press::Timeline);
+            typing(monitor);
+            return true;
+        }
         Key::Shortcut('k') => {
             run(monitor, Press::Critical);
             typing(monitor);
@@ -614,6 +633,12 @@ fn run(monitor: &str, press: Press) {
             notifications::set_dnd(!dnd, Instant::now());
         }
         Press::History => Notifications::write().toggle_history(),
+        Press::Timeline => {
+            let mut focus = focus(monitor);
+            focus.timeline = !focus.timeline;
+            focus.restart(focus.ring.shown);
+            store(focus);
+        }
         Press::Critical | Press::Reset => {
             let mut focus = focus(monitor);
             if press == Press::Reset {

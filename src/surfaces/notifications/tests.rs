@@ -67,6 +67,7 @@ fn message(id: u32, critical: bool) -> Card {
         actions: vec![("pay".into(), "Pay".into())],
         reply: None,
         received: SystemTime::UNIX_EPOCH,
+        heading: None,
     }
 }
 
@@ -128,11 +129,17 @@ fn output_spacing_follows_open_reload_and_input() {
     *Daemon::write() = Daemon::Running;
     assert!(key("panel", Key::Shortcut('k')));
     service::derive();
-    let shapes = shapes(&cards(), &[]);
+    let shapes = shapes(&cards(), &[], false);
     let short = asks(&shapes[..2]);
     assert_eq!(height(), short - 6.0);
     configure(120);
     assert_eq!(height(), short + 6.0);
+    assert!(key("panel", Key::Shortcut('t')));
+    service::derive();
+    assert!(Focus::read().timeline);
+    assert!(Focus::read().filter.critical);
+    assert_eq!(height(), short + 6.0 + super::DATE_HEIGHT);
+    assert!(key("panel", Key::Shortcut('t')));
 
     assert!(key("panel", Key::Shortcut('k')));
     service::derive();
@@ -385,10 +392,62 @@ fn collapsed_summary_snoozes_only_matches_and_keeps_all_original_actions() {
 }
 
 #[test]
+fn timeline_dates_follow_visible_cards_and_keep_versioned_controls() {
+    use super::model::history_rows;
+    let mut cards = [message(3, false), message(2, true), message(1, true)];
+    cards[0].received += Duration::from_secs(172_800);
+    cards[1].received = cards[0].received;
+    cards[1].app = "Chat".into();
+    cards[1].reply = Some("Reply".into());
+    let rows = history_rows(&cards, &[], true);
+    assert_eq!(count(&rows), 3);
+    assert_eq!(
+        rows.iter()
+            .map(|row| row.shape().heading)
+            .collect::<Vec<_>>(),
+        [true, false, true]
+    );
+    for (card, row) in cards.iter().zip(&rows) {
+        assert_eq!(row.press(Part::Snooze), Press::Snooze(card.key()));
+    }
+    assert!(matches!(
+        history_rows(&cards, &[], false)[0],
+        Entry::Stack(_)
+    ));
+    let filtered = &cards[1..];
+    let rows = history_rows(filtered, &[], true);
+    let old = shapes(filtered, &[], true);
+    assert!(old[0].heading);
+    assert_eq!(
+        old[0].height(),
+        cards[1].shape().height() + super::DATE_HEIGHT
+    );
+    assert_eq!(rows[0].press(Part::Reply), Press::Reply(cards[1].key()));
+    let focus = Focus {
+        timeline: true,
+        ring: Ring::start(1, true).onto(At::on(Place { row: 0, column: 1 }, &old)),
+        ..Focus::default()
+    };
+    assert!(focus.of(2, true).timeline);
+    cards[1].version += 1;
+    cards[1].actions[0].0 = "updated".into();
+    let rows = history_rows(&cards[1..], &[], true);
+    let updated = shapes(&cards[1..], &[], true);
+    assert_eq!(focus.step(Key::Enter, &rows, &updated).unwrap().1, None);
+    assert_eq!(
+        rows[0].press(Part::Action(0)),
+        Press::Action {
+            card: cards[1].key(),
+            key: "updated".into()
+        }
+    );
+}
+
+#[test]
 fn changed_group_keeps_focus_but_requires_a_fresh_dismissal() {
     for open in [vec![], vec![group("Mail")]] {
         let mut cards = [message(2, false), message(1, false)];
-        let old = shapes(&cards, &open);
+        let old = shapes(&cards, &open, false);
         let column = old[0].columns() - 1;
         let place = Place { row: 0, column };
         let focus = Focus {
@@ -447,7 +506,7 @@ fn left_from_a_child_collapses_only_its_stack_and_keeps_focus_on_it() {
     assert_eq!(press, None);
     let (focus, press) = focus.step(Key::Left, &rows, &shapes).unwrap();
     assert_eq!(press, Some(Press::Toggle(group("Mail"))));
-    let collapsed = super::model::shapes(&cards, &[group("Chat")]);
+    let collapsed = super::model::shapes(&cards, &[group("Chat")], false);
     assert_eq!(
         At::place(focus.ring.at, &collapsed, false),
         Place { row: 3, column: 0 }
@@ -483,12 +542,14 @@ fn a_live_activity_rings_its_body_and_pills() {
     let live = Shape {
         item: Item::Live(7),
         look: Look::Live,
+        heading: false,
         actions: 3,
         reply: false,
     };
     let card = Shape {
         item: Item::Card(message(1, false).key()),
         look: Look::Card,
+        heading: false,
         actions: 1,
         reply: false,
     };
@@ -537,6 +598,7 @@ fn a_live_activity_alone_leaves_clear_all_off_the_footer() {
     let live = Shape {
         item: Item::Live(7),
         look: Look::Live,
+        heading: false,
         actions: 1,
         reply: false,
     };

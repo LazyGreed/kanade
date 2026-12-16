@@ -174,7 +174,7 @@ pub(super) fn card(
 
     let surface = Rectangle::new()
         .width(width())
-        .height(card.shape().height())
+        .height(card.shape().body_height())
         .radius(theme::panel_radius(radius::CARD))
         .continuous()
         .fill(roles.surface_container)
