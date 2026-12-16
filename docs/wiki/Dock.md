@@ -25,7 +25,7 @@ Launching an app from its icon makes it bounce and shrink slightly at the top of
 
 Thumbnails fade in when the preview opens. On Umbriel, each thumbnail dims when its window reports that it is minimized and brightens on restore. The app icon dims when all its windows report that they are minimized. Reduced motion applies these changes immediately. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
 
-Glass panes use a slightly softer highlight when Umbriel reports HDR active on every enabled display. All panes share this setting. Mixed displays, missing reports and other compositors keep the usual highlight.
+Kanade adjusts [glass highlights](HDR.md) separately for each display. When Umbriel reports HDR active on one display, its highlights soften while SDR displays keep the usual highlight.
 
 ## Magnification
 
