@@ -184,7 +184,12 @@ const COLUMN_GAP: f32 = 6.0;
 const TILE_INSET: f32 = 6.0;
 const TILE_GAP: f32 = 6.0;
 
+fn columns(workspaces: usize) -> usize {
+    if workspaces >= 3 { 2 } else { 1 }
+}
+
 fn list_height(workspaces: usize, strip_height: f32) -> f32 {
+    let workspaces = workspaces.div_ceil(columns(workspaces));
     workspaces as f32 * (HEADER + strip_height)
         + workspaces.saturating_sub(1) as f32 * WORKSPACE_GAP
 }
@@ -477,7 +482,13 @@ fn workspace_action(seen: &Seen, workspace: u64) -> Option<At> {
 // including on empty workspaces where there is no window to select.
 fn navigation(seen: &Seen, strips: &[Strip], workspaces: &[WorkspaceInfo]) -> Vec<Vec<(At, f32)>> {
     let mut grid = Vec::new();
-    for (strip, workspace) in strips.iter().zip(workspaces) {
+    let across = columns(strips.len());
+    let mut start = 0;
+    for (index, (strip, workspace)) in strips.iter().zip(workspaces).enumerate() {
+        let slot = index % across;
+        if slot == 0 {
+            start = grid.len();
+        }
         let mut rows = ring_grid(std::slice::from_ref(strip));
         if let Some(action) = workspace_action(seen, workspace.id) {
             if let Some(row) = rows.first_mut() {
@@ -497,7 +508,15 @@ fn navigation(seen: &Seen, strips: &[Strip], workspaces: &[WorkspaceInfo]) -> Ve
             };
             rows[0].push((at, x));
         }
-        grid.extend(rows);
+        for (depth, row) in rows.into_iter().enumerate() {
+            if grid.len() == start + depth {
+                grid.push(Vec::new());
+            }
+            grid[start + depth].extend(
+                row.into_iter()
+                    .map(|(at, x)| (at, (slot as f32 * 1.2 + x) / across as f32)),
+            );
+        }
     }
     grid
 }
@@ -622,14 +641,29 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     } else {
         filter.notice
     };
+    let across = columns(strips.len());
+    let cell_width = (WIDTH - (across - 1) as f32 * WORKSPACE_GAP) / across as f32;
     let listed = Column::new(
         strips
-            .iter()
+            .chunks(across)
             .enumerate()
-            .map(|(index, strip)| -> Box<dyn Widget> {
-                let row = workspace(&seen, strip, ring, interaction, strip_height);
+            .map(|(index, group)| -> Box<dyn Widget> {
+                let cells = group
+                    .iter()
+                    .map(|strip| -> Box<dyn Widget> {
+                        Box::new(workspace(
+                            &seen,
+                            strip,
+                            ring,
+                            interaction,
+                            strip_height,
+                            cell_width,
+                        ))
+                    })
+                    .collect();
+                let row = Row::new(cells).width(WIDTH).gap(WORKSPACE_GAP);
                 match reveal {
-                    Some((selected, token)) if selected == index => {
+                    Some((selected, token)) if selected / across == index => {
                         Box::new(Reveal::new(row, token))
                     }
                     _ => Box::new(row),
@@ -683,6 +717,7 @@ fn workspace(
     ring: Option<At>,
     interaction: Interaction,
     strip_height: f32,
+    cell_width: f32,
 ) -> Rectangle {
     let roles = theme::island();
     let info = seen
@@ -717,7 +752,7 @@ fn workspace(
         _ => "",
     };
     let mut title_children = children![
-        Text::new(format!("{hint}{output}{status} · {name}"))
+        Text::new(format!("{hint}{name}{status} · {output}"))
             .size(theme::text::LABEL_SMALL)
             .color(match info {
                 _ if targeted => roles.primary,
@@ -729,7 +764,7 @@ fn workspace(
             .elide(),
     ];
 
-    if !strip.floating.is_empty() {
+    if cell_width == WIDTH && !strip.floating.is_empty() {
         title_children.push(Box::new(
             Text::new(format!("{} floating", strip.floating.len()))
                 .size(theme::text::LABEL_SMALL)
@@ -743,7 +778,7 @@ fn workspace(
         }
     }
     let header = Row::new(title_children)
-        .width(WIDTH)
+        .width(cell_width)
         .height(HEADER)
         .align(Center)
         .gap(COLUMN_GAP);
@@ -754,7 +789,7 @@ fn workspace(
     {
         Box::new(
             Rectangle::new()
-                .width(WIDTH)
+                .width(cell_width)
                 .height(HEADER)
                 .border_if(ring == Some(at))
                 .cursor(kanade_runtime::Cursor::Pointer)
@@ -769,14 +804,21 @@ fn workspace(
         Box::new(header)
     };
     let row = Rectangle::new()
-        .width(WIDTH)
+        .width(cell_width)
         .height(HEADER + strip_height)
         .child(
             Column::new(vec![
                 header,
-                Box::new(strip_view(seen, strip, ring, interaction, strip_height)),
+                Box::new(strip_view(
+                    seen,
+                    strip,
+                    ring,
+                    interaction,
+                    strip_height,
+                    cell_width,
+                )),
             ])
-            .width(WIDTH),
+            .width(cell_width),
         );
     interaction.row(row, strip.workspace, &format!("{output} · {name}"))
 }
@@ -788,6 +830,7 @@ fn strip_view(
     ring: Option<At>,
     interaction: Interaction,
     strip_height: f32,
+    cell_width: f32,
 ) -> Stack {
     let roles = theme::island();
     let workspace = seen.workspaces.iter().find(|ws| ws.id == strip.workspace);
@@ -820,12 +863,13 @@ fn strip_view(
 
     // Keep all columns reachable at high zoom. Below 100% shrink both axes together.
     let horizontal = (strip_height / STRIP).min(1.0);
-    let inner_width = (WIDTH - 2.0 * TILE_INSET) * horizontal;
-    let left_edge = (WIDTH - inner_width) / 2.0;
+    let inner_width = (cell_width - 2.0 * TILE_INSET) * horizontal;
+    let left_edge = (cell_width - inner_width) / 2.0;
     let mut laid_columns = laid(strip);
+    let ratio = inner_width / (WIDTH - 2.0 * TILE_INSET);
     for (x, width, _) in &mut laid_columns {
-        *x *= horizontal;
-        *width *= horizontal;
+        *x *= ratio;
+        *width *= ratio;
     }
     let drawn_end = laid_columns
         .last()
@@ -842,6 +886,7 @@ fn strip_view(
 
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
     let mut unscaled_left = 0.0;
+    let mut guide = None;
 
     // the columns, each as wide as its share of the strip, dimmed where the monitor is not
     for (across, width, column) in laid_columns {
@@ -862,9 +907,9 @@ fn strip_view(
 
         let count = col_windows.len();
         let inset = (width / 4.0).min(TILE_GAP / 2.0);
-        let inner_height = tiled_height - 2.0 * inset;
+        let inner_height = tiled_height;
         let tile_gap = 3.0_f32.min(inner_height / (2 * count.max(1)) as f32);
-        let usable_height = inner_height - count.saturating_sub(1) as f32 * tile_gap;
+        let mut top = 0.0;
         let total_th: f64 = col_windows
             .iter()
             .map(|w| w.tile_height.unwrap_or(1.0).max(1.0))
@@ -874,14 +919,37 @@ fn strip_view(
             .iter()
             .map(|window| {
                 let share = (window.tile_height.unwrap_or(1.0).max(1.0) / total_th.max(1.0)) as f32;
-                let tile_h = usable_height * share;
-                Box::new(tile(
+                let tile_h = inner_height * share;
+                if interaction.destination == Some(window.id)
+                    && let Some(edge) = interaction.edge
+                {
+                    use drag::Edge;
+                    let x = left_edge + across;
+                    let line = (2.0 + 2.0 * interaction.progress).min(width).min(tile_h);
+                    guide = Some(match edge {
+                        Edge::Left => (x, 0.0, line, tiled_height),
+                        Edge::Right => (x + width - line, 0.0, line, tiled_height),
+                        Edge::Top => (x, top, width, line),
+                        Edge::Bottom => (x, top + tile_h - line, width, line),
+                    });
+                }
+                top += tile_h;
+                // The painted gap belongs to the nearest tile, so a pointer can
+                // settle on a seam without losing its drop target.
+                let visual = tile(
                     window,
                     ring == Some(At::Window(window.id)),
                     width - 2.0 * inset,
-                    tile_h,
+                    tile_h - tile_gap.min(tile_h / 2.0),
                     interaction,
-                )) as Box<dyn Widget>
+                    false,
+                );
+                let hit = Rectangle::new()
+                    .width(width)
+                    .height(tile_h)
+                    .align_child(Center, Center)
+                    .child(visual);
+                Box::new(interaction.tile(hit, window)) as Box<dyn Widget>
             })
             .collect();
 
@@ -891,14 +959,8 @@ fn strip_view(
                 .height(tiled_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(roles.surface_container)
-                .padding(inset)
                 .align_child(Start, Start)
-                .child(
-                    Column::new(tiles)
-                        .width(Parent)
-                        .height(Parent)
-                        .gap(tile_gap),
-                )
+                .child(Column::new(tiles).width(Parent).height(Parent))
                 .translate(left_edge + across, 0.0)
                 .opacity(if on_screen { 1.0 } else { 0.55 }),
         ));
@@ -937,7 +999,7 @@ fn strip_view(
             _ => "Empty workspace",
         };
         let empty = Rectangle::new()
-            .width(WIDTH)
+            .width(cell_width)
             .height(strip_height)
             .radius(theme::panel_radius(radius::TILE))
             .fill(roles.surface_container)
@@ -970,14 +1032,19 @@ fn strip_view(
             if let Some(window) = windows_by_id.get(id) {
                 let width = slot - COLUMN_GAP.min(slot / 4.0);
                 layers.push(Box::new(
-                    tile(
-                        window,
-                        ring == Some(At::Window(*id)),
-                        width,
-                        strip_height - top,
-                        interaction,
-                    )
-                    .translate(left_edge + i as f32 * slot, top),
+                    interaction
+                        .tile(
+                            tile(
+                                window,
+                                ring == Some(At::Window(*id)),
+                                width,
+                                strip_height - top,
+                                interaction,
+                                false,
+                            ),
+                            window,
+                        )
+                        .translate(left_edge + i as f32 * slot, top),
                 ));
             }
         }
@@ -985,14 +1052,38 @@ fn strip_view(
     if interaction.target == Some(strip.workspace) {
         layers.push(Box::new(
             Rectangle::new()
-                .width(WIDTH)
+                .width(cell_width)
                 .height(strip_height)
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(theme::faded(roles.primary, 0.12))
                 .border(2.0, roles.primary),
         ));
     }
-    Stack::new(layers).width(WIDTH).height(strip_height)
+    let destination = interaction.target == Some(strip.workspace) || guide.is_some();
+    if destination && let Some(source) = interaction.window.and_then(|id| windows_by_id.get(&id)) {
+        let (cx, cy) = guide.map_or((cell_width / 2.0, strip_height / 2.0), |(x, y, w, h)| {
+            (x + w / 2.0, y + h / 2.0)
+        });
+        let w = cell_width.min(128.0) * (0.85 + 0.15 * interaction.progress);
+        let h = (strip_height * 0.8).min(80.0);
+        let x = (cx - w / 2.0).clamp(0.0, cell_width - w);
+        let y = (cy - h / 2.0).clamp(0.0, strip_height - h);
+        layers.push(Box::new(
+            tile(source, false, w, h, interaction, true)
+                .opacity(0.70 + 0.24 * interaction.progress)
+                .translate(x, y),
+        ));
+    }
+    if let Some((x, y, w, h)) = guide {
+        layers.push(Box::new(
+            Rectangle::new()
+                .width(w)
+                .height(h)
+                .fill(roles.primary)
+                .translate(x, y),
+        ));
+    }
+    Stack::new(layers).width(cell_width).height(strip_height)
 }
 
 // a window's tile: its app's icon beside its title, on a card the ring can sit on
@@ -1002,6 +1093,7 @@ fn tile(
     width: f32,
     height: f32,
     interaction: Interaction,
+    ghost: bool,
 ) -> Rectangle {
     let roles = theme::island();
     let focused = window.is_focused;
@@ -1021,7 +1113,16 @@ fn tile(
         .preview
         .map(|(visit, _)| visit)
         .filter(|_| width >= 36.0 && height >= 24.0)
-        .and_then(|visit| crate::sources::windows::Windows::overview_preview(window.id, visit));
+        .and_then(|visit| {
+            crate::sources::windows::Windows::overview_preview(
+                window.id,
+                visit,
+                focused
+                    || ring
+                    || interaction.window == Some(window.id)
+                    || interaction.destination == Some(window.id),
+            )
+        });
     let inset = TILE_INSET.min(width / 4.0);
     let size = if preview.is_none() && height >= 40.0 && width >= 48.0 {
         28.0
@@ -1079,8 +1180,11 @@ fn tile(
             bottom: 0.0,
             left: inset,
         })
-        .align_child(Start, Center)
-        .semantics(|| {
+        .align_child(Start, Center);
+    let card = if ghost {
+        card
+    } else {
+        card.semantics(|| {
             Semantics::new(
                 if interaction.picker.is_some() {
                     Role::Region
@@ -1091,8 +1195,8 @@ fn tile(
             )
             .content(&title)
             .focused(ring)
-        });
-    let card = interaction.tile(card, window);
+        })
+    };
     let card = if size >= 10.0 {
         if width < 70.0 || height < 16.0 {
             row_children.truncate(1);
@@ -1476,6 +1580,32 @@ mod tests {
                 target: 103,
                 up: true
             })
+        );
+    }
+
+    #[test]
+    fn paired_workspaces_share_rows_and_keep_stacks_navigable() {
+        let seen = Seen {
+            windows: vec![
+                window(1, 1, 0, 0, 400.0),
+                window(2, 2, 0, 0, 400.0),
+                window(3, 2, 0, 1, 400.0),
+                window(4, 3, 0, 0, 400.0),
+            ],
+            workspaces: vec![info(1, 1), info(2, 2), info(3, 3)],
+            ..Seen::default()
+        };
+        let layout = strips(&seen.windows, &seen.workspaces);
+        let grid = navigation(&seen, &layout, &seen.workspaces);
+        assert_eq!(grid[0][0].0, At::Window(1));
+        assert_eq!(grid[0][1].0, At::Window(2));
+        assert!(grid[0][0].1 < grid[0][1].1);
+        assert_eq!(grid[1][0].0, At::Window(3));
+        assert_eq!(grid[2][0].0, At::Window(4));
+        assert_eq!(list_height(3, STRIP), list_height(4, STRIP));
+        assert_eq!(
+            list_height(5, STRIP),
+            list_height(4, STRIP) + HEADER + STRIP + WORKSPACE_GAP
         );
     }
 
