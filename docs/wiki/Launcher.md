@@ -39,6 +39,20 @@ Optionally set `KANADE_LAUNCHER_EXAMPLES` in Kanade’s environment before start
 
 Supported labels are `browser`, `terminal`, `mail`, `displays`, `appearance`, `health`, `dnd`, `caffeine`, `night light`, `dimmer` and `quieter`. Examples only rank existing results. They cannot define commands or chain steps.
 
+### Local word vectors
+
+To match words that share no spelling, point `KANADE_LAUNCHER_VECTORS` at an absolute path before starting Kanade. Try this in a shell, then search for `apps: voyage` with a browser installed.
+
+```sh
+export KANADE_LAUNCHER_VECTORS="$(mktemp /tmp/kanade-vectors.XXXXXX)"
+printf '%s\n' 'browser 1 0' 'terminal 0 1' 'voyage 0.98 0.02' > "$KANADE_LAUNCHER_VECTORS"
+kanade
+```
+
+Use a regular UTF-8 file up to 2 MiB with no header or symlink. Each row contains a unique lowercase word followed by 2 to 300 finite numbers separated by whitespace. Use the same dimension throughout and avoid zero vectors. Include the label words as anchors (both `night` and `light` for `night light`). Kanade averages normalized vectors for known query words and compares the direction with each label. A cosine similarity of at least 0.8 ranks below phrase and example matches.
+
+Kanade reads the file once in the background on first use. Search again after loading or restart Kanade to pick up edits. Missing or malformed files leave ordinary search intact. Kanade downloads nothing and vectors can only rank existing results.
+
 ## Files
 
 When Files is enabled, opening Launcher refreshes the [Files](Files.md) recent list and checks `~/Documents`, `~/Desktop`, and `~/Downloads` in the background. The local scan checks up to 256 directory entries per folder. It skips hidden files, symbolic links, and subfolders. File contents stay unread. Combined searches return up to 64 matching files. Combine words from a folder and filename with `files:documents budget`.

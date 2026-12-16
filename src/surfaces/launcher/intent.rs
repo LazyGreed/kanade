@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 
 use super::provider::Fit;
 
+mod vectors;
+
 static EXAMPLES: LazyLock<String> = LazyLock::new(|| {
     std::env::var("KANADE_LAUNCHER_EXAMPLES")
         .ok()
@@ -12,7 +14,7 @@ static EXAMPLES: LazyLock<String> = LazyLock::new(|| {
 });
 
 pub(super) fn score(query: &str, intent: &str) -> Option<Fit> {
-    classify(query, intent, &EXAMPLES)
+    classify(query, intent, &EXAMPLES).or_else(|| vectors::score(query, intent))
 }
 
 fn classify(query: &str, intent: &str, examples: &str) -> Option<Fit> {
