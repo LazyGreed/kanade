@@ -8,6 +8,8 @@
 //! beyond its name, its folder and when it was last written. The shelf is read when the Surface
 //! opens, off the draw thread (`sources::shelf`), never on a frame.
 
+mod clips;
+
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Instant;
@@ -71,6 +73,7 @@ const PILL: f32 = 84.0;
 pub struct Lookup {
     visit: u64,
     query: String,
+    picker: Option<Vec<u64>>,
 
     // in the files the query finds
     selected: usize,
@@ -78,8 +81,8 @@ pub struct Lookup {
     // how far the rows scrolled, in pixels
     offset: f32,
 
-    // why the last file was not opened, said until the next key; it never names the file
-    failed: Option<String>,
+    // Copy status or opening error, until the next key.
+    message: Option<String>,
 }
 
 impl Service for Lookup {
@@ -122,7 +125,7 @@ impl Lookup {
 
         self.selected = 0;
         self.offset = 0.0;
-        self.failed = None;
+        self.message = None;
 
         self
     }
@@ -131,7 +134,7 @@ impl Lookup {
     fn step(mut self, key: Key, count: usize, content: f32) -> Option<(Lookup, Option<Press>)> {
         let last = count.saturating_sub(1);
 
-        self.failed = None;
+        self.message = None;
 
         match key {
             Key::Character(letter) => return Some((self.typed(Some(letter)), None)),
@@ -220,24 +223,66 @@ fn whole(offset: f32, count: usize) -> (usize, usize) {
     )
 }
 
-// the files the query finds, in the shelf's own order
-fn found(shelf: &Shelf, query: &str) -> Vec<Recent> {
-    shelf
-        .rows()
-        .filter(|file| file.matches(query))
-        .cloned()
-        .collect()
+enum Item {
+    File(Recent),
+    Clip(crate::sources::clipboard::Entry),
+}
+
+enum Action {
+    Open(PathBuf),
+    Clip(u64),
+}
+
+struct Results {
+    rows: Vec<Item>,
+    total: usize,
+    staged: usize,
+}
+
+fn found(shelf: &Shelf, lookup: &Lookup) -> Results {
+    let ids = lookup.picker.as_deref().unwrap_or_else(|| shelf.clips());
+    let clips = clips::entries(ids);
+    let mut total = clips.len();
+    let staged = shelf.staged() + total;
+    let mut rows: Vec<_> = clips
+        .into_iter()
+        .filter(|entry| clips::matches(entry, &lookup.query))
+        .map(Item::Clip)
+        .collect();
+    if lookup.picker.is_none() {
+        for file in shelf.rows() {
+            total += 1;
+            if file.matches(&lookup.query) {
+                rows.push(Item::File(file.clone()));
+            }
+        }
+    }
+    Results {
+        rows,
+        total,
+        staged,
+    }
 }
 
 // the view's own read of the visit, so this never reads IslandService again
 pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
     let shelf = Shelf::read().clone();
     let lookup = Lookup::read().of(visit);
-    let files = found(&shelf, &lookup.query);
+    let results = found(&shelf, &lookup);
+    let files = &results.rows;
     let content = content(files.len());
     let lookup = lookup.bounded(files.len(), content);
+    let picking = lookup.picker.is_some();
 
-    let list: Box<dyn Widget> = if shelf.rows().next().is_none() {
+    let list: Box<dyn Widget> = if picking && results.total == 0 {
+        Box::new(search::state(
+            Icon::Clipboard,
+            "Clipboard history is empty",
+            "Copy text or an image, then reopen Clips",
+            width(),
+            STATE.min(room()),
+        ))
+    } else if results.total == 0 {
         Box::new(search::state(
             Icon::Folder,
             "No recent files",
@@ -248,13 +293,13 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
     } else if files.is_empty() {
         Box::new(search::state(
             Icon::Search,
-            "No matching files",
+            "No matches",
             &format!("Nothing found for \u{201c}{}\u{201d}", lookup.query.trim()),
             width(),
             STATE.min(room()),
         ))
     } else {
-        Box::new(list(&files, &lookup, content, &shelf))
+        Box::new(list(files, &lookup, content, &shelf))
     };
 
     let shape = view::largest();
@@ -264,7 +309,7 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
         .height(shape.height)
         .padding(INSET)
         .align_child(Start, Start)
-        .identity(("files", visit, shelf.generation()))
+        .identity(("files", visit, shelf.generation(), picking))
         .semantics(|| Semantics::new(Role::Region, "files"))
         .on_drop(move |paths| {
             shelf::stage(paths);
@@ -274,10 +319,19 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
             Column::new(vec![
                 Box::new(view::rise(
                     0,
-                    search::field(Icon::Search, &lookup.query, "Search files", width()),
+                    search::field(
+                        Icon::Search,
+                        &lookup.query,
+                        if picking {
+                            "Choose a clip to stage"
+                        } else {
+                            "Search files and clips"
+                        },
+                        width(),
+                    ),
                 )) as Box<dyn Widget>,
                 Box::new(view::rise(1, list)),
-                Box::new(view::rise(2, footer(&lookup, files.len(), &shelf))),
+                Box::new(view::rise(2, footer(&lookup, &results, &shelf))),
             ])
             .width(width())
             .gap(GAP),
@@ -288,7 +342,7 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
  * the rows scrolled `offset` down, clipped to the list; a thumb in the inset says where while they
  * do not all fit
  */
-fn list(files: &[Recent], lookup: &Lookup, content: f32, shelf: &Shelf) -> Stack {
+fn list(files: &[Item], lookup: &Lookup, content: f32, shelf: &Shelf) -> Stack {
     let (first, end) = shown(lookup.offset, files.len());
     let listed = content.min(room());
 
@@ -299,12 +353,15 @@ fn list(files: &[Recent], lookup: &Lookup, content: f32, shelf: &Shelf) -> Stack
             let fade = super::edge_fade(top(at), ROW, lookup.offset, room());
 
             Box::new(
-                row(
-                    file,
-                    at == lookup.selected,
-                    lookup.visit,
-                    shelf.is_staged(&file.path),
-                )
+                match file {
+                    Item::File(file) => row(
+                        file,
+                        at == lookup.selected,
+                        lookup.visit,
+                        shelf.is_staged(&file.path),
+                    ),
+                    Item::Clip(entry) => clips::row(entry, at == lookup.selected, lookup),
+                }
                 .opacity(fade)
                 .translate(0.0, top(at) - lookup.offset),
             ) as Box<dyn Widget>
@@ -348,19 +405,7 @@ fn row(file: &Recent, ring: bool, visit: u64, staged: bool) -> Rectangle {
     let path = file.path.clone();
     let folder = parent(&file.path);
 
-    Rectangle::new()
-        .width(width())
-        .height(ROW)
-        .radius(theme::panel_radius(radius::ROW))
-        .padding(Padding {
-            top: 0.0,
-            right: ROW_INSET,
-            bottom: 0.0,
-            left: ROW_INSET,
-        })
-        .align_child(Start, Center)
-        .cursor(Cursor::Pointer)
-        .border_if(ring)
+    row_frame(ring)
         .identity(&file.path)
         .drag_file(file.path.clone())
         .semantics(|| {
@@ -399,6 +444,22 @@ fn row(file: &Recent, ring: bool, visit: u64, staged: bool) -> Rectangle {
         )
 }
 
+fn row_frame(ring: bool) -> Rectangle {
+    Rectangle::new()
+        .width(width())
+        .height(ROW)
+        .radius(theme::panel_radius(radius::ROW))
+        .padding(Padding {
+            top: 0.0,
+            right: ROW_INSET,
+            bottom: 0.0,
+            left: ROW_INSET,
+        })
+        .align_child(Start, Center)
+        .cursor(Cursor::Pointer)
+        .border_if(ring)
+}
+
 // the round target that opens the folder the row is in, so the pointer has what Right has
 fn folder_target(folder: PathBuf, visit: u64) -> Rectangle {
     Rectangle::new()
@@ -418,14 +479,16 @@ fn parent(path: &Path) -> PathBuf {
 }
 
 // how many files there are, of how many while searching, and Refresh
-fn footer(lookup: &Lookup, found: usize, shelf: &Shelf) -> Row {
-    let all = shelf.rows().count();
-    let count = match &lookup.failed {
-        Some(why) => format!("Not opened: {why}"),
+fn footer(lookup: &Lookup, results: &Results, shelf: &Shelf) -> Row {
+    let all = results.total;
+    let found = results.rows.len();
+    let count = match &lookup.message {
+        Some(message) => message.clone(),
+        None if lookup.picker.is_some() => format!("{found} of {all} clips"),
         None if shelf.pending() => String::from("Checking files"),
         None if shelf.rejected => String::from("Could not stage files"),
         None if !lookup.query.trim().is_empty() => format!("{found} of {all}"),
-        None if shelf.staged() > 0 => format!("{} staged", shelf.staged()),
+        None if results.staged > 0 => format!("{} staged", results.staged),
         None if all == 0 => String::from("No recent files"),
         None => match all {
             1 => String::from("1 recent file"),
@@ -439,10 +502,21 @@ fn footer(lookup: &Lookup, found: usize, shelf: &Shelf) -> Row {
             .weight(theme::text::MEDIUM)
             .elide()
     ];
-    if shelf.staged() > 0 || shelf.pending() || shelf.rejected {
-        items.push(Box::new(action("Clear", "clear staged files", clear)));
+    if lookup.picker.is_some() {
+        items.push(Box::new(action("Back", "back to shelf", clips::toggle)));
+    } else {
+        if results.staged > 0 || shelf.pending() || shelf.rejected {
+            items.push(Box::new(action("Clear", "clear staged items", clear)));
+        }
+        if clips::enabled() {
+            items.push(Box::new(action(
+                "Clips",
+                "add from clipboard history",
+                clips::toggle,
+            )));
+        }
+        items.push(Box::new(action("Refresh", "refresh", shelf::refresh)));
     }
-    items.push(Box::new(action("Refresh", "refresh", shelf::refresh)));
     Row::new(items)
         .width(width())
         .height(FOOTER)
@@ -484,7 +558,7 @@ fn action(text: &'static str, name: &'static str, press: fn()) -> Rectangle {
 fn wheel(lines: f32) {
     let visit = IslandService::read().visit();
     let lookup = Lookup::read().of(visit);
-    let count = found(&Shelf::read(), &lookup.query).len();
+    let count = found(&Shelf::read(), &lookup).rows.len();
     let content = content(count);
 
     store(lookup.bounded(count, content).wheel(lines, count, content));
@@ -516,7 +590,13 @@ pub fn key(monitor: &str, key: Key) -> bool {
             IslandService::write().attend(monitor, Instant::now());
             return true;
         }
-        let files = found(&shelf, &lookup.query);
+        if key == Key::Shortcut('v') && clips::enabled() {
+            drop(shelf);
+            clips::toggle();
+            IslandService::write().attend(monitor, Instant::now());
+            return true;
+        }
+        let files = found(&shelf, &lookup).rows;
         let content = content(files.len());
         let count = files.len();
 
@@ -524,7 +604,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
             drop(shelf);
             shelf::refresh();
             store(Lookup {
-                failed: None,
+                message: None,
                 ..lookup.of(visit)
             });
             IslandService::write().attend(monitor, Instant::now());
@@ -536,20 +616,25 @@ pub fn key(monitor: &str, key: Key) -> bool {
             return false;
         };
 
-        let press = press.map(|press| match press {
-            Press::File => files[lookup.selected].path.clone(),
-            Press::Folder => parent(&files[lookup.selected].path),
+        let press = press.and_then(|press| match (&files[lookup.selected], press) {
+            (Item::File(file), Press::File) => Some(Action::Open(file.path.clone())),
+            (Item::File(file), Press::Folder) => Some(Action::Open(parent(&file.path))),
+            (Item::Clip(entry), Press::File) => Some(Action::Clip(entry.id)),
+            (Item::Clip(_), Press::Folder) => None,
         });
 
         (lookup, press)
     };
 
+    let picking = lookup.picker.is_some();
     store(lookup);
 
     IslandService::write().attend(monitor, Instant::now());
 
-    if let Some(path) = press {
-        open(&path, visit);
+    match press {
+        Some(Action::Open(path)) => open(&path, visit),
+        Some(Action::Clip(id)) => clips::activate(id, visit, picking),
+        None => {}
     }
 
     true
@@ -593,7 +678,7 @@ fn failed(visit: u64, why: String) {
 
     if lookup.visit == visit {
         store(Lookup {
-            failed: Some(why),
+            message: Some(format!("Not opened: {why}")),
             ..lookup
         });
     }

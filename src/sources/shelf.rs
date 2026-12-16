@@ -61,6 +61,8 @@ pub struct Shelf {
     // Only desktop recents are visible to launcher providers.
     pub files: Vec<Recent>,
     staged: Vec<Recent>,
+    // Clipboard IDs are never reused. Removing a clip from history also revokes shelf access.
+    clips: Vec<u64>,
     generation: u64,
     pending: usize,
     pub rejected: bool,
@@ -69,6 +71,17 @@ pub struct Shelf {
 impl Shelf {
     pub fn staged(&self) -> usize {
         self.staged.len()
+    }
+
+    pub fn clips(&self) -> &[u64] {
+        &self.clips
+    }
+
+    pub fn stage_clip(&mut self, id: u64) {
+        self.clips.retain(|&old| old != id);
+        self.clips.insert(0, id);
+        self.clips.truncate(CAP);
+        self.rejected = false;
     }
 
     pub fn generation(&self) -> u64 {
@@ -92,6 +105,7 @@ impl Shelf {
     pub fn clear_staged(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.staged.clear();
+        self.clips.clear();
         self.pending = 0;
         self.rejected = false;
     }
@@ -512,6 +526,21 @@ mod tests {
         fs::create_dir_all(&dir).expect("a temporary directory");
 
         dir
+    }
+
+    #[test]
+    fn clips_are_bounded_unique_and_separate_from_recents() {
+        let mut shelf = Shelf::default();
+        for id in 0..=CAP as u64 {
+            shelf.stage_clip(id);
+        }
+        shelf.stage_clip(1);
+        assert_eq!(shelf.clips().len(), CAP);
+        assert_eq!(&shelf.clips()[..2], &[1, CAP as u64]);
+        assert!(!shelf.clips().contains(&0));
+        assert!(shelf.rows().next().is_none());
+        shelf.clear_staged();
+        assert!(shelf.clips().is_empty());
     }
 
     #[test]
