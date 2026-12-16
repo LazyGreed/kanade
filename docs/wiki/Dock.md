@@ -4,7 +4,7 @@ Hover over a running app to see its windows. Each row shows the window title and
 
 Click a row to focus that window. Scroll the list to reach more windows. Clicking the app icon cycles through its windows. Right-click the icon for pinning and app actions. In the window list, untitled windows use the app name or **Window**. Numbers distinguish them when the app has several windows.
 
-By default, a dot marks a running app. The mark gets wider for multiple windows and wider still for the focused app. The warning color means a window needs attention. A pinned app with no windows has no mark.
+By default, a dot marks a running app. The mark smoothly widens for multiple windows and widens further for the focused app. The warning color means a window needs attention. A pinned app with no windows has no mark.
 
 ## Dock design
 
@@ -21,9 +21,9 @@ Kanade saves these choices in `$XDG_STATE_HOME/kanade/dock-design.json` (usually
 
 ## Window feedback
 
-When the compositor reports a new window, its icon grows into place. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
+Launching an app from its icon makes it bounce and shrink slightly at the top of each hop. The running mark waits for a window report. When the compositor reports a new window, its icon grows into place. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
 
-On Umbriel, the Dock dims an app when every window reports that it is minimized. Restoring a window brightens the icon. Reduced motion keeps the dimming and skips the animation. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
+Thumbnails fade in when the preview opens. On Umbriel, each thumbnail dims when its window reports that it is minimized and brightens on restore. The app icon dims when all its windows report that they are minimized. Reduced motion applies these changes immediately. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
 
 Glass panes use a slightly softer highlight when Umbriel reports HDR active on every enabled display. All panes share this setting. Mixed displays, missing reports and other compositors keep the usual highlight.
 
