@@ -7,6 +7,7 @@
 //! the runtime while the session is locked or the mode is off, and the Module off asks nothing.
 
 mod atspi;
+mod inspect;
 
 use std::time::Duration;
 
@@ -34,6 +35,9 @@ pub enum Request {
     Describe {
         window: Option<String>,
     },
+    Inspect {
+        window: Option<String>,
+    },
     Act {
         name: String,
         window: Option<String>,
@@ -51,6 +55,7 @@ pub enum Request {
 pub fn usage() -> String {
     String::from(
         "ui describe [--window <window>]
+ui inspect [--window <window>]   one redacted layout, motion and CPU timing sample
 ui press|focus <name> [--window <window>]
 ui type <name> <text> [--window <window>]
 ui key <name> <key> [--window <window>]
@@ -66,12 +71,16 @@ ui wait <name> [--window <window>] [--timeout <seconds>]
 
 pub fn parse(words: &[&str]) -> Result<crate::cli::Call, Unparsed> {
     let request = match words {
-        ["describe", rest @ ..] => {
+        [verb @ ("describe" | "inspect"), rest @ ..] => {
             let (window, None) = options(rest)? else {
                 return Err(Unparsed::Usage);
             };
 
-            Request::Describe { window }
+            if *verb == "inspect" {
+                Request::Inspect { window }
+            } else {
+                Request::Describe { window }
+            }
         }
         ["press", name, rest @ ..] => acting(name, rest, Act::Press)?,
         ["focus", name, rest @ ..] => acting(name, rest, Act::Focus)?,
@@ -181,13 +190,17 @@ pub fn request(request: Request, reply: IpcReply) {
     }
 
     let waiting = matches!(request, Request::Wait { .. });
+    let inspecting = matches!(request, Request::Inspect { .. });
     let asked = match request {
-        Request::Describe { window } => ui::Request::Describe { window },
+        Request::Describe { window } | Request::Inspect { window } => {
+            ui::Request::Describe { window }
+        }
         Request::Act { name, window, act } => ui::Request::Act { window, name, act },
         Request::Wait { name, window, .. } => ui::Request::Find { window, name },
     };
     ui::ask(asked, move |answer| {
         let reply_to = match answer {
+            Ok(Answer::Windows(windows)) if inspecting => inspect::sample(&windows),
             Ok(Answer::Windows(windows)) => Reply::Done(describe(&windows)),
             Ok(Answer::Present(there)) if waiting => {
                 Reply::Done(String::from(if there { "present" } else { "absent" }))
