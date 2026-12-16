@@ -6,6 +6,18 @@ Use Up and Down to select a row, Page Up and Page Down to move through longer li
 
 Click a thumbnail or press Ctrl+I on an image for a larger preview. Enter copies it. Backspace or Ctrl+I returns to the list. Escape closes the clipboard.
 
+## Clipboard Studio
+
+Click the text icon on a row or press Ctrl+T to preview **Trim**. Choose a button or use Left and Right (Shift+Tab and Tab) to cycle through transformations. Each starts from the original text.
+
+- **Trim** removes whitespace at both ends.
+- **Uppercase** and **Lowercase** use Unicode case conversion.
+- **Single line** trims the ends and replaces each run of whitespace with one space.
+
+The preview shows the beginning of the result. Press Enter or click **Copy** to copy the full result. Backspace, Ctrl+T or **Back** returns to your search. Empty, oversized and excluded results cannot be copied.
+
+The original entry and its pin stay unchanged. The copied text goes through normal history capture, including duplicate handling, exclusions and eviction limits.
+
 ## Organize pins
 
 Press Ctrl+P to pin or unpin a row. Click the folder or press Ctrl+G to edit its collection. Type a name (up to 60 UTF-8 bytes) and press Enter to save and pin the entry. Use the same name for other entries to group them. Each pin can belong to one collection. Save a blank name to keep the pin without a collection. Ctrl+G cancels the edit. Unpinning removes the membership.
