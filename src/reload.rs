@@ -26,10 +26,12 @@ use kanade_runtime::{
 };
 
 use crate::clock::{self, WallClock};
-use crate::config::context::{self, Rules, Snapshot};
+use crate::config::context::{self, Action, Rules, Snapshot};
+#[cfg(test)]
 use crate::look::Profile;
 use crate::sources::{
     battery::BatteryLevel,
+    focus::SessionProfile,
     fullscreen::{self, Fullscreen},
     niri::{FocusedWindow, Niri, WorkspaceInfo},
     privacy::Privacy,
@@ -97,14 +99,14 @@ pub enum Outcome {
 }
 
 // Keep the accepted manual/scheduled appearance separate from transient shell-only changes.
-struct Overlay(Option<(Profile, config::Appearance)>);
+struct Overlay(Option<(Action, config::Appearance)>);
 
 impl Overlay {
     fn base<'a>(&'a self, current: &'a config::Appearance) -> &'a config::Appearance {
         self.0.as_ref().map_or(current, |(_, base)| base)
     }
 
-    fn profile(&self) -> Option<Profile> {
+    fn profile(&self) -> Option<Action> {
         self.0.as_ref().map(|(profile, _)| *profile)
     }
 
@@ -119,12 +121,12 @@ impl Overlay {
         changed
     }
 
-    fn apply(&mut self, current: &mut config::Appearance, profile: Option<Profile>) {
+    fn apply(&mut self, current: &mut config::Appearance, profile: Option<Action>) {
         if let Some((_, base)) = self.0.take() {
             *current = base;
         }
         if let Some(profile) = profile {
-            let next = current.with_context(profile);
+            let next = profile.apply(current);
             self.0 = Some((profile, std::mem::replace(current, next)));
         }
     }
@@ -140,11 +142,16 @@ impl State {
         CONTEXTS.store(self.rules.is_some(), Ordering::Release);
     }
 
-    fn profile(&self) -> Option<Profile> {
+    fn profile(&self) -> Option<Action> {
+        if let Some(profile) = SessionProfile::read().0 {
+            return Some(Action::Profile(profile));
+        }
         let rules = self.rules.as_ref()?;
         let mut now = Snapshot::default();
         if modules::on("battery") {
-            now.battery = BatteryLevel::read().draining_percent();
+            let level = *BatteryLevel::read();
+            now.battery = level.draining_percent();
+            now.charging = level.present() && level.charging && !level.draining;
         }
         now.casting = modules::on("privacy") && Privacy::read().casting();
         if rules.timed() {
@@ -161,7 +168,7 @@ impl State {
                 .iter()
                 .any(|monitor| monitor.name == name && fullscreen::covers(monitor));
         }
-        rules.select(&now)
+        rules.action(&now)
     }
 }
 
@@ -200,6 +207,10 @@ fn context_changed() {
     if !CONTEXTS.load(Ordering::Acquire) {
         return;
     }
+    update_overlay();
+}
+
+fn update_overlay() {
     kanade_runtime::worker::run_latest("context-profile", || {
         let mut state = STATE.locked();
         let profile = state.profile();
@@ -233,6 +244,7 @@ pub fn spawn() {
         }
         state.set_rules(rules);
     }
+    service::watch::<SessionProfile>(update_overlay);
     service::watch::<BatteryLevel>(context_changed);
     service::watch::<Privacy>(context_changed);
     service::watch::<Monitors>(context_changed);
@@ -248,9 +260,8 @@ pub fn spawn() {
     if TIMED.load(Ordering::Acquire) {
         // clock::spawn runs next. Derive the initial tick after its timer exists.
         drop(WallClock::write());
-    } else {
-        context_changed();
     }
+    update_overlay();
 
     // at start, handed to the worker as every other write of it is
     keep_last_good();
@@ -258,6 +269,7 @@ pub fn spawn() {
     supervise::spawn("config", || {
         let mut places = config::places();
         places.extend(context::path().map(Place::File));
+        places.extend(context::workflow_path().map(Place::File));
 
         if let Err(error) = watch(&places, || drop(reload())) {
             let why = format!("config changes are not followed, reload by hand: {error}");
@@ -774,20 +786,43 @@ mod tests {
         cfg.refresh_tone(43_200);
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
         let mut overlay = Overlay(None);
-        overlay.apply(&mut cfg.appearance, Some(Profile::Glass));
+        overlay.apply(&mut cfg.appearance, Some(Action::Profile(Profile::Glass)));
         assert_eq!(cfg.appearance.finish, Finish::Mono);
-        overlay.apply(&mut cfg.appearance, Some(Profile::Custom));
+        overlay.apply(&mut cfg.appearance, Some(Action::Profile(Profile::Custom)));
         assert_eq!(cfg.appearance.profile, Profile::Custom);
         overlay.apply(&mut cfg.appearance, None);
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
         let mut night = cfg.clone();
         night.refresh_tone(86_400);
-        overlay.apply(&mut cfg.appearance, Some(Profile::Notebook));
+        overlay.apply(
+            &mut cfg.appearance,
+            Some(Action::Profile(Profile::Notebook)),
+        );
         assert!(overlay.refresh(&mut cfg, 86_400));
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
         overlay.apply(&mut cfg.appearance, None);
         assert_eq!(cfg.appearance, night.appearance);
         assert_eq!(cfg.appearance.profile, Profile::Studio);
+    }
+
+    #[test]
+    fn temporary_actions_replace_each_other_and_restore_the_base() {
+        let mut base = config::Appearance::default();
+        base.finish = crate::look::Finish::Blur;
+        base.blur_enabled = true;
+        let mut current = base.clone();
+        let mut overlay = Overlay(None);
+        overlay.apply(&mut current, Some(Action::Saver));
+        assert!(!current.blur_enabled);
+        assert_eq!(current.finish, base.finish.solid(base.tone));
+        overlay.apply(&mut current, Some(Action::Performance));
+        assert!(!current.blur_enabled);
+        assert_eq!(current.finish, base.finish);
+        overlay.apply(&mut current, Some(Action::Profile(Profile::Notebook)));
+        assert!(current.blur_enabled);
+        assert_eq!(current.profile, Profile::Notebook);
+        overlay.apply(&mut current, None);
+        assert_eq!(current, base);
     }
 
     #[test]
