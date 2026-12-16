@@ -8,7 +8,7 @@ use kanade_runtime::{Monitor, Monitors, Size, Text, Widget};
 
 use crate::cluster;
 use crate::config::{self, Rest};
-use crate::island::activity::{Detail, Id};
+use crate::island::activity::{Awake, Detail, Id};
 use crate::island::geometry::{self, Canvas, Hang, Holds, Shape, TimePeek};
 use crate::island::presentation::Presentation;
 use crate::island::service::IslandService;
@@ -151,17 +151,31 @@ pub(super) fn measure_compact(island: &IslandService) -> HashMap<Id, u16> {
                             "Low battery"
                         })
                 }
-                Detail::NightLight(line) | Detail::ScreenTime(line) => 60.0 + width(line),
-                Detail::Hardware(shown) => 60.0 + width(&shown.title),
-                Detail::Reminder(shown) => 60.0 + width(&shown.title),
-                Detail::Layout(shown) => 60.0 + width(&shown.short),
-                Detail::Caffeine(_) => 60.0 + width("Caffeine"),
+                Detail::Mode(mode) => {
+                    // Insets, lamp, gap and the fixed On/Off slot in status::mode.
+                    8.0 + 15.0 + 26.0 + 10.0 + 28.0 + width(super::status::mode_spec(*mode).1)
+                }
                 Detail::None => 96.0,
-                _ => geometry::COMPACT.width,
+                detail => compact_title(detail)
+                    .map_or(geometry::COMPACT.width, |title| 60.0 + width(title)),
             };
             (activity.id().clone(), compact_clamp(natural, privacy))
         })
         .collect()
+}
+
+// Only the visible title contributes to width, never the detail line reserved for Peek.
+fn compact_title(detail: &Detail) -> Option<&str> {
+    match detail {
+        Detail::NightLight(_) => Some("Night light failed"),
+        Detail::ScreenTime(_) => Some("Screen time"),
+        Detail::Hardware(shown) => Some(&shown.title),
+        Detail::Reminder(shown) => Some(&shown.title),
+        Detail::Layout(shown) => Some(&shown.name),
+        Detail::Caffeine(Awake::Failed { .. }) => Some("Caffeine failed"),
+        Detail::Caffeine(_) => Some("Caffeine"),
+        _ => None,
+    }
 }
 
 // clamp a measured compact width into the pill's floor and ceiling, reserving privacy dot room
@@ -351,6 +365,25 @@ pub(crate) fn upright() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_measures_visible_titles_only() {
+        let layout = Detail::Layout(crate::island::activity::Layout {
+            short: "US".into(),
+            name: "English (US)".into(),
+        });
+        assert_eq!(compact_title(&layout), Some("English (US)"));
+        for line in ["", "A much longer detail only shown on Peek"] {
+            assert_eq!(
+                compact_title(&Detail::ScreenTime(line.into())),
+                Some("Screen time")
+            );
+            assert_eq!(
+                compact_title(&Detail::NightLight(line.into())),
+                Some("Night light failed")
+            );
+        }
+    }
 
     #[test]
     fn compact_clamp_respects_floor_ceiling_and_privacy_room() {
