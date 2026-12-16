@@ -135,7 +135,7 @@ pub fn open(monitor: &str, item: &Item, at: Rect, edge: Edge) {
 // the app's windows, asked of niri as the pointer comes onto a running icon; none with no windows,
 // and the right-click menu wins if it is open
 pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
-    if item.windows.is_empty() {
+    if item.windows.is_empty() || crate::lock::holds() {
         return;
     }
 
@@ -293,6 +293,9 @@ fn schedule_close() {
 // shows the menu its titles were asked for, unless it was closed or another was asked since.
 // A hover does not replace a right-click, whichever output that menu is on
 fn publish(ticket: u64, open: Open) {
+    if crate::lock::holds() {
+        return;
+    }
     let mut menu = Menu::write();
 
     if open.windows_only && menu.open.as_ref().is_some_and(|shown| !shown.windows_only) {
@@ -349,7 +352,10 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 }
 
 fn build_window(monitor: &Monitor) -> LayerWindow {
-    let (open, tooltip) = {
+    drop(crate::lock::Said::read());
+    let (open, tooltip) = if crate::lock::holds() {
+        (None, None)
+    } else {
         let menu = Menu::read();
         (
             menu.open
@@ -733,15 +739,19 @@ fn divider_count(open: &Open, start: usize, end: usize) -> usize {
         .count()
 }
 
-fn window_label(item: &Item, title: &str) -> String {
+fn window_label(item: &Item, title: &str, number: Option<usize>) -> String {
     if !title.trim().is_empty() {
         return title.to_owned();
     }
     let label = tooltip_label(item);
-    if label.is_empty() {
+    let label = if label.trim().is_empty() {
         "Window".to_owned()
     } else {
         label
+    };
+    match number {
+        Some(number) => format!("{label} {number}"),
+        None => label,
     }
 }
 
@@ -768,7 +778,15 @@ fn rows(
                     .windows
                     .iter()
                     .any(|w| w.id == window.id && w.focused);
-                let title = window_label(&open.item, &window.title);
+                let number = if window.title.trim().is_empty() && open.windows.len() > 1 {
+                    open.windows
+                        .iter()
+                        .position(|w| w.id == window.id)
+                        .map(|i| i + 1)
+                } else {
+                    None
+                };
+                let title = window_label(&open.item, &window.title, number);
                 (title, true, is_focused)
             }
             Entry::Silence => {
@@ -801,7 +819,9 @@ fn rows(
                     .radius(ROW_RADIUS)
                     .clip()
                     .align_child(Center, Center);
-                if large && let Some(image) = windows::preview(window.id.0) {
+                // A minimized window may still have a compositor-provided frame.
+                // Request by ID even for compact rows, regardless of focus.
+                if let Some(image) = windows::preview(window.id.0) {
                     frame = frame.fill(image);
                 } else {
                     frame = frame.child(super::mark(
@@ -1220,10 +1240,12 @@ mod tests {
     fn missing_titles_use_the_app_id_then_a_generic_label() {
         let mut item = menu_of("test").item;
         item.pin = None;
-        assert_eq!(window_label(&item, ""), "Window");
+        assert_eq!(window_label(&item, "", None), "Window");
+        assert_eq!(window_label(&item, "", Some(2)), "Window 2");
         item.app = windows::App::Unmatched(Some("kitty".into()));
-        assert_eq!(window_label(&item, "  "), "kitty");
-        assert_eq!(window_label(&item, "shell"), "shell");
+        assert_eq!(window_label(&item, "  ", None), "kitty");
+        assert_eq!(window_label(&item, "  ", Some(1)), "kitty 1");
+        assert_eq!(window_label(&item, "shell", None), "shell");
     }
 
     #[test]
@@ -1319,11 +1341,12 @@ mod tests {
     #[test]
     fn the_strip_reaches_past_its_icons_grown_and_its_spring_once() {
         assert_eq!(strip_depth(), 131.0);
+        let size = super::super::Size::of(crate::look::DockSize::Large);
         assert_eq!(
             strip_depth(),
             super::super::Canvas::of(
-                &[super::super::Piece::Icon],
-                super::super::Size::of(crate::look::DockSize::Large),
+                &super::super::resting(&[super::super::Piece::Icon], size),
+                size,
                 crate::look::Magnify::Large.most(),
             )
             .height
