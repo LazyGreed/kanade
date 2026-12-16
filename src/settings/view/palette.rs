@@ -110,11 +110,74 @@ fn text_contrast(ink: Color, surface: Color, end: Option<Color>) -> (String, boo
     (label, low)
 }
 
+fn gallery(
+    drafts: &[theme_pack::Draft],
+    source: &'static str,
+    settings: &Settings,
+    roles: &Palette,
+) -> Box<dyn Widget> {
+    let width = if content() >= 560.0 {
+        (content() - 8.0) / 2.0
+    } else {
+        content()
+    };
+    let tiles = drafts
+        .iter()
+        .enumerate()
+        .map(|(index, draft)| {
+            let (preview, _) = draft.preview(&settings.read);
+            let scene = previews::StudioPreview::new(&preview.appearance);
+            let sample = sample_on(scene.shell, theme::roles(), scene.pane(88.0, 36.0));
+            let name = draft.name.clone();
+            let control = Rectangle::new()
+                .width(width)
+                .height(52.0)
+                .padding(8.0)
+                .semantics(move || {
+                    Semantics::new(
+                        Role::Button,
+                        format!("Preview {source} theme {}", index + 1),
+                    )
+                    .content(name.clone())
+                })
+                .child(
+                    Row::new(vec![
+                        sample,
+                        Box::new(
+                            Rectangle::new()
+                                .width(width - 116.0)
+                                .height(36.0)
+                                .align_child(Start, Center)
+                                .child(
+                                    Text::new(draft.name.clone())
+                                        .size(theme::text::BODY)
+                                        .color(roles.ink)
+                                        .elide(),
+                                ),
+                        ),
+                    ])
+                    .gap(12.0)
+                    .align(Center),
+                );
+            let draft = draft.clone();
+            button(
+                control,
+                format!("theme {source} {index}"),
+                move || theme_pack::begin(draft.clone()),
+                Some(roles.rule),
+                settings,
+                roles,
+            )
+        })
+        .collect();
+    Box::new(flow(tiles, content(), 8.0))
+}
+
 pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
     let mut items = children![section_heading("Theme Studio", roles)];
     let Some(draft) = &settings.theme_pack else {
         items.push(readonly(
-            "Start from your current appearance or import a local theme file.".into(),
+            "Select a theme to preview it. Browse folder uses the themes folder in Kanade’s config directory when the path is blank.".into(),
             roles,
         ));
         let new = pill(
@@ -128,8 +191,8 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
         );
         let field = text_field(
             theme_pack::PATH,
-            (content() - 272.0).max(180.0),
-            "/path/to/theme.toml",
+            (content() - 408.0).max(180.0),
+            "Theme file or folder",
             roles,
             |_| theme_pack::import(),
         );
@@ -142,10 +205,32 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             roles,
             theme_pack::import,
         );
-        items.push(Box::new(flow(vec![new, field, import], content(), 8.0)));
+        let browse = pill(
+            "Browse folder",
+            "Browse folder",
+            false,
+            true,
+            settings,
+            roles,
+            theme_pack::browse,
+        );
+        items.push(Box::new(flow(
+            vec![new, field, import, browse],
+            content(),
+            8.0,
+        )));
         if let Some(error) = &settings.theme_error {
             items.push(Box::new(notice(error, roles.warning)));
         }
+        let themes = theme_pack::Gallery::read();
+        if let Some((drafts, status)) = themes.local(settings) {
+            items.push(readonly(status.to_owned(), roles));
+            if !drafts.is_empty() {
+                items.push(gallery(drafts, "local", settings, roles));
+            }
+        }
+        items.push(Box::new(section_heading("Bundled themes", roles)));
+        items.push(gallery(&themes.bundled, "bundled", settings, roles));
         return items;
     };
 
@@ -491,6 +576,8 @@ mod tests {
         let _ = page_body(page, &settings, &roles);
         assert!(ring::has_stop("pill New theme"));
         assert!(ring::has_stop("pill Import theme"));
+        assert!(ring::has_stop("pill Browse folder"));
+        assert!(ring::has_stop("theme bundled 0"));
         TextInput::set_text(theme_pack::DESTINATION, "copy.toml");
         settings.theme_pack = Some(
             theme_pack::Draft::load(concat!(
@@ -502,6 +589,7 @@ mod tests {
         ring::begin();
         let _ = page_body(page, &settings, &roles);
         assert!(ring::has_stop("pill Apply theme"));
+        assert!(!ring::has_stop("theme bundled 0"));
         assert!(ring::has_stop("field Theme name"));
         assert!(ring::has_stop("field Theme export path"));
         assert!(ring::has_stop("pill Export theme"));
