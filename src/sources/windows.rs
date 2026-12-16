@@ -166,7 +166,10 @@ pub fn hear(heard: Heard) {
 // Umbriel's window snapshot, as the Dock's `Heard::All`: bridged id, app id, focus and urgency.
 // Titles stay beside the Service, for the Dock's menu, and are not part of what it publishes.
 pub fn hear_umbriel() {
-    let (windows, titles) = umbriel_windows();
+    let ((windows, titles), minimized) = {
+        let state = Umbriel::read();
+        (dock_windows(&state.seen.windows), state.minimized.clone())
+    };
     let mut tracked = TRACKED.locked();
 
     tracked.titles = titles;
@@ -174,10 +177,8 @@ pub fn hear_umbriel() {
     if tracked.apply(Heard::All(windows)) {
         tracked.publish(&desktop::dirs());
     }
-}
-
-fn umbriel_windows() -> (Vec<Window>, BTreeMap<WindowId, String>) {
-    dock_windows(&Umbriel::read().seen.windows)
+    drop(tracked);
+    crate::dock::feedback::report_minimized(minimized);
 }
 
 // one Umbriel strip window as the Dock keeps it: bridged id, app id, focus and urgency. Maximized

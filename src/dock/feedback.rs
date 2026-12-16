@@ -12,7 +12,6 @@ impl Service for Minimized {
 
 // Missing IDs have unknown state. Focus, workspace and preview availability cannot
 // tell us whether a window is minimized.
-#[allow(dead_code)] // Optional compositor adapter entry point.
 pub(crate) fn report_minimized(snapshot: HashMap<WindowId, bool>) {
     let mut states = Minimized::write();
     if states.0 == snapshot {
@@ -20,6 +19,11 @@ pub(crate) fn report_minimized(snapshot: HashMap<WindowId, bool>) {
     } else {
         states.0 = snapshot;
     }
+}
+
+#[cfg(test)]
+pub(crate) fn reported_minimized(id: WindowId) -> Option<bool> {
+    Minimized::read().0.get(&id).copied()
 }
 
 pub(super) fn watch() {
@@ -73,7 +77,13 @@ fn refresh() {
     };
     let row = items(&Windows::read());
     let states = Minimized::read();
-    Feedback::write().update_row(row, &states.0, Instant::now(), duration);
+    let mut feedback = Feedback::write();
+    // Both services can change in one snapshot and schedule this watcher twice.
+    if feedback.previous.as_ref() == Some(&row) && feedback.states == states.0 {
+        feedback.quiet();
+        return;
+    }
+    feedback.update_row(row, &states.0, Instant::now(), duration);
 }
 
 impl Feedback {

@@ -23,7 +23,9 @@ Kanade saves these choices in `$XDG_STATE_HOME/kanade/dock-design.json` (usually
 
 When the compositor reports a new window, its icon grows into place. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
 
-Minimize and restore effects require explicit compositor reports. The current niri and Umbriel Dock feeds omit this state. When available, a fully minimized app dims and brightens again on restore. Reduced motion skips these animations and retains the static state.
+On Umbriel, the Dock dims an app when every window reports that it is minimized. Restoring a window brightens the icon. Reduced motion keeps the dimming and skips the animation. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
+
+Glass panes use a slightly softer highlight when Umbriel reports HDR active on every enabled display. All panes share this setting. Mixed displays, missing reports and other compositors keep the usual highlight.
 
 ## Magnification
 

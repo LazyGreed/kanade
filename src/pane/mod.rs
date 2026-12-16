@@ -146,7 +146,7 @@ fn shader_values_for(
         values[0][2] = blur::INSET;
         values[GLASS_EDGE_ROW] = rgba(theme::mix(surface, roles.primary, amount));
         values[LIT_ROW] = rgba(theme::tint::lit(surface));
-        values[EDGE_ROW] = rgba(edge);
+        values[EDGE_ROW] = glass::highlight(rgba(edge), crate::sources::umbriel::glass_hdr());
     }
 
     let mut outer_rgba = rgba(outer);

@@ -1,3 +1,11 @@
+// Ease the specular lip on HDR displays without changing the fill or outline.
+pub(super) fn highlight(mut edge: [f32; 4], hdr: bool) -> [f32; 4] {
+    if hdr {
+        edge[3] *= 0.85;
+    }
+    edge
+}
+
 // The raised step follows the visible wallpaper ramp, including theme transitions.
 // Increase its chroma only as far as all three encoded channels have headroom.
 pub(super) fn depth(surface: [f32; 3], raised: [f32; 3]) -> [f32; 4] {
@@ -19,7 +27,15 @@ pub(super) fn depth(surface: [f32; 3], raised: [f32; 3]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::depth;
+    use super::{depth, highlight};
+
+    #[test]
+    fn hdr_only_softens_specular_alpha() {
+        let edge = [0.9, 0.8, 1.0, 0.5];
+        assert_eq!(highlight(edge, false), edge);
+        assert_eq!(highlight(edge, true), [0.9, 0.8, 1.0, 0.425]);
+        assert_eq!(highlight([0.0; 4], true), [0.0; 4]);
+    }
 
     #[test]
     fn depth_preserves_neutrals_and_saturates_within_gamut() {
