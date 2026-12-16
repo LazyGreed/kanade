@@ -338,7 +338,7 @@ impl<const N: usize> Spring<N> {
 
 impl Spring<1> {
     // Cover 95% by halfway and finish exactly at the duration, even for long moves.
-    pub(crate) fn follow_bounded(&mut self, target: f32, duration: Duration, now: Instant) -> f32 {
+    pub fn follow_bounded(&mut self, target: f32, duration: Duration, now: Instant) -> f32 {
         let response = duration / 2;
         if self.mode == Mode::Reduced || response.is_zero() {
             *self = Self::new([target], self.mode);
