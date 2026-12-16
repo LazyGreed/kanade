@@ -4,7 +4,26 @@ Hover over a running app to see its windows. Each row shows the window title and
 
 Click a row to focus that window. Scroll the list to reach more windows. Clicking the app icon cycles through its windows. Right-click the icon for pinning and app actions. In the window list, untitled windows use the app name or **Window**. Numbers distinguish them when the app has several windows.
 
-A dot marks a running app. The mark gets wider for multiple windows and wider still for the focused app. The warning color means a window needs attention. A pinned app with no windows has no mark.
+By default, a dot marks a running app. The mark gets wider for multiple windows and wider still for the focused app. The warning color means a window needs attention. A pinned app with no windows has no mark.
+
+## Dock design
+
+Right-click any Dock icon and scroll to the last four rows. Each shows the current choice. Click a row or select it with the arrow keys and press Enter to cycle through its choices. Changes apply to every output.
+
+| Menu row | Choices |
+| --- | --- |
+| Dock curve | Classic gives a smooth wave. Focused concentrates growth near the pointer. Broad grows more neighbors. |
+| Indicator | Adaptive varies with focus and window count. Dot keeps a fixed width. Bar lengthens each mark. |
+| Separator | Line and Short draw different lengths between pinned and unpinned apps. Gap leaves the space empty. |
+| Dock icons | Original uses the app artwork. Tile and Circle add a themed background. |
+
+Kanade saves these choices in `$XDG_STATE_HOME/kanade/dock-design.json` (usually `~/.local/state/kanade/dock-design.json`). Missing, invalid or oversized files (over 1 KiB) fall back to the first choice in each row at startup.
+
+## Window feedback
+
+When the compositor reports a new window, its icon grows into place. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
+
+Minimize and restore effects require explicit compositor reports. The current niri and Umbriel Dock feeds omit this state. When available, a fully minimized app dims and brightens again on restore. Reduced motion skips these animations and retains the static state.
 
 ## Magnification
 
