@@ -168,10 +168,10 @@ pub fn surface(open: bool, visit: u64, held: bool, dnd: Option<bool>) -> Rectang
         Some(Subsurface::Arrange {
             draft,
             chosen,
-            swapping,
+            mode,
             drag,
             ..
-        }) => arrange::view(draft, *chosen, *swapping, drag.as_ref(), ring.as_ref()),
+        }) => arrange::view(draft, *chosen, *mode, drag.as_ref(), ring.as_ref()),
     };
 
     Rectangle::new()
@@ -321,9 +321,9 @@ fn rows(sub: Option<&Subsurface>) -> Vec<Vec<(At, f32)>> {
         Some(Subsurface::Arrange {
             draft,
             chosen,
-            swapping,
+            mode,
             ..
-        }) => arrange::rows(draft, *chosen, *swapping),
+        }) => arrange::rows(draft, *chosen, *mode),
         _ => Vec::new(),
     }
 }
@@ -1845,6 +1845,9 @@ fn press(focus: Focus, at: At, visit: u64) -> Focus {
         At::Edit => return focus.arrange(config::get().tiles.clone()),
         At::Pick(_)
         | At::Swap
+        | At::Pair
+        | At::Compact
+        | At::Suggest
         | At::Earlier
         | At::Later
         | At::Resize(_)
