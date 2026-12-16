@@ -30,6 +30,7 @@ mod niri_page;
 mod outputs_page;
 mod palette;
 mod place_page;
+pub(super) mod placement;
 mod previews;
 mod search;
 mod sidebar;
@@ -107,6 +108,9 @@ pub fn window() -> Window {
 
 // Esc puts the monitors back while a change waits for Keep, then goes to the ring as any key
 fn key(key: Key) {
+    if key == Key::Escape && placement::cancel() {
+        return;
+    }
     if key == Key::Shortcut('z') && !ring::editing() && can_undo_settings(&Settings::read()) {
         super::undo();
         return;

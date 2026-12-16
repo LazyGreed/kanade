@@ -100,6 +100,7 @@ pub struct Settings {
 
     // Source and drop position while dragging an Island activity.
     activity_drag: Option<(usize, usize)>,
+    placement_drag: Option<view::placement::Drag>,
 
     // the config the files give now, the settings file included, which a reload applies
     read: Config,
@@ -470,6 +471,7 @@ pub(crate) fn release_closed() {
     settings.query = String::new();
     settings.history = Vec::new();
     settings.activity_drag = None;
+    settings.placement_drag = None;
     settings.theme_pack = None;
     settings.theme_error = None;
     TextInput::set_text(theme_pack::PATH, "");

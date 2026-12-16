@@ -585,7 +585,7 @@ pub const PAGES: &[Page] = &[
             },
             Section {
                 title: "Response",
-                rows: &[Row::Key("appearance.motion")],
+                rows: &[Row::Key("appearance.motion"), Row::Key("animation.damping")],
             },
             Section {
                 title: "Accessibility",

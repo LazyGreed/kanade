@@ -457,6 +457,51 @@ fn removed_finish_and_refraction_are_migrated() {
 }
 
 #[test]
+fn custom_spring_is_order_independent_and_preserves_preset_timing() {
+    for text in [
+        "appearance.motion = 'custom'\nanimation.damping = 86",
+        "animation.damping = 86\nappearance.motion = 'custom'",
+    ] {
+        let (config, problems) = one(text);
+        assert!(problems.is_empty(), "{problems:?}");
+        let timings = config.animation_timings();
+        assert_eq!(timings.damping, 0.86);
+        assert_eq!(timings.expand, Timings::default().expand);
+        assert_eq!(
+            setting("appearance.motion").unwrap().kind.value(&config),
+            Some(Value::from("custom"))
+        );
+        assert_eq!(
+            setting("animation.damping").unwrap().kind.value(&config),
+            Some(Value::Integer(86))
+        );
+    }
+    let (config, problems) = layers(
+        &[
+            "animation.damping = 20\nappearance.motion = 'custom'",
+            "appearance.motion = 'smooth'",
+            "animation.damping = 19",
+            "animation.damping = 101",
+            "animation.damping = 0.8",
+        ],
+        MIGRATIONS,
+    );
+    assert_eq!(
+        problems.iter().map(Vec::len).collect::<Vec<_>>(),
+        [0, 0, 1, 1, 1]
+    );
+    assert_eq!(config.spring_damping, 20);
+    assert_eq!(config.animation_timings().damping, 1.0);
+    let (config, problems) = one(
+        "reduced_motion = true\nappearance.motion = 'custom'\nanimation.damping = 100\nanimation.speed = 200",
+    );
+    assert!(problems.is_empty());
+    let timings = config.animation_timings();
+    assert_eq!(timings.motion, Mode::Reduced);
+    assert_eq!(timings.for_motion(timings.expand), ms(40));
+}
+
+#[test]
 fn animation_speed_scales_transitions_not_interaction_delays() {
     let (config, problems) = one(
         "[animation]\nspeed = 200\n\n[timings]\nhover = 120\nexpand = 200\nsurface_change = 240\ncollapse = 160\ngrace = 250\nosd = 1200",
@@ -603,6 +648,7 @@ fn every_key_is_in_the_registry() {
             "appearance.app_overrides",
             "appearance.sync",
             "appearance.accessibility",
+            "animation.damping",
             "animation.speed",
             "appearance.motion",
             "appearance.font",
