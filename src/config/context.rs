@@ -6,7 +6,7 @@ use std::{env, fs};
 
 use serde::{Deserialize, Deserializer, de};
 
-use super::{Appearance, Profile};
+use super::{Appearance, DayTime, Profile};
 
 const LIMIT: u64 = 16 * 1024;
 
@@ -26,6 +26,10 @@ pub(crate) struct Rules {
     gaming: Option<Apps>,
     work: Option<Apps>,
     battery: Option<Battery>,
+    #[serde(default)]
+    workspace: Vec<Workspace>,
+    #[serde(default)]
+    time: Vec<Window>,
 }
 
 #[derive(Deserialize)]
@@ -52,6 +56,40 @@ struct Battery {
     #[serde(deserialize_with = "profile")]
     profile: Profile,
     at_or_below: Option<u8>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    #[serde(deserialize_with = "profile")]
+    profile: Profile,
+    name: Option<String>,
+    index: Option<std::num::NonZeroU32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Window {
+    #[serde(deserialize_with = "profile")]
+    profile: Profile,
+    #[serde(deserialize_with = "time")]
+    start: DayTime,
+    #[serde(deserialize_with = "time")]
+    end: DayTime,
+}
+
+impl Window {
+    fn contains(&self, at: DayTime) -> bool {
+        if self.start < self.end {
+            self.start <= at && at < self.end
+        } else {
+            self.start <= at || at < self.end
+        }
+    }
+}
+
+fn time<'de, D: Deserializer<'de>>(d: D) -> Result<DayTime, D::Error> {
+    DayTime::parse(&String::deserialize(d)?).map_err(de::Error::custom)
 }
 
 fn profile<'de, D: Deserializer<'de>>(d: D) -> Result<Profile, D::Error> {
@@ -82,6 +120,9 @@ pub(crate) struct Snapshot {
     pub fullscreen: bool,
     pub casting: bool,
     pub battery: Option<u8>,
+    pub workspace_name: Option<String>,
+    pub workspace_index: Option<u32>,
+    pub time: Option<DayTime>,
 }
 
 impl Rules {
@@ -131,7 +172,26 @@ impl Rules {
         {
             return Err(io::Error::other("battery.at_or_below must be 0 to 100"));
         }
+        for rule in &rules.workspace {
+            if rule.name.is_some() == rule.index.is_some()
+                || rule
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| name.trim().is_empty() || name.contains(char::is_control))
+            {
+                return Err(io::Error::other(
+                    "workspace requires either a nonempty name or a positive index",
+                ));
+            }
+        }
+        if rules.time.iter().any(|rule| rule.start == rule.end) {
+            return Err(io::Error::other("time.start and time.end must differ"));
+        }
         Ok(rules)
+    }
+
+    pub(crate) fn timed(&self) -> bool {
+        !self.time.is_empty()
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -139,6 +199,8 @@ impl Rules {
             || self.gaming.is_some()
             || self.work.is_some()
             || self.battery.is_some()
+            || !self.workspace.is_empty()
+            || self.timed()
     }
 
     pub(crate) fn select(&self, now: &Snapshot) -> Option<Profile> {
@@ -159,8 +221,29 @@ impl Rules {
         {
             return Some(rule.profile);
         }
-        let rule = self.battery.as_ref()?;
-        (now.battery? <= rule.at_or_below.unwrap_or(100)).then_some(rule.profile)
+        // Focus beats power, then local time. Within a list the first match wins.
+        if let Some(rule) = self.workspace.iter().find(|rule| {
+            rule.name
+                .as_ref()
+                .is_some_and(|name| now.workspace_name.as_ref() == Some(name))
+                || rule
+                    .index
+                    .is_some_and(|index| now.workspace_index == Some(index.get()))
+        }) {
+            return Some(rule.profile);
+        }
+        if let Some(rule) = &self.battery
+            && now
+                .battery
+                .is_some_and(|level| level <= rule.at_or_below.unwrap_or(100))
+        {
+            return Some(rule.profile);
+        }
+        let at = now.time?;
+        self.time
+            .iter()
+            .find(|rule| rule.contains(at))
+            .map(|rule| rule.profile)
     }
 }
 
@@ -205,6 +288,7 @@ mod tests {
             fullscreen: true,
             casting: true,
             battery: Some(25),
+            ..Snapshot::default()
         };
         assert_eq!(rules.select(&now), Some(Profile::Custom));
         now.casting = false;
@@ -222,6 +306,80 @@ mod tests {
     }
 
     #[test]
+    fn focused_workspace_precedes_battery_and_time_but_yields_to_apps() {
+        let rules = Rules::parse(
+            r#"
+            [[time]]
+            start = "09:00"
+            end = "17:00"
+            profile = "custom"
+            [battery]
+            profile = "studio"
+            [[workspace]]
+            name = "Code"
+            profile = "notebook"
+            [[workspace]]
+            index = 2
+            profile = "glass"
+            [work]
+            apps = ["editor"]
+            profile = "studio"
+        "#,
+        )
+        .unwrap();
+        let mut now = Snapshot {
+            app: Some("editor".into()),
+            workspace_name: Some("Code".into()),
+            workspace_index: Some(2),
+            time: Some(DayTime::parse("09:00").unwrap()),
+            battery: Some(20),
+            ..Snapshot::default()
+        };
+        assert_eq!(rules.select(&now), Some(Profile::Studio));
+        now.app = None;
+        assert_eq!(rules.select(&now), Some(Profile::Notebook));
+        now.workspace_name = Some("code".into());
+        assert_eq!(rules.select(&now), Some(Profile::Glass));
+        now.workspace_index = None;
+        assert_eq!(rules.select(&now), Some(Profile::Studio));
+        now.battery = None;
+        assert_eq!(rules.select(&now), Some(Profile::Custom));
+        now.time = Some(DayTime::parse("17:00").unwrap());
+        assert_eq!(rules.select(&now), None);
+    }
+
+    #[test]
+    fn local_windows_cross_midnight_and_fall_through_at_the_end() {
+        let rules = Rules::parse(
+            r#"
+            [[time]]
+            start = "22:45"
+            end = "06:15"
+            profile = "studio"
+            [[time]]
+            start = "06:00"
+            end = "08:30"
+            profile = "glass"
+        "#,
+        )
+        .unwrap();
+        assert!(rules.enabled());
+        assert_eq!(rules.select(&Snapshot::default()), None);
+        let at = |time| {
+            rules.select(&Snapshot {
+                time: Some(DayTime::parse(time).unwrap()),
+                ..Snapshot::default()
+            })
+        };
+        assert_eq!(at("22:44"), None);
+        assert_eq!(at("22:45"), Some(Profile::Studio));
+        assert_eq!(at("00:00"), Some(Profile::Studio));
+        assert_eq!(at("06:14"), Some(Profile::Studio));
+        assert_eq!(at("06:15"), Some(Profile::Glass));
+        assert_eq!(at("08:30"), None);
+    }
+
+    #[test]
     fn invalid_rule_rejects_the_whole_file() {
         for text in [
             "[work]\nprofile='glass'\napps=[]",
@@ -230,6 +388,12 @@ mod tests {
             "[work]\nprofile='unknown'\napps=['editor']",
             "[battery]\nprofile='glass'\nat_or_below=101",
             "[battery]\nprofile='glass'\n[other]",
+            "[[workspace]]\nprofile='glass'\nindex=0",
+            "[[workspace]]\nprofile='glass'\nname=' '",
+            "[[workspace]]\nprofile='glass'\nname='code'\nindex=2",
+            "[[workspace]]\nprofile='glass'",
+            "[[time]]\nprofile='glass'\nstart='24:00'\nend='06:00'",
+            "[[time]]\nprofile='glass'\nstart='06:00'\nend='06:00'",
         ] {
             assert!(Rules::parse(text).is_err(), "{text}");
         }
