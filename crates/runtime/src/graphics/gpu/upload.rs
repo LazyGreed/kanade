@@ -159,7 +159,7 @@ mod tests {
         readback.map_async(MapMode::Read, .., |result| result.unwrap());
         device.poll(PollType::wait_indefinitely()).unwrap();
         let bytes = readback.get_mapped_range(..).unwrap();
-        for (i, chunk) in bytes.chunks_exact(16).enumerate() {
+        for (i, chunk) in bytes.as_chunks::<16>().0.iter().enumerate() {
             assert_eq!(chunk, [i as f32; 4].map(f32::to_ne_bytes).as_flattened());
         }
     }
