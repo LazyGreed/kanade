@@ -16,7 +16,7 @@
 
 rustPlatform.buildRustPackage {
   pname = "kanade";
-  version = "0.1.10";
+  version = "0.1.11";
 
   src = ../..;
 
