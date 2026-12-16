@@ -50,6 +50,7 @@ fn step(
     let mut states = STATES.locked();
 
     let snap = mode == Mode::Reduced
+        || response.is_zero()
         || states
             .get(key)
             .is_none_or(|state| now.saturating_duration_since(state.last_at) > STALE_GAP);
@@ -58,7 +59,8 @@ fn step(
         states.insert(
             key,
             State {
-                spring: Spring::new([target], mode),
+                // Reduced frames always snap. Leave a resting spring ready for re-enable.
+                spring: Spring::new([target], Mode::Spring),
                 last_at: now,
             },
         );
@@ -66,11 +68,15 @@ fn step(
     }
 
     let state = states.get_mut(key).expect("state checked above");
+    // Start from the last displayed pose so the first input frame already moves.
     if state.spring.target() != [target] {
-        state.spring.aim([target], response, mode, state.last_at);
+        state.spring.follow_bounded(target, response, state.last_at);
     }
     state.last_at = now;
-    let current = state.spring.at(now)[0].clamp(0.0, max);
+    let current = state
+        .spring
+        .follow_bounded(target, response, now)
+        .clamp(0.0, max);
     if (target - current).abs() <= SETTLE_PX {
         state.spring = Spring::new([target], mode);
         (target, false)
@@ -175,6 +181,53 @@ mod tests {
 
         assert!(settled, "expected scroll to settle within 80 frames");
         assert_eq!(prev, 200.0);
+    }
+
+    #[test]
+    fn early_retargets_keep_forward_speed_and_never_cross_a_nearby_target() {
+        let start = Instant::now();
+        let sample = |key, target, ms| {
+            super::step(
+                key,
+                target,
+                1000.0,
+                start + Duration::from_millis(ms),
+                Mode::Spring,
+                Duration::from_millis(180),
+            )
+        };
+        for (key, delta) in [
+            ("test::closer", 4.0),
+            ("test::reverse", -40.0),
+            ("test::forward", 500.0),
+        ] {
+            sample(key, 100.0, 0);
+            let (shown, _) = sample(key, 500.0, 20);
+            let target = shown + delta;
+            let (next, moving) = sample(key, target, 28);
+            assert!(moving);
+            assert!((next - shown) * delta > 0.0);
+            assert!((next - shown).abs() < delta.abs());
+            if delta == 500.0 {
+                sample("test::cold", shown, 20);
+                assert!(next > sample("test::cold", target, 28).0);
+            }
+            assert_eq!(sample(key, target, 200), (target, false));
+        }
+    }
+
+    #[test]
+    fn reduced_motion_cancels_momentum_and_reenables_from_the_snapped_pose() {
+        let start = Instant::now();
+        let key = "test::resume";
+        step(key, 0.0, 500.0, start, false);
+        assert!(step(key, 500.0, 500.0, start + Duration::from_millis(16), false).1);
+        assert_eq!(
+            step(key, 250.0, 500.0, start + Duration::from_millis(32), true),
+            (250.0, false)
+        );
+        let (next, moving) = step(key, 200.0, 500.0, start + Duration::from_millis(48), false);
+        assert!(moving && next > 200.0 && next < 250.0);
     }
 
     #[test]
