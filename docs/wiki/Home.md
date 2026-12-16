@@ -8,6 +8,7 @@
 - [Find a shortcut](Keyboard.md), [record a mouse gesture](Gestures.md) or [reduce motion and adjust contrast](Accessibility.md).
 - [Schedule day and night profiles](Appearance.md), [share a preset](Presets.md) or [sync icons and cursors](Icons.md).
 - [Edit the palette](Appearance.md#edit-the-palette), [set a tone per app](App-Overrides.md) or [import a community theme or widget](Community.md).
+- [Preview motion in Animation Studio](Studio.md), [switch profiles automatically](Automation.md) or [import a widget pack](Widget-Packs.md).
 - Check the [battery charge limit](CLI.md#charge-limit) before changing it.
 - [Set a wallpaper per monitor](Wallpapers.md), [rotate a collection](Collections.md) or [put a clock or a note on the desktop](Desk.md).
 - [Customize the lock screen](Lock.md) or [match the SDDM login screen to the lock screen](SDDM.md).
@@ -17,7 +18,8 @@
 - [Cycle through Island activities](Island.md), [preview windows in the Dock](Dock.md) or [reorder workspaces](Overview.md).
 - [Adjust app volume in Quick Settings](Quick-Settings.md), [hide device messages](OSD.md) or [cancel a shutdown](Power.md).
 - [Search recent files in the Launcher](Launcher.md) or [exclude sensitive text from Clipboard history](Clipboard.md).
-- [Stage files for drag and drop](Files.md).
+- [Stage files for drag and drop](Files.md) or [copy text as a single line](Clipboard.md#clipboard-studio).
+- [Start a Focus session](Focus.md) or [restore a workspace scene](Presets.md#local-workspace-scenes).
 - [Search notifications](Notifications.md) or [seek by lyric](Media.md).
 - [Add an event or subscribe to a calendar](Calendar.md). For a Google account, follow [Google Calendar](Google-Calendar.md).
 - [Record a window or redact a screenshot](Capture.md).

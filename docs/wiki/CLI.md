@@ -67,6 +67,8 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 
 Run `kanade strip open` or `kanade minimap open` on niri, Umbriel, [Sway or Hyprland](Compatibility.md#sway-and-hyprland-workspaces). Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. On niri and Umbriel, use **Up** or **Down** in a workspace header to reorder workspaces. On Umbriel, you can move only the focused window or workspace. See [Workspace overview](Overview.md).
 
+On niri and Umbriel, use `kanade scene save work`, `kanade scene preview work` and `kanade scene restore work` to [save and restore window placements](Presets.md#local-workspace-scenes) in the same session.
+
 ### Choose a line from stdin
 
 ```sh
@@ -126,6 +128,7 @@ Follow [Dictation](Dictation.md) to set up `dictate key` and `dictate consent` l
 | `idle status` | Show idle stages and inhibitors. |
 | `caffeine on\|off\|toggle\|status` | Hold idle actions. Use `caffeine on 1h30m` for a time limit. Suspended time does not count. |
 | `focus on\|off\|toggle\|status` | Control the configured combination of Do Not Disturb, caffeine and night light. Turning Focus off preserves manual changes. |
+| `focus start 45m`, `focus pomodoro`, `focus cancel` | Start a [Focus session](Focus.md) or a Pomodoro cycle, or cancel the current session. |
 | `night-light on\|off\|toggle\|status` | Start or stop `wlsunset`. This choice persists across restarts. |
 | `session menu` | Open the [power menu](Power.md). Closing it leaves a countdown running. |
 | `session suspend` | Request sleep immediately. Caffeine does not block it. |

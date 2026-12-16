@@ -18,10 +18,12 @@ Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/
 
 ## Things to try in 0.1.10
 
-- Drag **Media** above **Timer** in [Activity priority](docs/wiki/Island.md#activity-priority). Set a compact Island on just your laptop in [Displays](docs/wiki/Settings.md#displays).
-- Choose **Studio** in [Quick Settings](docs/wiki/Quick-Settings.md#arrange-tiles) and save. Open [Media](docs/wiki/Media.md#queue) to browse a supported player’s queue or [Capture](docs/wiki/Capture.md#pause-stop-or-recover-a-recording) to check recording time.
-- Try `units: 80 Mbps to MB/s` in [Launcher](docs/wiki/Launcher.md) and press Enter to copy the result.
-- Run `kanade strip open` for the [workspace overview](docs/wiki/Overview.md). Clear any filter, select a window with the arrows and press Ctrl+M. Choose a workspace with Up or Down, then press Enter to move or Escape to cancel. Umbriel can move only the focused window.
+- In [Animation Studio](docs/wiki/Studio.md#preview-motion), drag a **Cubic Bézier** handle and switch Settings pages to try the curve.
+- Start a [Pomodoro cycle](docs/wiki/Focus.md) with `kanade focus pomodoro`. Run `kanade focus status` to check the round and time left.
+- In [Automation](docs/wiki/Automation.md), set a **Workspace** rule to use the **Notebook** profile on workspace 3.
+- Run `kanade community catalog inspect study` to review the [Study desk widget pack](docs/wiki/Widget-Packs.md#use-a-bundled-pack) without applying it.
+- Press Ctrl+T on a text entry in [Clipboard](docs/wiki/Clipboard.md#clipboard-studio). Choose **Single line** and press Enter to copy.
+- Save a [workspace scene](docs/wiki/Presets.md#local-workspace-scenes) with `kanade scene save demo`. Move a window to another workspace, then run `kanade scene preview demo` to see where it would return.
 
 ## More things to try
 
