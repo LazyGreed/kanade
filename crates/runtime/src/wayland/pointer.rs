@@ -21,8 +21,9 @@ impl PointerHandler for WaylandState {
 
         for event in events {
             self.track_gestures(event);
-            if self.handle_pointer(event) {
-                handled_on.push(event.surface.clone());
+            let surface = &event.surface;
+            if self.handle_pointer(event) && !handled_on.contains(&surface) {
+                handled_on.push(surface);
             }
         }
 
@@ -32,13 +33,13 @@ impl PointerHandler for WaylandState {
          * scroll offset, so hovering never redraws every window
          */
         for surface in handled_on {
-            self.request_frame_on(&surface);
+            self.request_frame_on(surface);
         }
     }
 }
 
 impl WaylandState {
-    // returns whether a handler ran
+    // Returns whether this surface still needs a frame request after dispatch.
     fn handle_pointer(&mut self, event: &PointerEvent) -> bool {
         // every event names the surface it happened on
         let Some(window) = self.window(&event.surface) else {
@@ -65,10 +66,15 @@ impl WaylandState {
                 let moved = pointer.report_motion();
 
                 let cursor = pointer.cursor();
-
+                let request = motion_needs_frame(
+                    hovered,
+                    dragged || moved,
+                    window.frame_requested,
+                    (window.width, window.height),
+                );
                 self.show_cursor(cursor);
 
-                hovered || dragged || moved
+                request
             }
 
             PointerEventKind::Leave { .. } => {
@@ -143,6 +149,12 @@ impl WaylandState {
     }
 }
 
+// The pending callback reads the latest position. Hover transitions still
+// probe visibility immediately, and service writes have their own wake.
+fn motion_needs_frame(hover_changed: bool, handled: bool, pending: bool, size: (u32, u32)) -> bool {
+    hover_changed || (handled && (!pending || size.0 == 0 || size.1 == 0))
+}
+
 fn to_button(code: u32) -> Option<Button> {
     match code {
         BTN_LEFT => Some(Button::Left),
@@ -198,5 +210,35 @@ fn icon(cursor: Cursor) -> CursorIcon {
         Cursor::ResizeBottomRight => CursorIcon::SeResize,
         Cursor::ResizeHorizontal => CursorIcon::EwResize,
         Cursor::ResizeVertical => CursorIcon::NsResize,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::motion_needs_frame;
+
+    #[test]
+    fn kilohertz_motion_requests_one_probe_per_refresh() {
+        for hz in [60, 144, 240] {
+            let mut probes = 0;
+            let mut pending = false;
+            for ms in 0..1000 {
+                if ms > 0 && ms * hz / 1000 != (ms - 1) * hz / 1000 {
+                    pending = false;
+                }
+                if motion_needs_frame(false, true, pending, (800, 600)) {
+                    probes += 1;
+                    pending = true;
+                }
+            }
+            assert_eq!(probes, hz);
+        }
+    }
+
+    #[test]
+    fn hover_changes_and_unconfigured_surfaces_still_probe() {
+        assert!(motion_needs_frame(true, false, true, (800, 600)));
+        assert!(motion_needs_frame(false, true, true, (0, 0)));
+        assert!(!motion_needs_frame(false, false, false, (800, 600)));
     }
 }
