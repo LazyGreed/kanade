@@ -1,11 +1,13 @@
 //! The notification daemon: Kanade owns `org.freedesktop.Notifications` and
 //! keeps the list, the history, that `notifications` follows.
 
+mod history;
 mod image_hint;
 mod notification;
 mod persistence;
 mod server;
 
+pub(super) use notification::Retention;
 pub use notification::{Action, Notification, Urgency};
 
 use std::collections::HashMap;
@@ -19,6 +21,8 @@ pub struct Notifications {
     // Keep the original bus identity, actions and image under the same history bounds.
     snoozed: HashMap<u32, Instant>,
     snooze_file: Option<std::path::PathBuf>,
+    history_file: Option<std::path::PathBuf>,
+    saving: bool,
 
     // the spec keeps 0 for "no notification", so ids start at 1
     next_id: u32,
@@ -55,7 +59,9 @@ fn oldest(list: &[Notification], app: &str, new: u32) -> Vec<u32> {
         .iter()
         // Local reminders can come from many apps. Only the global bound applies to them.
         .filter(|notification| {
-            !persistence::local(notification.id) && notification.app_name == app
+            (!persistence::local(notification.id)
+                || matches!(notification.retention, Retention::Restored { .. }))
+                && notification.app_name == app
         });
     let over_app = (of_app.clone().count() + 1).saturating_sub(PER_APP);
     let mut closing: Vec<u32> = of_app.take(over_app).map(|n| n.id).collect();
@@ -92,6 +98,8 @@ impl Service for Notifications {
             list: Vec::new(),
             snoozed: HashMap::new(),
             snooze_file: None,
+            history_file: None,
+            saving: false,
             next_id: 1,
             next_version: 1,
             running: false,
@@ -131,6 +139,7 @@ impl Notifications {
             return false;
         }
         self.snoozed.insert(id, until);
+        self.save_history();
         self.save_snoozes();
         true
     }
@@ -150,6 +159,9 @@ impl Notifications {
             if self.snoozed.get(&note.id).is_some_and(|due| *due <= now) {
                 self.snoozed.remove(&note.id);
                 if persistence::local(note.id) {
+                    if let Retention::Restored { resumed } = &mut note.retention {
+                        *resumed = true;
+                    }
                     note.urgency = Urgency::Normal;
                     server::apply_rules(note, rules);
                 } else if quiet(note) {
@@ -158,6 +170,7 @@ impl Notifications {
             }
         }
         if before != self.snoozed.len() {
+            self.save_history();
             self.save_snoozes();
         }
     }
@@ -218,8 +231,9 @@ impl Notifications {
             self.save_snoozes();
         }
         for id in self.list.iter().map(Notification::id).collect::<Vec<_>>() {
-            self.close(id, Reason::Dismissed);
+            self.remove(id, Reason::Dismissed);
         }
+        self.save_history();
     }
 
     /*
@@ -378,11 +392,20 @@ impl Notifications {
     // a notification past the bounds closes as expired, the oldest of its app first
     fn trim(&mut self, app: &str, id: u32) {
         for old in oldest(&self.list, app, id) {
-            self.close(old, Reason::Expired);
+            self.remove(old, Reason::Expired);
         }
+        self.save_history();
     }
 
     fn close(&mut self, id: u32, reason: Reason) {
+        let before = self.list.len();
+        self.remove(id, reason);
+        if before != self.list.len() {
+            self.save_history();
+        }
+    }
+
+    fn remove(&mut self, id: u32, reason: Reason) {
         if persistence::local(id) && matches!(reason, Reason::Closed) {
             return;
         }

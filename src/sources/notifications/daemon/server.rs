@@ -67,7 +67,11 @@ pub fn run() {
                 {
                     let mut notes = Notifications::write();
                     if !ever_owned {
-                        notes.restore_snoozes(super::persistence::path());
+                        let path = super::persistence::path();
+                        notes.restore_snoozes(path.clone());
+                        notes.restore_history(
+                            path.map(|p| p.with_file_name("notification-history")),
+                        );
                     }
                     notes.running = attached;
                 }
@@ -92,6 +96,25 @@ fn answer(method: &Method) {
     }
 }
 
+fn retention(hints: &Value) -> super::Retention {
+    for key in [
+        "transient",
+        "sensitive",
+        "private",
+        "x-kde-private",
+        "x-kde-sensitive",
+        "x-kde-skipHistory",
+        "x-canonical-private-synchronous",
+        "x-gnome-privacy-scope",
+    ] {
+        match hints.get(key) {
+            Value::Nothing | Value::Bool(false) | Value::Number(0.0) => {}
+            _ => return super::Retention::Memory,
+        }
+    }
+    super::Retention::Save
+}
+
 fn notify(method: &Method) {
     let [
         app_name,
@@ -114,6 +137,7 @@ fn notify(method: &Method) {
     let reply = wants_reply.then(|| String::from(hints.get(REPLY_PLACEHOLDER).text()));
 
     let mut notification = Notification {
+        retention: retention(hints),
         // add() picks the real id
         id: 0,
 
@@ -303,6 +327,15 @@ pub fn announce_closed(id: u32, reason: Reason) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_and_transient_hints_exclude_disk_history() {
+        for key in ["transient", "sensitive", "private", "x-kde-skipHistory"] {
+            let hints = Value::Map([(key.to_owned(), Value::Bool(true))].into());
+            assert_eq!(retention(&hints), super::super::Retention::Memory);
+        }
+        assert_eq!(retention(&Value::Nothing), super::super::Retention::Save);
+    }
 
     fn list(keys: &[&str]) -> Value {
         Value::List(
