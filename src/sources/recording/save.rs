@@ -232,16 +232,27 @@ pub fn shutdown() {
 
 // saves the first `segments` segments as the recording's file
 pub(super) fn join(segments: u32) {
-    let (parts, path) = {
-        let runtime = RUNTIME.locked();
+    let (parts, path, markers) = {
+        let mut runtime = RUNTIME.locked();
 
-        match &runtime.take {
-            Some(take) => (take.parts.clone(), take.path.clone()),
+        match &mut runtime.take {
+            Some(take) => (
+                take.parts.clone(),
+                take.path.clone(),
+                std::mem::take(&mut take.markers),
+            ),
             None => return,
         }
     };
 
-    feed(Event::Joined(saved(&parts, Path::new(&path), segments)));
+    let path = Path::new(&path);
+    let result = saved(&parts, path, segments);
+    if result.is_ok()
+        && let Err(error) = markers::export(path, segments, &markers)
+    {
+        eprintln!("capture: video saved but could not save markers: {error}");
+    }
+    feed(Event::Joined(result));
 }
 
 /*

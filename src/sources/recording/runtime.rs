@@ -88,6 +88,8 @@ pub(super) struct Take {
     // accumulated elapsed duration across finished segments and start of current active segment
     pub(super) elapsed: Duration,
     pub(super) segment_started: Option<Instant>,
+    // Segment number and recording time. A lost final segment takes its markers with it.
+    pub(super) markers: Vec<(u32, Duration)>,
 
     // the recording settings as it began: a reload of the config between a pause and the resume does
     // not change the encoder, quality or device of what is one file
@@ -96,8 +98,14 @@ pub(super) struct Take {
 
 impl Take {
     pub(super) fn elapsed_secs(&self) -> u64 {
-        let extra = self.segment_started.map_or(Duration::ZERO, |t| t.elapsed());
-        (self.elapsed + extra).as_secs()
+        self.elapsed_at(Instant::now()).as_secs()
+    }
+
+    pub(super) fn elapsed_at(&self, now: Instant) -> Duration {
+        self.elapsed
+            + self
+                .segment_started
+                .map_or(Duration::ZERO, |start| now.saturating_duration_since(start))
     }
 
     pub(super) fn freeze_elapsed(&mut self) {
@@ -251,7 +259,11 @@ impl Runtime {
                     .is_some_and(|take| take.cut == Cut::WindowClosed);
 
                 if let Some(take) = &mut self.take {
-                    take.freeze_elapsed();
+                    // The failed resume contributed no media, and its segment number may be reused.
+                    take.segment_started = None;
+                    if let Phase::Paused { segments } = self.machine.phase() {
+                        take.markers.retain(|(segment, _)| *segment <= segments);
+                    }
                     if !closed {
                         post(running(take, true));
                     }
