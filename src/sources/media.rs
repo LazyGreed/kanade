@@ -570,6 +570,7 @@ impl Follower {
 // Keep one read in flight and coalesce changes into the newest requested page.
 #[derive(Debug, Default)]
 struct Browser {
+    visit: u64,
     target: Option<(String, u64)>,
     revision: u64,
     view: QueueView,
@@ -609,7 +610,17 @@ impl Browser {
         }
     }
 
-    fn show(&mut self, player: Option<&Player>, generation: Option<u64>) -> Option<Queue> {
+    fn show(
+        &mut self,
+        player: Option<&Player>,
+        generation: Option<u64>,
+        visit: u64,
+    ) -> Option<Queue> {
+        // A close and reopen can both happen between follower ticks.
+        if self.visit != visit {
+            self.bind(None);
+            self.visit = visit;
+        }
         let player = player.filter(|p| p.has_track_list && p.can_control);
         self.bind(player.zip(generation).map(|(p, g)| (p.owner.clone(), g)));
         let (owner, _) = self.target.as_ref()?;
@@ -633,6 +644,7 @@ impl Browser {
             }
         }
         Some(Queue {
+            visit,
             revision: self.revision,
             view: self.view.clone(),
         })
@@ -775,11 +787,11 @@ impl Watcher {
     }
 
     // writes what the open Surface shows when it changed, and times the next tick
-    fn show(&mut self, players: &Players, watching: bool, now: Instant) {
-        if !watching {
+    fn show(&mut self, players: &Players, visit: Option<u64>, now: Instant) {
+        let Some(visit) = visit else {
             self.close();
             return;
-        }
+        };
 
         self.timings = IslandService::read().timings();
         let shown = self.shown(players);
@@ -848,9 +860,11 @@ impl Watcher {
                     .iter()
                     .map(|(name, player)| (name.clone(), player.identity.clone())),
             ),
-            queue: self
-                .queue
-                .show(shown.map(|(_, player)| player), Bus::session().generation()),
+            queue: self.queue.show(
+                shown.map(|(_, player)| player),
+                Bus::session().generation(),
+                visit,
+            ),
             shown: deck,
             page: self.page,
         };
@@ -905,7 +919,9 @@ impl Watcher {
         self.selected = None;
         self.page = None;
         self.tick = None;
-        self.published = None;
+        if self.published.take().is_some_and(|p| p.queue.is_some()) {
+            Playback::write().queue = None;
+        }
         self.queue.bind(None);
     }
 }
@@ -1035,18 +1051,18 @@ fn send(event: Event) {
 }
 
 // watched, and still open; a closed Surface stops being watched until it draws again
-fn watching() -> bool {
+fn watching() -> Option<u64> {
     if !WATCHED.load(Ordering::Relaxed) {
-        return false;
+        return None;
     }
 
-    let open = IslandService::read().surface() == Some(Surface::Media);
-
-    if !open {
+    let island = IslandService::read();
+    if island.surface() != Some(Surface::Media) {
         WATCHED.store(false, Ordering::Relaxed);
+        return None;
     }
 
-    open
+    Some(island.visit())
 }
 
 /*
@@ -1114,7 +1130,7 @@ fn follow_players(
             Ok(Event::QueueChanged(owner)) => watcher.queue.invalidate(&owner),
             Ok(Event::QueueReady(revision, view)) => watcher.queue.ready(revision, view),
             Ok(Event::Control(Control::Queue(revision, action))) => {
-                if watching()
+                if watching() == Some(watcher.queue.visit)
                     && let Some((destination, id)) =
                         watcher.queue.action(revision, &action, bus.generation())
                     && let Some((name, player)) = watcher.shown(players)
@@ -1228,7 +1244,7 @@ fn follow_players(
             Ok(Event::LyricSeek(target, to)) => {
                 let mode = config::get().lyrics;
                 if mode != LyricsSource::Off
-                    && watching()
+                    && watching().is_some()
                     && let Some((name, player)) = watcher.shown(players)
                     && player.can_seek
                     && to < player.timeline.length
@@ -1252,7 +1268,7 @@ fn follow_players(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(name) = watcher.poll(players, watching(), Instant::now()) {
+                if let Some(name) = watcher.poll(players, watching().is_some(), Instant::now()) {
                     refresh(bus, players, &name);
                 }
             }
@@ -1665,12 +1681,46 @@ mod tests {
     }
 
     #[test]
+    fn queue_reopen_hides_the_snapshot_and_invalidates_pending_actions() {
+        let mut browser = Browser::default();
+        let mut p = player(&[("CanControl", Value::Bool(true))], &[]);
+        p.has_track_list = true;
+        let closed = browser.show(Some(&p), Some(1), 7).unwrap();
+        browser.action(closed.revision, &QueueAction::Toggle, Some(1));
+        let revision = browser.revision;
+        browser.ready(
+            revision,
+            QueueView::Page {
+                start: 0,
+                total: 1,
+                tracks: vec![QueueTrack {
+                    id: "/song".into(),
+                    label: "Private title".into(),
+                }],
+            },
+        );
+        let published = Playback {
+            queue: browser.show(Some(&p), Some(1), 7),
+            ..Playback::default()
+        };
+        assert!(published.for_visit(Some(7)).queue.is_some());
+        assert!(published.for_visit(None).queue.is_none());
+        assert!(published.for_visit(Some(8)).queue.is_none());
+        let reopened = browser.show(Some(&p), Some(1), 8).unwrap();
+        assert_eq!(reopened.view, QueueView::Closed);
+        assert_ne!(reopened.revision, revision);
+        browser.ready(revision, QueueView::Unavailable);
+        browser.action(revision, &QueueAction::Toggle, Some(1));
+        assert_eq!(browser.view, QueueView::Closed);
+    }
+
+    #[test]
     fn queue_actions_require_a_live_owner_generation_and_visible_track() {
         let mut browser = Browser::default();
         let mut p = player(&[("CanControl", Value::Bool(true))], &[]);
-        assert_eq!(browser.show(Some(&p), Some(1)), None);
+        assert_eq!(browser.show(Some(&p), Some(1), 7), None);
         p.has_track_list = true;
-        let closed = browser.show(Some(&p), Some(1)).unwrap();
+        let closed = browser.show(Some(&p), Some(1), 7).unwrap();
         assert_eq!(
             browser.action(closed.revision, &QueueAction::Toggle, Some(1)),
             None
@@ -1703,12 +1753,12 @@ mod tests {
         let stale = browser.revision;
         p.owner = ":1.3".into();
         assert_eq!(
-            browser.show(Some(&p), Some(1)).unwrap().view,
+            browser.show(Some(&p), Some(1), 7).unwrap().view,
             QueueView::Closed
         );
         browser.ready(stale, QueueView::Unavailable);
         assert_eq!(browser.view, QueueView::Closed);
-        assert_eq!(browser.show(Some(&p), None), None);
+        assert_eq!(browser.show(Some(&p), None, 7), None);
     }
 
     #[test]
