@@ -1,0 +1,311 @@
+//! Explicit edits to the separate workflow file. Only the worker touches disk.
+use std::sync::{LazyLock, Mutex};
+
+use kanade_runtime::{MutexExt, worker};
+
+use super::*;
+use crate::config::{
+    Choices,
+    context::{Workflow, WorkflowFile, workflow_path},
+};
+use crate::look::Profile;
+
+const VALUE: &str = "automation trigger value";
+const EVENTS: Choices = Choices::named(&["workspace", "app", "time", "power"]);
+const WORKSPACE: Choices = Choices::named(&["workspace", "index"]);
+const POWER: Choices = Choices::labeled(
+    &["battery", "charging"],
+    &[("battery", "Discharging"), ("charging", "Plugged in")],
+);
+const ACTIONS: Choices = Choices::labeled(
+    &["profile", "saver", "performance"],
+    &[("saver", "Save energy")],
+);
+const PROFILES: Choices = Choices::named(Profile::NAMES);
+
+struct Editor {
+    file: Option<WorkflowFile>,
+    busy: bool,
+    editing: Option<usize>,
+    trigger: &'static str,
+    action: &'static str,
+    message: Option<Result<String, String>>,
+    clear_input: bool,
+}
+
+static EDITOR: LazyLock<Mutex<Editor>> = LazyLock::new(|| {
+    Mutex::new(Editor {
+        file: None,
+        busy: false,
+        editing: None,
+        trigger: "app",
+        action: "studio",
+        message: None,
+        clear_input: false,
+    })
+});
+
+fn change(edit: impl FnOnce(&mut Editor)) {
+    let mut state = EDITOR.locked();
+    if state.busy {
+        return;
+    }
+    state.message = None;
+    edit(&mut state);
+    drop(state);
+    drop(Settings::write());
+}
+
+fn choose_trigger(kind: &'static str) {
+    change(|state| {
+        let kind = if kind == "power" { "battery" } else { kind };
+        if state.trigger != kind {
+            state.trigger = kind;
+            TextInput::set_text(VALUE, "");
+        }
+    });
+}
+
+fn open_rule(index: Option<usize>) {
+    change(|state| {
+        state.editing = index;
+        if let Some(rule) = index.and_then(|i| state.file.as_ref()?.rules.get(i)) {
+            let (kind, value, action) = rule.fields();
+            state.trigger = kind;
+            state.action = action;
+            TextInput::set_text(VALUE, &value);
+        } else {
+            TextInput::set_text(VALUE, "");
+        }
+    });
+}
+
+fn submit(remove: bool) {
+    change(|state| {
+        let Some(file) = state.file.clone() else {
+            return;
+        };
+        let replacement = if remove {
+            None
+        } else {
+            let value = if state.trigger == "charging" {
+                String::new()
+            } else {
+                TextInput::text(VALUE)
+            };
+            match Workflow::new(state.trigger, &value, state.action) {
+                Ok(rule) => Some(rule),
+                Err(error) => {
+                    state.message = Some(Err(error.to_string()));
+                    return;
+                }
+            }
+        };
+        let index = state.editing;
+        start(
+            state,
+            move |path| file.save(path, index, replacement),
+            if remove { "Rule removed" } else { "Rule saved" },
+        );
+    });
+}
+
+fn load(state: &mut Editor) {
+    start(state, WorkflowFile::load, "Rules loaded");
+}
+
+fn start(
+    state: &mut Editor,
+    work: impl FnOnce(&std::path::Path) -> std::io::Result<WorkflowFile> + Send + 'static,
+    success: &'static str,
+) {
+    state.busy = true;
+    worker::run(move || {
+        let result = workflow_path()
+            .ok_or_else(|| std::io::Error::other("No configuration directory"))
+            .and_then(|path| work(&path));
+        let mut state = EDITOR.locked();
+        state.busy = false;
+        state.message = Some(match result {
+            Ok(file) => {
+                state.file = Some(file);
+                state.editing = None;
+                state.clear_input = true;
+                Ok(success.into())
+            }
+            Err(error) => Err(error.to_string()),
+        });
+        drop(state);
+        drop(Settings::write());
+    });
+}
+
+fn summary(rule: &Workflow) -> String {
+    let (kind, value, action) = rule.fields();
+    let condition = match kind {
+        "battery" => format!("Discharging at {value}% or below"),
+        "charging" => "Plugged in".into(),
+        "index" => format!("Workspace #{value}"),
+        "workspace" => format!("Workspace {value}"),
+        "app" => format!("Focused app {value}"),
+        _ => format!("Local time {value}"),
+    };
+    format!("{condition} → {}", humanize(&ACTIONS, action))
+}
+
+pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>> {
+    let mut state = EDITOR.locked();
+    if std::mem::take(&mut state.clear_input) {
+        TextInput::set_text(VALUE, "");
+    }
+    let mut items: Vec<Box<dyn Widget>> = vec![Box::new(section_heading("Automation", roles))];
+    if state.file.is_none() && !state.busy && state.message.is_none() {
+        load(&mut state);
+    }
+    if state.busy {
+        items.push(readonly("Updating rules…".into(), roles));
+    } else {
+        if let Some(message) = &state.message {
+            match message {
+                Ok(text) => items.push(readonly(text.clone(), roles)),
+                Err(error) => items.push(Box::new(notice(error, roles.warning))),
+            }
+        }
+        if let Some(file) = &state.file {
+            items.push(readonly("Focus profiles take priority, followed by context rules. The first matching rule below applies until its condition ends.".into(), roles));
+            for (i, rule) in file.rules.iter().enumerate() {
+                items.push(Box::new(flow(
+                    vec![
+                        text_button(
+                            format!("automation edit {i}"),
+                            "edit automation rule",
+                            &format!("Edit {}", i + 1),
+                            settings,
+                            roles,
+                            move || open_rule(Some(i)),
+                        ),
+                        readonly(summary(rule), roles),
+                    ],
+                    content(),
+                    8.0,
+                )));
+            }
+            let title = state
+                .editing
+                .map_or_else(|| "New rule".into(), |i| format!("Edit rule {}", i + 1));
+            items.push(Box::new(
+                Text::new(title)
+                    .size(theme::text::BODY)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(roles.ink),
+            ));
+            let kind = state.trigger;
+            let event = match kind {
+                "battery" | "charging" => "power",
+                "index" => "workspace",
+                _ => kind,
+            };
+            items.push(segmented(
+                "automation event".into(),
+                &EVENTS,
+                event,
+                settings,
+                roles,
+                true,
+                choose_trigger,
+            ));
+            if matches!(event, "workspace" | "power") {
+                items.push(segmented(
+                    "automation condition".into(),
+                    if event == "power" { &POWER } else { &WORKSPACE },
+                    kind,
+                    settings,
+                    roles,
+                    true,
+                    choose_trigger,
+                ));
+            }
+            let hint = match kind {
+                "battery" => "At or below (%) · 0–100",
+                "workspace" => "Exact workspace name",
+                "index" => "Workspace number · 1 or higher",
+                "time" => "Local time · 22:00-07:00",
+                "app" => "Exact focused app ID",
+                _ => "",
+            };
+            if !hint.is_empty() {
+                items.push(readonly(hint.into(), roles));
+                items.push(text_field(VALUE, content().min(320.0), hint, roles, |_| {
+                    submit(false)
+                }));
+            }
+            let profile = Profile::NAMES.contains(&state.action);
+            items.push(segmented(
+                "automation action".into(),
+                &ACTIONS,
+                if profile { "profile" } else { state.action },
+                settings,
+                roles,
+                true,
+                |key| change(|s| s.action = if key == "profile" { "studio" } else { key }),
+            ));
+            if profile {
+                items.push(segmented(
+                    "automation profile".into(),
+                    &PROFILES,
+                    state.action,
+                    settings,
+                    roles,
+                    true,
+                    |key| change(|s| s.action = key),
+                ));
+            } else {
+                items.push(readonly(
+                    if state.action == "saver" {
+                        "Use solid surfaces and disable shell blur."
+                    } else {
+                        "Disable shell blur while keeping the selected finish."
+                    }
+                    .into(),
+                    roles,
+                ));
+            }
+            let mut actions = vec![text_button(
+                "automation save".into(),
+                "save rule",
+                "Save rule",
+                settings,
+                roles,
+                || submit(false),
+            )];
+            if state.editing.is_some() {
+                actions.push(text_button(
+                    "automation remove".into(),
+                    "remove rule",
+                    "Remove rule",
+                    settings,
+                    roles,
+                    || submit(true),
+                ));
+                actions.push(text_button(
+                    "automation cancel".into(),
+                    "cancel edit",
+                    "Cancel",
+                    settings,
+                    roles,
+                    || open_rule(None),
+                ));
+            }
+            items.push(Box::new(flow(actions, content(), 8.0)));
+        }
+        items.push(text_button(
+            "automation reload".into(),
+            "reload rules",
+            "Reload rules",
+            settings,
+            roles,
+            || change(load),
+        ));
+    }
+    vec![Box::new(Column::new(items).width(content()).gap(10.0))]
+}
