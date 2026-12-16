@@ -60,6 +60,10 @@ impl Drop for Output {
     }
 }
 
+pub(crate) fn with_output_name<T>(f: impl FnOnce(&str) -> T) -> Option<T> {
+    OUTPUT.with_borrow(|frame| frame.as_ref().map(|frame| f(&frame.name)))
+}
+
 pub(crate) fn current() -> Arc<Config> {
     OUTPUT
         .with_borrow(|frame| frame.as_ref().map(|frame| frame.config.clone()))
