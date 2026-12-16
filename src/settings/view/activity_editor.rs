@@ -22,6 +22,34 @@ const EXPANSION: Choices = Choices::labeled(
 );
 const CONTENT: Choices = Choices::named(config::ISLAND_ACTIVITIES);
 
+const SIZES: Choices = Choices::named(&["compact", "standard", "wide"]);
+
+fn preset(name: &str) -> config::Largest {
+    match name {
+        "compact" => config::Largest {
+            width: config::Largest::WIDTH.least,
+            height: config::Largest::HEIGHT.least,
+        },
+        "standard" => config::Largest::default(),
+        "wide" => config::Largest {
+            width: 720,
+            height: 440,
+        },
+        _ => unreachable!("unknown list size"),
+    }
+}
+
+fn size_changes(from: config::Largest, to: config::Largest) -> Vec<(Vec<String>, Option<Value>)> {
+    [
+        ("island.width", from.width, to.width),
+        ("island.height", from.height, to.height),
+    ]
+    .into_iter()
+    .filter(|(_, old, new)| old != new)
+    .map(|(key, _, new)| (path(key, None), Some(Value::Integer(new.into()))))
+    .collect()
+}
+
 fn layout_choice(choice: &'static str, current: &'static str) -> &'static str {
     match choice {
         "expand" if EXPANSION.names.contains(&current) => current,
@@ -65,6 +93,53 @@ pub(super) fn layout(
     } else {
         rows.push(preview(chosen, roles));
     }
+    let size = settings.read.largest;
+    let selected = SIZES
+        .names
+        .iter()
+        .copied()
+        .find(|name| preset(name) == size)
+        .unwrap_or("custom");
+    rows.push(readonly(
+        format!(
+            "List size limit · {} × {} px ({})",
+            size.width,
+            size.height,
+            humanized(selected)
+        ),
+        roles,
+    ));
+    let appearance = &settings.read.appearance;
+    rows.push(cards(
+        "island list size".into(),
+        &SIZES,
+        selected,
+        settings,
+        roles,
+        |name| {
+            let shape = preset(name).shape();
+            let radius = appearance.shape.radius(appearance.finish, shape.radius);
+            Box::new(
+                Rectangle::new()
+                    .width(84.0)
+                    .height(54.0)
+                    .align_child(Center, Center)
+                    .child(
+                        Rectangle::new()
+                            .width(shape.width / 9.0)
+                            .height(shape.height / 9.0)
+                            .radius(radius / 9.0)
+                            .fill(roles.ink),
+                    ),
+            )
+        },
+        move |name| {
+            let changes = size_changes(size, preset(name));
+            if !changes.is_empty() {
+                change_all(changes);
+            }
+        },
+    ));
     Box::new(Column::new(rows).width(content()).gap(scaled(6.0)))
 }
 
@@ -241,6 +316,33 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
         ));
     }
     Column::new(rows).width(content())
+}
+
+#[test]
+fn list_presets_fit_schema_and_only_write_changed_dimensions() {
+    use config::Largest;
+    let standard = Largest::default();
+    assert_eq!(preset("standard"), standard);
+    for &name in SIZES.names {
+        let size = preset(name);
+        assert!((Largest::WIDTH.least..=Largest::WIDTH.most).contains(&size.width));
+        assert!((Largest::HEIGHT.least..=Largest::HEIGHT.most).contains(&size.height));
+        assert!(size_changes(size, size).is_empty());
+    }
+    assert_eq!(
+        size_changes(standard, preset("compact")),
+        vec![(
+            path("island.height", None),
+            Some(Value::Integer(Largest::HEIGHT.least.into()))
+        )]
+    );
+    assert_eq!(
+        size_changes(standard, preset("wide")),
+        vec![
+            (path("island.width", None), Some(Value::Integer(720))),
+            (path("island.height", None), Some(Value::Integer(440))),
+        ]
+    );
 }
 
 #[test]
