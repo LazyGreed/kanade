@@ -60,7 +60,7 @@ pub fn answer(arguments: &[String], reply: IpcReply) {
             Err(Reply::Refused(cli::module_off(module.name)))
         }
         Ok((_, call)) if lock::holds() && !allowed_while_locked(&call) => {
-            Err(Reply::Refused(String::from("the session is locked")))
+            Err(Reply::Refused(String::from(cli::LOCKED)))
         }
         Ok((_, call)) => Ok(call),
     };
@@ -167,6 +167,7 @@ pub fn draws(arguments: &[String]) -> Draws {
         | Call::LockStatus
         | Call::IdleStatus
         | Call::Status
+        | Call::Capabilities
         | Call::Modules
         // an act draws the one window it reached through that window's own `request_frame_on`
         | Call::Ui(_) => false,
@@ -268,6 +269,7 @@ fn run(call: Call) -> Reply {
         Call::Validate => config(reload::validate(), "valid"),
 
         Call::Status => Reply::Done(status().join("\n")),
+        Call::Capabilities => Reply::Done(cli::api::capabilities().to_string()),
         Call::Modules => Reply::Done(modules::list().join("\n")),
         // through the settings file's writes, which the Settings window shares
         Call::Turn(name, on) => modules::turn(name, on).map_or_else(Reply::Refused, Reply::Done),
@@ -435,6 +437,7 @@ mod tests {
         assert!(allowed_while_locked(&Call::Status));
         assert!(allowed_while_locked(&Call::Modules));
 
+        assert!(!allowed_while_locked(&Call::Capabilities));
         assert!(!allowed_while_locked(&Call::ClearClipboard));
         assert!(!allowed_while_locked(&Call::ClearNotifications));
         assert!(!allowed_while_locked(&Call::Reload));
