@@ -43,6 +43,12 @@ kanade capture record start window mic
 - Keep the niri window visible. The recording keeps its initial logical size and adds bars when you resize. Moving the window off screen can interrupt the stream. Closing it ends the recording.
 - On Umbriel, focus the window first and omit the ID. The `umbriel` executable supplies the rectangle and `wf-recorder` records it in place. This path needs no GStreamer. **Moving the window exposes whatever is underneath.** In Capture, **Rec Window** asks you to confirm with **Record region**. Anything covering the region also appears in the recording. The CLI starts without this prompt.
 
+## Mark a moment
+
+While recording, reopen Capture and choose **Add marker** with the mouse or Tab and Enter. Capture closes after each mark. When the video saves, open the matching `.vtt` file beside it as a subtitle track. Each mark displays a number for two seconds. Times follow the recording clock and skip pauses. Encoder startup can shift them slightly.
+
+Kanade writes only marker numbers and times. It skips the track when there are no marks and never replaces an existing track. If export fails, the video stays saved and Kanade logs the error.
+
 ## Pause, stop or recover a recording
 
 Reopen Capture to check elapsed recording time and choose **Stop**. **Pause** and **Resume** appear when Kanade found `ffmpeg` at the start. The timer excludes pauses. While **Saving recording…** is visible, recording controls are unavailable.
