@@ -14,6 +14,8 @@ In narrow windows, page names wrap and replace the icons. Tab from Search to the
 
 Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Results update as you type. Try `tone dark` to combine words or `appearance.finish` to find a key. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Escape in search clears the query. Tab reaches inline controls and links to individual settings. Search for `lock.clock_size` to adjust the clock alongside the lock screen preview.
 
+Search for **Install from file** to open Marketplace, **Save energy** to find Automation rules, or **Cubic Bézier** to open Animation Studio. Opening a search result leaves the control unchanged.
+
 Run `kanade settings open appearance`. Under **Tone and schedule**, choose when to change [profiles and tones](Appearance.md#automatic-tone). **Shell** controls corners, opacity and blur. **Type and size** adjusts spacing. **Desktop** syncs [icons and cursors](Icons.md). See [Umbriel](Umbriel.md#blur-behind-kanade) for per-surface blur.
 
 If a search finds nothing, **Did you mean** can suggest a page for a typo in a page or section title. For example, search for `Notifcations` and choose **Notifications**.

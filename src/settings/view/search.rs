@@ -689,6 +689,84 @@ fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Optio
     })
 }
 
+// Link to the controls built outside layout.rs without starting their workers during search.
+fn editor_match(page: &'static Page, settings: &Settings, query: &str) -> Option<MatchedSection> {
+    let controls: &[(&'static str, &str, &str)] = match page.name {
+        "marketplace" => &[
+            (
+                "Search marketplace",
+                "themes widgets enabled plugins bundled installed catalog",
+                "field Search marketplace",
+            ),
+            (
+                "Install from file",
+                "local catalog id absolute path toml",
+                "market file",
+            ),
+            ("Refresh", "reload catalog", "market refresh"),
+        ],
+        "automation" => &[
+            (
+                "Rule trigger",
+                "new rule condition workspace number focused app id local time power battery discharging plugged in",
+                "automation event",
+            ),
+            (
+                "Rule action",
+                "profile performance save energy disable blur",
+                "automation action",
+            ),
+            ("Save rule", "workflows", "automation save"),
+            ("Reload rules", "refresh workflows", "automation reload"),
+        ],
+        "appearance" if settings.theme_pack.is_none() => &[
+            (
+                "New theme",
+                "theme studio featured themes preview",
+                "pill New theme",
+            ),
+            ("Import theme", "theme file or folder", "pill Import theme"),
+            ("Browse folder", "local themes", "pill Browse folder"),
+        ],
+        "motion" => &[(
+            "Animation Studio",
+            "spring cubic bézier bezier handles easing curve replay",
+            "studio easing",
+        )],
+        _ => return None,
+    };
+    let mut best = None;
+    let page_title = page.title.to_lowercase();
+    for &(title, aliases, stop) in controls {
+        let label = title.to_lowercase();
+        let score = if label == query {
+            SCORE_EXACT_LABEL
+        } else if label.contains(query) {
+            SCORE_SUBSTRING_LABEL
+        } else if query
+            .split_whitespace()
+            .all(|word| label.contains(word) || aliases.contains(word) || page_title.contains(word))
+        {
+            SCORE_ALIAS
+        } else {
+            continue;
+        };
+        if best
+            .as_ref()
+            .is_none_or(|m: &MatchedSection| score > m.max_score)
+        {
+            best = Some(MatchedSection {
+                page,
+                title,
+                target: Some(stop.into()),
+                max_score: score,
+                rows: vec![],
+            });
+        }
+    }
+    best
+}
+
 // every row matching the search, ranked by match relevance
 fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSection> {
     let mut matched_sections = Vec::new();
@@ -701,6 +779,8 @@ fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSect
                 max_score: SCORE_SECTION_OR_PAGE,
                 rows: vec![],
             });
+        } else {
+            matched_sections.extend(editor_match(page, settings, query));
         }
         matched_sections.extend(binding_match(page, settings, query));
         // Keep the former page names searchable, including in multi-word queries.
@@ -947,6 +1027,53 @@ mod tests {
             assert_eq!(matches[0].page.name, page, "{query}");
             assert_eq!(matches[0].max_score, SCORE_EXACT_LABEL);
         }
+    }
+
+    #[test]
+    fn editor_headings_route_to_controls_without_executing_them() {
+        use kanade_runtime::Key;
+        for (query, page, title, stop) in [
+            (
+                "Install from file",
+                "marketplace",
+                "Install from file",
+                "market file",
+            ),
+            (
+                "automation save energy",
+                "automation",
+                "Rule action",
+                "automation action",
+            ),
+            (
+                "cubic bézier",
+                "motion",
+                "Animation Studio",
+                "studio easing",
+            ),
+            (
+                "Import theme",
+                "appearance",
+                "Import theme",
+                "pill Import theme",
+            ),
+        ] {
+            let settings = Settings {
+                query: query.into(),
+                ..Default::default()
+            };
+            ring::begin();
+            ring::set_at("search");
+            results(&settings, &Palette::notebook(crate::look::Tone::Dark));
+            ring::key(Key::Down);
+            assert!(ring::is_at(&format!("open {page} {title}")), "{query}");
+            let matches = ranked(&settings, &query.to_lowercase(), Compositor::None);
+            assert_eq!(matches[0].target.as_deref(), Some(stop));
+            ring::key(Key::Escape);
+            assert!(ring::is_at("search"));
+            assert!(!ring::has_stop(stop));
+        }
+        ring::reset();
     }
 
     #[test]
