@@ -6,6 +6,7 @@ Run `kanade notifications open`. Search matches the app name, summary or body re
 | --- | --- |
 | Ctrl+F, `/` or Shift+Tab | Focus search. |
 | Down or Tab in search | Move to the results. |
+| Ctrl+T outside search and reply fields | Switch between Timeline and Stacks. |
 | Ctrl+K | Toggle Critical only. |
 | Ctrl+R | Reset active filters. |
 | Up / Down | Move between rows. |
@@ -18,6 +19,10 @@ Run `kanade notifications open`. Search matches the app name, summary or body re
 Saving is off by default. Choose **Save titles** or press Ctrl+H to save eligible cards already in the center and subsequent updates. Kanade stores the app name, plain title, timestamp and critical flag in the owner-only file `$XDG_STATE_HOME/kanade/notification-history`. Restored cards have no message body, images, replies or app actions.
 
 Kanade skips notifications marked private or transient, progress updates and some likely security codes. **Titles can still contain personal information.** Choose **Saving titles** or press Ctrl+H again to stop saving and delete the file. **Clear all** empties history but keeps saving enabled.
+
+## Timeline
+
+Choose **Timeline** to see individual cards newest first, grouped by local date. You can reply, snooze or dismiss each card directly. Choose **Stacks** to group by app again. Switching views keeps your filters. Kanade remembers the view until restart.
 
 ## Grouped history
 

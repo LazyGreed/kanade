@@ -70,6 +70,7 @@ const CARD: f32 = 74.0;
 // what a stack shows of the notifications behind its newest, and the head of an open stack
 const STACK: f32 = 10.0;
 const HEAD: f32 = 36.0;
+const DATE_HEIGHT: f32 = 26.0;
 const PILL_PADDING: f32 = 10.0;
 const CARD_INSET: f32 = 12.0;
 
@@ -124,12 +125,12 @@ pub fn fit() {
     let (fresh, now) = match *Daemon::read() {
         Daemon::Running => {
             let mut cards = cards();
-            let fresh = asks(&shapes(&cards, &[]));
+            let fresh = asks(&shapes(&cards, &[], focus.timeline));
             if focus.open.is_empty() && !focus.filter.active() {
                 (fresh, fresh)
             } else {
                 focus.filter.apply(&mut cards);
-                (fresh, asks(&shapes(&cards, &focus.open)))
+                (fresh, asks(&shapes(&cards, &focus.open, focus.timeline)))
             }
         }
         Daemon::Starting | Daemon::Conflict(_) | Daemon::NoBus => {
@@ -232,7 +233,7 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, dnd: bool) -> 
             Column::new(vec![
                 Box::new(view::rise(
                     0,
-                    header(monitor, visit, &focus.filter, &controls),
+                    header(monitor, visit, &focus.filter, focus.timeline, &controls),
                 )) as Box<dyn Widget>,
                 Box::new(view::rise(1, list)),
                 Box::new(view::rise(
