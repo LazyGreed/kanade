@@ -16,14 +16,14 @@ edge-top = "calendar open"
 
 ## Switch workspaces
 
-On Niri, Sway or Hyprland, add these mappings under `[gestures]` to switch workspaces on the focused display.
+On Umbriel 1.1.0, Niri, Sway or Hyprland, add these mappings under `[gestures]` to switch workspaces on the focused display.
 
 ```toml
 swipe-up = "workspace next"
 swipe-down = "workspace previous"
 ```
 
-Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
+Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. Release to switch. To cancel, slide back below 60 logical pixels before lifting. After the compositor accepts the switch, a brief label shows the workspace number. Umbriel uses `umbriel msg workspace-switch` with the focused output and an index from 1 to 64. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
 
 ## Desktop-wide and keyboard bindings
 
