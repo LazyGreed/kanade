@@ -48,9 +48,15 @@ These options under `[wallpaper]` work with still pictures and moving background
 
 - `parallax = true` crops the edges slightly so the picture can shift.
 - `glow = true` adds a soft spot of light.
-- `gradient = true` rotates a tint across the picture using the shell colors.
+- `gradient = true` generates a moving tint from the shell colors. Its clear center drifts as the gradient rotates. You can use it over a still photo without enabling video playback.
 
 The shift and glow follow the pointer inside the picker and the active workspace when the picker closes. [Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) disables all three effects.
+
+## Pause desktop motion
+
+In the wallpaper picker, click **Pause motion** or press Ctrl+M to pause playback and desktop effects on all monitors. Click **Resume motion** or press Ctrl+M again to resume. Closing the picker keeps your choice until you restart Kanade.
+
+Kanade pauses automatically in Power Saver. With the battery module enabled, it also pauses when the battery is draining at or below the configured `battery.low` percentage. The picker shows the reason beside search. Motion resumes when both conditions clear, unless you paused it yourself. The current video frame and gradient stay visible. Parallax and glow switch off during the pause.
 
 ## Play a GIF, APNG or local video
 

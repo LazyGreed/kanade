@@ -29,8 +29,8 @@ use crate::island::service::IslandService;
 use crate::lock;
 use crate::sources::wallpaper::transition::{self, View};
 use crate::sources::wallpaper::{self, From, Output, Unset};
-use crate::sources::wallpaper_moving;
 use crate::sources::wallpaper_moving::effects::{self, Effects};
+use crate::sources::wallpaper_moving::{self, Pause};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, radius};
 use crate::view;
@@ -687,6 +687,61 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     shell().visible(visible).child(child)
 }
 
+fn motion_control(monitor: &str) -> bool {
+    crate::config::on(monitor).wallpaper_moving
+        || Effects::configured(monitor) != Effects::default()
+}
+
+fn search_row(monitor: &str, query: &str) -> Row {
+    const CONTROL: f32 = 176.0;
+    let mut items = Vec::<Box<dyn Widget>>::new();
+    let mut field = width();
+    if motion_control(monitor) {
+        let (label, automatic) = match wallpaper_moving::pause_reason() {
+            None => ("Pause motion  Ctrl+M", false),
+            Some(Pause::Manual) => ("Resume motion  Ctrl+M", false),
+            Some(Pause::PowerSaver) => ("Paused · Power Saver", true),
+            Some(Pause::LowBattery) => ("Paused · Low battery", true),
+        };
+        let control = Rectangle::new()
+            .width(CONTROL)
+            .height(FIELD)
+            .radius(theme::panel_radius(FIELD / 2.0))
+            .border(1.0, theme::island().surface_container_high)
+            .align_child(Center, Center)
+            .semantics(|| Semantics::new(Role::Button, label).disabled(automatic))
+            .child(
+                Text::new(label)
+                    .size(theme::text::LABEL_SMALL)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(theme::island().on_surface),
+            );
+        let control = if automatic {
+            control
+        } else {
+            control
+                .cursor(Cursor::Pointer)
+                .on_click(super::on_left(wallpaper_moving::toggle_pause))
+        };
+        items.push(Box::new(control));
+        field -= CONTROL + GAP;
+    }
+    items.insert(
+        0,
+        Box::new(search::field(
+            Icon::Search,
+            query,
+            "Search wallpapers",
+            field,
+        )),
+    );
+    Row::new(items)
+        .width(width())
+        .height(FIELD)
+        .gap(GAP)
+        .align(Center)
+}
+
 /*
  * the window behind the grid: the whole output, above normal windows and under the Island and the
  * rest of the shell on its layer, with neither pointer nor keyboard. It is mapped from the start
@@ -742,10 +797,7 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
         .semantics(|| Semantics::new(Role::Region, "wallpapers"))
         .child(
             Column::new(vec![
-                Box::new(view::rise(
-                    0,
-                    search::field(Icon::Search, &pick.query, "Search wallpapers", width()),
-                )) as Box<dyn Widget>,
+                Box::new(view::rise(0, search_row(monitor, &pick.query))) as Box<dyn Widget>,
                 Box::new(view::rise(1, grid)),
                 Box::new(view::rise(2, footer(monitor, &pick, &found, &current, all))),
             ])
@@ -1065,6 +1117,14 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
         island.visit()
     };
+
+    if key == Key::Shortcut('m') && motion_control(monitor) {
+        if matches!(wallpaper_moving::pause_reason(), None | Some(Pause::Manual)) {
+            wallpaper_moving::toggle_pause();
+            IslandService::write().attend(monitor, Instant::now());
+        }
+        return true;
+    }
 
     // Enter on the empty state presses its way out
     if key == Key::Enter && wallpaper::images().is_empty() {
