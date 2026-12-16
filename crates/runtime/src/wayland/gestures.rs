@@ -103,9 +103,10 @@ struct Swipe {
 }
 
 impl Swipe {
-    fn event(&self, cancelled: bool) -> (&'static str, f64, f64) {
+    fn event(&self, cancelled: bool, has_window: bool) -> (&'static str, f64, f64) {
         (
-            self.finish(cancelled).unwrap_or("swipe-cancel"),
+            self.finish(cancelled || !has_window)
+                .unwrap_or("swipe-cancel"),
             self.x,
             self.y,
         )
@@ -170,10 +171,10 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for WaylandState {
             }
             Event::End { cancelled, .. } => {
                 if let Some((surface, swipe)) = state.gestures.swipe.take()
-                    && state.window(&surface).is_some()
                     && let Some(handler) = HANDLER.get()
                 {
-                    let (name, x, y) = swipe.event(cancelled != 0);
+                    let (name, x, y) =
+                        swipe.event(cancelled != 0, state.window(&surface).is_some());
                     handler(name, x, y);
                 }
             }
@@ -273,12 +274,18 @@ mod tests {
     #[test]
     fn a_swipe_reports_its_delta_and_cancels_without_a_direction() {
         let swipe = Swipe { x: 70., y: -20. };
-        assert_eq!(swipe.event(false), ("swipe-right", 70., -20.));
-        assert_eq!(swipe.event(true), ("swipe-cancel", 70., -20.));
+        assert_eq!(swipe.event(false, true), ("swipe-right", 70., -20.));
+        assert_eq!(swipe.event(true, true), ("swipe-cancel", 70., -20.));
         assert_eq!(
-            Swipe { x: 59., y: 0. }.event(false),
+            Swipe { x: 59., y: 0. }.event(false, true),
             ("swipe-cancel", 59., 0.)
         );
+    }
+
+    #[test]
+    fn a_swipe_ending_after_its_window_disappears_cancels_the_preview() {
+        let swipe = Swipe { x: 70., y: -20. };
+        assert_eq!(swipe.event(false, false), ("swipe-cancel", 70., -20.));
     }
 
     #[test]
