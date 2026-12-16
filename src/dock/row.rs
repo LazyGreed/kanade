@@ -346,18 +346,10 @@ pub(super) enum Piece {
     Divider,
 }
 
-impl Piece {
-    pub(super) fn width(self, size: Size, scale: f32) -> f32 {
-        match self {
-            Piece::Icon => size.icon * scale,
-            Piece::Divider => DIVIDER,
-        }
-    }
-}
-
 // where a piece sits, from the strip's left edge
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Span {
+    piece: Piece,
     pub(super) x: f32,
     pub(super) width: f32,
 }
@@ -369,109 +361,111 @@ pub(super) struct Row {
     pub(super) width: f32,
 }
 
-pub(super) fn spans(pieces: &[Piece], size: Size, scales: &[f32]) -> Row {
+pub(super) fn resting(pieces: &[Piece], size: Size) -> Row {
     let mut x = size.inset();
     let mut spans = Vec::with_capacity(pieces.len());
-
-    for (index, (piece, scale)) in pieces.iter().zip(scales).enumerate() {
-        if index > 0 {
+    for piece in pieces {
+        if !spans.is_empty() {
             x += size.gap;
         }
-
-        let width = piece.width(size, *scale);
-        spans.push(Span { x, width });
+        let width = match piece {
+            Piece::Icon => size.icon,
+            Piece::Divider => DIVIDER,
+        };
+        spans.push(Span {
+            piece: *piece,
+            x,
+            width,
+        });
         x += width;
     }
-
     Row {
         spans,
         width: x + size.inset(),
     }
 }
 
-/*
- * icons grow by a raised-cosine (Hann) bell integral over their rest-width and `reach`, giving the
- * centered icon `extra` growth with C1-smooth zero slope at both peak and reach boundary. distance
- * is measured in the grown row, so icons pushed aside grow less and the swell stays natural around
- * the pointer, matching macOS Dock magnification physics
- */
-pub(super) fn scales(pieces: &[Piece], size: Size, pointer: f32, extra: f32) -> Vec<f32> {
-    if extra == 0.0 {
-        return vec![1.0; pieces.len()];
-    }
-    let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
+impl Row {
+    // Reuse the same spans for every sample and settling pass. Each pass reads a
+    // piece's old center before moving it to make room for its grown neighbors.
+    pub(super) fn magnify(&mut self, rest: &Row, size: Size, along: Along, at: f32, extra: f32) {
+        self.spans.clone_from(&rest.spans);
+        self.width = rest.width;
+        if extra == 0.0 || self.spans.is_empty() {
+            return;
+        }
 
-    // antiderivative of 0.5 * (1 + cos(pi * u)) on [-1, 1], flat beyond reach
-    let rise = |offset: f32| {
-        let u = (offset / size.reach).clamp(-1.0, 1.0);
-        0.5 * (u + (PI * u).sin() / PI)
-    };
-    let half = size.icon / 2.0;
-    let centered = 2.0 * rise(half);
-
-    let mut scales = vec![1.0; pieces.len()];
-
-    // each round lays the row out at the last scales; it settles within a few, everywhere
-    for _ in 0..SETTLE_ROUNDS {
-        let grown = spans(pieces, size, &scales);
-        // past the row's ends, as far past the grown row's
-        let inside = pointer.clamp(0.0, rest.width);
-        let pointer = follow(&rest, &grown, inside) + pointer - inside;
-
-        scales = pieces
-            .iter()
-            .zip(&grown.spans)
-            .map(|(piece, span)| match piece {
-                Piece::Divider => 1.0,
-                Piece::Icon => {
-                    let center = span.x + span.width / 2.0 - pointer;
-                    let near = (rise(center + half) - rise(center - half)) / centered;
-
-                    1.0 + extra * near
-                }
-            })
-            .collect();
-    }
-
-    scales
-}
-
-/*
- * how many times its size each piece of a side of the row is with the pointer `inward` of the
- * side's inner end, by the body: laid out outward from it, the nearest piece first, so a side to
- * the body's left is turned around and back. Behind the end, as over the body, the pointer still
- * reaches the pieces near it
- */
-pub(super) fn swell(
-    pieces: &[Piece],
-    size: Size,
-    inward: f32,
-    extra: f32,
-    mirrored: bool,
-) -> Vec<f32> {
-    let mut outward = pieces.to_vec();
-
-    if mirrored {
-        outward.reverse();
-    }
-
-    let at = if inward <= 0.0 {
-        inward
-    } else {
-        let none = Canvas {
-            width: 0.0,
-            height: 0.0,
+        // Integral of a raised cosine across one icon, normalized to peak at one.
+        let rise = |offset: f32| {
+            let u = (offset / size.reach).clamp(-1.0, 1.0);
+            0.5 * (u + (PI * u).sin() / PI)
+        };
+        let half = size.icon / 2.0;
+        let peak = 2.0 * rise(half);
+        let width_at = |center: f32| {
+            let near = (rise(center + half) - rise(center - half)) / peak;
+            size.icon * (1.0 + extra * near.clamp(0.0, 1.0))
         };
 
-        under(&outward, size, none, Along::Left, inward, 0.0, extra)
-    };
-    let mut scales = scales(&outward, size, at, extra);
+        if along != Along::Center {
+            // From a fixed edge the near side of each icon is already known.
+            // Only its own half-width feeds back into its distance to the cursor.
+            let reverse = along == Along::Right;
+            let pointer = if reverse { rest.width - at } else { at };
+            let mut x = size.inset();
+            for i in 0..self.spans.len() {
+                let index = if reverse { self.spans.len() - 1 - i } else { i };
+                let span = &mut self.spans[index];
+                span.x = x;
+                if span.piece == Piece::Icon {
+                    for _ in 0..SETTLE_ROUNDS {
+                        let width = width_at(x + span.width / 2.0 - pointer);
+                        if width == span.width {
+                            break;
+                        }
+                        span.width = width;
+                    }
+                }
+                x += span.width + size.gap;
+            }
+            self.width = x - size.gap + size.inset();
+            if reverse {
+                for span in &mut self.spans {
+                    span.x = self.width - span.x - span.width;
+                }
+            }
+            return;
+        }
 
-    if mirrored {
-        scales.reverse();
+        for _ in 0..SETTLE_ROUNDS {
+            let pointer = follow(rest, self, at);
+            let mut x = size.inset();
+            for span in &mut self.spans {
+                if span.piece == Piece::Icon {
+                    span.width = width_at(span.x + span.width / 2.0 - pointer);
+                }
+                span.x = x;
+                x += span.width + size.gap;
+            }
+            self.width = x - size.gap + size.inset();
+        }
     }
 
-    scales
+    pub(super) fn grown(&self, size: Size, along: Along, at: f32, extra: f32) -> Row {
+        let mut row = Row {
+            spans: Vec::new(),
+            width: 0.0,
+        };
+        row.magnify(self, size, along, at, extra);
+        row
+    }
+
+    pub(super) fn tallest(&self, size: Size) -> f32 {
+        self.spans
+            .iter()
+            .map(|span| span.width / size.icon)
+            .fold(1.0, f32::max)
+    }
 }
 
 /*
@@ -479,81 +473,22 @@ pub(super) fn swell(
  * or the same gap or inset, so what was under the pointer still is
  */
 pub(super) fn follow(rest: &Row, grown: &Row, at: f32) -> f32 {
-    let mut edges = vec![(0.0, 0.0)];
-
-    for (rest, grown) in rest.spans.iter().zip(&grown.spans) {
-        edges.push((rest.x, grown.x));
-        edges.push((rest.x + rest.width, grown.x + grown.width));
-    }
-
-    edges.push((rest.width, grown.width));
-
     let at = at.clamp(0.0, rest.width);
-
-    edges
-        .windows(2)
-        .find(|pair| at <= pair[1].0)
-        .map_or(grown.width, |pair| {
-            let ((rest_from, grown_from), (rest_to, grown_to)) = (pair[0], pair[1]);
-            let through = if rest_to > rest_from {
-                (at - rest_from) / (rest_to - rest_from)
-            } else {
-                0.0
-            };
-
-            grown_from + through * (grown_to - grown_from)
-        })
+    for (from, to) in rest.spans.iter().zip(&grown.spans) {
+        // Gaps and insets translate without stretching.
+        if at <= from.x {
+            return to.x + (at - from.x);
+        }
+        if at <= from.x + from.width {
+            return to.x + (at - from.x) / from.width * to.width;
+        }
+    }
+    grown.width + (at - rest.width)
 }
 
 pub(super) fn hold_cursor(rest: &Row, grown: &Row, left: f32, target: f32) -> (f32, f32) {
     let anchor = (target - left).clamp(0.0, rest.width);
     (left + anchor, follow(rest, grown, anchor))
-}
-
-/*
- * the point along the row at rest, from the strip's left edge, that the pointer is on once the row
- * has grown around it by `extra`, `pointer` being across the row at rest. Centered, the row grows
- * around the point under the pointer, which stays put; against a side it grows away from that
- * side, so the point is found that lands under the pointer
- */
-pub(super) fn under(
-    pieces: &[Piece],
-    size: Size,
-    canvas: Canvas,
-    along: Along,
-    pointer: f32,
-    rest_left: f32,
-    extra: f32,
-) -> f32 {
-    let rest = spans(pieces, size, &vec![1.0; pieces.len()]);
-
-    if along == Along::Center || extra == 0.0 {
-        return pointer.clamp(0.0, rest.width);
-    }
-
-    // not clamped to the row at rest, which a row growing from a side reaches past
-    let x = rest_left + pointer;
-
-    // where the point `at` lands across the window; it moves on as `at` does
-    let lands = |at: f32| {
-        let grown = spans(pieces, size, &scales(pieces, size, at, extra));
-
-        canvas.left(along, grown.width, None) + follow(&rest, &grown, at)
-    };
-
-    let (mut low, mut high) = (0.0, rest.width);
-
-    for _ in 0..32 {
-        let middle = (low + high) / 2.0;
-
-        if lands(middle) < x {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-
-    (low + high) / 2.0
 }
 
 /*
@@ -602,16 +537,56 @@ impl Axes {
 }
 
 // how wide the row is at its widest, with the pointer on a piece's middle or between two
-pub(super) fn widest(pieces: &[Piece], size: Size, most: f32) -> f32 {
-    let row = spans(pieces, size, &vec![1.0; pieces.len()]);
+pub(super) fn widest(row: &Row, size: Size, most: f32) -> f32 {
+    if most == 1.0 {
+        return row.width;
+    }
+    let mut grown = row.clone();
     let middles = row.spans.iter().map(|span| span.x + span.width / 2.0);
     let gaps = row.spans.iter().map(|span| span.x - size.gap / 2.0);
-
     middles
         .chain(gaps)
         .chain([row.width - size.inset() + size.gap / 2.0])
-        .map(|at| spans(pieces, size, &scales(pieces, size, at, most - 1.0)).width)
+        .map(|at| {
+            grown.magnify(row, size, Along::Center, at, most - 1.0);
+            grown.width
+        })
         .fold(row.width, f32::max)
+}
+
+#[test]
+fn edge_wave_displaces_neighbors_continuously_and_reuses_storage() {
+    use Piece::{Divider, Icon};
+    let size = Size::of(DockSize::Medium);
+    let rest = resting(&[Icon, Icon, Divider, Icon, Icon], size);
+    let mut row = rest.clone();
+    let storage = row.spans.as_ptr();
+    let center = size.inset() + size.icon;
+    row.magnify(&rest, size, Along::Left, center, 1.0);
+    assert!((row.spans[0].width - 2.0 * size.icon).abs() < 0.001);
+    assert!((row.spans[1].x - rest.spans[1].x - size.icon).abs() < 0.001);
+    let mut previous = row.clone();
+    for step in 1..=400 {
+        let at = center + step as f32 * 0.25;
+        row.magnify(&rest, size, Along::Left, at, 1.0);
+        assert_eq!(storage, row.spans.as_ptr());
+        assert_eq!(row.spans[2].width, DIVIDER);
+        for pair in row.spans.windows(2) {
+            assert!((pair[1].x - pair[0].x - pair[0].width - size.gap).abs() < 0.001);
+        }
+        let right = rest.grown(size, Along::Right, rest.width - at, 1.0);
+        for ((span, last), mirror) in row
+            .spans
+            .iter()
+            .zip(&previous.spans)
+            .zip(right.spans.iter().rev())
+        {
+            assert!((span.x - last.x).abs() < 0.5);
+            assert!((span.width - mirror.width).abs() < 0.001);
+            assert!((span.x + mirror.x + mirror.width - row.width).abs() < 0.001);
+        }
+        previous.spans.clone_from(&row.spans);
+    }
 }
 
 // the Dock's window: as wide as the row at its widest, as tall as its icons at their largest
@@ -619,14 +594,16 @@ pub(super) fn widest(pieces: &[Piece], size: Size, most: f32) -> f32 {
 pub(super) struct Canvas {
     pub(super) width: f32,
     pub(super) height: f32,
+    pub(super) widest: f32,
 }
 
 impl Canvas {
-    pub(super) fn of(pieces: &[Piece], size: Size, most: f32) -> Self {
-        let rest = spans(pieces, size, &vec![1.0; pieces.len()]).width;
-        let widest = widest(pieces, size, most);
+    pub(super) fn of(row: &Row, size: Size, most: f32) -> Self {
+        let rest = row.width;
+        let widest = widest(row, size, most);
 
         Self {
+            widest,
             // room for it to grow to either side while centered under the pointer
             width: (rest + 2.0 * (widest - rest)).ceil(),
             height: (EDGE_GAP + size.body() + size.icon * (most - 1.0) + BOUNCE).ceil(),
