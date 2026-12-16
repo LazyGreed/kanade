@@ -29,9 +29,50 @@ pub struct Playback {
 
     // the chip page turned to; none shows the page with the shown player
     pub page: Option<usize>,
+    pub queue: Option<Queue>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Queue {
+    pub visit: u64,
+    pub revision: u64,
+    pub view: QueueView,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum QueueView {
+    #[default]
+    Closed,
+    Loading,
+    Unavailable,
+    Page {
+        start: usize,
+        total: usize,
+        tracks: Vec<QueueTrack>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct QueueTrack {
+    pub id: String,
+    pub label: String,
 }
 
 // written only by `media::follow`, read by the Media Surface
+impl Playback {
+    pub fn for_visit(&self, visit: Option<u64>) -> std::borrow::Cow<'_, Self> {
+        if self.queue.as_ref().is_some_and(|q| Some(q.visit) != visit) {
+            return std::borrow::Cow::Owned(Self {
+                queue: None,
+                players: self.players.clone(),
+                shown: self.shown.clone(),
+                page: self.page,
+            });
+        }
+        std::borrow::Cow::Borrowed(self)
+    }
+}
+
 impl Service for Playback {
     fn new() -> Self {
         Playback::default()

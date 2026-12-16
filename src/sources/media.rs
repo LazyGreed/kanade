@@ -7,15 +7,16 @@
 //!
 //! While the Media Surface is open it also feeds its `Playback`: every player, the one it shows,
 //! and that one's position, asked once a second. Its controls come back here as
-//! `Control`s, so the bus is only ever called from this thread.
+//! `Control`s. Queue reads run separately so a slow TrackList cannot delay transport.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use zbus::zvariant::{OwnedObjectPath, OwnedValue};
 use zbus::{MatchRule, message::Type};
 
 use super::lyrics;
@@ -24,7 +25,9 @@ use crate::bus::{Argument, Bus, SignalEvent, SignalGuard, Value};
 use kanade_runtime::service::Service;
 use kanade_runtime::{Color, MutexExt};
 
-use super::playback::{self, Deck, Keys, Playback, Remote, Timeline, Tint, TrackTarget};
+use super::playback::{
+    self, Deck, Keys, Playback, Queue, QueueTrack, QueueView, Remote, Timeline, Tint, TrackTarget,
+};
 use crate::config;
 use crate::island::activity::{
     Activity, Detail, Id, Interrupt, Kind, Lifetime, Priority, Scope, Track,
@@ -40,6 +43,11 @@ use crate::supervise;
 const PAUSED: Duration = Duration::from_secs(30);
 
 const PATH: &str = "/org/mpris/MediaPlayer2";
+
+const TRACK_LIST: &str = "org.mpris.MediaPlayer2.TrackList";
+pub(crate) const PAGE_SIZE: usize = 2;
+// Tracks is a single array with no server-side pagination. Bound decoding of both replies.
+const MAX_QUEUE_BYTES: usize = 1024 * 1024;
 
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 
@@ -106,6 +114,8 @@ struct Player {
 
     // like "Spotify", read once, as a player keeps it
     identity: String,
+    has_track_list: bool,
+    can_control: bool,
 
     title: String,
     artist: String,
@@ -202,6 +212,8 @@ impl Player {
         Player {
             owner: owner.to_owned(),
             identity: identity.to_owned(),
+            has_track_list: false,
+            can_control: able("CanControl"),
             title: metadata.get("xesam:title").text().to_owned(),
 
             // MPRIS lists every artist, the island has room for one
@@ -357,6 +369,9 @@ enum Event {
 
     // the session bus came back, with players opened or closed while it was away
     Reconnected,
+    Disconnected,
+    QueueChanged(String),
+    QueueReady(u64, QueueView),
 
     // some owner's properties changed, which ones is read back in full
     Changed { owner: String },
@@ -412,6 +427,14 @@ pub enum Control {
 
     // move the player this many seconds, back when negative, as the timeline's keys ask
     SeekBy(String, i64),
+    Queue(u64, QueueAction),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum QueueAction {
+    Toggle,
+    Page(usize),
+    GoTo(String),
 }
 
 impl Event {
@@ -431,12 +454,14 @@ impl Event {
     }
 
     /*
-     * PropertiesChanged: interface, changed, invalidated. Only the Player interface on the MPRIS
-     * path counts; the rest of the session bus says nothing about media
+     * PropertiesChanged: interface, changed, invalidated. TrackList changes only invalidate the queue.
      */
     fn changed(sender: &str, path: &str, arguments: &[Value]) -> Option<Event> {
         let interface = arguments.first().map(Value::text);
 
+        if path == PATH && interface == Some(TRACK_LIST) {
+            return Some(Event::QueueChanged(sender.to_owned()));
+        }
         (path == PATH && interface == Some(PLAYER)).then(|| Event::Changed {
             owner: sender.to_owned(),
         })
@@ -541,6 +566,189 @@ impl Follower {
     }
 }
 
+// A page request can outlive a player, a surface visit or a TrackList signal.
+// Keep one read in flight and coalesce changes into the newest requested page.
+#[derive(Debug, Default)]
+struct Browser {
+    visit: u64,
+    target: Option<(String, u64)>,
+    revision: u64,
+    view: QueueView,
+    start: Option<usize>,
+    busy: bool,
+}
+
+impl Browser {
+    fn bind(&mut self, target: Option<(String, u64)>) {
+        if self.target != target {
+            self.target = target;
+            self.set(QueueView::Closed, None);
+        }
+    }
+
+    fn set(&mut self, view: QueueView, start: Option<usize>) {
+        self.revision += 1;
+        self.view = view;
+        self.start = start;
+    }
+
+    fn invalidate(&mut self, owner: &str) {
+        if self.target.as_ref().is_some_and(|(name, _)| name == owner)
+            && self.view != QueueView::Closed
+        {
+            self.set(QueueView::Loading, self.start);
+        }
+    }
+
+    fn ready(&mut self, revision: u64, view: QueueView) {
+        self.busy = false;
+        if self.revision == revision {
+            if let QueueView::Page { start, .. } = &view {
+                self.start = Some(*start);
+            }
+            self.view = view;
+        }
+    }
+
+    fn show(
+        &mut self,
+        player: Option<&Player>,
+        generation: Option<u64>,
+        visit: u64,
+    ) -> Option<Queue> {
+        // A close and reopen can both happen between follower ticks.
+        if self.visit != visit {
+            self.bind(None);
+            self.visit = visit;
+        }
+        let player = player.filter(|p| p.has_track_list && p.can_control);
+        self.bind(player.zip(generation).map(|(p, g)| (p.owner.clone(), g)));
+        let (owner, _) = self.target.as_ref()?;
+        if !self.busy && self.view == QueueView::Loading {
+            let owner = owner.clone();
+            let current = player?.track_id.clone();
+            let revision = self.revision;
+            let start = self.start;
+            self.busy = std::thread::Builder::new()
+                .name("media-queue".into())
+                .spawn(move || {
+                    let page = queue_page(&owner, current.as_deref(), start);
+                    send(Event::QueueReady(
+                        revision,
+                        page.unwrap_or(QueueView::Unavailable),
+                    ));
+                })
+                .is_ok();
+            if !self.busy {
+                self.view = QueueView::Unavailable;
+            }
+        }
+        Some(Queue {
+            visit,
+            revision: self.revision,
+            view: self.view.clone(),
+        })
+    }
+
+    fn action(
+        &mut self,
+        revision: u64,
+        action: &QueueAction,
+        generation: Option<u64>,
+    ) -> Option<(String, String)> {
+        let (owner, bus) = self.target.as_ref()?;
+        if self.revision != revision || Some(*bus) != generation {
+            return None;
+        }
+        match (action, &self.view) {
+            (QueueAction::Toggle, QueueView::Closed) => self.set(QueueView::Loading, None),
+            (QueueAction::Toggle, _) => self.set(QueueView::Closed, None),
+            (QueueAction::Page(start), QueueView::Page { total, .. }) if start < total => {
+                self.set(QueueView::Loading, Some(*start))
+            }
+            (QueueAction::GoTo(id), QueueView::Page { tracks, .. })
+                if tracks.iter().any(|track| track.id == *id) =>
+            {
+                return Some((owner.clone(), id.clone()));
+            }
+            _ => {}
+        }
+        None
+    }
+}
+
+fn queue_page(owner: &str, current: Option<&str>, start: Option<usize>) -> Option<QueueView> {
+    let bus = zbus::blocking::connection::Builder::session()
+        .ok()?
+        .method_timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let reply = bus
+        .call_method(
+            Some(owner),
+            PATH,
+            Some(PROPERTIES),
+            "Get",
+            &(TRACK_LIST, "Tracks"),
+        )
+        .ok()?;
+    if reply.body().len() > MAX_QUEUE_BYTES {
+        return None;
+    }
+    let value: OwnedValue = reply.body().deserialize().ok()?;
+    let ids = Vec::<OwnedObjectPath>::try_from(value).ok()?;
+    let total = ids.len();
+    let start = start.unwrap_or_else(|| {
+        ids.iter()
+            .position(|id| Some(id.as_str()) == current)
+            .unwrap_or(0)
+    });
+    let start = start.min(total.saturating_sub(1)) / PAGE_SIZE * PAGE_SIZE;
+    let ids = &ids[start..(start + PAGE_SIZE).min(total)];
+    let mut tracks = Vec::new();
+    if !ids.is_empty() {
+        let reply = bus
+            .call_method(
+                Some(owner),
+                PATH,
+                Some(TRACK_LIST),
+                "GetTracksMetadata",
+                &(ids,),
+            )
+            .ok()?;
+        if reply.body().len() > MAX_QUEUE_BYTES {
+            return None;
+        }
+        let metadata: Vec<HashMap<String, OwnedValue>> = reply.body().deserialize().ok()?;
+        for (offset, id) in ids.iter().enumerate() {
+            let fields = metadata.iter().find(|fields| {
+                let path = fields.get("mpris:trackid").map(|v| &**v);
+                matches!(path, Some(zbus::zvariant::Value::ObjectPath(path)) if path.as_str() == id.as_str())
+            })?;
+            let title = fields
+                .get("xesam:title")
+                .and_then(|v| <&str>::try_from(v).ok())
+                .unwrap_or("")
+                .trim();
+            let number = start + offset + 1;
+            let label = if title.is_empty() {
+                format!("Track {number}")
+            } else {
+                format!("{number}. {}", title.chars().take(128).collect::<String>())
+            };
+            tracks.push(QueueTrack {
+                id: id.to_string(),
+                label,
+            });
+        }
+    }
+    Some(QueueView::Page {
+        start,
+        total,
+        tracks,
+    })
+}
+
 // the Media Surface's side of the follower, idle while the Surface is closed
 #[derive(Debug, Default)]
 struct Watcher {
@@ -549,6 +757,8 @@ struct Watcher {
 
     // the chip page turned to, until it closes
     page: Option<usize>,
+
+    queue: Browser,
 
     // what Playback holds, so a tick that changes nothing does not write
     published: Option<Playback>,
@@ -577,11 +787,11 @@ impl Watcher {
     }
 
     // writes what the open Surface shows when it changed, and times the next tick
-    fn show(&mut self, players: &Players, watching: bool, now: Instant) {
-        if !watching {
+    fn show(&mut self, players: &Players, visit: Option<u64>, now: Instant) {
+        let Some(visit) = visit else {
             self.close();
             return;
-        }
+        };
 
         self.timings = IslandService::read().timings();
         let shown = self.shown(players);
@@ -650,6 +860,11 @@ impl Watcher {
                     .iter()
                     .map(|(name, player)| (name.clone(), player.identity.clone())),
             ),
+            queue: self.queue.show(
+                shown.map(|(_, player)| player),
+                Bus::session().generation(),
+                visit,
+            ),
             shown: deck,
             page: self.page,
         };
@@ -694,7 +909,7 @@ impl Watcher {
             }
 
             // asked of the bus by the follower, which knows where the player is
-            Control::SeekBy(..) => None,
+            Control::SeekBy(..) | Control::Queue(..) => None,
         }
     }
 
@@ -704,7 +919,10 @@ impl Watcher {
         self.selected = None;
         self.page = None;
         self.tick = None;
-        self.published = None;
+        if self.published.take().is_some_and(|p| p.queue.is_some()) {
+            Playback::write().queue = None;
+        }
+        self.queue.bind(None);
     }
 }
 
@@ -833,18 +1051,18 @@ fn send(event: Event) {
 }
 
 // watched, and still open; a closed Surface stops being watched until it draws again
-fn watching() -> bool {
+fn watching() -> Option<u64> {
     if !WATCHED.load(Ordering::Relaxed) {
-        return false;
+        return None;
     }
 
-    let open = IslandService::read().surface() == Some(Surface::Media);
-
-    if !open {
+    let island = IslandService::read();
+    if island.surface() != Some(Surface::Media) {
         WATCHED.store(false, Ordering::Relaxed);
+        return None;
     }
 
-    open
+    Some(island.visit())
 }
 
 /*
@@ -903,7 +1121,44 @@ fn follow_players(
         };
 
         match event {
+            Ok(Event::Disconnected) => {
+                players.open.clear();
+                players.active = None;
+                watcher.selected = None;
+                watcher.queue.bind(None);
+            }
+            Ok(Event::QueueChanged(owner)) => watcher.queue.invalidate(&owner),
+            Ok(Event::QueueReady(revision, view)) => watcher.queue.ready(revision, view),
+            Ok(Event::Control(Control::Queue(revision, action))) => {
+                if watching() == Some(watcher.queue.visit)
+                    && let Some((destination, id)) =
+                        watcher.queue.action(revision, &action, bus.generation())
+                    && let Some((name, player)) = watcher.shown(players)
+                    && player.owner == destination
+                    && owner(bus, name).as_ref() == Some(&destination)
+                    && watcher.queue.target.as_ref().map(|(_, g)| *g) == bus.generation()
+                {
+                    let name = name.clone();
+                    let result = bus.try_call(
+                        &destination,
+                        PATH,
+                        TRACK_LIST,
+                        "GoTo",
+                        &[Argument::Path(id)],
+                    );
+                    watcher.queue.set(
+                        if result.is_ok() {
+                            QueueView::Closed
+                        } else {
+                            QueueView::Unavailable
+                        },
+                        None,
+                    );
+                    refresh(bus, players, &name);
+                }
+            }
             Ok(Event::Reconnected) => {
+                watcher.queue.bind(None);
                 let mut open = BTreeMap::new();
                 for name in names(bus) {
                     if let Some(owner) = owner(bus, &name) {
@@ -989,7 +1244,7 @@ fn follow_players(
             Ok(Event::LyricSeek(target, to)) => {
                 let mode = config::get().lyrics;
                 if mode != LyricsSource::Off
-                    && watching()
+                    && watching().is_some()
                     && let Some((name, player)) = watcher.shown(players)
                     && player.can_seek
                     && to < player.timeline.length
@@ -1013,7 +1268,7 @@ fn follow_players(
                 }
             }
             Err(RecvTimeoutError::Timeout) => {
-                if let Some(name) = watcher.poll(players, watching(), Instant::now()) {
+                if let Some(name) = watcher.poll(players, watching().is_some(), Instant::now()) {
                     refresh(bus, players, &name);
                 }
             }
@@ -1175,13 +1430,13 @@ fn signal_rule(
 fn feed(bus: Bus) -> &'static Feed {
     FEED.get_or_init(|| {
         let (send, events) = mpsc::channel();
-        let mut guards = Vec::with_capacity(3);
+        let mut guards = Vec::with_capacity(4);
 
         if let Some(owner_rule) = signal_rule("/org/freedesktop/DBus", DBUS, "NameOwnerChanged") {
             let owner_send = send.clone();
             guards.push(
                 bus.watch_signals(owner_rule, true, move |event| match event {
-                    SignalEvent::Disconnected => true,
+                    SignalEvent::Disconnected => owner_send.send(Event::Disconnected).is_ok(),
                     SignalEvent::Reconnected => owner_send.send(Event::Reconnected).is_ok(),
                     SignalEvent::Signal(signal) => match Event::owner(signal.arguments()) {
                         Some(ev) => owner_send.send(ev).is_ok(),
@@ -1204,6 +1459,22 @@ fn feed(bus: Bus) -> &'static Feed {
                     SignalEvent::Disconnected | SignalEvent::Reconnected => true,
                 }),
             );
+        }
+
+        if let Ok(rule) = MatchRule::builder()
+            .msg_type(Type::Signal)
+            .path(PATH)
+            .and_then(|rule| rule.interface(TRACK_LIST))
+        {
+            let queue_send = send.clone();
+            guards.push(bus.watch_signals(rule.build(), false, move |event| {
+                match event {
+                    SignalEvent::Signal(signal) => queue_send
+                        .send(Event::QueueChanged(signal.sender().to_owned()))
+                        .is_ok(),
+                    _ => true,
+                }
+            }));
         }
 
         if let Some(seeked_rule) = signal_rule(PATH, PLAYER, "Seeked") {
@@ -1273,12 +1544,14 @@ fn owner(bus: Bus, name: &str) -> Option<String> {
 fn read(bus: Bus, owner: &str) -> Player {
     let identity = get_all(bus, owner, ROOT);
 
-    Player::of(
+    let mut player = Player::of(
         owner,
         identity.get("Identity").text(),
         &get_all(bus, owner, PLAYER),
         Instant::now(),
-    )
+    );
+    player.has_track_list = identity.get("HasTrackList").bool();
+    player
 }
 
 // an open player read again, keeping who it is
@@ -1293,7 +1566,9 @@ fn refresh_with(players: &mut Players, name: &str, fetch: impl FnOnce(&str) -> V
 
     // The well-known name may already belong to a replacement while its signal is queued.
     let properties = fetch(&player.owner);
+    let has_track_list = player.has_track_list;
     *player = Player::of(&player.owner, &player.identity, &properties, Instant::now());
+    player.has_track_list = has_track_list;
 }
 
 /*
@@ -1403,6 +1678,87 @@ mod tests {
         properties.insert(String::from("Metadata"), Value::Map(map(metadata)));
 
         Player::of(":1.2", "mpv", &Value::Map(properties), Instant::now())
+    }
+
+    #[test]
+    fn queue_reopen_hides_the_snapshot_and_invalidates_pending_actions() {
+        let mut browser = Browser::default();
+        let mut p = player(&[("CanControl", Value::Bool(true))], &[]);
+        p.has_track_list = true;
+        let closed = browser.show(Some(&p), Some(1), 7).unwrap();
+        browser.action(closed.revision, &QueueAction::Toggle, Some(1));
+        let revision = browser.revision;
+        browser.ready(
+            revision,
+            QueueView::Page {
+                start: 0,
+                total: 1,
+                tracks: vec![QueueTrack {
+                    id: "/song".into(),
+                    label: "Private title".into(),
+                }],
+            },
+        );
+        let published = Playback {
+            queue: browser.show(Some(&p), Some(1), 7),
+            ..Playback::default()
+        };
+        assert!(published.for_visit(Some(7)).queue.is_some());
+        assert!(published.for_visit(None).queue.is_none());
+        assert!(published.for_visit(Some(8)).queue.is_none());
+        let reopened = browser.show(Some(&p), Some(1), 8).unwrap();
+        assert_eq!(reopened.view, QueueView::Closed);
+        assert_ne!(reopened.revision, revision);
+        browser.ready(revision, QueueView::Unavailable);
+        browser.action(revision, &QueueAction::Toggle, Some(1));
+        assert_eq!(browser.view, QueueView::Closed);
+    }
+
+    #[test]
+    fn queue_actions_require_a_live_owner_generation_and_visible_track() {
+        let mut browser = Browser::default();
+        let mut p = player(&[("CanControl", Value::Bool(true))], &[]);
+        assert_eq!(browser.show(Some(&p), Some(1), 7), None);
+        p.has_track_list = true;
+        let closed = browser.show(Some(&p), Some(1), 7).unwrap();
+        assert_eq!(
+            browser.action(closed.revision, &QueueAction::Toggle, Some(1)),
+            None
+        );
+        assert_eq!(browser.view, QueueView::Loading);
+        let revision = browser.revision;
+        browser.ready(
+            revision,
+            QueueView::Page {
+                start: 0,
+                total: 1,
+                tracks: vec![QueueTrack {
+                    id: "/song".into(),
+                    label: "Song".into(),
+                }],
+            },
+        );
+        let jump = QueueAction::GoTo("/song".into());
+        assert_eq!(
+            browser.action(revision, &jump, Some(1)),
+            Some((p.owner.clone(), "/song".into()))
+        );
+        assert_eq!(browser.action(revision, &jump, Some(2)), None);
+        assert_eq!(
+            browser.action(revision, &QueueAction::GoTo("/other".into()), Some(1)),
+            None
+        );
+        browser.invalidate(&p.owner);
+        assert_eq!(browser.action(revision, &jump, Some(1)), None);
+        let stale = browser.revision;
+        p.owner = ":1.3".into();
+        assert_eq!(
+            browser.show(Some(&p), Some(1), 7).unwrap().view,
+            QueueView::Closed
+        );
+        browser.ready(stale, QueueView::Unavailable);
+        assert_eq!(browser.view, QueueView::Closed);
+        assert_eq!(browser.show(Some(&p), None, 7), None);
     }
 
     #[test]
