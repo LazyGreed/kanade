@@ -600,9 +600,9 @@ fn tile(
             }
             return Some(Box::new(
                 Rectangle::new()
-                    .identity(("quick-tile", tile.name()))
                     .width(width)
                     .height(SWITCH)
+                    .identity(("quick-tile", tile.name()))
                     .radius(theme::panel_radius(SWITCH / 2.0))
                     .fill(theme::island().surface_container)
                     .align_child(Center, Center)
