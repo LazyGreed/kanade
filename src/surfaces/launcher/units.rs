@@ -1,6 +1,6 @@
 /*
  * fixed conversion units need no network; temperatures convert through Celsius and customary
- * volumes are US measures. Match whole names case-insensitively (`m` never matches `cm`)
+ * volumes are US measures. Match whole names, preserving case where it changes the scale.
  */
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,9 +119,17 @@ pub(super) const UNITS: &[Unit] = &[
     unit(&["wk", "week", "weeks"], Time, 604_800.0),
     unit(&["µs", "us", "microsecond", "microseconds"], Time, 1e-6),
     unit(&["ns", "nanosecond", "nanoseconds"], Time, 1e-9),
-    unit(&["bit", "bits"], Data, 0.125),
+    unit(&["bit", "bits", "b"], Data, 0.125),
+    unit(&["kb", "Kb", "kilobit", "kilobits"], Data, 1e3 / 8.0),
+    unit(&["Mb", "megabit", "megabits"], Data, 1e6 / 8.0),
+    unit(&["Gb", "gigabit", "gigabits"], Data, 1e9 / 8.0),
+    unit(&["Tb", "terabit", "terabits"], Data, 1e12 / 8.0),
+    unit(&["Kib", "kibibit", "kibibits"], Data, 128.0),
+    unit(&["Mib", "mebibit", "mebibits"], Data, 131_072.0),
+    unit(&["Gib", "gibibit", "gibibits"], Data, 134_217_728.0),
+    unit(&["Tib", "tebibit", "tebibits"], Data, 137_438_953_472.0),
     unit(&["B", "byte", "bytes"], Data, 1.0),
-    unit(&["KB", "kilobyte", "kilobytes"], Data, 1e3),
+    unit(&["KB", "kB", "kilobyte", "kilobytes"], Data, 1e3),
     unit(&["MB", "megabyte", "megabytes"], Data, 1e6),
     unit(&["GB", "gigabyte", "gigabytes"], Data, 1e9),
     unit(&["TB", "terabyte", "terabytes"], Data, 1e12),
@@ -129,12 +137,16 @@ pub(super) const UNITS: &[Unit] = &[
     unit(&["MiB", "mebibyte", "mebibytes"], Data, 1_048_576.0),
     unit(&["GiB", "gibibyte", "gibibytes"], Data, 1_073_741_824.0),
     unit(&["TiB", "tebibyte", "tebibytes"], Data, 1_099_511_627_776.0),
-    unit(&["bps", "bit/s", "bits/s"], DataRate, 1.0),
-    unit(&["kbps", "kbit/s"], DataRate, 1e3),
-    unit(&["Mbps", "Mbit/s"], DataRate, 1e6),
-    unit(&["Gbps", "Gbit/s"], DataRate, 1e9),
-    unit(&["MB/s", "megabytes/s"], DataRate, 8e6),
-    unit(&["MiB/s", "mebibytes/s"], DataRate, 8_388_608.0),
+    unit(&["bps", "b/s", "bit/s", "bits/s"], DataRate, 1.0),
+    unit(&["kbps", "Kbps", "kb/s", "Kb/s", "kbit/s"], DataRate, 1e3),
+    unit(&["Mbps", "Mb/s", "Mbit/s", "megabits/s"], DataRate, 1e6),
+    unit(&["Gbps", "Gb/s", "Gbit/s"], DataRate, 1e9),
+    unit(&["Mib/s", "Mibps", "Mibit/s", "mebibits/s"], DataRate, 1_048_576.0),
+    unit(&["B/s", "Bps", "byte/s", "bytes/s"], DataRate, 8.0),
+    unit(&["kB/s", "KB/s", "kBps", "KBps"], DataRate, 8e3),
+    unit(&["MB/s", "MBps", "megabytes/s"], DataRate, 8e6),
+    unit(&["GB/s", "GBps"], DataRate, 8e9),
+    unit(&["MiB/s", "MiBps", "mebibytes/s"], DataRate, 8_388_608.0),
     unit(&["J", "joule", "joules"], Energy, 1.0),
     unit(&["kJ", "kilojoule", "kilojoules"], Energy, 1000.0),
     unit(&["Wh", "watt hour", "watt hours"], Energy, 3600.0),
@@ -162,9 +174,16 @@ pub(super) const UNITS: &[Unit] = &[
     unit(&["K", "kelvin"], Temperature, 1.0),
 ];
 
-fn matches_name(input: &str, known: &str) -> bool {
+fn matches_name(input: &str, known: &str, dimension: Dimension) -> bool {
     match known {
-        "mHz" | "MHz" => input == known,
+        "mHz" | "MHz" | "Mbit/s" => input == known,
+        "mm" | "mg" | "mL" | "ms" => input.starts_with('m') && input.eq_ignore_ascii_case(known),
+        _ if dimension == Data && known.ends_with(['b', 'B']) => input == known,
+        _ if dimension == DataRate
+            && (known.ends_with("ps") || known.trim_end_matches("/s").ends_with(['b', 'B'])) =>
+        {
+            input == known
+        }
         _ if input.is_ascii() && known.is_ascii() => input.eq_ignore_ascii_case(known),
         _ => input.to_lowercase() == known.to_lowercase(),
     }
@@ -174,9 +193,11 @@ fn matches_name(input: &str, known: &str) -> bool {
 pub fn named(name: &str) -> Option<&'static Unit> {
     let name = name.trim();
 
-    UNITS
-        .iter()
-        .find(|unit| unit.names.iter().any(|known| matches_name(name, known)))
+    UNITS.iter().find(|unit| {
+        unit.names
+            .iter()
+            .any(|known| matches_name(name, known, unit.dimension))
+    })
 }
 
 /*
@@ -189,7 +210,7 @@ pub fn ending(text: &str) -> Option<(&str, &'static Unit)> {
         .flat_map(|unit| unit.names.iter().map(move |name| (name, unit)))
         .filter_map(|(name, unit)| {
             let (before, suffix) = text.split_at_checked(text.len().checked_sub(name.len())?)?;
-            if !matches_name(suffix, name) {
+            if !matches_name(suffix, name, unit.dimension) {
                 return None;
             }
 
@@ -245,8 +266,8 @@ mod tests {
             for name in unit.names {
                 let matches = UNITS
                     .iter()
-                    .flat_map(|unit| unit.names)
-                    .filter(|known| matches_name(name, known))
+                    .flat_map(|unit| unit.names.iter().map(move |known| (known, unit.dimension)))
+                    .filter(|(known, dimension)| matches_name(name, known, *dimension))
                     .count();
                 assert_eq!(matches, 1, "{name} must identify exactly one unit");
             }
@@ -290,9 +311,9 @@ mod tests {
         near(converted(1.0, "kn", "km/h"), 1.852);
         near(converted(90.0, "min", "h"), 1.5);
         near(converted(1.0, "wk", "d"), 7.0);
-        near(converted(1.0, "gib", "mib"), 1024.0);
-        near(converted(1.0, "gb", "mb"), 1000.0);
-        near(converted(8.0, "bits", "b"), 1.0);
+        near(converted(1.0, "GiB", "MiB"), 1024.0);
+        near(converted(1.0, "GB", "MB"), 1000.0);
+        near(converted(8.0, "bits", "B"), 1.0);
         near(converted(1.0, "ha", "m²"), 10_000.0);
         near(converted(1.0, "acre", "ft2"), 43_560.0);
         near(converted(1.0, "mi2", "acres"), 640.0);
@@ -305,6 +326,41 @@ mod tests {
         near(converted(-40.0, "°f", "°c"), -40.0);
         near(converted(0.0, "celsius", "k"), 273.15);
         near(converted(0.0, "k", "f"), -459.67);
+    }
+
+    #[test]
+    fn data_symbols_keep_bit_and_byte_case_on_both_sides() {
+        for (bits, bytes) in [
+            ("b", "B"),
+            ("kb", "kB"),
+            ("Mb", "MB"),
+            ("Mib", "MiB"),
+            ("b/s", "B/s"),
+            ("kbps", "kBps"),
+            ("Mb/s", "MB/s"),
+            ("Mbps", "MBps"),
+            ("Gb/s", "GB/s"),
+            ("Mib/s", "MiB/s"),
+        ] {
+            for (source, target, expected) in [(bits, bytes, 0.125), (bytes, bits, 8.0)] {
+                let query = format!("1 {source}");
+                let (before, from) = ending(&query).unwrap();
+                assert_eq!(before, "1 ");
+                near(convert(1.0, from, named(target).unwrap()), expected);
+            }
+        }
+        let (_, from) = ending("1 Mb/s").unwrap();
+        near(convert(1.0, from, named("Mbps").unwrap()), 1.0);
+        near(converted(1.0, "Mbps", "Mb/s"), 1.0);
+        near(converted(1.0, "MEGABYTES", "megabits"), 8.0);
+    }
+
+    #[test]
+    fn mega_is_never_read_as_milli() {
+        for symbol in ["Mm", "Mg", "ML", "Ms"] {
+            assert!(named(symbol).is_none());
+            assert!(ending(&format!("1 {symbol}")).is_none());
+        }
     }
 
     #[test]
