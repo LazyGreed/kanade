@@ -11,7 +11,8 @@ use std::thread;
 use std::time::Duration;
 
 use kanade_runtime::service::Service;
-use kanade_runtime::{Key, Rectangle};
+use kanade_runtime::ui::{Role, Semantics};
+use kanade_runtime::{Center, Key, Rectangle, Text, Widget};
 
 use super::pad::{self, Focus};
 use super::store;
@@ -22,6 +23,7 @@ use crate::sources::capture::{self, Mode};
 use crate::sources::compositor::{self, CaptureCapabilities, WindowCapture};
 use crate::sources::live;
 use crate::sources::recording::{self, Audio, Request, Standing, Start, Target};
+use crate::theme;
 
 // the island's collapse and the compositor's frame after it, so a screenshot does not catch it
 pub const CLEAR: Duration = Duration::from_millis(400);
@@ -38,6 +40,9 @@ enum At {
     // taken up again
     Area,
     Window,
+    Warn,
+    Cancel,
+    Confirm,
     Sound,
     Pause,
     Resume,
@@ -65,7 +70,13 @@ impl Service for Focus<At> {
 }
 
 // the targets: the tiles, the last one ending the recording while it runs, then the pills
-fn grid(standing: &Standing, caps: CaptureCapabilities) -> Vec<Vec<(At, f32)>> {
+fn grid(standing: &Standing, caps: CaptureCapabilities, focus: &Focus<At>) -> Vec<Vec<(At, f32)>> {
+    if standing.path.is_none()
+        && caps.window == WindowCapture::FixedRegion
+        && matches!(focus.ring.at, Some(At::Cancel | At::Confirm))
+    {
+        return vec![vec![(At::Cancel, 0.25), (At::Confirm, 0.75)]];
+    }
     let recording = standing.path.is_some();
     let mut tiles = vec![
         At::Shot(Mode::Area),
@@ -77,11 +88,17 @@ fn grid(standing: &Standing, caps: CaptureCapabilities) -> Vec<Vec<(At, f32)>> {
     if caps.window == WindowCapture::Unavailable {
         tiles.retain(|at| *at != At::Shot(Mode::Window));
     }
+    if standing.elapsed_secs.is_none() {
+        tiles.retain(|at| *at != At::Stop);
+    }
     if !caps.focused_output {
         tiles.retain(|at| *at != At::Record);
     }
     let pills = match (recording, standing.pausable, standing.paused) {
         (false, ..) if caps.window == WindowCapture::Unavailable => vec![At::Area, At::Sound],
+        (false, ..) if caps.window == WindowCapture::FixedRegion => {
+            vec![At::Area, At::Warn, At::Sound]
+        }
         (false, ..) => vec![At::Area, At::Window, At::Sound],
         (true, true, true) => vec![At::Resume],
         (true, true, false) => vec![At::Pause],
@@ -116,10 +133,21 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
     }
 
     let caps = compositor::active().capture();
-    let mut grid = grid(&standing, caps);
-    let ring = open
-        .then(|| Focus::<At>::read().of(visit, held).ring(&grid))
-        .flatten();
+    let focus = Focus::<At>::read().of(visit, held);
+    let mut grid = grid(&standing, caps, &focus);
+    let ring = open.then(|| focus.ring(&grid)).flatten();
+
+    if grid[0][0].0 == At::Cancel {
+        let line = "The region won’t follow the window";
+        let note = "Anything covering it will also be recorded.";
+        let warning = pad::noted(Icon::Camera, line.into(), vec![note.into()]).semantics(|| {
+            Semantics::new(Role::Region, "fixed-region-warning").label(format!("{line}. {note}"))
+        });
+        return pad::frame(
+            "Record a fixed region?",
+            pad::stacked(warning, pad::pills(pills(&grid[0], ring))),
+        );
+    }
 
     let width = pad::tile_width(grid[0].len());
 
@@ -140,30 +168,59 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
         })
         .collect();
 
-    let Some(pills) = grid.pop() else {
-        return pad::frame("Capture", pad::tiles(tiles));
-    };
+    if standing.path.is_some() && standing.elapsed_secs.is_none() {
+        return pad::frame("Saving recording…", pad::tiles(tiles));
+    }
+    let mut row = grid
+        .pop()
+        .map(|targets| pills(&targets, ring))
+        .unwrap_or_default();
+    if let Some(seconds) = standing.elapsed_secs {
+        let line = status(seconds, standing.paused);
+        row.insert(
+            0,
+            Box::new(
+                Rectangle::new()
+                    .width(pad::tile_width(row.len() + 1))
+                    .height(pad::PILL)
+                    .align_child(Center, Center)
+                    .semantics(|| {
+                        Semantics::new(Role::Region, "recording-status").label(line.clone())
+                    })
+                    .child(
+                        Text::new(line)
+                            .size(theme::text::LABEL)
+                            .color(theme::island().on_surface)
+                            .weight(theme::text::SEMIBOLD),
+                    ),
+            ),
+        );
+    }
+    pad::frame("Capture", pad::tiled(tiles, pad::pills(row)))
+}
 
-    let pills = pad::pills(
-        pills
-            .into_iter()
-            .map(|(at, _)| {
-                Box::new(pad::pill(
-                    node(at),
-                    label(at),
-                    ring == Some(at),
-                    move || click(at),
-                )) as _
-            })
-            .collect(),
-    );
-
-    let title = if standing.path.is_none() && caps.window == WindowCapture::FixedRegion {
-        "Rec Window captures a fixed region"
+fn status(seconds: u64, paused: bool) -> String {
+    let state = if paused { "Paused" } else { "Recording" };
+    let minutes = seconds / 60;
+    let seconds = seconds % 60;
+    if minutes >= 60 {
+        format!("{state}  {}:{:02}:{seconds:02}", minutes / 60, minutes % 60)
     } else {
-        "Capture"
-    };
-    pad::frame(title, pad::tiled(tiles, pills))
+        format!("{state}  {minutes:02}:{seconds:02}")
+    }
+}
+
+fn pills(row: &[(At, f32)], ring: Option<At>) -> Vec<Box<dyn Widget>> {
+    row.iter()
+        .map(|&(at, _)| {
+            Box::new(pad::pill(
+                node(at),
+                label(at),
+                ring == Some(at),
+                move || click(at),
+            )) as _
+        })
+        .collect()
 }
 
 // what `kanade ui` names its tile
@@ -176,7 +233,9 @@ fn node(at: At) -> &'static str {
         At::Record => "record",
         At::Stop => "stop",
         At::Area => "record-area",
-        At::Window => "record-window",
+        At::Window | At::Warn => "record-window",
+        At::Cancel => "cancel",
+        At::Confirm => "confirm-record-window",
         At::Sound => "audio",
         At::Pause => "pause",
         At::Resume => "resume",
@@ -191,7 +250,7 @@ fn look(at: At) -> (Icon, &'static str) {
         At::Color => (Icon::Palette, "Color"),
         At::Record => (Icon::Camera, "Record"),
         At::Stop => (Icon::Dismiss, "Stop"),
-        At::Area | At::Window | At::Sound | At::Pause | At::Resume => {
+        _ => {
             unreachable!("a pill is not a tile")
         }
     }
@@ -201,7 +260,9 @@ fn look(at: At) -> (Icon, &'static str) {
 fn label(at: At) -> &'static str {
     match at {
         At::Area => "Rec Area",
-        At::Window => "Rec Window",
+        At::Window | At::Warn => "Rec Window",
+        At::Cancel => "Cancel",
+        At::Confirm => "Record region",
         At::Sound => Chosen::read().0.choice(),
         At::Pause => "Pause",
         At::Resume => "Resume",
@@ -216,9 +277,12 @@ pub fn key(monitor: &str, key: Key) -> bool {
         Surface::Capture,
         key,
         || {
+            let island = IslandService::read();
+            let focus = Focus::<At>::read().of(island.visit(), island.held(monitor));
             grid(
-                &recording::standing(&IslandService::read()),
+                &recording::standing(&island),
                 compositor::active().capture(),
+                &focus,
             )
         },
         press,
@@ -229,12 +293,7 @@ fn click(at: At) {
     pad::click(Surface::Capture, at, press);
 }
 
-/*
- * `at` pressed. Every press closes the Surface, which the capture then shows its result on: a
- * screenshot is taken once it is gone, off the draw thread; the recorder is told on it, which
- * must be it
- */
-fn press(focus: Focus<At>, at: At) -> Focus<At> {
+fn press(mut focus: Focus<At>, at: At) -> Focus<At> {
     match at {
         At::Shot(mode) => {
             pad::close();
@@ -270,8 +329,10 @@ fn press(focus: Focus<At>, at: At) -> Focus<At> {
                 audio: Chosen::read().0,
             }));
         }
-        // the focused window, which the Surface is not: it is the island's, not a window of niri's
-        At::Window => {
+        // Keep confirmation in the visit’s ring so closing the surface discards it.
+        At::Warn => focus.ring = focus.ring.onto(At::Cancel),
+        At::Cancel => focus.ring = focus.ring.onto(At::Warn),
+        At::Window | At::Confirm => {
             pad::close();
             recording::press(Request::Start(Start {
                 target: Target::Window(None),
@@ -337,13 +398,66 @@ mod tests {
                 caps.window == WindowCapture::FixedRegion,
                 backend == Compositor::Umbriel
             );
-            let grid = grid(&Standing::default(), caps);
+            let grid = grid(&Standing::default(), caps, &Focus::default());
             let has = |target| grid.iter().flatten().any(|(at, _)| *at == target);
-            for target in [At::Shot(Mode::Window), At::Window, At::Record] {
+            assert_eq!(has(At::Window), backend == Compositor::Niri);
+            assert_eq!(has(At::Warn), backend == Compositor::Umbriel);
+            for target in [At::Shot(Mode::Window), At::Record] {
                 assert_eq!(has(target), backend != Compositor::None);
             }
             assert!(has(At::Color) && has(At::Area));
         }
+    }
+
+    #[test]
+    fn fixed_window_requires_confirmation_and_cancel_returns_to_capture() {
+        let caps = compositor::Compositor::Umbriel.capture();
+        let targets = |focus: &Focus<At>| grid(&Standing::default(), caps, focus);
+        let focus = Focus::<At>::default().of(1, true);
+        let initial = targets(&focus);
+        let warning = press(focus, At::Warn);
+        let choices = targets(&warning);
+        assert_eq!(warning.ring(&choices), Some(At::Cancel));
+        assert_eq!(targets(&warning.of(2, true)), initial);
+        let (confirm, _) = warning.clone().step(Key::Right, &choices).unwrap();
+        assert_eq!(
+            confirm.step(Key::Enter, &choices).unwrap().1,
+            Some(At::Confirm)
+        );
+        let (focus, action) = warning.step(Key::Enter, &choices).unwrap();
+        let cancelled = press(focus, action.unwrap());
+        assert_eq!(targets(&cancelled), initial);
+        assert_eq!(cancelled.ring(&initial), Some(At::Warn));
+    }
+
+    #[test]
+    fn recording_controls_follow_the_clock_and_joiner() {
+        let caps = compositor::Compositor::Umbriel.capture();
+        let controls = |standing: &Standing| {
+            grid(standing, caps, &Focus::default())
+                .into_iter()
+                .flatten()
+                .map(|(at, _)| at)
+                .filter(|at| !matches!(at, At::Shot(_) | At::Color))
+                .collect::<Vec<_>>()
+        };
+        let mut standing = Standing {
+            path: Some("take.mp4".into()),
+            elapsed_secs: Some(0),
+            ..Standing::default()
+        };
+        assert_eq!(controls(&standing), [At::Stop]);
+        assert_eq!(status(0, false), "Recording  00:00");
+        standing.pausable = true;
+        assert_eq!(controls(&standing), [At::Stop, At::Pause]);
+        standing.paused = true;
+        assert_eq!(controls(&standing), [At::Stop, At::Resume]);
+        assert_eq!(status(3723, true), "Paused  1:02:03");
+        let saving = Standing {
+            path: standing.path,
+            ..Standing::default()
+        };
+        assert!(controls(&saving).is_empty());
     }
 
     // a press on the audio pill once read and wrote its service in one statement, which waits forever
