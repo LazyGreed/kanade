@@ -35,6 +35,7 @@ use crate::theme;
 mod artwork;
 mod bar;
 mod covered;
+mod dismiss;
 mod entrance;
 mod forms;
 mod hud;
@@ -617,6 +618,10 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         None
     };
     let cover = artwork::shared(&island, &monitor.name, body_rect, compact.as_ref(), now);
+    let grip = content[1]
+        .as_ref()
+        .is_some_and(|(shown, opacity)| shown.presentation == presentation && *opacity >= LIVE)
+        && island.can_dismiss(&monitor.name);
     let (holder, room) = form_holder(
         &island,
         monitor,
@@ -670,6 +675,16 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         hud(&island, monitor, body_rect, hang, now).map_or_else(nothing, |hud| Box::new(hud) as _),
     );
 
+    if grip {
+        layers.push(Box::new(dismiss::grip(
+            &monitor.name,
+            body_rect,
+            hang.edge,
+            ready_visit,
+            island.dismissing(&monitor.name),
+        )));
+    }
+
     let mut body = Rectangle::new()
         .width(body_rect.width)
         .height(body_rect.height)
@@ -711,10 +726,10 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             .child(Stack::new(shadow)),
     )];
 
-    let mut badge = None;
+    let mut badges = Vec::new();
     if !island.overview() {
         let (dots, overflow) = satellites(
-            island.satellites(&monitor.name),
+            (island.satellites(&monitor.name), &frame),
             &monitor.name,
             body_rect,
             hang,
@@ -723,7 +738,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             now,
         );
         under.extend(dots);
-        badge = overflow.map(|at| scene.in_window(at));
+        badges.extend(overflow.into_iter().map(|at| scene.in_window(at)));
     }
 
     let mut layers = vec![canvas_at(vec![
@@ -743,23 +758,6 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
             .map(|(laid, shell)| dock_icons(laid, shell, origin, area, track)),
     );
 
-    if let Some(at) = badge {
-        let output = monitor.name.clone();
-        layers.push(Box::new(
-            Rectangle::new()
-                .width(at.width)
-                .height(at.height)
-                .translate(at.x, at.y)
-                .identity(("overflow", &output))
-                .cursor(kanade_runtime::Cursor::Pointer)
-                .semantics(|| Semantics::new(Role::Button, "Show next hidden activity"))
-                .on_click(move |button| {
-                    if button == Button::Left {
-                        IslandService::write().reveal_overflow(&output, Instant::now());
-                    }
-                }),
-        ));
-    }
     let window = scene.window();
 
     let mut content = Rectangle::new()
@@ -791,7 +789,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     let reach: Vec<_> = scene
         .reach(pose, still)
         .into_iter()
-        .chain(badge)
+        .chain(badges)
         .map(input_area)
         .collect();
 

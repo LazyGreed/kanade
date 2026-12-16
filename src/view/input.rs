@@ -126,6 +126,10 @@ pub(crate) fn pin() {
 pub fn key(monitor: &str, key: Key) {
     // a key held to confirm ends with the next key, which may start another
     surfaces::confirm::release();
+    if key == Key::Escape && IslandService::read().dismissing(monitor) {
+        IslandService::write().end_dismiss(monitor, false, Instant::now());
+        return;
+    }
     if key == Key::Escape && IslandService::read().pulling(monitor) {
         IslandService::write().end_pull(monitor, false, Instant::now());
     }
@@ -275,6 +279,14 @@ mod tests {
             IslandService::read().presentation(monitor),
             Presentation::Expanded(Surface::Controls)
         );
+
+        let visit = IslandService::read().visit();
+        IslandService::write().begin_dismiss(monitor, visit, now);
+        assert!(IslandService::read().dismissing(monitor));
+        key(monitor, Key::Escape);
+        assert!(!IslandService::read().dismissing(monitor));
+        IslandService::write().end_dismiss(monitor, true, now);
+        assert!(IslandService::read().expanded(monitor));
 
         dismiss(monitor);
         assert!(!IslandService::read().expanded(monitor));

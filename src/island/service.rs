@@ -145,6 +145,16 @@ struct Pull {
     commit: bool,
 }
 
+#[derive(Clone)]
+struct DismissDrag {
+    visit: u64,
+    edge: geometry::Edge,
+    distance: f32,
+    aligned: bool,
+    sampled: Instant,
+    velocity: f32,
+}
+
 #[derive(Clone, Default)]
 struct Island {
     // A selection belongs to one output and survives short interruptions.
@@ -193,7 +203,8 @@ struct Island {
     compact_from: Option<f32>,
 
     pull: Option<Pull>,
-    stretch: Option<Spring<1>>,
+    dismiss: Option<DismissDrag>,
+    stretch: Option<Spring<2>>,
 
     // none until the first morph; each body axis keeps its own position and velocity
     shape: Option<Body>,
