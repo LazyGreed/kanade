@@ -186,21 +186,7 @@ fn follow() {
         if !titles {
             ledger.drop_titles();
         }
-        let mut fire = false;
-
-        if notes.is_empty() {
-            fire |= ledger.account(now, limit, local_date);
-        } else {
-            for note in notes {
-                match note {
-                    Note::Apps(event) => fire |= ledger.note(event, now, titles, limit, local_date),
-                    Note::Control(action) => {
-                        ledger.control(action, now, local_date);
-                        fire = false;
-                    }
-                }
-            }
-        }
+        let fire = ledger.batch(notes, now, titles, limit, local_date);
 
         if ledger.dirty {
             ledger.dirty = !path().is_some_and(|path| save(&path, &ledger, titles));
@@ -374,13 +360,46 @@ fn win_of(window: &AppWindow, titles: bool) -> Win {
 }
 
 impl Ledger {
-    fn control(&mut self, action: Control, now: i64, date_of: impl Fn(i64) -> NaiveDate) {
+    fn batch(
+        &mut self,
+        notes: Vec<Note>,
+        now: i64,
+        titles: bool,
+        limit: u64,
+        date_of: impl Fn(i64) -> NaiveDate,
+    ) -> bool {
+        if notes.is_empty() {
+            return self.account(now, limit, date_of);
+        }
+        let mut fire = false;
+        for note in notes {
+            match note {
+                Note::Apps(event) => fire |= self.note(event, now, titles, limit, &date_of),
+                Note::Control(action) => {
+                    if matches!(action, Control::Clear) {
+                        fire = false;
+                    }
+                    fire |= self.control(action, now, limit, &date_of);
+                }
+            }
+        }
+        fire
+    }
+
+    fn control(
+        &mut self,
+        action: Control,
+        now: i64,
+        limit: u64,
+        date_of: impl Fn(i64) -> NaiveDate,
+    ) -> bool {
+        let mut fire = false;
         match action {
             Control::Pause(true) => {
-                self.account(now, 0, &date_of);
+                fire = self.account(now, limit, &date_of);
                 self.paused = true;
             }
-            Control::Pause(false) if !self.paused => return,
+            Control::Pause(false) if !self.paused => return false,
             Control::Pause(false) => self.paused = false,
             Control::Clear => {
                 self.days.clear();
@@ -393,6 +412,7 @@ impl Ledger {
         }
         self.focus(self.focused, now, &date_of);
         self.dirty = true;
+        fire
     }
 
     fn note(
@@ -923,6 +943,53 @@ mod tests {
     }
 
     #[test]
+    fn pausing_at_the_limit_fires_once_in_either_event_order() {
+        for pause_first in [true, false] {
+            let mut ledger = Ledger::default();
+            ledger.note(
+                AppHeard::Opened(window(1, "term", None, true)),
+                0,
+                false,
+                60,
+                utc,
+            );
+            let pause = Note::Control(Control::Pause(true));
+            let focus = Note::Apps(AppHeard::Focused(Some(1)));
+            let mut notes = if pause_first {
+                vec![pause, focus]
+            } else {
+                vec![focus, pause]
+            };
+            notes.push(Note::Control(Control::Pause(false)));
+
+            assert!(ledger.batch(notes, 60, false, 60, utc));
+            assert_eq!(ledger.seconds(utc(0)), 60);
+            assert_eq!(ledger.fired, Some(utc(0)));
+            assert!(!ledger.batch(vec![], 61, false, 60, utc));
+            assert_eq!(ledger.seconds(utc(0)), 61);
+        }
+    }
+
+    #[test]
+    fn clearing_cancels_a_pending_limit_notice() {
+        let mut ledger = Ledger::default();
+        ledger.note(
+            AppHeard::Opened(window(1, "term", None, true)),
+            0,
+            false,
+            60,
+            utc,
+        );
+        let notes = vec![
+            Note::Apps(AppHeard::Focused(Some(1))),
+            Note::Control(Control::Clear),
+        ];
+        assert!(!ledger.batch(notes, 60, false, 60, utc));
+        assert_eq!(ledger.fired, None);
+        assert!(ledger.batch(vec![], 120, false, 60, utc));
+    }
+
+    #[test]
     fn titles_are_kept_only_while_the_switch_is_on() {
         let mut ledger = Ledger::default();
         let start = at(2026, 8, 14, 10, 0);
@@ -1035,7 +1102,7 @@ mod tests {
             0,
             utc,
         );
-        ledger.control(Control::Pause(true), 12, utc);
+        ledger.control(Control::Pause(true), 12, 0, utc);
         assert!(Ledger::decode(ledger.encode(false).as_bytes()).paused);
         assert_eq!(ledger.due(12, 0, utc), Some(86_400));
         ledger.note(
@@ -1045,16 +1112,16 @@ mod tests {
             0,
             utc,
         );
-        ledger.control(Control::Pause(false), 50, utc);
+        ledger.control(Control::Pause(false), 50, 0, utc);
         ledger.account(53, 0, utc);
         assert_eq!(ledger.seconds(utc(0)), 15);
         assert_eq!(ledger.open.as_ref().unwrap().id, "web");
-        ledger.control(Control::Clear, 60, utc);
+        ledger.control(Control::Clear, 60, 0, utc);
         assert_eq!(ledger.encode(true), "1\n");
         ledger.account(62, 0, utc);
         assert_eq!(ledger.seconds(utc(0)), 2);
-        ledger.control(Control::Pause(true), 63, utc);
-        ledger.control(Control::Clear, 64, utc);
+        ledger.control(Control::Pause(true), 63, 0, utc);
+        ledger.control(Control::Clear, 64, 0, utc);
         assert_eq!(ledger.encode(true), "1\nP 1\n");
     }
 
