@@ -177,7 +177,7 @@ pub struct Umbriel {
     workspace_bridge: WorkspaceBridge,
     raw_windows: Vec<Json>,
     pub(super) minimized: HashMap<WindowId, bool>,
-    all_hdr: bool,
+    hdr_active: BTreeMap<String, bool>,
     raw_workspaces: Vec<Json>,
     output_widths: HashMap<String, f64>,
     output_origins: HashMap<String, (i32, i32)>,
@@ -1124,7 +1124,7 @@ fn end_stream() {
     let mut state = Umbriel::write();
     reset_connection(&mut state);
     drop(state);
-    publish_hdr(false);
+    publish_hdr(BTreeMap::new());
     super::windows::hear_umbriel();
 }
 
@@ -1504,21 +1504,22 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
     update_windows_from_raw(state);
 }
 
-// Glass only depends on this bit. Reading Umbriel in each pane would also
+// Glass only depends on output HDR state. Reading Umbriel in each pane would also
 // invalidate it on every window, workspace and keyboard event.
-struct GlassHdr(bool);
+struct GlassHdr(BTreeMap<String, bool>);
 
 impl Service for GlassHdr {
     fn new() -> Self {
-        Self(false)
+        Self(BTreeMap::new())
     }
 }
 
 pub(crate) fn glass_hdr() -> bool {
-    GlassHdr::read().0
+    crate::theme::with_output_name(|name| GlassHdr::read().0.get(name) == Some(&true))
+        .unwrap_or(false)
 }
 
-fn publish_hdr(active: bool) {
+fn publish_hdr(active: BTreeMap<String, bool>) {
     let mut hdr = GlassHdr::write();
     if hdr.0 == active {
         hdr.quiet();
@@ -1529,11 +1530,10 @@ fn publish_hdr(active: bool) {
 
 pub(crate) fn handle_event(event: &Json) {
     let mut state = Umbriel::write();
-    let previous = state.all_hdr;
     apply_event(&mut state, event);
-    let active = state.all_hdr;
-    drop(state);
-    if active != previous {
+    if event.get("event").and_then(Json::as_str) == Some("outputs") {
+        let active = state.hdr_active.clone();
+        drop(state);
         publish_hdr(active);
     }
 }
@@ -1673,26 +1673,34 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
             let outputs = data
                 .as_array()
                 .or_else(|| event.get("outputs").and_then(Json::as_array));
-            state.all_hdr = false;
+            state.hdr_active.clear();
             if let Some(outputs) = outputs {
-                let mut all_hdr = true;
                 state.output_widths.clear();
                 state.output_origins.clear();
                 state.output_names.clear();
                 let mut focused = None;
                 let mut first = None;
                 for out in outputs {
-                    if out.get("enabled").and_then(Json::as_bool) == Some(false) {
-                        continue;
-                    }
-                    all_hdr &= out.get("enabled").and_then(Json::as_bool) == Some(true)
-                        && out.get("hdr_active").and_then(Json::as_bool) == Some(true);
+                    let enabled = out.get("enabled").and_then(Json::as_bool);
                     if let Some(name) = out
                         .get("name")
                         .and_then(Json::as_str)
                         .filter(|name| !name.is_empty())
                     {
-                        all_hdr &= state.output_names.insert(name.to_owned());
+                        // Duplicate connector names make the target ambiguous.
+                        state
+                            .hdr_active
+                            .entry(name.to_owned())
+                            .and_modify(|active| *active = false)
+                            .or_insert_with(|| {
+                                !name.trim().is_empty()
+                                    && enabled == Some(true)
+                                    && out.get("hdr_active").and_then(Json::as_bool) == Some(true)
+                            });
+                        if enabled == Some(false) {
+                            continue;
+                        }
+                        state.output_names.insert(name.to_owned());
                         if first.is_none() {
                             first = Some(name.to_string());
                         }
@@ -1725,11 +1733,8 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                         if let Some(w) = width {
                             state.output_widths.insert(name.to_string(), w);
                         }
-                    } else {
-                        all_hdr = false;
                     }
                 }
-                state.all_hdr = all_hdr && !state.output_names.is_empty();
                 state.outputs_known = true;
                 state.confirmed_output = focused.clone();
                 state.seen.focused_output = focused
@@ -2361,31 +2366,23 @@ mod tests {
     }
 
     #[test]
-    fn glass_requires_explicit_hdr_on_every_enabled_output() {
+    fn glass_requires_unambiguous_active_hdr_on_the_named_output() {
         use serde_json::json;
         let mut state = Umbriel::default();
         let hdr = json!({"name":"A","enabled":true,"hdr_active":true});
-        for (outputs, expected) in [
-            (json!([hdr, {"name":"B","enabled":false}]), true),
-            (
-                json!([hdr, {"name":"B","enabled":true,"hdr_active":false}]),
-                false,
-            ),
-            (json!([hdr, {"name":"B","enabled":true}]), false),
-            (json!([hdr, {"name":"B","hdr_active":true}]), false),
-            (
-                json!([{"name":"A","enabled":false,"hdr_active":true}]),
-                false,
-            ),
-            (json!([]), false),
-            (
-                json!([hdr, {"name":"B","enabled":true,"hdr_active":true}]),
-                true,
-            ),
-            (json!(null), false),
+        for outputs in [
+            json!([hdr, hdr]),
+            json!([{"name":"A","enabled":false,"hdr_active":true}]),
+            json!([{"name":"A","hdr_active":true}]),
+            json!([{"name":"A","enabled":true}]),
+            json!([{"name":"A","enabled":true,"hdr_active":"true"}]),
+            json!([]),
+            json!(null),
         ] {
+            apply_event(&mut state, &json!({"event":"outputs","data":[hdr]}));
+            assert_eq!(state.hdr_active.get("A"), Some(&true));
             apply_event(&mut state, &json!({"event":"outputs","data":outputs}));
-            assert_eq!(state.all_hdr, expected, "{outputs}");
+            assert_ne!(state.hdr_active.get("A"), Some(&true), "{outputs}");
         }
     }
 
@@ -2411,8 +2408,19 @@ mod tests {
 
         use crate::dock::feedback::reported_minimized;
         use serde_json::json;
+        let hdr = json!({"name":"test","enabled":true,"hdr_active":true});
+        handle_event(&json!({"event":"outputs","data":[hdr]}));
+        assert!(!glass_hdr(), "no output scope");
+        let _output = crate::theme::Output::for_test(Default::default());
+        assert!(glass_hdr());
+        let other = json!({"name":"B","enabled":true,"hdr_active":true});
+        handle_event(&json!({"event":"outputs","data":[other]}));
+        assert!(!glass_hdr(), "unknown output");
+        let sdr = json!({"name":"test","enabled":true,"hdr_active":false});
+        handle_event(&json!({"event":"outputs","data":[other,sdr]}));
+        assert!(!glass_hdr());
         handle_event(
-            &json!({"event":"outputs","data":[{"name":"A","enabled":true,"hdr_active":true}]}),
+            &json!({"event":"outputs","data":[hdr,{"name":"B","enabled":true,"hdr_active":false}]}),
         );
         assert!(glass_hdr());
         let event = json::parse(
@@ -2447,6 +2455,7 @@ mod tests {
             crate::sources::windows::hear_umbriel();
             assert_eq!(reported_minimized(id), expected);
         }
+        assert!(glass_hdr(), "window updates preserve the output snapshot");
         end_stream();
 
         assert_eq!(reported_minimized(id), None);
