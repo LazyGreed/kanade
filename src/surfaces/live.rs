@@ -66,9 +66,13 @@ pub fn card(
     let pill = ((width - 2.0 * INSET - GAP * (actions.saturating_sub(1) as f32)) / actions as f32)
         .min(MOST_PILL);
 
+    let label = match live.shown.progress {
+        Some(amount) => format!("{}%  {}", amount / 10, live.shown.title),
+        None => live.shown.title.clone(),
+    };
     let title = Row::new(children![
         Icon::Pulse.on(14.0, roles.primary),
-        Text::new(&live.shown.title)
+        Text::new(label)
             .size(theme::text::LABEL)
             .color(roles.on_surface)
             .weight(theme::text::SEMIBOLD)

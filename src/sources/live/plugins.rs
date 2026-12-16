@@ -7,7 +7,7 @@ use kanade_runtime::service::Service;
 
 use super::{REPOST, client_id, line, progress, without_format};
 
-const LIMIT: usize = 3;
+pub(super) const LIMIT: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeskWidget {
@@ -69,6 +69,7 @@ impl WidgetRequest {
 #[derive(Debug, Default)]
 pub(super) struct Widgets {
     entries: BTreeMap<String, (DeskWidget, Instant)>,
+    local: Vec<DeskWidget>,
     dirty: bool,
     next: Option<Instant>,
 }
@@ -77,8 +78,16 @@ impl Widgets {
     pub(super) const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            local: Vec::new(),
             dirty: false,
             next: None,
+        }
+    }
+
+    pub(super) fn replace_local(&mut self, faces: Vec<DeskWidget>) {
+        if self.local != faces {
+            self.local = faces;
+            self.dirty = true;
         }
     }
 
@@ -129,7 +138,10 @@ impl Widgets {
             Some(
                 self.entries
                     .values()
-                    .map(|(face, _)| face.clone())
+                    .map(|(face, _)| face)
+                    .chain(&self.local)
+                    .take(LIMIT)
+                    .cloned()
                     .collect(),
             ),
             expiry,
@@ -211,6 +223,32 @@ mod tests {
             let [id, ttl, text, amount] = fields;
             assert!(WidgetRequest::parse(&["show", id, ttl, text, "", amount]).is_none());
         }
+    }
+
+    #[test]
+    fn local_faces_fill_free_slots_without_a_timer() {
+        let now = Instant::now();
+        let mut widgets = Widgets::new();
+        let face = DeskWidget {
+            text: "local".into(),
+            value: String::new(),
+            progress: None,
+        };
+        widgets.replace_local(vec![face.clone(); LIMIT]);
+        assert_eq!(widgets.flush(now), (Some(vec![face.clone(); LIMIT]), None));
+        widgets
+            .apply(
+                WidgetRequest::parse(&["show", "a", "1", "client"]).unwrap(),
+                now,
+            )
+            .unwrap();
+        let faces = widgets.flush(now + REPOST).0.unwrap();
+        assert_eq!(faces.len(), LIMIT);
+        assert_eq!(faces[0].text, "client");
+        assert_eq!(
+            widgets.flush(now + Duration::from_secs(1)),
+            (Some(vec![face; LIMIT]), None)
+        );
     }
 
     #[test]

@@ -1,0 +1,4 @@
+version = 1
+text = "Archive storage"
+value = "42 of 100 GiB"
+percent = 42

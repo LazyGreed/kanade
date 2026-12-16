@@ -16,6 +16,35 @@ Use Up and Down to choose a row, Left and Right to choose a button, or Tab to mo
 
 `activity run` handles the `cancel` key by sending SIGTERM to the command. Its children may keep running. Use `cancel` alone with `run`. For custom actions, read the presses yourself.
 
+## Track downloads, builds and transfers
+
+Send a sample each time your program has new counts. Quote the title as a single argument. Downloads and transfers count bytes. Builds count steps.
+
+```sh
+kanade activity job download iso 512 2048 "Installer" pause=Pause cancel=Abort
+kanade activity job build app 3 12 "Compile app" cancel=Abort
+kanade activity job transfer photos 50 100 "Copy photos" pause=Pause
+```
+
+Each command starts an Activity or updates the one with that ID. Use a separate ID for each job. The completed count must be between zero and the positive total. The Island shows the counts and progress. Open Notifications to see the percentage next to the title of a job with buttons.
+
+The program posting the job handles each button. For example, press Pause on Installer, then read the key and have the downloader pause. Send a new sample to offer Resume.
+
+```sh
+kanade activity pressed iso
+kanade activity job download iso 512 2048 "Installer paused" resume=Resume cancel=Abort
+```
+
+Each sample replaces all buttons and preserves unread presses. Omit buttons to clear them. Reporting 100% leaves the job open until you report its outcome or it goes stale.
+
+```sh
+kanade activity end iso "Downloaded"
+kanade activity end app "Built"
+kanade activity fail photos "Destination disconnected"
+```
+
+For a persistent Desk display, see [Widget Packs](Widget-Packs.md).
+
 ## Report progress from a script
 
 These commands simulate a photo export. They update the Island only. In your script, send `progress` and `detail` as the export runs.
