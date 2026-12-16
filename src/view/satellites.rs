@@ -1,18 +1,24 @@
 //! The Satellites beside the body.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-use kanade_runtime::{Center, Color, Rectangle, Row, Text, Widget, request_frame};
+use kanade_runtime::service::Service;
+use kanade_runtime::ui::{Role, Semantics};
+use kanade_runtime::{
+    Button, Center, Color, Column, Cursor, MutexExt, Rectangle, Row, Text, Widget, children,
+    request_frame,
+};
 
 use crate::config;
 use crate::icon::Icon;
-use crate::island::activity::{Activity, Class, Clip, Detail, Kind, Leaving};
+use crate::island::activity::{Activity, Class, Clip, Detail, Frame, Id, Kind, Leaving};
 use crate::island::geometry::{self, Canvas, Hang, Rect, Shape};
 use crate::island::motion::Mode;
 use crate::island::satellites::{Mark, Satellites, Shown};
+use crate::island::service::IslandService;
 use crate::pane;
-use crate::sources::{session, timer};
+use crate::sources::{media, session, timer};
 use crate::theme;
 
 use super::status::{charge_tone, timer_tone};
@@ -46,23 +52,190 @@ fn mark_opacity(content: f32, shape: f32) -> f32 {
 }
 
 fn badge_visible(shown: &Shown<'_>, at: Rect, body: Rect) -> bool {
-    matches!(shown.mark, Mark::Overflow(_))
-        && !shown.leaving
+    !shown.leaving
         && shown.content_opacity > 0.0
         && (at.x >= body.right() || at.right() <= body.x || at.y >= body.bottom())
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Target {
+    output: String,
+    id: Option<Id>,
+}
+
+static HOVERED: Mutex<Option<Target>> = Mutex::new(None);
+
+impl Target {
+    fn hover(&self, inside: bool) {
+        let mut hovered = HOVERED.locked();
+        if inside {
+            *hovered = Some(self.clone());
+        } else if hovered.as_ref() == Some(self) {
+            *hovered = None;
+        } else {
+            return;
+        }
+        drop(hovered);
+        request_frame();
+    }
+
+    fn button(self, at: Rect) -> Rectangle {
+        let hover = self.clone();
+        Rectangle::new()
+            .width(at.width)
+            .height(at.height)
+            .translate(at.x, at.y)
+            .identity(("satellite", &self))
+            .cursor(Cursor::Pointer)
+            .semantics(|| match &self.id {
+                Some(id) => {
+                    Semantics::new(Role::Button, format!("Show {} activity", id.kind().name()))
+                }
+                None => Semantics::new(Role::Button, "Show next hidden activity"),
+            })
+            .on_hover(move |inside| hover.hover(inside))
+            .on_click(move |button| {
+                if button == Button::Left {
+                    let now = Instant::now();
+                    match &self.id {
+                        Some(id) => IslandService::write().reveal_satellite(&self.output, id, now),
+                        None => IslandService::write().reveal_overflow(&self.output, now),
+                    }
+                }
+            })
+    }
+}
+
+fn media_hint(playing: bool, toggle: Option<&media::Control>) -> &'static str {
+    match (playing, toggle) {
+        (true, Some(media::Control::Pause(_))) => "Show media to pause",
+        (false, Some(media::Control::Play(_))) => "Show media to play",
+        _ => "Show media",
+    }
+}
+
+// Only numeric status and fixed copy belong here. Titles, paths and action labels can be private.
+fn suggestion(mark: &Mark, now: Instant) -> (String, &'static str) {
+    let activity = match mark {
+        Mark::Overflow(count) => return (format!("{count} hidden"), "Show next activity"),
+        Mark::Activity(activity) => activity,
+    };
+    match activity.detail() {
+        Detail::Timer(timer, _) => {
+            let left = timer::clock(timer, now);
+            let (state, key, hint) = if timer.paused.is_some() {
+                ("Paused", "resume", "Show timer to resume")
+            } else {
+                ("Timer", "pause", "Show timer to pause")
+            };
+            let available = activity.actions().iter().any(|action| action.key == key);
+            (
+                format!("{state} · {left}"),
+                if available { hint } else { "Show timer" },
+            )
+        }
+        Detail::Media(track) => {
+            let status = if track.playing { "Playing" } else { "Paused" };
+            let controls = media::peek(track);
+            let toggle = controls.as_ref().and_then(|peek| peek.buttons[1].as_ref());
+            (status.into(), media_hint(track.playing, toggle))
+        }
+        Detail::Recording(Clip::Recording {
+            paused,
+            elapsed_secs,
+            ..
+        }) => {
+            let state = if *paused { "Paused" } else { "Recording" };
+            (
+                format!("{state} · {}:{:02}", elapsed_secs / 60, elapsed_secs % 60),
+                "Show recording controls",
+            )
+        }
+        Detail::Battery(charge) => (
+            format!("Battery · {}%", charge.percent),
+            "Show power status",
+        ),
+        Detail::Live(job) => {
+            let status = super::live::percent(job)
+                .map_or_else(|| "Live activity".into(), |p| format!("Progress · {p}"));
+            (
+                status,
+                if activity.actions().is_empty() {
+                    "Show details"
+                } else {
+                    "Show activity controls"
+                },
+            )
+        }
+        _ => (activity.kind().name().replace('-', " "), "Show activity"),
+    }
+}
+
+fn hint_bounds(at: Rect, hang: Hang, canvas: Canvas) -> Rect {
+    use geometry::Edge;
+    let width = 202.0_f32.min(canvas.width);
+    let height = 52.0_f32.min(canvas.height);
+    // Clear the thicker Peek behind the dot, including on vertical edges.
+    let gap = geometry::SATELLITE_GAP + (geometry::PEEK.height - geometry::SATELLITE) / 2.0;
+    let x = match hang.edge {
+        Edge::Left => at.right() + gap,
+        Edge::Right => at.x - gap - width,
+        _ => at.x + (at.width - width) / 2.0,
+    };
+    let y = match hang.edge {
+        Edge::Top => at.bottom() + gap,
+        Edge::Bottom => at.y - gap - height,
+        _ => at.y + (at.height - height) / 2.0,
+    };
+    Rect {
+        x: x.clamp(0.0, canvas.width - width),
+        y: y.clamp(0.0, canvas.height - height),
+        width,
+        height,
+    }
+}
+
+fn hint(at: Rect, hang: Hang, canvas: Canvas, status: String, action: &str) -> Rectangle {
+    let bounds = hint_bounds(at, hang, canvas);
+    let colors = theme::island();
+    Rectangle::new()
+        .width(bounds.width)
+        .height(bounds.height)
+        .translate(bounds.x, bounds.y)
+        .radius(14.0)
+        .fill(colors.surface_container_high)
+        .border(1.0, theme::pane_rim())
+        .clip()
+        .align_child(Center, Center)
+        .child(
+            Column::new(children![
+                Text::new(status)
+                    .size(theme::text::LABEL)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(colors.on_surface)
+                    .elide(),
+                Text::new(action)
+                    .size(theme::text::LABEL_SMALL)
+                    .color(colors.on_surface_variant)
+                    .elide(),
+            ])
+            .gap(3.0)
+            .align(Center),
+        )
+}
+
 // the Satellites, then the ones past the cap as one "+N"
 pub(super) fn satellites(
-    satellites: &Satellites,
+    (satellites, frame): (&Satellites, &Frame),
     output: &str,
     body: Rect,
     hang: Hang,
     canvas: Canvas,
     shape: Shape,
     now: Instant,
-) -> (Vec<Box<dyn Widget>>, Option<Rect>) {
-    let mut badge = None;
+) -> (Vec<Box<dyn Widget>>, Vec<Rect>) {
+    let mut areas = Vec::new();
+    let mut controls = Vec::<Box<dyn Widget>>::new();
     let placed: Vec<_> = satellites
         .shown(now)
         .into_iter()
@@ -81,12 +254,22 @@ pub(super) fn satellites(
             ) as Box<dyn Widget>;
             let at = shown.placement(body, hang, canvas);
 
-            if badge_visible(&shown, at, body) {
-                badge = Some(Rect {
+            if badge_visible(&shown, at, body) && frame.can_reveal(shown.mark.key()) {
+                let hit = Rect {
                     x: at.x.round(),
                     y: at.y.round(),
                     ..at
-                });
+                };
+                let target = Target {
+                    output: output.to_owned(),
+                    id: shown.mark.key().cloned(),
+                };
+                if HOVERED.locked().as_ref() == Some(&target) {
+                    let (status, action) = suggestion(shown.mark, now);
+                    controls.push(Box::new(hint(hit, hang, canvas, status, action)));
+                }
+                controls.push(Box::new(target.button(hit)));
+                areas.push(hit);
             }
             (shown.slot, at, mark, shown.opacity)
         })
@@ -133,8 +316,9 @@ pub(super) fn satellites(
 
             Box::new(dot.opacity(opacity)) as Box<dyn Widget>
         }))
+        .chain(controls)
         .collect();
-    (layers, badge)
+    (layers, areas)
 }
 
 /*
@@ -268,6 +452,124 @@ pub(super) fn abbreviation(kind: Kind) -> &'static str {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn hints_exclude_private_metadata_and_follow_playback() {
+        use crate::island::activity::{Priority, Track, fixture::persistent};
+        let now = Instant::now();
+        for (playing, status) in [(true, "Playing"), (false, "Paused")] {
+            let media = persistent(Id::new(Kind::Media, "private player"), Priority::Media)
+                .with_detail(Detail::Media(Track {
+                    title: "private title".into(),
+                    artist: "private artist".into(),
+                    art: Some("/private/cover".into()),
+                    playing,
+                    ..Track::default()
+                }));
+            assert_eq!(
+                suggestion(&Mark::Activity(media), now),
+                (status.to_owned(), "Show media")
+            );
+        }
+        assert_eq!(
+            suggestion(&Mark::Overflow(5), now),
+            ("5 hidden".into(), "Show next activity")
+        );
+    }
+
+    #[test]
+    fn media_hints_require_the_matching_peek_control() {
+        let play = media::Control::Play("private".into());
+        let pause = media::Control::Pause("private".into());
+        assert_eq!(media_hint(true, Some(&pause)), "Show media to pause");
+        assert_eq!(media_hint(false, Some(&play)), "Show media to play");
+        assert_eq!(media_hint(true, Some(&play)), "Show media");
+        assert_eq!(media_hint(false, Some(&pause)), "Show media");
+    }
+
+    #[test]
+    fn actionless_focus_timer_keeps_the_countdown_without_promising_controls() {
+        use crate::island::activity::{Action, Countdown, Priority, fixture::persistent};
+        use std::time::Duration;
+        let now = Instant::now();
+        let running = Countdown::new(Duration::from_secs(300), now);
+        for (timer, status, key, hint) in [
+            (running, "Timer · 05:00", "pause", "Show timer to pause"),
+            (
+                running.pause(now),
+                "Paused · 05:00",
+                "resume",
+                "Show timer to resume",
+            ),
+        ] {
+            let focus = persistent(Id::new(Kind::Timer, "focus"), Priority::Ongoing)
+                .with_detail(Detail::Timer(timer, None));
+            assert_eq!(
+                suggestion(&Mark::Activity(focus.clone()), now),
+                (status.to_owned(), "Show timer")
+            );
+            let actionable = focus.with_actions(vec![Action {
+                key: key.into(),
+                label: "private".into(),
+            }]);
+            assert_eq!(
+                suggestion(&Mark::Activity(actionable), now),
+                (status.to_owned(), hint)
+            );
+        }
+    }
+
+    #[test]
+    fn detached_activity_targets_and_hints_fit_each_edge() {
+        use crate::island::activity::{Priority, fixture::persistent};
+        use geometry::Edge;
+        let mark = Mark::Activity(persistent(Id::new(Kind::Timer, "timer"), Priority::Ongoing));
+        let mut shown = Shown {
+            mark: &mark,
+            slot: 0.0,
+            leaving: false,
+            presence: 1.0,
+            opacity: 1.0,
+            content_opacity: 1.0,
+        };
+        for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+            let hang = Hang {
+                edge,
+                ..Hang::default()
+            };
+            let canvas = Canvas::around(geometry::DEFAULT_LARGEST, hang);
+            let shape = if hang.sideways() {
+                geometry::Shape {
+                    width: geometry::PEEK.height,
+                    height: geometry::PEEK.width,
+                    ..geometry::PEEK
+                }
+            } else {
+                geometry::PEEK
+            };
+            let body = geometry::body(shape, hang, canvas);
+            let at = shown.placement(body, hang, canvas);
+            assert!(badge_visible(&shown, at, body));
+            let hint = hint_bounds(at, hang, canvas);
+            assert!(hint.x >= 0.0 && hint.y >= 0.0);
+            assert!(
+                hint.right() <= body.x
+                    || hint.x >= body.right()
+                    || hint.bottom() <= body.y
+                    || hint.y >= body.bottom()
+            );
+            assert!(hint.right() <= canvas.width && hint.bottom() <= canvas.height);
+            assert!(
+                hint.right() <= at.x
+                    || hint.x >= at.right()
+                    || hint.bottom() <= at.y
+                    || hint.y >= at.bottom()
+            );
+            shown.leaving = true;
+            assert!(!badge_visible(&shown, at, body));
+            shown.leaving = false;
+        }
+    }
 
     #[test]
     fn split_to_peek_keeps_overflow_clickable_on_the_same_side() {
