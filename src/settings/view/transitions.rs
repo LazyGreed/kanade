@@ -20,7 +20,7 @@ struct Motion {
     heights: HashMap<usize, Leg>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Easing {
     Spring(f32),
     Bezier([f32; 4]),

@@ -9,6 +9,12 @@ Open **Settings → Motion & timing → Animation Studio**. The graph shows prog
 
 With reduced motion enabled, you can still edit the graph. Replay is hidden and Settings transitions snap into place.
 
+## Save and restore presets
+
+Enter a **Preset name** (up to 16 characters) and press Enter or **Save preset**. Reusing a name replaces that preset. Studio keeps up to eight presets in `$XDG_STATE_HOME/kanade/studio.json` (by default `~/.local/state/kanade/studio.json`).
+
+After reopening Settings or restarting Kanade, select a saved name to restore it. A spring applies its damping to the shell as Custom motion. A Bézier curve affects only the current Settings window. **Reset curve** leaves saved presets intact. To remove one, enter its name and choose **Delete preset**.
+
 ## Choose what the Island shows
 
 Open **Settings → Island → Island layout**. **Allow satellites** lets other activities appear beside the leader. **One activity** keeps the compact view focused on the leader. Choose **Expand** to expand all persistent activities or limit expansion to media or timers. With either limit, other activities use the automatic layout.
