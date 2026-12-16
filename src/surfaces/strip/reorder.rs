@@ -40,7 +40,7 @@ pub(super) fn moves<'a>(seen: &'a Seen, from: &'a WorkspaceInfo) -> impl Iterato
     })
 }
 
-pub(super) fn button(at: At, ring: Option<At>, name: &str, seen: &Seen) -> Rectangle {
+pub(super) fn button(at: At, ring: Option<At>, name: &str, seen: &Seen, visit: u64) -> Rectangle {
     let roles = theme::island();
     let direction = if matches!(at, At::Move { up: true, .. }) {
         "Up"
@@ -60,7 +60,7 @@ pub(super) fn button(at: At, ring: Option<At>, name: &str, seen: &Seen) -> Recta
         .semantics(|| Semantics::new(Role::Button, "strip_reorder").label(label))
         .on_click(on_left(move || {
             if let Some(action) = action.clone() {
-                action.send();
+                action.send(visit);
             }
         }))
         .align_child(Center, Center)
@@ -99,14 +99,22 @@ pub(super) fn plan(seen: &Seen, at: At) -> Option<Move> {
 }
 
 impl Move {
-    pub(super) fn send(self) {
-        if IslandService::read().surface() != Some(Surface::Strip) {
+    pub(super) fn send(self, visit: u64) {
+        let current = move || {
+            let island = IslandService::read();
+            island.visit() == visit && island.surface() == Some(Surface::Strip)
+        };
+        if !current() {
             return;
         }
         let _ = std::thread::Builder::new()
             .name("strip-reorder".into())
             .spawn(move || {
-                if crate::lock::holds() || plan(&seen(), self.at).as_ref() != Some(&self) {
+                if crate::lock::holds() || !current() {
+                    return;
+                }
+                if plan(&seen(), self.at).as_ref() != Some(&self) {
+                    notice(visit, "Workspace order or focus changed");
                     return;
                 }
                 match self.stream {
@@ -115,13 +123,14 @@ impl Move {
                         match niri::move_workspace(self.from.id, self.to.index as u8) {
                             Ok(niri::Acted::Done) => {}
                             Ok(niri::Acted::Unknown(_)) => {
-                                eprintln!("strip: workspace move unconfirmed")
+                                notice(visit, "Workspace move unconfirmed")
                             }
-                            Err(_) => eprintln!("strip: workspace move failed"),
+                            Err(_) => notice(visit, "Workspace move failed"),
                         }
                     }
                     drag::Stream::Umbriel { .. } => {
                         if let Err(error) = umbriel::reorder_workspace(&self.from, &self.to) {
+                            notice(visit, "Umbriel could not reorder this workspace");
                             eprintln!("strip: {error}");
                         }
                     }
