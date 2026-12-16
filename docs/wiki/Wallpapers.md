@@ -56,7 +56,7 @@ The shift and glow follow the pointer inside the picker and the active workspace
 
 In the wallpaper picker, click **Pause motion** or press Ctrl+M to pause playback and desktop effects on all monitors. Click **Resume motion** or press Ctrl+M again to resume. Closing the picker keeps your choice until you restart Kanade.
 
-Kanade pauses automatically in Power Saver. With the battery module enabled, it also pauses when the battery is draining at or below the configured `battery.low` percentage. The picker shows the reason beside search. Motion resumes when both conditions clear, unless you paused it yourself. The current video frame and gradient stay visible. Parallax and glow switch off during the pause.
+With the power module enabled, Kanade pauses automatically in Power Saver. With the battery module enabled, it also pauses when the battery is draining at or below the configured `battery.low` percentage. The picker shows the reason beside search. Motion resumes when both conditions clear, unless you paused it yourself. The current video frame and gradient stay visible. Parallax and glow switch off during the pause.
 
 ## Play a GIF, APNG or local video
 
