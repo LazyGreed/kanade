@@ -688,11 +688,11 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         );
     }
 
-    let compact = island.compact_width(&monitor.name, None);
+    let compact_width = island.compact_width(&monitor.name, None);
     let (hover, track) = hover_target(
         &monitor.name,
         area,
-        (room, compact),
+        (room, compact_width),
         hang,
         canvas,
         peeks,
