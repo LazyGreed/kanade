@@ -41,11 +41,7 @@ fn saved(note: &Notification) -> Option<Saved> {
     {
         return None;
     }
-    let title = if note.retention == Retention::Restored {
-        note.summary.clone()
-    } else {
-        super::super::plain(&note.summary)
-    };
+    let title = super::super::plain_summary(note);
     if sensitive(&title) || sensitive(&note.app_name) {
         return None;
     }
@@ -95,7 +91,7 @@ impl Notifications {
                 continue;
             };
             self.list.push(Notification {
-                retention: Retention::Restored,
+                retention: Retention::Restored { resumed: false },
                 id: u32::MAX - self.list.len() as u32,
                 version: self.next_version,
                 app_name: app,
@@ -186,16 +182,20 @@ mod tests {
         }
     }
 
-    #[test]
-    fn restart_restores_only_opted_in_titles_and_clear_erases_them() {
-        let path = std::env::temp_dir().join(format!(
+    fn history_path() -> PathBuf {
+        std::env::temp_dir().join(format!(
             "kanade-history-{}-{}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+    }
+
+    #[test]
+    fn restart_restores_only_opted_in_titles_and_clear_erases_them() {
+        let path = history_path();
         let mut notes = restart(&path);
         notes.add(message(), 0);
         assert!(!notes.saving_history() && !path.exists());
@@ -211,7 +211,7 @@ mod tests {
             panic!("expected one restored title")
         };
         assert!(persistence::local(note.id));
-        assert_eq!(note.retention, Retention::Restored);
+        assert_eq!(note.retention, Retention::Restored { resumed: false });
         assert_eq!(note.summary, "Invoice");
         assert_eq!(note.urgency, Urgency::Critical);
         assert!(
@@ -248,6 +248,33 @@ mod tests {
         assert!(!restart(&path).saving_history());
         notes.toggle_history();
         assert!(!path.exists() && !restart(&path).saving_history());
+    }
+
+    #[test]
+    fn snoozing_a_restored_title_preserves_literal_markup_on_wake_and_restart() {
+        let path = history_path();
+        let mut notes = restart(&path);
+        notes.add(
+            Notification {
+                summary: "&lt;tag&gt;".into(),
+                ..message()
+            },
+            0,
+        );
+        notes.toggle_history();
+        let mut notes = restart(&path);
+        let note = &notes.list()[0];
+        assert_eq!(note.summary, "<tag>");
+        let due = std::time::Instant::now();
+        assert!(notes.defer(note.id, note.version, due));
+        notes.resume_due(due, &[], |_| false);
+        let note = notes.active().next().unwrap();
+        assert_eq!(note.retention, Retention::Restored { resumed: true });
+        let mut card = note.clone();
+        card.image = "/test.png".into(); // Skip the desktop app icon lookup.
+        assert_eq!(crate::sources::notifications::toast(&card).summary, "<tag>");
+        assert_eq!(restart(&path).list()[0].summary, "<tag>");
+        notes.toggle_history();
     }
 
     #[test]

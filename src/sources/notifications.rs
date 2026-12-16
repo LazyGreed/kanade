@@ -201,7 +201,7 @@ fn progress(notification: &Notification, allowed: bool, tracked: Option<&str>) -
 
     match notification.value() {
         Some(percent @ 0..100) if allowed => {
-            let (summary, body) = (plain(notification.summary()), plain(notification.body()));
+            let (summary, body) = (plain_summary(notification), plain(notification.body()));
             let app = notification.app_name();
 
             Some(Step::Show {
@@ -229,13 +229,16 @@ fn progress(notification: &Notification, allowed: bool, tracked: Option<&str>) -
     }
 }
 
-pub(crate) fn toast(notification: &Notification) -> Toast {
-    let title = if notification.retention == daemon::Retention::Restored {
+fn plain_summary(notification: &Notification) -> String {
+    if matches!(notification.retention, daemon::Retention::Restored { .. }) {
         notification.summary().to_owned()
     } else {
         plain(notification.summary())
-    };
-    let summary = match title {
+    }
+}
+
+pub(crate) fn toast(notification: &Notification) -> Toast {
+    let summary = match plain_summary(notification) {
         summary if summary.is_empty() => notification.app_name().to_owned(),
         summary => summary,
     };
@@ -471,7 +474,7 @@ pub fn follow() {
 
             let now: Vec<Version> = notifications
                 .active()
-                .filter(|note| note.retention != daemon::Retention::Restored)
+                .filter(|note| note.retention != (daemon::Retention::Restored { resumed: false }))
                 .map(|notification| (notification.id(), notification.version()))
                 .collect();
 
