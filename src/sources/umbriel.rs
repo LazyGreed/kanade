@@ -16,7 +16,7 @@ use std::time::Duration;
 use kanade_runtime::service::Service;
 
 use super::json::{self, Json};
-use super::niri::Showing;
+use super::niri::{Showing, WindowId};
 use crate::backoff::Backoff;
 use crate::sources::niri::{FocusedWindow, StripWindow, WorkspaceInfo};
 use crate::supervise;
@@ -176,6 +176,8 @@ pub struct Umbriel {
     window_bridge: WindowBridge,
     workspace_bridge: WorkspaceBridge,
     raw_windows: Vec<Json>,
+    pub(super) minimized: HashMap<WindowId, bool>,
+    all_hdr: bool,
     raw_workspaces: Vec<Json>,
     output_widths: HashMap<String, f64>,
     output_origins: HashMap<String, (i32, i32)>,
@@ -1122,6 +1124,7 @@ fn end_stream() {
     let mut state = Umbriel::write();
     reset_connection(&mut state);
     drop(state);
+    publish_hdr(false);
     super::windows::hear_umbriel();
 }
 
@@ -1141,6 +1144,7 @@ struct ParsedWindow {
     floating: bool,
     maximized: bool,
     fullscreen: bool,
+    minimized: Option<bool>,
     workspace: String,
     column: i64,
     row: i64,
@@ -1191,6 +1195,7 @@ fn update_windows_from_raw(state: &mut Umbriel) {
             floating,
             maximized: w.get("maximized").and_then(Json::as_bool).unwrap_or(false),
             fullscreen: w.get("fullscreen").and_then(Json::as_bool).unwrap_or(false),
+            minimized: w.get("minimized").and_then(Json::as_bool),
             workspace,
             column,
             row,
@@ -1321,9 +1326,13 @@ fn update_windows_from_raw(state: &mut Umbriel) {
 
     let focused_hex = focused_win.map(|f| &f.hex_id);
 
+    state.minimized.clear();
     let mut strip_windows = Vec::with_capacity(parsed_windows.len());
     for w in &parsed_windows {
         let id = state.window_bridge.get_or_assign(&w.hex_id);
+        if let Some(value) = w.minimized {
+            state.minimized.insert(WindowId(id), value);
+        }
         let workspace_id = if !w.workspace.is_empty() {
             Some(state.workspace_bridge.get_or_assign_str(&w.workspace))
         } else {
@@ -1495,8 +1504,38 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
     update_windows_from_raw(state);
 }
 
+// Glass only depends on this bit. Reading Umbriel in each pane would also
+// invalidate it on every window, workspace and keyboard event.
+struct GlassHdr(bool);
+
+impl Service for GlassHdr {
+    fn new() -> Self {
+        Self(false)
+    }
+}
+
+pub(crate) fn glass_hdr() -> bool {
+    GlassHdr::read().0
+}
+
+fn publish_hdr(active: bool) {
+    let mut hdr = GlassHdr::write();
+    if hdr.0 == active {
+        hdr.quiet();
+    } else {
+        hdr.0 = active;
+    }
+}
+
 pub(crate) fn handle_event(event: &Json) {
-    apply_event(&mut Umbriel::write(), event);
+    let mut state = Umbriel::write();
+    let previous = state.all_hdr;
+    apply_event(&mut state, event);
+    let active = state.all_hdr;
+    drop(state);
+    if active != previous {
+        publish_hdr(active);
+    }
 }
 
 pub(crate) fn publish_island() {
@@ -1634,7 +1673,9 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
             let outputs = data
                 .as_array()
                 .or_else(|| event.get("outputs").and_then(Json::as_array));
+            state.all_hdr = false;
             if let Some(outputs) = outputs {
+                let mut all_hdr = true;
                 state.output_widths.clear();
                 state.output_origins.clear();
                 state.output_names.clear();
@@ -1644,12 +1685,14 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                     if out.get("enabled").and_then(Json::as_bool) == Some(false) {
                         continue;
                     }
+                    all_hdr &= out.get("enabled").and_then(Json::as_bool) == Some(true)
+                        && out.get("hdr_active").and_then(Json::as_bool) == Some(true);
                     if let Some(name) = out
                         .get("name")
                         .and_then(Json::as_str)
                         .filter(|name| !name.is_empty())
                     {
-                        state.output_names.insert(name.to_owned());
+                        all_hdr &= state.output_names.insert(name.to_owned());
                         if first.is_none() {
                             first = Some(name.to_string());
                         }
@@ -1682,8 +1725,11 @@ fn apply_event(state: &mut Umbriel, event: &Json) {
                         if let Some(w) = width {
                             state.output_widths.insert(name.to_string(), w);
                         }
+                    } else {
+                        all_hdr = false;
                     }
                 }
+                state.all_hdr = all_hdr && !state.output_names.is_empty();
                 state.outputs_known = true;
                 state.confirmed_output = focused.clone();
                 state.seen.focused_output = focused
@@ -2314,6 +2360,35 @@ mod tests {
         kanade_runtime::Monitors::publish(vec![]);
     }
 
+    #[test]
+    fn glass_requires_explicit_hdr_on_every_enabled_output() {
+        use serde_json::json;
+        let mut state = Umbriel::default();
+        let hdr = json!({"name":"A","enabled":true,"hdr_active":true});
+        for (outputs, expected) in [
+            (json!([hdr, {"name":"B","enabled":false}]), true),
+            (
+                json!([hdr, {"name":"B","enabled":true,"hdr_active":false}]),
+                false,
+            ),
+            (json!([hdr, {"name":"B","enabled":true}]), false),
+            (json!([hdr, {"name":"B","hdr_active":true}]), false),
+            (
+                json!([{"name":"A","enabled":false,"hdr_active":true}]),
+                false,
+            ),
+            (json!([]), false),
+            (
+                json!([hdr, {"name":"B","enabled":true,"hdr_active":true}]),
+                true,
+            ),
+            (json!(null), false),
+        ] {
+            apply_event(&mut state, &json!({"event":"outputs","data":outputs}));
+            assert_eq!(state.all_hdr, expected, "{outputs}");
+        }
+    }
+
     // a windows snapshot, then the stream ends with the socket already gone: the Dock's list is
     // cleared from that loss, not left until restart. The services are the process's, so the body
     // runs in its own process and no socket is opened.
@@ -2334,9 +2409,15 @@ mod tests {
 
         use kanade_runtime::service::Service;
 
+        use crate::dock::feedback::reported_minimized;
+        use serde_json::json;
+        handle_event(
+            &json!({"event":"outputs","data":[{"name":"A","enabled":true,"hdr_active":true}]}),
+        );
+        assert!(glass_hdr());
         let event = json::parse(
             r#"{"event":"windows","data":[
-                {"id":"dock-hex","title":"Editor","app_id":"zed","active":true,"focused":true}
+                {"id":"dock-hex","title":"Editor","app_id":"zed","active":true,"focused":true,"minimized":false}
             ]}"#,
         )
         .unwrap();
@@ -2353,8 +2434,23 @@ mod tests {
             "the snapshot reached the dock"
         );
 
+        let id = crate::sources::windows::Windows::read().running()[0].windows[0].id;
+        assert_eq!(reported_minimized(id), Some(false));
+        for (value, expected) in [
+            (json!(true), Some(true)),
+            (json!("false"), None),
+            (json!(true), Some(true)),
+        ] {
+            let mut update = event.clone();
+            update["data"][0]["minimized"] = value;
+            handle_event(&update);
+            crate::sources::windows::hear_umbriel();
+            assert_eq!(reported_minimized(id), expected);
+        }
         end_stream();
 
+        assert_eq!(reported_minimized(id), None);
+        assert!(!glass_hdr());
         assert!(Umbriel::read().seen.windows.is_empty());
         assert!(!Umbriel::read().connected);
         assert!(
