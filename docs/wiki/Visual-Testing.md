@@ -45,6 +45,23 @@ The first command hides the encoder from Kanade and checks for an icon and title
 
 Stock Niri 26.04 lacks a GBM device in nested mode. Only the fallback is expected to pass there. A fallback pass leaves live capture unverified.
 
+## Inspect a running shell
+
+Run `kanade ui inspect` for one compact JSON line. To follow a resize or an island transition, collect a short trace while interacting with the shell in another window.
+
+```sh
+for i in $(seq 1 40); do
+    kanade ui inspect --window kanade || break
+    sleep 0.05
+done | jq --unbuffered -c '{t_ns, layout: .windows[0].size, motion, cpu_submission}'
+```
+
+Remove the pipe to see every node. The window filter works like `ui describe` and only affects layout. Each window reports its last drawn size, scale and node roles. Bounds are left, top, width and height in logical pixels. Parent indices refer to the same sample's node array. The inspector omits node IDs, labels, values, monitor names and activity keys even in content mode. The shell refuses requests while locked or when `ui.describe = "off"`.
+
+`t_ns` counts nanoseconds since the shell's first inspection. Polling can skip frames. Each entry in `motion` samples one monitor in runtime order at request time. Compare `shape` with `target` and follow the width, height and radius velocities in logical pixels per second. For repeatable sampling at exact times use `kanade motion inspect interruptions --at 75` offline.
+
+`cpu_submission` summarizes up to 512 successful redraws across all windows. It is null before the first redraw. The percentiles and maximum measure CPU submission time in milliseconds. Budget counts indicate redraws taking longer than one refresh period at each listed rate. GPU completion and compositor presentation times are unknown. Stopping the loop ends inspection. No sampler remains running.
+
 ## Wallpaper picker motion
 
 Add `--picker` to the candidate capture with `awww`, `awww-daemon` and `setpriv` installed. Kanade starts its own private daemon. Before opening the picker, the check samples the desktop as it changes from orange to navy using `outline`. This catches a backing image that hides Kanade's transition on Sway.
