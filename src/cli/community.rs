@@ -159,15 +159,94 @@ impl<'a> Pack<'a> {
     }
 }
 
-fn checked_text(document: &Table) -> Result<String, String> {
+fn checked_kind(document: &Table) -> Result<&'static str, String> {
     if document.contains_key("widgets") {
         Pack::checked(document)?;
+        Ok("widget pack")
     } else if document.contains_key("widget") {
         arguments(document)?;
+        Ok("widget")
     } else {
         preset::checked(document)?;
+        Ok("theme")
     }
+}
+
+fn checked_text(document: &Table) -> Result<String, String> {
+    checked_kind(document)?;
     toml::to_string(document).map_err(|error| error.to_string())
+}
+
+const CATALOG: &[(&str, &str, &str)] = &[
+    (
+        "dusk",
+        "Dark plum with a warm amber accent",
+        include_str!("../../examples/community/dusk.toml"),
+    ),
+    (
+        "paper",
+        "Light ivory with a deep green accent",
+        include_str!("../../examples/community/paper.toml"),
+    ),
+    (
+        "study",
+        "Reading progress and notes, also applies a dark theme",
+        include_str!("../../examples/community/study.toml"),
+    ),
+    (
+        "meeting",
+        "Screen sharing and follow-up checklist for meetings",
+        include_str!("../../examples/community/meeting.toml"),
+    ),
+    (
+        "reading",
+        "Chapter progress for 15 minutes",
+        include_str!("../../examples/community/reading.toml"),
+    ),
+    (
+        "break",
+        "Screen break reminder for 5 minutes",
+        include_str!("../../examples/community/break.toml"),
+    ),
+];
+
+fn bundled(id: &str) -> Result<Table, String> {
+    let (_, _, source) = CATALOG
+        .iter()
+        .find(|(key, _, _)| *key == id)
+        .ok_or("Unknown catalog ID. Run kanade community catalog to list entries.")?;
+    preset::read(source.as_bytes())
+}
+
+fn search(terms: &[&str]) -> Result<String, String> {
+    let query = terms.join(" ").to_ascii_lowercase();
+    let mut results = String::new();
+    for (id, description, source) in CATALOG {
+        let kind = checked_kind(&preset::read(source.as_bytes())?)?;
+        let row = format!("{id}\t{kind}\t{description}\n");
+        let searchable = row.to_ascii_lowercase();
+        if query
+            .split_whitespace()
+            .all(|term| searchable.contains(term))
+        {
+            results.push_str(&row);
+        }
+    }
+    if results.is_empty() {
+        results
+            .push_str("No matching catalog entries. Run kanade community catalog to list all.\n");
+    }
+    Ok(results)
+}
+
+pub(super) fn catalog(args: &[&str]) -> ExitCode {
+    match args {
+        [] | ["list"] => keyed(search(&[])),
+        ["search", terms @ ..] if !terms.is_empty() => keyed(search(terms)),
+        ["inspect", id] => keyed(bundled(id).and_then(|document| checked_text(&document))),
+        ["import" | "apply", id] => import_document(bundled(id)),
+        _ => keyed(Err("Usage: kanade community catalog [list | search <terms...> | inspect <id> | import <id>]".into())),
+    }
 }
 
 pub(super) fn inspect(path: &str) -> Result<String, String> {
@@ -175,7 +254,11 @@ pub(super) fn inspect(path: &str) -> Result<String, String> {
 }
 
 pub(super) fn import(path: &str) -> ExitCode {
-    match preset::load(path) {
+    import_document(preset::load(path))
+}
+
+fn import_document(source: Result<Table, String>) -> ExitCode {
+    match source {
         Ok(document) if document.contains_key("widgets") => {
             keyed(Pack::checked(&document).and_then(|pack| pack.apply(super::call, preset::apply)))
         }
@@ -270,6 +353,44 @@ mod tests {
     use super::*;
 
     const STUDY: &str = include_str!("../../examples/community/study.toml");
+
+    #[test]
+    fn catalog_entries_are_unique_and_inspectable() {
+        let mut ids = std::collections::HashSet::new();
+        for (id, _, _) in CATALOG {
+            assert!(ids.insert(id));
+            let document = bundled(id).unwrap();
+            let text = checked_text(&document).unwrap();
+            assert_eq!(preset::read(text.as_bytes()).unwrap(), document);
+        }
+        for unknown in [
+            "",
+            "../study",
+            "examples/community/study.toml",
+            "https://example.org",
+        ] {
+            assert!(bundled(unknown).is_err());
+        }
+    }
+
+    #[test]
+    fn catalog_search_matches_all_words_across_id_kind_and_description() {
+        assert_eq!(search(&[]).unwrap().lines().count(), CATALOG.len());
+        for (query, prefix) in [
+            ("LIGHT theme", "paper\ttheme\t"),
+            ("pack notes", "study\twidget pack\t"),
+            ("reading chapter", "reading\twidget\t"),
+        ] {
+            let result = search(&[query]).unwrap();
+            assert_eq!(result.lines().count(), 1);
+            assert!(result.starts_with(prefix));
+        }
+        assert!(
+            search(&["paper", "widget"])
+                .unwrap()
+                .starts_with("No matching")
+        );
+    }
 
     #[test]
     fn pack_round_trip_sends_only_show_then_saves_appearance() {
