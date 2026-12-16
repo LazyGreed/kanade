@@ -2,15 +2,19 @@
 
 Run `kanade doctor` in the session you want to check. Look for the `wayland: required` line. Kanade needs a compositor, shared memory, a seat, an output, XDG shell and `zwlr_layer_shell_v1`. Without fractional scaling or the viewporter, windows draw at whole scales.
 
-| Session | Capture limits |
-|---|---|
-| [niri](Niri.md) | Window recording follows the window. Dynamic cast switching uses niri IPC. |
-| [Umbriel](Umbriel.md) | Window recording uses the initial rectangle. Moving the window leaves the recording area in place. |
-| Sway and Hyprland | Window screenshots and recording are unavailable. Output screenshots use `grim` and fall back to the first monitor. Capture omits the focused-screen recording tile. |
+Run `kanade api v1 capabilities` in the unlocked session. Read `result.compositor.name` for the selected integration (`niri`, `umbriel`, `sway`, `hyprland` or `null`). The [JSON API](CLI.md#json-api-v1) reports backend support. Check `doctor` separately for missing tools and protocols.
+
+| Session | `capture.window` | Capture limits |
+|---|---|---|
+| [niri](Niri.md) | `tracked` | Window recording follows the window. Dynamic cast switching uses niri IPC. |
+| [Umbriel](Umbriel.md) | `fixed_region` | Window recording uses the initial rectangle. Moving the window leaves the recording area in place. |
+| Sway and Hyprland | `unavailable` | Window screenshots and recording are unavailable. Output screenshots use `grim` and fall back to the first monitor. Capture omits the focused-screen recording tile. |
+
+Sway and Hyprland report `workspaces` and `focused_output` as true for shell placement, while `overview` and `capture.focused_output` are false. Only niri reports `capture.niri_actions` as true. With `name` set to `null`, all these flags are false and `capture.window` is `unavailable`.
 
 ## Sway and Hyprland workspaces
 
-Start Kanade inside the compositor session. Sway exposes `SWAYSOCK`. Hyprland uses `HYPRLAND_INSTANCE_SIGNATURE` and both sockets under `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/`. Reachable Umbriel and niri sockets take precedence.
+Start Kanade inside the compositor session. Sway exposes an absolute socket path in `SWAYSOCK`. Hyprland uses `HYPRLAND_INSTANCE_SIGNATURE` and both sockets under `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/`. Kanade tries Umbriel, niri, Sway and Hyprland in that order.
 
 Open `kanade strip open` to see workspaces by output. Select a window to focus it. Drag a window to another workspace to move it or to the close zone to request closure. The Window surface also lets you move the focused window. The Dock lists running windows. Kanade clears the list on disconnect and retries the same socket paths. Restart Kanade if the compositor changes its socket path.
 
