@@ -1,6 +1,8 @@
 //! Theme Studio keeps drafts separate from the auto-saving controls.
 
-use std::path::Path;
+use std::fs::OpenOptions;
+use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+use std::path::{Path, PathBuf};
 
 use super::{Settings, change_all, file::Entry, ring};
 use crate::atomic::{self, Mode};
@@ -191,6 +193,7 @@ impl Settings {
 pub(super) struct Gallery {
     pub bundled: Vec<Draft>,
     local: Option<LocalGallery>,
+    scanning: Option<u64>,
 }
 
 struct LocalGallery {
@@ -235,11 +238,58 @@ impl Gallery {
             .map(|local| (local.drafts.as_slice(), local.status.as_str()))
     }
 
-    fn scan(folder: &Path) -> Result<(Vec<Draft>, String), String> {
-        let entries =
-            std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    pub(super) fn busy(&self, settings: &Settings) -> bool {
+        self.scanning == Some(settings.visit_generation)
+    }
+
+    fn start(&mut self, visit: u64) -> bool {
+        if self.scanning == Some(visit) {
+            return false;
+        }
+        self.scanning = Some(visit);
+        self.local = None;
+        true
+    }
+
+    fn finish(&mut self, visit: u64, result: Result<(Vec<Draft>, String), String>) {
+        if self.scanning != Some(visit) {
+            return;
+        }
+        self.scanning = None;
+        let (drafts, status) = result.unwrap_or_else(|error| (Vec::new(), error));
+        self.local = Some(LocalGallery {
+            visit,
+            drafts,
+            status,
+        });
+    }
+
+    fn scan(folder: &Path, standard: bool) -> Result<(Vec<Draft>, String), String> {
+        const ENTRIES: usize = 512;
+        const FILES: usize = 24;
+        // Keep enumeration and subsequent opens in the same directory across renames.
+        let root = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
+            .open(folder)
+        {
+            Ok(root) => root,
+            Err(error) if standard && error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((
+                    Vec::new(),
+                    format!(
+                        "Create {} and add .toml themes, then browse again.",
+                        folder.display()
+                    ),
+                ));
+            }
+            Err(error) => return Err(format!("{}: {error}", folder.display())),
+        };
+        let directory = std::fs::read_dir(format!("/proc/self/fd/{}", root.as_raw_fd()))
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
         let mut files = Vec::new();
-        for entry in entries {
+        let mut entries = directory.take(ENTRIES + 1);
+        for entry in entries.by_ref().take(ENTRIES) {
             let entry = entry.map_err(|e| e.to_string())?;
             if entry.path().extension().is_some_and(|ext| ext == "toml")
                 && entry.file_type().is_ok_and(|kind| kind.is_file())
@@ -247,53 +297,82 @@ impl Gallery {
                 files.push(entry.path());
             }
         }
+        let truncated = entries.next().is_some() || files.len() > FILES;
         files.sort();
         let mut local = Vec::new();
         let mut skipped = 0;
-        // Bound the work of a single click, even if a large folder was selected.
-        for path in files.iter().take(24) {
-            match path.to_str().and_then(|path| Draft::load(path).ok()) {
+        for path in files.iter().take(FILES) {
+            // Pin the entry without opening a device or FIFO if it changed after enumeration.
+            // The shared, size-limited theme validator accepts paths only.
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(path);
+            let draft = file.ok().and_then(|file| {
+                if !file.metadata().ok()?.is_file() {
+                    return None;
+                }
+                Draft::load(&format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
+            });
+            match draft {
                 Some(draft) => local.push(draft),
                 None => skipped += 1,
             }
         }
-        let mut status = format!("Local themes ({}) · {}", local.len(), folder.display());
+        let mut status = if local.is_empty() {
+            format!(
+                "No usable themes found in {}. Add a .toml theme and browse again.",
+                folder.display()
+            )
+        } else {
+            format!("Local themes ({}) · {}", local.len(), folder.display())
+        };
         if skipped > 0 {
             status.push_str(&format!(" · {skipped} invalid or unreadable"));
         }
-        if files.len() > 24 {
-            status.push_str(" · Scanned the first 24 TOML files. Import others by path.");
+        if truncated {
+            status.push_str(&format!(" · Checked up to {FILES} TOML files in the first {ENTRIES} entries. Import others by path."));
         }
         Ok((local, status))
     }
 }
 
+fn themes_folder(path: &str) -> Option<PathBuf> {
+    if !path.trim().is_empty() {
+        return Some(PathBuf::from(path.trim()));
+    }
+    config::places().into_iter().find_map(|place| match place {
+        config::Place::Directory(dir) => Some(dir.join("themes")),
+        config::Place::File(_) => None,
+    })
+}
+
 pub(super) fn browse() {
-    let path = TextInput::text(PATH);
-    let folder = if path.trim().is_empty() {
-        config::places().into_iter().find_map(|place| match place {
-            config::Place::Directory(dir) => Some(dir.join("themes")),
-            config::Place::File(_) => None,
-        })
-    } else {
-        Some(Path::new(path.trim()).to_owned())
+    let visit = {
+        let mut settings = Settings::write();
+        if !Gallery::write().start(settings.visit_generation) {
+            return;
+        }
+        settings.theme_error = None;
+        settings.visit_generation
     };
-    let result = folder
-        .ok_or_else(|| "Enter a theme folder path.".to_owned())
-        .and_then(|folder| Gallery::scan(&folder));
-    let mut settings = Settings::write();
-    settings.theme_error = None;
-    let (drafts, status) = result.unwrap_or_else(|error| (Vec::new(), error));
-    Gallery::write().local = Some(LocalGallery {
-        visit: settings.visit_generation,
-        drafts,
-        status,
-    });
+    let path = TextInput::text(PATH);
+    let worker = std::thread::Builder::new()
+        .name("kanade-themes".into())
+        .spawn(move || {
+            let result = themes_folder(&path)
+                .ok_or_else(|| "Enter a theme folder path.".to_owned())
+                .and_then(|folder| Gallery::scan(&folder, path.trim().is_empty()));
+            Gallery::write().finish(visit, result);
+        });
+    if let Err(error) = worker {
+        Gallery::write().finish(visit, Err(format!("Could not browse themes: {error}")));
+    }
 }
 
 pub(super) fn import() {
     let path = TextInput::text(PATH);
-    if Path::new(path.trim()).is_dir() {
+    if path.trim().is_empty() || Path::new(path.trim()).is_dir() {
         return browse();
     }
     match Draft::load(path.trim()) {
@@ -422,6 +501,63 @@ mod tests {
     }
 
     #[test]
+    fn a_late_scan_cannot_replace_another_visits_gallery() {
+        let mut gallery = Gallery::new();
+        assert!(gallery.start(1));
+        assert!(!gallery.start(1));
+        assert!(gallery.start(2));
+        gallery.finish(1, Err("Old folder".into()));
+        assert!(gallery.local.is_none());
+        assert_eq!(gallery.scanning, Some(2));
+        gallery.finish(2, Ok((Vec::new(), "New folder".into())));
+        assert_eq!(gallery.local.unwrap().status, "New folder");
+        assert!(gallery.scanning.is_none());
+    }
+
+    #[test]
+    fn blank_paths_use_the_config_themes_folder_and_missing_folders_are_not_created() {
+        let expected = config::places().into_iter().find_map(|place| match place {
+            config::Place::Directory(dir) => Some(dir.join("themes")),
+            _ => None,
+        });
+        assert_eq!(themes_folder("  "), expected);
+        assert_eq!(themes_folder(" ./other "), Some(PathBuf::from("./other")));
+        let missing =
+            std::env::temp_dir().join(format!("kanade-missing-gallery-{}", std::process::id()));
+        let (drafts, status) = Gallery::scan(&missing, true).unwrap();
+        assert!(drafts.is_empty());
+        assert!(status.contains("Create "));
+        assert!(!missing.exists());
+        assert!(Gallery::scan(&missing, false).is_err());
+    }
+
+    #[test]
+    fn gallery_ignores_links_and_directories_and_limits_files_and_entries() {
+        let dir = std::env::temp_dir().join(format!("kanade-gallery-limit-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/community/dusk.toml");
+        std::os::unix::fs::symlink(source, dir.join("link.toml")).unwrap();
+        std::fs::create_dir(dir.join("nested.toml")).unwrap();
+        let (drafts, status) = Gallery::scan(&dir, false).unwrap();
+        assert!(drafts.is_empty());
+        assert!(status.contains("No usable themes"));
+        for i in 0..513 {
+            std::fs::File::create(dir.join(format!("entry-{i}"))).unwrap();
+        }
+        let (_, status) = Gallery::scan(&dir, false).unwrap();
+        assert!(status.contains("first 512 entries"));
+        let many = dir.join("many");
+        std::fs::create_dir(&many).unwrap();
+        for i in 0..25 {
+            std::fs::copy(source, many.join(format!("{i}.toml"))).unwrap();
+        }
+        let (drafts, status) = Gallery::scan(&many, false).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(drafts.len(), 24);
+        assert!(status.contains("24 TOML files"));
+    }
+
+    #[test]
     fn local_gallery_only_keeps_valid_drafts_and_previews_from_memory() {
         let dir = std::env::temp_dir().join(format!("kanade-gallery-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -431,9 +567,9 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("bad.toml"), "version = 99").unwrap();
-        let (local, status) = Gallery::scan(&dir).unwrap();
+        let (local, status) = Gallery::scan(&dir, false).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(Gallery::scan(&dir).is_err());
+        assert!(Gallery::scan(&dir, false).is_err());
         assert!(status.contains("1 invalid"));
         assert_eq!(local.len(), 1);
         let (preview, errors) = local[0].preview(&Config::default());
