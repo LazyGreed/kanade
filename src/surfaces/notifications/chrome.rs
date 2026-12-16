@@ -61,15 +61,23 @@ impl Controls {
     }
 }
 
-pub(super) fn header(monitor: &str, visit: u64, filter: &Filter, controls: &Controls) -> Row {
+pub(super) fn header(
+    monitor: &str,
+    visit: u64,
+    filter: &Filter,
+    timeline: bool,
+    controls: &Controls,
+) -> Row {
     if TextInput::text(SEARCH) != filter.query {
         TextInput::set_text(SEARCH, &filter.query);
     }
     let roles = theme::island();
     let output = monitor.to_owned();
     let submit = monitor.to_owned();
-    let history_width = controls.action.min(controls.search * 0.45);
-    let field_width = controls.search - history_width - CONTROL_GAP;
+    let available = controls.search - 2.0 * CONTROL_GAP;
+    let history_width = controls.action.min(available * 0.36);
+    let timeline_width = (controls.action * 0.78).min(available * 0.29);
+    let field_width = available - history_width - timeline_width;
     let input = TextInput::new(SEARCH)
         .width((field_width - 42.0).max(1.0))
         .size(theme::text::BODY)
@@ -170,7 +178,27 @@ pub(super) fn header(monitor: &str, visit: u64, filter: &Filter, controls: &Cont
         )
         .checked(saving)
     });
-    Row::new(children![search, history, critical])
+    let mode = pill(
+        monitor,
+        label_in(
+            if timeline { "Stacks" } else { "Timeline" },
+            timeline_width - 2.0 * PILL_PADDING,
+        ),
+        (timeline_width, HEADER),
+        false,
+        Some(Press::Timeline),
+    )
+    .semantics(|| {
+        Semantics::new(
+            Role::Button,
+            if timeline {
+                "show app stacks (Ctrl+T)"
+            } else {
+                "show timeline (Ctrl+T)"
+            },
+        )
+    });
+    Row::new(children![search, mode, history, critical])
         .width(width())
         .height(HEADER)
         .gap(CONTROL_GAP)
@@ -253,14 +281,30 @@ pub(super) fn list(
                             },
                         ))
                     }
-                    Entry::Card(card) => Box::new(card::card(
-                        monitor,
-                        visit,
-                        card,
-                        ring,
-                        fields.get(&card.key()).copied(),
-                        controls,
-                    )) as Box<dyn Widget>,
+                    Entry::Card(card) => {
+                        let body = card::card(
+                            monitor,
+                            visit,
+                            card,
+                            ring,
+                            fields.get(&card.key()).copied(),
+                            controls,
+                        );
+                        let Some(day) = card.heading else {
+                            return Box::new(body) as Box<dyn Widget>;
+                        };
+                        let label = day.format("%a, %b %-d, %Y").to_string();
+                        let heading = Rectangle::new()
+                            .width(width())
+                            .height(super::DATE_HEIGHT)
+                            .align_child(Start, Center)
+                            .semantics(|| {
+                                Semantics::new(Role::Region, "date").content(label.as_str())
+                            })
+                            .child(pill_label(&label).color(theme::island().on_surface_variant));
+                        Box::new(Column::new(children![heading, body]).width(width()))
+                            as Box<dyn Widget>
+                    }
                     Entry::Stack(group) => Box::new(stack(monitor, group, ring, controls)),
                     Entry::Head(group) => Box::new(head(monitor, group, ring, controls)),
                 }

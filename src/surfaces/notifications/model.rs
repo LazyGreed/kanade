@@ -35,8 +35,11 @@ impl Filter {
 }
 
 // the shapes the list has with `open`'s stacks showing
-pub(super) fn shapes(cards: &[Card], open: &[u64]) -> Vec<Shape> {
-    rows_of(cards, open).iter().map(Entry::shape).collect()
+pub(super) fn shapes(cards: &[Card], open: &[u64], timeline: bool) -> Vec<Shape> {
+    history_rows(cards, open, timeline)
+        .iter()
+        .map(Entry::shape)
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,6 +96,7 @@ pub(super) enum Press {
     Undo(Instant),
     Critical,
     History,
+    Timeline,
     Reset,
     Dnd,
     Clear,
@@ -118,6 +122,7 @@ pub(super) struct Card {
     pub(super) reply: Option<String>,
 
     pub(super) received: SystemTime,
+    pub(super) heading: Option<chrono::NaiveDate>,
 }
 
 impl Card {
@@ -138,6 +143,7 @@ impl Card {
                 .collect(),
             reply: notification.reply().map(str::to_owned),
             received: notification.received(),
+            heading: None,
         }
     }
 
@@ -152,6 +158,7 @@ impl Card {
         Shape {
             item: Item::Card(self.key()),
             look: Look::Card,
+            heading: self.heading.is_some(),
             actions: self.actions.len(),
             reply: self.reply.is_some(),
         }
@@ -199,6 +206,7 @@ impl Entry {
             Entry::Live(live) => Shape {
                 item: Item::Live(live.key),
                 look: Look::Live,
+                heading: false,
                 actions: live.shown.actions.len(),
                 reply: false,
             },
@@ -241,6 +249,7 @@ impl Group {
                 members: fingerprint(&self.ids),
             },
             look,
+            heading: false,
             actions: 0,
             reply: false,
         }
@@ -276,8 +285,34 @@ pub(super) fn rows(focus: &Focus) -> Vec<Entry> {
 
     let mut history = cards();
     focus.filter.apply(&mut history);
-    rows.extend(rows_of(&history, &focus.open));
+    rows.extend(history_rows(&history, &focus.open, focus.timeline));
     rows
+}
+
+// A date belongs to its first visible card, so it never takes a keyboard stop.
+pub(super) fn history_rows(cards: &[Card], open: &[u64], timeline: bool) -> Vec<Entry> {
+    if !timeline {
+        return rows_of(cards, open);
+    }
+    let mut previous = None;
+    cards
+        .iter()
+        .cloned()
+        .map(|mut card| {
+            let date = card
+                .received
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
+                .and_then(crate::clock::local_time)
+                .map(|time| time.date());
+            if date != previous {
+                card.heading = date;
+                previous = date;
+            }
+            Entry::Card(card)
+        })
+        .collect()
 }
 
 // the rows `cards` make, the stacks in `open` showing their own cards under their head
