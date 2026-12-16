@@ -65,6 +65,57 @@ struct Target {
 
 static HOVERED: Mutex<Option<Target>> = Mutex::new(None);
 
+struct CardDrag {
+    target: Target,
+    current: usize,
+    cards: Vec<(Id, Option<u32>)>,
+    dragged: bool,
+    preview: Option<usize>,
+}
+
+static DRAG: Mutex<Option<CardDrag>> = Mutex::new(None);
+
+impl CardDrag {
+    fn update(&mut self, dx: f32, dy: f32) {
+        self.dragged |= dx.hypot(dy) >= 6.0;
+        let count = self.cards.len();
+        self.preview = if count >= 2 && dx.abs() >= 32.0 && dx.abs() > dy.abs() {
+            let step = if dx < 0.0 { 1 } else { count - 1 };
+            Some((self.current + step) % count)
+        } else {
+            None
+        };
+    }
+
+    fn hint(&self) -> Option<(String, &'static str)> {
+        if !self.dragged {
+            return None;
+        }
+        Some(match self.preview {
+            Some(i) => (
+                format!(
+                    "{} · {} of {}",
+                    self.cards[i].0.kind().name(),
+                    i + 1,
+                    self.cards.len()
+                ),
+                "Release to show activity",
+            ),
+            None => ("Drag left or right".into(), "Release to cancel"),
+        })
+    }
+}
+
+pub(super) fn cancel_drag(output: &str) -> bool {
+    let mut drag = DRAG.locked();
+    if drag.as_ref().is_some_and(|d| d.target.output == output) {
+        *drag = None;
+        request_frame();
+        return true;
+    }
+    false
+}
+
 impl Target {
     fn hover(&self, inside: bool) {
         let mut hovered = HOVERED.locked();
@@ -81,6 +132,9 @@ impl Target {
 
     fn button(self, at: Rect) -> Rectangle {
         let hover = self.clone();
+        let start = self.clone();
+        let motion = self.clone();
+        let end = self.clone();
         Rectangle::new()
             .width(at.width)
             .height(at.height)
@@ -94,6 +148,44 @@ impl Target {
                 None => Semantics::new(Role::Button, "Show next hidden activity"),
             })
             .on_hover(move |inside| hover.hover(inside))
+            .on_click_drag(
+                move || {
+                    let (current, cards) =
+                        IslandService::read().card_order(&start.output, Instant::now());
+                    *DRAG.locked() = Some(CardDrag {
+                        target: start.clone(),
+                        current,
+                        cards,
+                        dragged: false,
+                        preview: None,
+                    });
+                },
+                move |dx, dy| {
+                    if let Some(drag) = DRAG.locked().as_mut().filter(|d| d.target == motion) {
+                        drag.update(dx, dy);
+                        request_frame();
+                    }
+                },
+                move |released| {
+                    let Some(drag) = DRAG.locked().take_if(|d| d.target == end) else {
+                        return true;
+                    };
+                    request_frame();
+                    if released && let Some(index) = drag.preview {
+                        let now = Instant::now();
+                        let mut island = IslandService::write();
+                        if island.frame(&end.output, now).can_reveal(end.id.as_ref()) {
+                            island.release_card(
+                                &end.output,
+                                &(drag.current, drag.cards),
+                                index,
+                                now,
+                            );
+                        }
+                    }
+                    drag.dragged
+                },
+            )
             .on_click(move |button| {
                 if button == Button::Left {
                     let now = Instant::now();
@@ -236,6 +328,12 @@ pub(super) fn satellites(
 ) -> (Vec<Box<dyn Widget>>, Vec<Rect>) {
     let mut areas = Vec::new();
     let mut controls = Vec::<Box<dyn Widget>>::new();
+    let mut preview = DRAG
+        .locked()
+        .as_ref()
+        .filter(|d| d.target.output == output)
+        .and_then(|d| Some((d.target.clone(), d.hint()?)));
+    let dragging = preview.is_some();
     let placed: Vec<_> = satellites
         .shown(now)
         .into_iter()
@@ -264,7 +362,11 @@ pub(super) fn satellites(
                     output: output.to_owned(),
                     id: shown.mark.key().cloned(),
                 };
-                if HOVERED.locked().as_ref() == Some(&target) {
+                if let Some((_, (status, action))) =
+                    preview.take_if(|(source, _)| source == &target)
+                {
+                    controls.push(Box::new(hint(hit, hang, canvas, status, action)));
+                } else if !dragging && HOVERED.locked().as_ref() == Some(&target) {
                     let (status, action) = suggestion(shown.mark, now);
                     controls.push(Box::new(hint(hit, hang, canvas, status, action)));
                 }
@@ -452,6 +554,33 @@ pub(super) fn abbreviation(kind: Kind) -> &'static str {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn card_drag_wraps_and_returning_cancels_without_clicking() {
+        let mut drag = CardDrag {
+            target: Target {
+                output: "test".into(),
+                id: None,
+            },
+            current: 0,
+            cards: ["one", "two", "three"]
+                .map(|key| (Id::new(Kind::Timer, key), None))
+                .to_vec(),
+            dragged: false,
+            preview: None,
+        };
+        drag.update(3.0, 2.0);
+        assert!(!drag.dragged);
+        drag.update(40.0, 2.0);
+        assert_eq!(drag.preview, Some(2));
+        drag.update(-40.0, 2.0);
+        assert_eq!(drag.preview, Some(1));
+        assert!(!drag.hint().unwrap().0.contains("two"));
+        drag.update(-40.0, 50.0);
+        assert_eq!(drag.preview, None);
+        drag.update(0.0, 0.0);
+        assert!(drag.dragged && drag.preview.is_none());
+    }
 
     #[test]
     fn hints_exclude_private_metadata_and_follow_playback() {

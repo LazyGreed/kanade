@@ -1,5 +1,7 @@
 use super::*;
 
+type CardOrder = (usize, Vec<(Id, Option<u32>)>);
+
 fn activity_layout(layout: &'static str, frame: &Frame) -> &'static str {
     let ongoing = frame
         .primary
@@ -544,6 +546,22 @@ impl IslandService {
         let backwards = island.scroll < 0.0;
         island.scroll -= island.scroll.signum();
 
+        let (current, cards) = self.card_order(monitor, now);
+        if cards.len() >= 2 {
+            let step = if backwards { cards.len() - 1 } else { 1 };
+            self.select_activity(monitor, &cards[(current + step) % cards.len()].0, now);
+        }
+    }
+
+    // Keep the live job generation so a replacement under the same ID cancels a drag.
+    pub fn card_order(&self, monitor: &str, now: Instant) -> CardOrder {
+        if !self.get(monitor).can_browse
+            || self.overview()
+            || self.expanded(monitor)
+            || self.presentations.auth_open()
+        {
+            return (0, Vec::new());
+        }
         // Walk the original ranking, including overflow. Rotating the already
         // selected frame would bounce between the top two on every scroll.
         let mut stack = self.stack(monitor, now, false);
@@ -555,10 +573,18 @@ impl IslandService {
             .iter()
             .chain(&stack.satellites)
             .filter(|a| Frame::browsable(a))
-            .map(Activity::id)
+            .map(|a| {
+                (
+                    a.id().clone(),
+                    match a.detail() {
+                        Detail::Live(job) => Some(job.serial),
+                        _ => None,
+                    },
+                )
+            })
             .collect();
         if ids.len() < 2 || !stack.primary.as_ref().is_some_and(Frame::browsable) {
-            return;
+            return (0, Vec::new());
         }
         let current = self
             .get(monitor)
@@ -567,9 +593,20 @@ impl IslandService {
             .activity
             .as_ref()
             .map(Activity::id);
-        let index = ids.iter().position(|id| Some(*id) == current).unwrap_or(0);
-        let step = if backwards { ids.len() - 1 } else { 1 };
-        self.select_activity(monitor, ids[(index + step) % ids.len()], now);
+        let index = ids
+            .iter()
+            .position(|(id, _)| Some(id) == current)
+            .unwrap_or(0);
+        (index, ids)
+    }
+
+    pub fn release_card(&mut self, monitor: &str, order: &CardOrder, index: usize, now: Instant) {
+        if let Some((id, _)) = order.1.get(index)
+            && index != order.0
+            && &self.card_order(monitor, now) == order
+        {
+            self.select_activity(monitor, id, now);
+        }
     }
 
     pub fn reveal_overflow(&mut self, monitor: &str, now: Instant) {
@@ -968,6 +1005,31 @@ impl IslandService {
             .entry(monitor.to_owned())
             .or_insert_with(|| self.untouched.clone())
     }
+}
+
+#[test]
+fn card_release_rechecks_selection_and_membership_without_wheel_input() {
+    use super::super::activity::fixture::persistent;
+    let now = Instant::now();
+    let mut island = IslandService::for_inspection(Timings::default(), Hang::default(), now);
+    island.wheel = false;
+    for key in ["a", "b", "c"] {
+        island.post(
+            persistent(Id::new(Kind::Timer, key), Priority::Ongoing),
+            now,
+        );
+    }
+    let output = "inspection";
+    let order = island.card_order(output, now);
+    assert_eq!(order.1.len(), 3);
+    island.release_card(output, &order, 1, now);
+    assert_eq!(island.card_order(output, now).0, 1);
+    island.release_card(output, &order, 2, now);
+    assert_eq!(island.card_order(output, now).0, 1);
+    let order = island.card_order(output, now);
+    island.withdraw(&order.1[2].0, now);
+    island.release_card(output, &order, 0, now);
+    assert_eq!(island.card_order(output, now).0, 1);
 }
 
 #[test]

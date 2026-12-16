@@ -126,6 +126,9 @@ pub(crate) fn pin() {
 pub fn key(monitor: &str, key: Key) {
     // a key held to confirm ends with the next key, which may start another
     surfaces::confirm::release();
+    if key == Key::Escape && super::satellites::cancel_drag(monitor) {
+        return;
+    }
     if key == Key::Escape && IslandService::read().dismissing(monitor) {
         IslandService::write().end_dismiss(monitor, false, Instant::now());
         return;
