@@ -4,7 +4,71 @@ const KEY: &str = "island.priorities";
 const HEIGHT: f32 = ENTRY;
 const MODES: Choices = Choices::named(&["automatic", "custom"]);
 
-pub(super) fn preview(mode: &str, roles: &Palette) -> Box<dyn Widget> {
+const COLLAPSED: Choices = Choices::labeled(
+    &["auto", "compact", "expand"],
+    &[
+        ("auto", "Allow satellites"),
+        ("compact", "One activity"),
+        ("expand", "Expand"),
+    ],
+);
+const EXPANSION: Choices = Choices::labeled(
+    &["expanded", "media", "timers"],
+    &[
+        ("expanded", "All persistent"),
+        ("media", "Media only"),
+        ("timers", "Timers only"),
+    ],
+);
+const CONTENT: Choices = Choices::named(config::ISLAND_ACTIVITIES);
+
+fn layout_choice(choice: &'static str, current: &'static str) -> &'static str {
+    match choice {
+        "expand" if EXPANSION.names.contains(&current) => current,
+        "expand" => "expanded",
+        other => other,
+    }
+}
+
+pub(super) fn layout(
+    id: String,
+    chosen: &'static str,
+    settings: &Settings,
+    roles: &Palette,
+    choose: impl Fn(&'static str) + Clone + 'static,
+) -> Box<dyn Widget> {
+    let expanded = EXPANSION.names.contains(&chosen);
+    let select = choose.clone();
+    let mut rows = vec![
+        readonly("Collapsed layout".into(), roles),
+        segmented(
+            id,
+            &COLLAPSED,
+            if expanded { "expand" } else { chosen },
+            settings,
+            roles,
+            true,
+            move |choice| select(layout_choice(choice, chosen)),
+        ),
+    ];
+    if expanded {
+        rows.push(readonly("Expand when this activity leads".into(), roles));
+        rows.push(cards(
+            "island expansion".into(),
+            &EXPANSION,
+            chosen,
+            settings,
+            roles,
+            |option| preview(option, roles),
+            choose,
+        ));
+    } else {
+        rows.push(preview(chosen, roles));
+    }
+    Box::new(Column::new(rows).width(content()).gap(scaled(6.0)))
+}
+
+fn preview(mode: &str, roles: &Palette) -> Box<dyn Widget> {
     let expanded = matches!(mode, "media" | "timers" | "expanded");
     let icon = match mode {
         "media" => Icon::Music,
@@ -98,6 +162,21 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
         true,
         move |mode| save(if mode == "automatic" { &[] } else { &custom }),
     )];
+    let priorities = names.clone();
+    rows.push(readonly("Preferred content when available".into(), roles));
+    rows.push(segmented(
+        "island preferred content".into(),
+        &CONTENT,
+        saved.first().map_or("", String::as_str),
+        settings,
+        roles,
+        true,
+        move |name| {
+            if let Some(from) = priorities.iter().position(|item| item == name) {
+                save(&reordered(priorities.clone(), from, 0));
+            }
+        },
+    ));
     for (index, name) in names.iter().enumerate() {
         let len = names.len();
         let (held, target) = settings
@@ -162,6 +241,16 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
         ));
     }
     Column::new(rows).width(content())
+}
+
+#[test]
+fn expansion_preserves_specific_choices_and_collapsing_replaces_them() {
+    assert_eq!(layout_choice("expand", "compact"), "expanded");
+    for &choice in EXPANSION.names {
+        assert_eq!(layout_choice("expand", choice), choice);
+        assert_eq!(layout_choice("auto", choice), "auto");
+        assert_eq!(layout_choice("compact", choice), "compact");
+    }
 }
 
 #[test]
