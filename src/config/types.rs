@@ -1,5 +1,17 @@
 use super::*;
 
+// Persistent activities that can lead the Island. An empty preference keeps automatic ordering.
+pub const ISLAND_ACTIVITIES: &[&str] = &[
+    "timer",
+    "recording",
+    "dictation",
+    "battery",
+    "reminder",
+    "caffeine",
+    "live",
+    "media",
+];
+
 // a level change shows for 1000-1400 ms
 const OSD_TIME: Duration = Duration::from_millis(1200);
 
@@ -173,6 +185,7 @@ pub struct Config {
     pub clipboard_exclude: Option<String>,
 
     pub island_layout: &'static str,
+    pub island_priorities: Vec<String>,
 
     // `island.wheel`
     pub island_wheel: bool,
@@ -754,6 +767,7 @@ impl Default for Config {
             privacy_indicators: true,
             clipboard_exclude: None,
             island_layout: "auto",
+            island_priorities: Vec::new(),
             island_wheel: true,
             device_events: true,
             launcher_actions: true,

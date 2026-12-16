@@ -86,6 +86,7 @@ pub struct IslandService {
     // from `retime`, else the defaults
     timings: Timings,
     layout: &'static str,
+    output_layouts: HashMap<String, &'static str>,
     wheel: bool,
 
     /*
@@ -261,6 +262,7 @@ impl Service for IslandService {
             confirmed_output: None,
             timings,
             layout: "auto",
+            output_layouts: HashMap::new(),
             wheel: true,
             press: Spring::new([1.0], timings.motion),
             pressed_on: None,
@@ -366,9 +368,30 @@ fn focus_toplevel(id: u64) {
 
 // the runtime seam: submodules under service/ stay pure, so anything naming the runtime or the
 // rest of Kanade lives here and they call these
-fn preferences() -> (&'static str, bool) {
-    let config = crate::config::get();
-    (config.island_layout, config.island_wheel)
+impl IslandService {
+    fn preferences(&mut self, now: Instant) -> bool {
+        let config = crate::config::get();
+        self.wheel = config.island_wheel;
+        let layouts = config
+            .outputs
+            .keys()
+            .filter_map(|name| {
+                let layout = config.on(name).island_layout;
+                (layout != config.island_layout).then(|| (name.clone(), layout))
+            })
+            .collect();
+        let order = config
+            .island_priorities
+            .iter()
+            .filter_map(|name| Kind::parse(name))
+            .collect();
+        let changed = self.layout != config.island_layout || self.output_layouts != layouts;
+        self.layout = config.island_layout;
+        self.output_layouts = layouts;
+        let mut reordered = false;
+        self.change(|arbiter| reordered = arbiter.set_priorities(order, now));
+        changed || reordered
+    }
 }
 
 pub(super) fn release_visit() {

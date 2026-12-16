@@ -122,7 +122,22 @@ impl Scope<'_> {
     }
 }
 
-fn validate_text(key: &str, value: &Value) -> Result<(), String> {
+fn validate_value(key: &str, value: &Value) -> Result<(), String> {
+    if key == "island.priorities" {
+        let list = value
+            .as_array()
+            .ok_or("expected a list of activity names")?;
+        for (index, item) in list.iter().enumerate() {
+            let name = item.as_str().ok_or("expected an activity name")?;
+            if !ISLAND_ACTIVITIES.contains(&name) {
+                return Err(format!("unknown activity {name:?}"));
+            }
+            if list[..index].contains(item) {
+                return Err(format!("duplicate activity {name:?}"));
+            }
+        }
+        return Ok(());
+    }
     let Some(raw) = value.as_str() else {
         return Ok(());
     };
@@ -253,7 +268,7 @@ pub(super) fn apply(
             }) if entry.node.value().as_str() == Some("") => (field.set)(config, None),
             Some(setting) => {
                 let value = entry.node.value();
-                if let Err(what) = validate_text(setting.key, &value)
+                if let Err(what) = validate_value(setting.key, &value)
                     .and_then(|()| setting.kind.set(config, &value, home))
                 {
                     problems.push((entry.line, format!("{shown}: {what}")));

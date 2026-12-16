@@ -474,7 +474,7 @@ pub const PAGES: &[Page] = &[
             },
             Section {
                 title: "Activities",
-                rows: &[Row::Key("island.layout")],
+                rows: &[Row::Key("island.layout"), Row::Key("island.priorities")],
             },
             Section {
                 title: "Size",

@@ -646,6 +646,12 @@ impl IslandService {
             .arbiter
             .activities()
             .filter_map(Activity::output)
+            .chain(
+                self.output_layouts
+                    .keys()
+                    .filter(|name| self.sizes.fits.contains_key(*name))
+                    .map(String::as_str),
+            )
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
             .collect();
@@ -705,8 +711,13 @@ impl IslandService {
             .collect();
 
         for (monitor, frame, _) in &frames {
+            let layout = self
+                .output_layouts
+                .get(monitor)
+                .copied()
+                .unwrap_or(self.layout);
             self.presentations
-                .set_frame(Some(monitor), frame, activity_layout(self.layout, frame));
+                .set_frame(Some(monitor), frame, activity_layout(layout, frame));
         }
 
         /*
@@ -918,6 +929,27 @@ impl IslandService {
             .entry(monitor.to_owned())
             .or_insert_with(|| self.untouched.clone())
     }
+}
+
+#[test]
+fn output_layout_applies_before_focus_and_falls_back_on_removal() {
+    use super::super::activity::fixture::persistent;
+    let now = Instant::now();
+    let mut island = IslandService::for_inspection(Timings::default(), Hang::default(), now);
+    island.output_layouts.insert("DP-1".into(), "media");
+    island.post(
+        persistent(Id::new(Kind::Media, "player"), Priority::Media),
+        now,
+    );
+    assert_eq!(island.presentation("DP-1"), Presentation::Compact);
+    let holds = island.sizes.holds("");
+    island.sizes.fits.insert("DP-1".into(), holds);
+    island.sync(now);
+    assert_eq!(island.presentation("DP-1"), Presentation::Peek);
+    assert_eq!(island.presentation("DP-2"), Presentation::Compact);
+    island.output_layouts.clear();
+    island.sync(now);
+    assert_eq!(island.presentation("DP-1"), Presentation::Compact);
 }
 
 #[test]
