@@ -11,6 +11,8 @@ pub struct Standing {
     pub path: Option<String>,
     pub paused: bool,
     pub pausable: bool,
+    // A saving clip retains its path but no longer has a running clock or controls.
+    pub elapsed_secs: Option<u64>,
 }
 
 pub fn standing(island: &IslandService) -> Standing {
@@ -19,17 +21,18 @@ pub fn standing(island: &IslandService) -> Standing {
             path,
             paused,
             pausable,
+            elapsed_secs,
             ..
         })) => Standing {
             path: Some(path.clone()),
             paused: *paused,
             pausable: *pausable,
+            elapsed_secs: Some(*elapsed_secs),
         },
         // joining the segments: still the recording, with nothing left to pause
         Some(Detail::Recording(Clip::Saving { path })) => Standing {
             path: Some(path.clone()),
-            paused: false,
-            pausable: false,
+            ..Standing::default()
         },
         _ => Standing::default(),
     }
@@ -87,26 +90,21 @@ pub(super) fn spawn_ticker(serial: u64) {
         .spawn(move || {
             loop {
                 thread::sleep(Duration::from_secs(1));
-                let activity = {
-                    let runtime = RUNTIME.locked();
-                    match (runtime.machine.phase(), &runtime.take) {
-                        (
-                            Phase::Running {
-                                serial: current,
-                                pausing: false,
-                                stopping: false,
-                                ..
-                            },
-                            Some(take),
-                        ) if current == serial && take.segment_started.is_some() => {
-                            Some(running(take, false))
-                        }
-                        _ => None,
+                // Serialize the tick with pause and stop so it cannot overwrite their activity.
+                let runtime = RUNTIME.locked();
+                match (runtime.machine.phase(), &runtime.take) {
+                    (
+                        Phase::Running {
+                            serial: current,
+                            pausing: false,
+                            stopping: false,
+                            ..
+                        },
+                        Some(take),
+                    ) if current == serial && take.segment_started.is_some() => {
+                        post(running(take, false));
                     }
-                };
-                match activity {
-                    Some(act) => post(act),
-                    None => break,
+                    _ => break,
                 }
             }
         });

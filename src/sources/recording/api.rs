@@ -242,6 +242,18 @@ fn capture_rejects_unavailable_targets_before_starting_helpers() {
     assert!(resolve_for(Target::Window(None), unavailable).is_err());
     assert_eq!(resolve_for(Target::Area(None), unavailable), Ok(None));
     let umbriel = Compositor::Umbriel.capture();
+    let area = Rect::parse("10,20 300x200").unwrap();
+    assert_eq!(resolve_for(Target::Area(None), umbriel), Ok(None));
+    assert_eq!(
+        resolve_for(Target::Area(Some(area)), umbriel),
+        Ok(Some(Source::Area(area)))
+    );
+    let invalid = Rect { width: 1, ..area };
+    assert!(
+        resolve_for(Target::Area(Some(invalid)), umbriel)
+            .unwrap_err()
+            .contains("too small")
+    );
     assert!(
         resolve_for(Target::Window(Some(7)), umbriel)
             .unwrap_err()
