@@ -365,7 +365,7 @@ impl Frame {
     }
 
     // Recheck the visible frame on release. A dot can disappear or be interrupted mid-press.
-    pub(crate) fn can_reveal(&self, id: Option<&Id>) -> bool {
+    pub fn can_reveal(&self, id: Option<&Id>) -> bool {
         self.primary.as_ref().is_some_and(Self::browsable)
             && match id {
                 Some(id) => self

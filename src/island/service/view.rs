@@ -102,7 +102,7 @@ impl IslandService {
         }
     }
 
-    pub(crate) fn can_dismiss(&self, monitor: &str) -> bool {
+    pub fn can_dismiss(&self, monitor: &str) -> bool {
         self.expanded(monitor)
             && !self.overview()
             && !self.waits(monitor)
@@ -110,11 +110,11 @@ impl IslandService {
             && self.presentation(monitor) != Presentation::Expanded(Surface::Session)
     }
 
-    pub(crate) fn dismissing(&self, monitor: &str) -> bool {
+    pub fn dismissing(&self, monitor: &str) -> bool {
         self.get(monitor).dismiss.is_some()
     }
 
-    pub(crate) fn begin_dismiss(&mut self, monitor: &str, visit: u64, now: Instant) {
+    pub fn begin_dismiss(&mut self, monitor: &str, visit: u64, now: Instant) {
         if self.visit() != visit || !self.can_dismiss(monitor) {
             return;
         }
@@ -134,7 +134,7 @@ impl IslandService {
         });
     }
 
-    pub(crate) fn drag_dismiss(&mut self, monitor: &str, dx: f32, dy: f32, now: Instant) {
+    pub fn drag_dismiss(&mut self, monitor: &str, dx: f32, dy: f32, now: Instant) {
         let mode = self.timings.motion;
         let island = self.island(monitor);
         let Some(drag) = &mut island.dismiss else {
@@ -146,7 +146,7 @@ impl IslandService {
         }
     }
 
-    pub(crate) fn end_dismiss(&mut self, monitor: &str, released: bool, now: Instant) {
+    pub fn end_dismiss(&mut self, monitor: &str, released: bool, now: Instant) {
         let island = self.island(monitor);
         let Some(drag) = island.dismiss.take() else {
             return;

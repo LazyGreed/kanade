@@ -175,6 +175,8 @@ mode = "separate"
 edge = "top"
 # where along that edge the combined shell sits; stored while Separate is active
 align = "center"
+# volume for opening, closing and switching controls. Set to 0 to mute. Do Not Disturb also silences these sounds., % 0-100
+interaction_volume = 0
 
 [appearance]
 # selects light or dark for Settings and all three finishes, per output

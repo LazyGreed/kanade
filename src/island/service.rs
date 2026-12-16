@@ -7,6 +7,8 @@ use kanade_runtime::queue::Nudge;
 use kanade_runtime::service::Service;
 use kanade_runtime::{Keyboard, Monitors};
 
+use crate::sources::sound::interaction::{self, Event as Cue};
+
 use super::activity::{
     Activity, Detail, Frame, Id, Interrupt, Kind, Lifetime, Priority, Scope, Track,
 };
@@ -380,6 +382,11 @@ fn focus_toplevel(id: u64) {
 // the runtime seam: submodules under service/ stay pure, so anything naming the runtime or the
 // rest of Kanade lives here and they call these
 impl IslandService {
+    fn cue(&self, event: Cue) {
+        let volume = crate::config::get().shell.interaction_volume;
+        interaction::play(event, volume, self.dnd());
+    }
+
     fn preferences(&mut self, now: Instant) -> bool {
         let config = crate::config::get();
         self.wheel = config.island_wheel;
