@@ -7,7 +7,7 @@ use crate::sources::sound::Hints;
 pub(crate) enum Retention {
     Memory,
     Save,
-    Restored,
+    Restored { resumed: bool },
 }
 
 #[derive(Debug, Clone)]

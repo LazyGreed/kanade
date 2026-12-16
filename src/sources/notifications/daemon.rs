@@ -59,7 +59,8 @@ fn oldest(list: &[Notification], app: &str, new: u32) -> Vec<u32> {
         .iter()
         // Local reminders can come from many apps. Only the global bound applies to them.
         .filter(|notification| {
-            (!persistence::local(notification.id) || notification.retention == Retention::Restored)
+            (!persistence::local(notification.id)
+                || matches!(notification.retention, Retention::Restored { .. }))
                 && notification.app_name == app
         });
     let over_app = (of_app.clone().count() + 1).saturating_sub(PER_APP);
@@ -158,8 +159,8 @@ impl Notifications {
             if self.snoozed.get(&note.id).is_some_and(|due| *due <= now) {
                 self.snoozed.remove(&note.id);
                 if persistence::local(note.id) {
-                    if note.retention == Retention::Restored {
-                        note.retention = Retention::Save;
+                    if let Retention::Restored { resumed } = &mut note.retention {
+                        *resumed = true;
                     }
                     note.urgency = Urgency::Normal;
                     server::apply_rules(note, rules);
