@@ -203,6 +203,8 @@ impl Editor {
         let pitch = (output.0 / columns as f32).min(108.0);
         let rows = buttons.len().div_ceil(columns);
         let top = (output.1 - rows as f32 * 40.0 - 4.0).max(0.0);
+        let roles = theme::island();
+        let disabled_ink = roles.faded_secondary(roles.surface, DISABLED);
         for (i, (label, action, selected)) in buttons.into_iter().enumerate() {
             let rect = Rect {
                 x: (output.0 - columns as f32 * pitch) / 2.0 + (i % columns) as f32 * pitch + 2.0,
@@ -215,13 +217,12 @@ impl Editor {
             let name = monitor.to_owned();
             let over = name.clone();
             let editor = self.clone();
-            let dark = Color::rgb(24, 24, 24);
-            let ink = if selected {
-                dark
+            let (fill, ink) = if selected {
+                (roles.primary, roles.on_primary)
             } else if disabled {
-                Color::rgb(170, 170, 170)
+                (roles.surface, disabled_ink)
             } else {
-                theme::ON_SCENE
+                (roles.surface, roles.on_surface)
             };
             let title = label.clone();
             areas.push(view::input_area(rect));
@@ -231,7 +232,7 @@ impl Editor {
                     .height(rect.height)
                     .translate(rect.x, rect.y)
                     .radius(8.0)
-                    .fill(if selected { theme::ON_SCENE } else { dark })
+                    .fill(fill)
                     .identity(("desk-edit", i))
                     .cursor(Cursor::Pointer)
                     .semantics(move || {
