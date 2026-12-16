@@ -83,6 +83,7 @@ pub(crate) fn state(change: Change, ink: kanade_runtime::Color) -> kanade_runtim
  */
 pub(crate) fn resize(island: &mut Write<IslandService>) {
     let (wanted, holds) = shape::holds();
+    covered::retain(|name| holds.contains_key(name));
 
     // an output that left keeps no place here either
     {
@@ -466,6 +467,24 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
     }
 
     let keyboard = island.keyboard(&monitor.name);
+    let visible = !covered || raised || session.is_some();
+    let visibility = if !visible {
+        covered::Visibility::Hidden
+    } else if raised
+        || expanded
+        || feedback
+        || session.is_some()
+        || island.overview()
+        || island.pinned(&monitor.name)
+        || keyboard != Keyboard::None
+    {
+        covered::Visibility::Overlay
+    } else {
+        covered::Visibility::Ordinary
+    };
+    let opacity = covered::opacity(&monitor.name, visibility, now);
+    let passive = opacity < 1.0;
+    let keyboard = if passive { Keyboard::None } else { keyboard };
     let files_open = presentation == Presentation::Expanded(Surface::Files);
     let canvas = canvas(monitor);
     let place = config::get().island_placement();
@@ -512,8 +531,8 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         })
         .map_or(0.0, |(_, opacity)| *opacity);
 
-    // the spring is ours, so the view asks for frames until it rests
-    if !settled {
+    // A hidden window waits for a visibility change, never for the return fade.
+    if !settled || (visible && passive) {
         request_frame();
     }
 
@@ -647,7 +666,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         .as_ref()
         .zip(laid.as_ref())
         .is_some_and(|(shell, laid)| shell.form != Merge::Fold || laid.held > 0.0);
-    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && (!covered || raised);
+    let blur_shown = (pane::blurs(out) || sliding || merged_dock_visible) && !passive;
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
 
     // a layer that is not there takes its place all the same, so the targets after keep theirs
@@ -764,6 +783,8 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         .width(Parent)
         .height(Parent)
         .align_child(Start, Start)
+        .opacity(opacity)
+        .inert(passive)
         .child(Stack::new(layers));
 
     /*
@@ -799,7 +820,7 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         .anchor_vertical(place.anchor.vertical())
         .anchor_horizontal(place.anchor.horizontal())
         .layer(if covered { Layer::Overlay } else { Layer::Top })
-        .visible(!covered || raised)
+        .visible(visible)
         .space(Zone::Ignore)
         .namespace("kanade")
         // the panes' outlines, the body drawn alone or united with the Dock's plate
@@ -816,8 +837,8 @@ fn build_island(monitor: &Monitor) -> LayerWindow {
         .on_lost(move || input::dismiss(&lost_on))
         // empty under niri's overview unless Auth is open, so the pointer reaches the overview beneath
         .input_region(
-            if island.overview()
-                && island.presentation(&monitor.name) != Presentation::Expanded(Surface::Auth)
+            if passive
+                || (island.overview() && presentation != Presentation::Expanded(Surface::Auth))
             {
                 vec![]
             } else {
