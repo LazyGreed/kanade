@@ -28,6 +28,8 @@ pub(super) struct Uploads {
 }
 
 fn capacity(current: u64, size: u64) -> u64 {
+    // Even an empty upload must return a nonempty buffer for binding.
+    let size = size.max(size_of::<f32>() as u64);
     if size <= current {
         current
     } else if size <= RETAIN {
@@ -67,6 +69,9 @@ impl FrameEncoder {
             }
             buffer
         };
+        let Some(copy_size) = BufferSize::new(size) else {
+            return buffer;
+        };
         uploads.bytes += size;
         let belt = uploads
             .belt
@@ -74,7 +79,7 @@ impl FrameEncoder {
         let encoder = self
             .encoder
             .get_or_insert_with(|| device.create_command_encoder(&Default::default()));
-        belt.write_buffer(encoder, &buffer, 0, BufferSize::new(size).unwrap())
+        belt.write_buffer(encoder, &buffer, 0, copy_size)
             .slice(..)
             .into_chunks::<4>()
             .0
@@ -110,12 +115,34 @@ mod tests {
 
     #[test]
     fn quad_batches_reuse_capacity_and_avoid_rounding_oversized_uploads() {
+        assert_eq!(capacity(0, 0), 4);
         let warm = capacity(0, 144 * 3);
+        assert_eq!(capacity(warm, 0), warm);
         assert_eq!(warm, 512);
         assert_eq!(capacity(warm, 144), warm);
         assert_eq!(capacity(warm, 144 * 4), 1024);
         assert_eq!(capacity(warm, RETAIN), RETAIN);
         assert_eq!(capacity(warm, RETAIN + 16), RETAIN + 16);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan adapter"]
+    fn empty_upload_skips_staging_and_submits_a_waitable_frame() {
+        let adapter = wait(shared::instance().request_adapter(&Default::default())).unwrap();
+        let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
+        let mut frame = FrameEncoder::default();
+        let buffer = frame.upload(&device, Input::Quads, &[]);
+        assert!(buffer.size() > 0);
+        assert_eq!(frame.uploads.bytes, 0);
+        assert!(frame.uploads.belt.is_none());
+        assert!(frame.encoder.is_none());
+        let submission = frame.submit(&queue);
+        device
+            .poll(PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(10)),
+            })
+            .unwrap();
     }
 
     #[test]
