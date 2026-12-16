@@ -31,12 +31,13 @@ For this widget, Kanade prefixes the ID with `local.` and a hash of the source, 
 
 ## Named plugins
 
-Save this example as `reading.toml` outside the config directory. A manifest contains exactly four fields. The producer is inline shell source. Keep the whole file within the same 16 KiB limit as a script.
+Save this example as `reading.toml` outside the config directory. A manifest has four required fields and an optional `permissions` list. The producer is inline shell source. Keep the whole file within the same 16 KiB limit as a script.
 
 ~~~toml
 version = 1
 name = "reading"
 output = "island"
+permissions = ["island"]
 producer = '''
 printf '%s\n' '{"version":1,"island":{"id":"book","title":"Reading"}}'
 '''
@@ -46,16 +47,36 @@ Choose a name of 1–64 ASCII letters, digits, periods, underscores or hyphens. 
 
 ~~~sh
 kanade plugin inspect-manifest reading.toml
-kanade plugin enable reading.toml
+kanade plugin enable reading.toml --grant island
 kanade plugin list
 kanade plugin inspect-named reading
 ~~~
 
-Inspection prints the name, output type, ID prefix and escaped source. Enabling rereads the file and saves a private copy in `$XDG_STATE_HOME/kanade/plugins/reading.toml` (normally `~/.local/state/kanade/plugins/reading.toml`). Neither step executes code. `kanade plugin list` shows each enabled name and output type without running the producers. Check the saved copy with `inspect-named` before running it. The directory and saved file must belong to you and deny all group and other permissions. Keep secrets out of both files.
+`permissions` must contain exactly the declared output. Grant it once with `--grant island` or `--grant widget`. Older manifests without `permissions` still grant just their declared output when enabled. Extra or mismatched grants fail. Neither permission gives the producer access to the network, host files or other commands.
+
+Inspection prints the name, output permission, SHA-256 of the entire manifest, ID prefix and escaped source. Enabling rereads the file and saves a private copy in `$XDG_STATE_HOME/kanade/plugins/reading.toml` (normally `~/.local/state/kanade/plugins/reading.toml`). Neither step executes code. `kanade plugin list` shows each enabled name and output type without running the producers. Check the saved copy with `inspect-named` before running it. Enabling and updating require Linux `openat2` and a regular file you own with no symlinks in its path and no group or other write access. The state directory and saved file must belong to you and deny all group and other permissions. Keep secrets out of both files.
 
 With Kanade running and `live` enabled, run `kanade plugin run-named reading`. This runs the saved producer once in the sandbox. Island output sends only `island start`, with a 1–32 character ID as above and a nonempty, single-line title of up to 80 characters. Use the full ID printed after `Started` in `kanade activity plugin v1 island end <id>` to finish it.
 
-Editing the original file leaves the saved copy unchanged. To replace it, run `kanade plugin disable reading`, then inspect and enable the new file. Enabling twice fails. Disabling deletes the saved copy and leaves existing widgets and Activities alone.
+Editing the original file leaves the saved copy unchanged. Enabling twice fails. `kanade plugin revoke reading` (also `disable reading`) deletes the saved copy, rollback copy and pending update. Existing widgets and Activities remain until removed or expired.
+
+## Update or roll back a named plugin
+
+Review the new file with `kanade plugin inspect-manifest /absolute/path/reading.toml`. Compare its SHA-256 with a digest from a trusted source or pin the exact bytes you reviewed. Set `$hash` to that 64-digit hexadecimal digest. Choose one of these commands.
+
+~~~sh
+# Replace the saved copy now without running it
+kanade plugin update reading /absolute/path/reading.toml --sha256 "$hash"
+
+# Or approve one automatic replacement on the next explicit run
+kanade plugin trust-update reading /absolute/path/reading.toml --sha256 "$hash"
+~~~
+
+Both commands require the same name and output permission. To change permissions, revoke the old plugin and explicitly enable the new one. Updates also require an absolute path without `..`. Kanade never fetches updates.
+
+`inspect-named` shows any pending pin. With a pin, `run-named` rereads and verifies the candidate before installing and running those bytes. Failure to verify stops the run and keeps the current copy and pin. Cancel the pin with `kanade plugin revoke-update reading`. A successful install clears the pin even if the producer later fails.
+
+`kanade plugin rollback reading` restores the previous distinct copy once, checks its stored digest and clears pending trust without executing it. The private state file holds both snapshots and their checksums. Anyone able to rewrite that file can also rewrite the checksums.
 
 ## Sandbox requirements and failures
 
