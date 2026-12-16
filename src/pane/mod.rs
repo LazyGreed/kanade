@@ -3,6 +3,7 @@
 mod blob;
 mod blur;
 mod body;
+mod glass;
 mod shader;
 
 pub use self::blob::{Dot, blob};
@@ -42,6 +43,7 @@ const OUTER_ROW: usize = 8;
 const GLASS_EDGE_ROW: usize = 9;
 const GRADIENT_ROW: usize = 10;
 const EFFECTS_ROW: usize = 11;
+const DEPTH_ROW: usize = 12;
 
 // Keep outer separation whisper-subtle so glass panes read as a single clean 1 px rim.
 const OUTER_SEPARATION_SCALE: f32 = 0.15;
@@ -102,7 +104,7 @@ fn shader_values_for(
     outer: Color,
 ) -> Vec<[f32; 4]> {
     let surface = roles.surface;
-    let mut values = vec![[0.0; 4]; EFFECTS_ROW + 1];
+    let mut values = vec![[0.0; 4]; DEPTH_ROW + 1];
     let glass_flag = if translucent { 1.0 } else { 0.0 };
 
     values[0] = [pane.radius, glass_flag, 0.0, 0.0];
@@ -135,23 +137,22 @@ fn shader_values_for(
     if translucent {
         fill[3] *= blur::FILL;
         // Outside the blur region, approximate the glass over its wallpaper with the tinted accent.
-        let amount = if surface.green() > roles.on_surface.green() {
-            0.19
-        } else {
-            0.06
-        };
+        let depth = glass::depth(
+            theme::channels(surface),
+            theme::channels(roles.surface_container_high),
+        );
+        values[DEPTH_ROW] = depth;
+        let amount = depth[3];
         values[0][2] = blur::INSET;
         values[GLASS_EDGE_ROW] = rgba(theme::mix(surface, roles.primary, amount));
+        values[LIT_ROW] = rgba(theme::tint::lit(surface));
+        values[EDGE_ROW] = rgba(edge);
     }
 
     let mut outer_rgba = rgba(outer);
     outer_rgba[3] *= OUTER_SEPARATION_SCALE;
 
     values[FILL_ROW] = fill;
-    if translucent || edge.alpha() != 0 {
-        values[LIT_ROW] = rgba(theme::tint::lit(surface));
-    }
-    values[EDGE_ROW] = rgba(edge);
     values[RIM_ROW] = rgba(rim);
     values[OUTER_ROW] = outer_rgba;
 
@@ -197,7 +198,7 @@ mod tests {
     fn pane_uniform_rows_respect_wgsl_alignment_and_budget() {
         assert_eq!(size_of::<[f32; 4]>(), 16);
         assert_eq!(align_of::<[f32; 4]>(), 4);
-        const { assert!(EFFECTS_ROW < 16) };
+        const { assert!(DEPTH_ROW < 16) };
 
         let pane = Pane {
             width: 320.0,
@@ -211,7 +212,9 @@ mod tests {
         let outer = Color::rgba(0, 0, 0, 108);
 
         let solid = shader_values_for(&pane, roles, false, edge, rim, outer);
-        assert_eq!(solid.len(), EFFECTS_ROW + 1);
+        assert_eq!(solid.len(), DEPTH_ROW + 1);
+        assert_eq!(solid[DEPTH_ROW], [0.0; 4]);
+        assert_eq!(solid[EDGE_ROW], [0.0; 4]);
         assert_eq!(solid[EFFECTS_ROW], [0.0; 4]);
         assert_eq!(solid[0], [20.0, 0.0, 0.0, 0.0]);
         assert!((solid[FILL_ROW][3] - 1.0).abs() < 1e-6);
@@ -219,6 +222,7 @@ mod tests {
 
         let glass = shader_values_for(&pane, roles, true, edge, rim, outer);
         assert_eq!(glass[0], [20.0, 1.0, blur::INSET, 0.0]);
+        assert_ne!(glass[DEPTH_ROW], solid[DEPTH_ROW]);
         assert!((glass[FILL_ROW][3] - blur::FILL).abs() < 1e-6);
     }
 
