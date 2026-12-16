@@ -11,13 +11,14 @@ use kanade_runtime::{
 };
 use toml::Value;
 
+use super::placement::position;
 use super::previews::{
     custom_finish, finish_preview, lock_preview, tone_preview, transition_preview,
 };
 use crate::config::{self, Choices, DayTime, Kind, Location, Setting};
 use crate::doctor::Verdict;
 use crate::icon::Icon;
-use crate::look::{Along, Bounce, Edge, ShellMode};
+use crate::look::{Bounce, ShellMode};
 use crate::modules::{self, CORE, Module};
 use crate::settings::health;
 use crate::settings::layout::{MODULES, Page, Row as Line};
@@ -474,9 +475,13 @@ pub(crate) fn row_view_detailed(
             let align = setting(align).expect("the layout's keys are the schema's");
 
             let (title, description) = match edge.key {
+                "shell.edge" if settings.read.shell.mode == ShellMode::Separate => (
+                    "Combined position",
+                    "Saved for Combined mode. Separate uses the Island and Dock positions",
+                ),
                 "shell.edge" => (
                     "Combined position",
-                    "The combined shell uses a top or bottom edge; the separate placements stay untouched",
+                    "Drag the selected bar or choose a top or bottom position. Separate positions stay saved",
                 ),
                 "island.edge" if settings.read.shell.mode == ShellMode::Combined => (
                     "Separate Island position",
@@ -488,11 +493,11 @@ pub(crate) fn row_view_detailed(
                 ),
                 "island.edge" => (
                     "Separate Island position",
-                    "Used only in Separate mode; Combined has its own position",
+                    "Drag the selected bar or choose a position. Combined has its own position",
                 ),
                 "dock.edge" => (
                     "Separate Dock position",
-                    "Used only in Separate mode; Combined has its own position",
+                    "Drag the selected bar or choose a position. Combined has its own position",
                 ),
                 _ => ("Position", "Which edge of the screen, and where along it"),
             };
@@ -1183,7 +1188,7 @@ pub(crate) fn control(
                     chosen,
                     settings,
                     roles,
-                    |option| spring_preview(option, roles),
+                    |option| spring_preview(option, read.spring_damping, roles),
                     choose,
                 ),
                 _ => segmented(id, options, chosen, settings, roles, enabled, choose),
@@ -1228,7 +1233,11 @@ pub(crate) fn control(
             let steps = Steps {
                 least: u64::from(range.least),
                 most: u64::from(range.most),
-                step: PERCENT_STEP,
+                step: if key == "animation.damping" {
+                    1
+                } else {
+                    PERCENT_STEP
+                },
                 unit: "%",
                 expected: "whole percent",
             };
@@ -1562,110 +1571,6 @@ pub(crate) fn control(
             unreachable!("desk.place is set in config files and by dragging a face's handle")
         }
     }
-}
-
-// a small screen with the places an edge and a side make, the chosen one filled
-pub(crate) fn position(
-    settings: &Settings,
-    edge: &'static Setting,
-    align: &'static Setting,
-    roles: &Palette,
-) -> Rectangle {
-    let (Kind::Choice(_, edge_field), Kind::Choice(_, align_field)) = (&edge.kind, &align.kind)
-    else {
-        return Rectangle::new().width(0.0).height(0.0);
-    };
-    let read = (
-        (edge_field.get)(&settings.read),
-        (align_field.get)(&settings.read),
-    );
-    let (edge_key, align_key) = (edge.key, align.key);
-    let active = match edge.key {
-        "shell.edge" => settings.read.shell.mode == ShellMode::Combined,
-        "island.edge" | "dock.edge" => settings.read.shell.mode == ShellMode::Separate,
-        _ => true,
-    };
-    let combined_position = edge.key == "shell.edge";
-
-    // a place to press: the pill as the bar would lie there, lit where it is now
-    let place = move |to: (&'static str, &'static str), (width, height): (f32, f32)| {
-        let sideways = Edge::named(to.0) != Edge::Top && Edge::named(to.0) != Edge::Bottom;
-
-        // on a side edge the side does not count, and is kept for going back to the top or bottom
-        let here = to.0 == read.0 && (sideways || to.1 == read.1);
-
-        let press = move || {
-            let mut changes = Vec::new();
-            if to.0 != read.0 {
-                changes.push((path(edge_key, None), Some(Value::String(to.0.into()))));
-            }
-            if !sideways && to.1 != read.1 {
-                changes.push((path(align_key, None), Some(Value::String(to.1.into()))));
-            }
-            change_all(changes);
-        };
-
-        let (cell_width, cell_height) = if sideways { (24.0, 44.0) } else { (48.0, 24.0) };
-        let selectable = active && !(combined_position && sideways);
-        let id = format!("place {edge_key} {} {}", to.0, to.1);
-        let cell = Rectangle::new()
-            .width(cell_width)
-            .height(cell_height)
-            .semantics(|| {
-                Semantics::new(Role::Button, spot(to))
-                    .selected(here)
-                    .disabled(!selectable)
-            })
-            .align_child(Center, Center);
-
-        let cell = cell.child(
-            Rectangle::new()
-                .width(if !here && sideways { 4.0 } else { width })
-                .height(if !here && !sideways { 4.0 } else { height })
-                .fill(if here { roles.cobalt } else { roles.graphite }),
-        );
-
-        if selectable {
-            button(cell, id, press, None, settings, roles)
-        } else {
-            Box::new(cell.opacity(theme::DISABLED))
-        }
-    };
-
-    let line = |side: Edge| {
-        Row::new(
-            [Along::Left, Along::Center, Along::Right]
-                .into_iter()
-                .map(|along| place((side.name(), along.name()), (34.0, 10.0)))
-                .collect(),
-        )
-        .width(Parent)
-        .justify(SpaceBetween)
-    };
-
-    let top = line(Edge::Top);
-    let sides = Row::new(
-        [Edge::Left, Edge::Right]
-            .into_iter()
-            .map(|side| place((side.name(), read.1), (10.0, 30.0)))
-            .collect(),
-    )
-    .width(Parent)
-    .justify(SpaceBetween);
-    let bottom = line(Edge::Bottom);
-
-    Rectangle::new()
-        .width(176.0)
-        .height(116.0)
-        .fill(roles.inset)
-        .border(1.0, roles.graphite)
-        .padding(6.0)
-        .child(
-            Column::new(children![top, sides, bottom])
-                .width(Parent)
-                .height(Parent)
-                .justify(SpaceBetween),
-        )
 }
 
 // a place's name: the corner or side of the screen it stands for
@@ -2070,7 +1975,7 @@ pub(crate) fn cards(
 pub(super) enum Drawing {
     Chevron(Color),
     Spring {
-        bounce: Bounce,
+        damping: u32,
         short: bool,
         guide: Color,
         curve: Color,
@@ -2105,9 +2010,9 @@ impl Drawing {
                     r#"<path d="M2 5L7 10L12 5" stroke="{}" stroke-width="2"/>"#,
                     ink.hex()
                 ),
-                Self::Spring { bounce, short, guide, curve } => {
+                Self::Spring { damping, short, guide, curve } => {
                     let pad_y = if short { 4.0 } else { 8.0 };
-                    spring_paths(width, height, pad_y, bounce, guide, curve)
+                    spring_paths(width, height, pad_y, damping, guide, curve)
                 }
             };
             let svg = format!(
@@ -2116,7 +2021,7 @@ impl Drawing {
             let (w, h, rgba) = draw_svg(svg.as_bytes(), width * 2.0)?;
             let bitmap = Arc::new(Bitmap::from_rgba(w, h, rgba));
             // One palette's chevron and both heights of each spring.
-            if cache.len() > 2 * Bounce::NAMES.len() {
+            if cache.len() > 2 * (Bounce::NAMES.len() + 1) {
                 cache.clear();
             }
             cache.push((self, Arc::clone(&bitmap)));
@@ -2137,7 +2042,7 @@ impl Drawing {
 #[test]
 fn closing_settings_releases_drawings_and_allows_rebuilding() {
     let spring = Drawing::Spring {
-        bounce: Bounce::Smooth,
+        damping: 100,
         short: false,
         guide: Color::RED,
         curve: Color::BLUE,
@@ -2153,6 +2058,21 @@ fn closing_settings_releases_drawings_and_allows_rebuilding() {
 }
 
 #[test]
+fn custom_damping_changes_the_preview() {
+    let curve = |damping| {
+        Drawing::Spring {
+            damping,
+            short: false,
+            guide: Color::RED,
+            curve: Color::BLUE,
+        }
+        .bitmap()
+        .unwrap()
+    };
+    assert!(curve(20).pixels != curve(100).pixels);
+}
+
+#[test]
 fn settings_drawings_keep_geometry_and_share_pixels() {
     let chevron = Drawing::Chevron(Color::RED);
     let bitmap = chevron.bitmap().unwrap();
@@ -2163,7 +2083,7 @@ fn settings_drawings_keep_geometry_and_share_pixels() {
     assert_eq!(pixel(14, 10)[3], 0);
     for (short, height) in [(true, 60), (false, 112)] {
         let spring = Drawing::Spring {
-            bounce: Bounce::Smooth,
+            damping: 100,
             short,
             guide: Color::RED,
             curve: Color::BLUE,
@@ -2176,10 +2096,14 @@ fn settings_drawings_keep_geometry_and_share_pixels() {
     }
 }
 
-pub(crate) fn spring_preview(option: &str, roles: &Palette) -> Box<dyn Widget> {
+pub(crate) fn spring_preview(option: &str, custom: u32, roles: &Palette) -> Box<dyn Widget> {
     Box::new(
         Drawing::Spring {
-            bounce: Bounce::named(option),
+            damping: if option == "custom" {
+                custom
+            } else {
+                (Bounce::named(option).damping() * 100.0).round() as u32
+            },
             short: super::short_window(),
             guide: roles.graphite,
             curve: roles.cobalt,
@@ -2193,19 +2117,19 @@ fn spring_paths(
     width: f32,
     height: f32,
     pad_y: f32,
-    bounce: Bounce,
+    damping: u32,
     guide: Color,
     ink: Color,
 ) -> String {
     const PAD_X: f32 = 10.0;
-    const SPAN: f32 = 1.25;
+    let span = if damping < 45 { 1.6 } else { 1.25 };
     const STEPS: usize = 40;
 
     // the natural frequency, so a spring settles in about 0.6 s
     const OMEGA: f32 = 14.0;
     const SECONDS: f32 = 0.6;
 
-    let zeta = bounce.damping();
+    let zeta = damping as f32 / 100.0;
     let position = |t: f32| {
         if zeta >= 1.0 {
             1.0 - (-OMEGA * t).exp() * (1.0 + OMEGA * t)
@@ -2219,7 +2143,7 @@ fn spring_paths(
     let at = |t: f32, value: f32| {
         (
             PAD_X + t / SECONDS * (width - 2.0 * PAD_X),
-            height - pad_y - value / SPAN * (height - 2.0 * pad_y),
+            height - pad_y - value / span * (height - 2.0 * pad_y),
         )
     };
 
@@ -2261,7 +2185,18 @@ pub(crate) fn stepper(
     let to = move |value: u64| {
         move || {
             let value = value.clamp(least, most);
-            change(path(key, None), Some(Value::Integer(value as i64)));
+            let entry = (path(key, None), Some(Value::Integer(value as i64)));
+            if key == "animation.damping" && !Settings::read().read.custom_motion {
+                change_all(vec![
+                    entry,
+                    (
+                        path("appearance.motion", None),
+                        Some(Value::String("custom".into())),
+                    ),
+                ]);
+            } else {
+                change(entry.0, entry.1);
+            }
         }
     };
     // a typed number is the user's own, so one outside the range is refused rather than quietly

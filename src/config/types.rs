@@ -111,6 +111,8 @@ pub struct Config {
 
     // `animation.speed`: a global multiplier for animation durations
     pub animation_speed: u32,
+    pub custom_motion: bool,
+    pub spring_damping: u32,
 
     // `island.*`: where the Island sits, and how large it grows
     pub island_place: Placement,
@@ -532,6 +534,7 @@ impl Config {
         // the target sooner to leave room for its longer rebound.
         let response = match timings.motion {
             Mode::Reduced => 1.0,
+            Mode::Spring if self.custom_motion => 1.0,
             Mode::Spring => match Bounce::of(timings.damping) {
                 Bounce::Bouncy => 1.0,
                 Bounce::Smooth => 1.15,
@@ -728,6 +731,8 @@ impl Default for Config {
             brightness_backend: Backend::default(),
             appearance: Appearance::default(),
             animation_speed: 100,
+            custom_motion: false,
+            spring_damping: 69,
             island_place: Placement {
                 anchor: Anchor::default(),
                 autohide: false,
