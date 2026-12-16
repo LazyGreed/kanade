@@ -40,6 +40,12 @@ Kanade follows a symlink if you own both the link and its regular-file target, b
 
 For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[output."<connector>"]`. The `overview-wallpaper` rule keeps the wallpaper in the overview.
 
+## Animation presets
+
+In **Umbriel → Animations**, choose **Fade** (125 ms, full size), **Quick** (150 ms, 75% scale) or **Smooth** (250 ms, 50% scale). Duration applies across the compositor. Scale affects floating windows during minimize and restore. Presets leave animation switches and custom curves alone.
+
+Adjust either number before **Save**, or use **Discard** to drop all pending edits. A custom combination leaves all three presets unselected.
+
 ## Blur behind Kanade
 
 Choose [Glass or the Blur finish](Appearance.md) and enable blur in Umbriel. In `kanade settings open umbriel`, switch blur separately for the Island, Dock, Dock menu, notification banners and Launcher. Recommended rule switches write immediately.
