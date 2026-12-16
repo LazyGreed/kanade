@@ -1,6 +1,6 @@
 # Island
 
-Hover over a detached activity dot to see its status and a suggested next step. For example, a paused timer shows the time left and suggests resuming it. Click the dot to bring that activity into the Island. Selecting it leaves playback, timers and recordings unchanged. Hover over the Island to see the selected activity’s Peek and available controls.
+Hover over a detached activity dot to see its status and a suggested next step. A paused timer shows the time left and suggests resuming it when that control is available. Timers and media without a matching control show **Show timer** or **Show media**. Click the dot to bring that activity into the Island. Selecting it leaves playback, timers and recordings unchanged. Hover over the Island to see the selected activity’s Peek and available controls.
 
 Hover over `+N` to see how many activities are hidden. Click it repeatedly to cycle through hidden activities. Dots and `+N` work even with wheel shortcuts off.
 

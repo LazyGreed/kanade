@@ -18,7 +18,7 @@ use crate::island::motion::Mode;
 use crate::island::satellites::{Mark, Satellites, Shown};
 use crate::island::service::IslandService;
 use crate::pane;
-use crate::sources::{session, timer};
+use crate::sources::{media, session, timer};
 use crate::theme;
 
 use super::status::{charge_tone, timer_tone};
@@ -106,6 +106,14 @@ impl Target {
     }
 }
 
+fn media_hint(playing: bool, toggle: Option<&media::Control>) -> &'static str {
+    match (playing, toggle) {
+        (true, Some(media::Control::Pause(_))) => "Show media to pause",
+        (false, Some(media::Control::Play(_))) => "Show media to play",
+        _ => "Show media",
+    }
+}
+
 // Only numeric status and fixed copy belong here. Titles, paths and action labels can be private.
 fn suggestion(mark: &Mark, now: Instant) -> (String, &'static str) {
     let activity = match mark {
@@ -115,14 +123,23 @@ fn suggestion(mark: &Mark, now: Instant) -> (String, &'static str) {
     match activity.detail() {
         Detail::Timer(timer, _) => {
             let left = timer::clock(timer, now);
-            if timer.paused.is_some() {
-                (format!("Paused · {left}"), "Show timer to resume")
+            let (state, key, hint) = if timer.paused.is_some() {
+                ("Paused", "resume", "Show timer to resume")
             } else {
-                (format!("Timer · {left}"), "Show timer to pause")
-            }
+                ("Timer", "pause", "Show timer to pause")
+            };
+            let available = activity.actions().iter().any(|action| action.key == key);
+            (
+                format!("{state} · {left}"),
+                if available { hint } else { "Show timer" },
+            )
         }
-        Detail::Media(track) if track.playing => ("Playing".into(), "Show media to pause"),
-        Detail::Media(_) => ("Paused".into(), "Show media to play"),
+        Detail::Media(track) => {
+            let status = if track.playing { "Playing" } else { "Paused" };
+            let controls = media::peek(track);
+            let toggle = controls.as_ref().and_then(|peek| peek.buttons[1].as_ref());
+            (status.into(), media_hint(track.playing, toggle))
+        }
         Detail::Recording(Clip::Recording {
             paused,
             elapsed_secs,
@@ -440,10 +457,7 @@ mod tests {
     fn hints_exclude_private_metadata_and_follow_playback() {
         use crate::island::activity::{Priority, Track, fixture::persistent};
         let now = Instant::now();
-        for (playing, status, action) in [
-            (true, "Playing", "Show media to pause"),
-            (false, "Paused", "Show media to play"),
-        ] {
+        for (playing, status) in [(true, "Playing"), (false, "Paused")] {
             let media = persistent(Id::new(Kind::Media, "private player"), Priority::Media)
                 .with_detail(Detail::Media(Track {
                     title: "private title".into(),
@@ -454,13 +468,55 @@ mod tests {
                 }));
             assert_eq!(
                 suggestion(&Mark::Activity(media), now),
-                (status.to_owned(), action)
+                (status.to_owned(), "Show media")
             );
         }
         assert_eq!(
             suggestion(&Mark::Overflow(5), now),
             ("5 hidden".into(), "Show next activity")
         );
+    }
+
+    #[test]
+    fn media_hints_require_the_matching_peek_control() {
+        let play = media::Control::Play("private".into());
+        let pause = media::Control::Pause("private".into());
+        assert_eq!(media_hint(true, Some(&pause)), "Show media to pause");
+        assert_eq!(media_hint(false, Some(&play)), "Show media to play");
+        assert_eq!(media_hint(true, Some(&play)), "Show media");
+        assert_eq!(media_hint(false, Some(&pause)), "Show media");
+    }
+
+    #[test]
+    fn actionless_focus_timer_keeps_the_countdown_without_promising_controls() {
+        use crate::island::activity::{Action, Countdown, Priority, fixture::persistent};
+        use std::time::Duration;
+        let now = Instant::now();
+        let running = Countdown::new(Duration::from_secs(300), now);
+        for (timer, status, key, hint) in [
+            (running, "Timer · 05:00", "pause", "Show timer to pause"),
+            (
+                running.pause(now),
+                "Paused · 05:00",
+                "resume",
+                "Show timer to resume",
+            ),
+        ] {
+            let focus = persistent(Id::new(Kind::Timer, "focus"), Priority::Ongoing)
+                .with_detail(Detail::Timer(timer, None));
+            assert_eq!(
+                suggestion(&Mark::Activity(focus.clone()), now),
+                (status.to_owned(), "Show timer")
+            );
+            let actionable = focus.with_actions(vec![Action {
+                key: key.into(),
+                label: "private".into(),
+            }]);
+            assert_eq!(
+                suggestion(&Mark::Activity(actionable), now),
+                (status.to_owned(), hint)
+            );
+        }
     }
 
     #[test]
