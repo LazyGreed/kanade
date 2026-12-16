@@ -181,6 +181,7 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
             0,
             Box::new(
                 Rectangle::new()
+                    .width(pad::tile_width(row.len() + 1))
                     .height(pad::PILL)
                     .align_child(Center, Center)
                     .semantics(|| {
