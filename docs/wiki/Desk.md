@@ -16,6 +16,8 @@ desk.notes = false
 
 This hides notes on `eDP-1`. Replace it with your output name or omit the output section to show notes everywhere.
 
+Search Settings for **Desk resources** or set `resources = true` under `[desk]` to show CPU and RAM use as percentages. A dash means a reading is unavailable.
+
 For other faces, turn on the corresponding module and set the key under `[desk]`.
 
 | Key | Module | What appears |
@@ -32,7 +34,9 @@ Drag the vertical bar on the inner edge to move a face. Drag the diagonal grip t
 
 Release to save the position and size for that output, or press Escape during the drag to cancel. The Desk keeps faces clear of the Island when space allows.
 
-Right-click either grip to hide or restore the background behind that face. Kanade remembers the choice separately for each output in `$XDG_STATE_HOME/kanade/desk-backgrounds.json` (normally `~/.local/state/kanade/desk-backgrounds.json`). Live plugin widgets have no background or grips and let clicks pass through.
+On a built-in face, right-click either grip to hide or restore the background behind that face. Kanade remembers the choice separately for each output in `$XDG_STATE_HOME/kanade/desk-backgrounds.json` (normally `~/.local/state/kanade/desk-backgrounds.json`). Live plugin widgets have no background. Turn on **Edit Desk widgets** in Settings to reveal their move and resize grips. Turn it off after arranging them to let clicks pass through again. Built-in grips remain available.
+
+To edit plugins on one display, set `desk.edit = true` under its `[output."eDP-1"]` section. Manual placements use the slots `plugin-1` through `plugin-3`.
 
 To place a face by hand, set its top-left position in pixels from the output's top left. Add both `width` and `height` in whole pixels or omit both for the default size. Kanade limits the size to fit the output. Faces without a position stack in `clock_corner`.
 

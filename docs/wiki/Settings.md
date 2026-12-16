@@ -29,6 +29,10 @@ Search for **palette** to [edit colors and gradients](Appearance.md#edit-the-pal
 
 Search for **Animation speed** to adjust page slides and button presses. [Reduce motion](Accessibility.md#reduce-motion-and-increase-contrast) skips both effects.
 
+## Arrange Island activities
+
+Search for **Activity priority**. Drag a row to its new position or use its **Up** and **Down** buttons. Choose **Automatic** to clear the custom order. The order applies across monitors. You can [choose a layout](Island.md#layout) separately for each one.
+
 ## Reset and undo
 
 **Reset** removes one override from Kanade’s settings file. The value in your own configuration takes effect again, or Kanade uses its default if you haven’t set one. Edge and alignment have separate reset buttons. Use **Technical details** to check where a value comes from.
@@ -83,6 +87,8 @@ Only shortcuts in the main file can be renamed. Kanade refuses duplicate chords.
 ## Displays
 
 Run `kanade settings open displays`. Under **Kanade appearance** on a monitor card, choose **Studio**, **Notebook** or **Glass**. Kanade immediately saves the finish, corner shape and accent source from that [profile](Appearance.md) for this monitor. **Inherit profile** clears those three Settings overrides. Tone and other overrides stay as they are.
+
+On the same card, set **Island layout** to **Compact** to show a single activity on this monitor. Choose **Inherit** beside the setting to remove its Settings override. **From config** means a per-output value in a configuration file still applies.
 
 Drop a monitor on the left or right half of another monitor to place it against that edge. With two active monitors, you can also use **Move left** or **Move right**. For precise placement, enter both coordinates and press Apply. Negative coordinates work. Each monitor card also lets you change the mode, scale, rotation, reflection and variable refresh rate where supported.
 
