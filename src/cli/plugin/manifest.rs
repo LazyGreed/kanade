@@ -1,7 +1,7 @@
 //! Enabling saves the reviewed source. Running by name never reopens the original file.
 
 use std::fs::{self, DirBuilder};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use super::{execute, live, preview, source};
 use crate::{atomic, config};
 
-const USAGE: &str = "usage: kanade plugin inspect|run <script> | inspect-manifest|enable <manifest.toml> | inspect-named|run-named|disable <name>";
+const USAGE: &str = "usage: kanade plugin list | inspect|run <script> | inspect-manifest|enable <manifest.toml> | inspect-named|run-named|disable <name>";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,14 +62,8 @@ fn state() -> Result<PathBuf, String> {
 
 fn entry(dir: &Path, name: &str) -> Result<PathBuf, String> {
     check_name(name)?;
-    let meta = dir
-        .symlink_metadata()
-        .map_err(|e| format!("cannot access enabled plugins: {e}"))?;
-    if !meta.is_dir()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-    {
-        return Err("expected a private plugin state directory owned by this user".into());
+    if !super::super::private_dir(dir)? {
+        return Err("no enabled plugins".into());
     }
     Ok(dir.join(format!("{name}.toml")))
 }
@@ -95,10 +89,7 @@ fn named(dir: &Path, verb: &str, name: &str) -> Result<String, String> {
         fs::remove_file(path).map_err(|e| format!("cannot disable {name}: {e}"))?;
         return Ok(format!("Disabled {name}\n"));
     }
-    let manifest = Manifest::parse(&source(&path, true)?)?;
-    if manifest.name != name {
-        return Err("enabled manifest name mismatch".into());
-    }
+    let manifest = enabled(&path, name)?;
     match verb {
         "inspect-named" => Ok(manifest.inspect()),
         "run-named" => execute(&manifest.producer, Some(&manifest.output)),
@@ -106,8 +97,29 @@ fn named(dir: &Path, verb: &str, name: &str) -> Result<String, String> {
     }
 }
 
+fn enabled(path: &Path, name: &str) -> Result<Manifest, String> {
+    let manifest = Manifest::parse(&source(path, true)?)?;
+    if manifest.name != name {
+        return Err("enabled manifest name mismatch".into());
+    }
+    Ok(manifest)
+}
+
+fn list(dir: &Path) -> Result<String, String> {
+    let mut result = String::new();
+    for name in super::super::private_entries(dir)? {
+        let manifest = enabled(&entry(dir, &name)?, &name)?;
+        result.push_str(&format!("{name}\t{}\n", manifest.output));
+    }
+    if result.is_empty() {
+        result.push_str("No enabled plugins.\n");
+    }
+    Ok(result)
+}
+
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
     match args {
+        ["list"] => list(&state()?),
         [verb @ ("inspect-manifest" | "enable"), path] => {
             let data = source(Path::new(path), false)?;
             let manifest = Manifest::parse(&data)?;
@@ -149,6 +161,10 @@ mod tests {
         assert!(named(&dir, "run-named", "focus").is_err());
         enable(&dir, GOOD, &manifest).unwrap();
         assert!(enable(&dir, GOOD, &manifest).is_err());
+        assert_eq!(list(&dir).unwrap(), "focus\twidget\n");
+        fs::rename(dir.join("focus.toml"), dir.join("other.toml")).unwrap();
+        assert!(list(&dir).is_err());
+        fs::rename(dir.join("other.toml"), dir.join("focus.toml")).unwrap();
         assert!(
             named(&dir, "inspect-named", "focus")
                 .unwrap()
@@ -157,6 +173,7 @@ mod tests {
         assert!(named(&dir, "disable", "../focus").is_err());
         named(&dir, "disable", "focus").unwrap();
         assert!(named(&dir, "inspect-named", "focus").is_err());
-        fs::remove_dir(dir).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert_eq!(list(&dir).unwrap(), "No enabled plugins.\n");
     }
 }

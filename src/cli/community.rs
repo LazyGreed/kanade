@@ -1,5 +1,7 @@
 //! Shared files carry appearance preferences and passive plugin v1 snapshots.
 
+mod catalog;
+
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -245,7 +247,8 @@ pub(super) fn catalog(args: &[&str]) -> ExitCode {
         ["search", terms @ ..] if !terms.is_empty() => keyed(search(terms)),
         ["inspect", id] => keyed(bundled(id).and_then(|document| checked_text(&document))),
         ["import" | "apply", id] => import_document(bundled(id)),
-        _ => keyed(Err("Usage: kanade community catalog [list | search <terms...> | inspect <id> | import <id>]".into())),
+        ["apply-installed", id] => import_document(catalog::installed(id)),
+        _ => keyed(catalog::manage(args)),
     }
 }
 

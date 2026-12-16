@@ -37,6 +37,40 @@ use crate::sources::{
 use crate::surfaces::launcher::choose;
 use crate::{config, doctor, sddm, ui};
 
+fn private_dir(dir: &std::path::Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = match dir.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !meta.is_dir()
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err("expected a private state directory owned by this user".into());
+    }
+    Ok(true)
+}
+
+fn private_entries(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    if !private_dir(dir)? {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let file = entry.map_err(|e| e.to_string())?.file_name();
+        if let Some(name) = file.to_str().and_then(|s| s.strip_suffix(".toml"))
+            && !name.starts_with('.')
+            && live::valid_id(name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names.sort_unstable();
+    Ok(names)
+}
+
 // the one IPC handler the shell registers, which every verb goes through
 pub const HANDLER: &str = "kanade";
 
@@ -230,12 +264,17 @@ config restore <n> [--dry-run]
         "community",
         "Share appearance themes and temporary Desk widgets",
         "community catalog [list | search <terms...> | inspect <id> | import <id> | apply <id>]
+community catalog install <id> | install-file <id> <file> | installed
+community catalog inspect-installed <id> | apply-installed <id> | uninstall <id>
 community download <https-url> <file>
 community inspect <file>
 community import <file>
 community export theme <name> [<file>]
 community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
   catalog: browse bundled entries or apply one by ID with import or apply
+  install: save a bundled entry privately without applying it
+  install-file: save a local theme, widget or pack under a new ID without applying it
+  installed: list saved IDs and kinds. Uninstall removes only the saved copy
   download: validate and save a new file without applying it
   inspect: print the validated local theme or widget
   import: apply a local theme or show a widget for 1 to 3600 seconds
@@ -248,6 +287,7 @@ community export widget <file> <id> <seconds> <text> [<value> [<percent>]]
 plugin run <file>
 plugin inspect-manifest <file>
 plugin enable <file>
+plugin list
 plugin inspect-named <name>
 plugin run-named <name>
 plugin disable <name>",
