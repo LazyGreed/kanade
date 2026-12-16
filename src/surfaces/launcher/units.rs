@@ -148,10 +148,11 @@ pub(super) const UNITS: &[Unit] = &[
     unit(&["kPa", "kilopascal", "kilopascals"], Pressure, 1000.0),
     unit(&["bar", "bars"], Pressure, 100_000.0),
     unit(&["atm", "atmosphere", "atmospheres"], Pressure, 101_325.0),
-    unit(&["psi"], Pressure, 6894.757_293_168),
+    unit(&["psi"], Pressure, 6_894.757_293_168),
     unit(&["deg", "°", "degree", "degrees"], Angle, 1.0),
     unit(&["rad", "radian", "radians"], Angle, 180.0 / std::f64::consts::PI),
     unit(&["turn", "turns", "revolution", "revolutions"], Angle, 360.0),
+    unit(&["mHz", "millihertz"], Frequency, 1e-3),
     unit(&["Hz", "hertz"], Frequency, 1.0),
     unit(&["kHz", "kilohertz"], Frequency, 1e3),
     unit(&["MHz", "megahertz"], Frequency, 1e6),
@@ -161,13 +162,21 @@ pub(super) const UNITS: &[Unit] = &[
     unit(&["K", "kelvin"], Temperature, 1.0),
 ];
 
+fn matches_name(input: &str, known: &str) -> bool {
+    match known {
+        "mHz" | "MHz" => input == known,
+        _ if input.is_ascii() && known.is_ascii() => input.eq_ignore_ascii_case(known),
+        _ => input.to_lowercase() == known.to_lowercase(),
+    }
+}
+
 // the unit named `name`, whole
 pub fn named(name: &str) -> Option<&'static Unit> {
-    let name = name.trim().to_lowercase();
+    let name = name.trim();
 
     UNITS
         .iter()
-        .find(|unit| unit.names.iter().any(|known| known.to_lowercase() == name))
+        .find(|unit| unit.names.iter().any(|known| matches_name(name, known)))
 }
 
 /*
@@ -175,23 +184,14 @@ pub fn named(name: &str) -> Option<&'static Unit> {
  * word, so `10 fl oz` ends in `fl oz` and not `oz`, and `10 cm` in `cm`, not `m`
  */
 pub fn ending(text: &str) -> Option<(&str, &'static Unit)> {
-    let lower = text.to_lowercase();
-
-    // lowercasing may change a length, so only text it leaves alone is cut by the name's
-    if lower.len() != text.len() {
-        return None;
-    }
-
     UNITS
         .iter()
-        .flat_map(|unit| {
-            unit.names
-                .iter()
-                .map(move |name| (name.to_lowercase(), unit))
-        })
-        .filter(|(name, _)| lower.ends_with(name.as_str()))
+        .flat_map(|unit| unit.names.iter().map(move |name| (name, unit)))
         .filter_map(|(name, unit)| {
-            let before = text.get(..text.len() - name.len())?;
+            let (before, suffix) = text.split_at_checked(text.len().checked_sub(name.len())?)?;
+            if !matches_name(suffix, name) {
+                return None;
+            }
 
             let at_word = before
                 .chars()
@@ -239,13 +239,16 @@ mod tests {
 
     #[test]
     fn a_name_is_one_unit_and_a_unit_has_a_size() {
-        let mut seen = std::collections::BTreeSet::new();
-
         for unit in UNITS {
             assert!(unit.per.is_finite() && unit.per > 0.0, "{}", unit.label());
 
             for name in unit.names {
-                assert!(seen.insert(name.to_lowercase()), "{name} names two units");
+                let matches = UNITS
+                    .iter()
+                    .flat_map(|unit| unit.names)
+                    .filter(|known| matches_name(name, known))
+                    .count();
+                assert_eq!(matches, 1, "{name} must identify exactly one unit");
             }
         }
     }
@@ -302,6 +305,18 @@ mod tests {
         near(converted(-40.0, "°f", "°c"), -40.0);
         near(converted(0.0, "celsius", "k"), 273.15);
         near(converted(0.0, "k", "f"), -459.67);
+    }
+
+    #[test]
+    fn frequency_prefix_case_matters_on_both_sides_of_a_conversion() {
+        for (source, symbol, scale) in [("1 mHz", "mHz", 0.001), ("1 MHz", "MHz", 1e6)] {
+            let (_, from) = ending(source).unwrap();
+            near(convert(1.0, from, named("Hz").unwrap()), scale);
+            near(converted(scale, "Hz", symbol), 1.0);
+        }
+        near(converted(1.0, "MEGAHERTZ", "millihertz"), 1e9);
+        assert!(named("mhz").is_none());
+        assert!(ending("1 mhz").is_none());
     }
 
     #[test]
