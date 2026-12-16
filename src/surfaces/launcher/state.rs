@@ -235,6 +235,17 @@ impl Search {
                 .map(|next| (next, Intent::Idle)),
             Key::Space => self.pasted(" ").map(|next| (next, Intent::Idle)),
             Key::Shortcut('k') => self.opened(layout),
+            Key::Shortcut('s') if super::choose::of(self.visit).is_none() => {
+                self.query = super::local::Scope::next(&self.query);
+                self.caret = self.query.len();
+                self.anchor = None;
+                self.dragging = false;
+                self.query_scroll = 0.0;
+                self.selected_action = None;
+                self.selected = 0;
+                self.offset = 0.0;
+                Some((self, Intent::Idle))
+            }
 
             // the clipboard's text comes later, on the event loop, and goes in at the caret
             Key::Shortcut('v') => Some((self, Intent::Paste)),

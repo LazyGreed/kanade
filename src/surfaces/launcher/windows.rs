@@ -166,6 +166,12 @@ impl LauncherProvider for Titles<'_> {
             return Vec::new();
         }
 
+        self.matching(query)
+    }
+}
+
+impl Titles<'_> {
+    pub(super) fn matching(&self, query: &str) -> Vec<Answer> {
         let query = query.to_lowercase();
 
         self.0
@@ -174,7 +180,8 @@ impl LauncherProvider for Titles<'_> {
                 let title = entry.title.to_lowercase();
                 let anywhere = format!("{title} {}", entry.app.to_lowercase());
 
-                let fit = provider::fit(&query, &title)
+                let fit = provider::fit(&query, &entry.title)
+                    .or_else(|| provider::fit(&query, &entry.app).map(|fit| fit.max(Fit::Word)))
                     .or_else(|| {
                         query
                             .split_whitespace()
@@ -315,5 +322,18 @@ mod tests {
 
         // a query of one letter still lists nothing
         assert!(Titles(&entries).find("w").is_empty());
+        assert_eq!(Titles(&entries).matching("w").len(), 2);
+    }
+
+    #[test]
+    fn scoped_windows_rank_titles_before_app_metadata() {
+        let mut first = entry(1);
+        first.app = "Notes".into();
+        let mut second = entry(2);
+        second.title = "Notes".into();
+        let entries = [first, second];
+        let rows = provider::ordered(Titles(&entries).matching("notes"), "notes");
+        assert_eq!(rows[0].action, Action::Focus("2".into()));
+        assert_eq!(rows[1].action, Action::Focus("1".into()));
     }
 }
