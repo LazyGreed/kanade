@@ -59,13 +59,17 @@ fn nothing() -> Rectangle {
     Rectangle::new().width(0.0).height(0.0)
 }
 
-fn shader_values(body: Rect, radius: f32, balance: f32) -> Vec<[f32; 4]> {
+fn shader_values(body: Rect, radius: f32, balance: f32, accent: [f32; 3]) -> Vec<[f32; 4]> {
     let ambient = ShadowStyle::AMBIENT;
     let contact = ShadowStyle::CONTACT;
     let reach = ambient.reach() as f32;
     let channel = |value: u8| f32::from(value) / 255.0;
 
     let strength = balance.abs();
+    // Only the ambient penumbra picks up color. Keep contact neutral and
+    // reduce spill where the wallpaper already blends into the surface.
+    let floor = accent.into_iter().fold(1.0, f32::min);
+    let [r, g, b] = accent.map(|c| (c - floor) * (0.16 - 0.08 * strength));
     let drop_fraction = contact.drop as f32 / ambient.drop as f32;
     vec![
         [reach, reach, body.width, body.height],
@@ -76,9 +80,9 @@ fn shader_values(body: Rect, radius: f32, balance: f32) -> Vec<[f32; 4]> {
             contact.blur as f32,
         ],
         [
-            channel(ambient.color.red()),
-            channel(ambient.color.green()),
-            channel(ambient.color.blue()),
+            r,
+            g,
+            b,
             channel(ambient.color.alpha()) * (1.0 - 0.12 * strength),
         ],
         [
@@ -93,13 +97,19 @@ fn shader_values(body: Rect, radius: f32, balance: f32) -> Vec<[f32; 4]> {
 
 pub(crate) fn draw(layers: &mut Vec<Box<dyn Widget>>, body: Rect, radius: f32) {
     let reach = ShadowStyle::AMBIENT.reach() as f32;
+    let roles = theme::island();
+    let accent = if theme::finish() == crate::look::Finish::Blur && theme::blur_enabled() {
+        theme::channels(roles.primary)
+    } else {
+        [0.0; 3]
+    };
     layers.push(Box::new(
         Rectangle::new()
             .width(body.width + reach * 2.0)
             .height(body.height + reach * 2.0)
             .translate(body.x - reach, body.y - reach)
             .shader(pane::shadow_shader().clone())
-            .shader_values(shader_values(body, radius, theme::island().edge_balance())),
+            .shader_values(shader_values(body, radius, roles.edge_balance(), accent)),
     ));
 }
 
@@ -128,7 +138,7 @@ mod tests {
             width: 280.0,
             height: 48.0,
         };
-        let values = shader_values(body, 22.0, 0.0);
+        let values = shader_values(body, 22.0, 0.0, [0.0; 3]);
 
         assert_eq!(values.len(), 5);
         assert_eq!(values[4][0], 0.0);
@@ -139,7 +149,12 @@ mod tests {
         assert!(values[2][3] > values[3][3]);
 
         for balance in [-1.0, 1.0] {
-            let adapted = shader_values(body, 22.0, balance);
+            let adapted = shader_values(body, 22.0, balance, [0.5; 3]);
+            assert_eq!(adapted[2][..3], [0.0; 3]);
+            let tinted = shader_values(body, 22.0, balance, [1.0, 0.5, 0.0]);
+            assert_eq!(tinted[2][..3], [0.08, 0.04, 0.0]);
+            assert_eq!(tinted[2][3], adapted[2][3]);
+            assert_eq!(tinted[3..], adapted[3..]);
             assert_eq!(adapted[..2], values[..2]);
             assert!(adapted[2][3] < values[2][3]);
             assert!(adapted[3][3] > values[3][3]);
