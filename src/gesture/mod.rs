@@ -375,29 +375,36 @@ fn swipe(dx: f64, dy: f64) {
     let target = (!lock::holds())
         .then(|| workspace_direction(swipe_direction(dx, dy)))
         .flatten()
-        .and_then(workspace::preview);
-
-    let mut gesture = Gesture::write();
-    match target {
-        Some((monitor, index)) => {
-            gesture.phase = Phase::Preview(Preview {
-                monitor,
-                index,
-                dx,
-                dy,
-            })
-        }
-        None if matches!(gesture.phase, Phase::Preview(_)) => gesture.phase = Phase::Idle,
-        None => gesture.quiet(),
-    }
+        .and_then(workspace::preview)
+        .map(|(monitor, index)| Preview {
+            monitor,
+            index,
+            dx,
+            dy,
+        });
+    set_preview(target);
 }
 
 fn clear_preview() {
+    set_preview(None);
+}
+
+fn set_preview(preview: Option<Preview>) {
     let mut gesture = Gesture::write();
-    if matches!(gesture.phase, Phase::Preview(_)) {
-        gesture.phase = Phase::Idle;
-    } else {
+    if !gesture.phase.update_preview(preview) {
         gesture.quiet();
+    }
+}
+
+impl Phase {
+    fn update_preview(&mut self, preview: Option<Preview>) -> bool {
+        match (self, preview) {
+            (Phase::Drawing(_), _) => return false,
+            (phase, Some(preview)) => *phase = Phase::Preview(preview),
+            (phase @ Phase::Preview(_), None) => *phase = Phase::Idle,
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -992,8 +999,8 @@ fn scene(stroke: &[Point], level: f32, reduced: bool, hint: Option<String>) -> S
 #[cfg(test)]
 mod tests {
     use super::{
-        Duration, Fading, Instant, Motion, Preview, Request, action, check, config, fade_length,
-        swipe_direction,
+        Drawing, Duration, Fading, Instant, Mode, Motion, Phase, Preview, Request, action, check,
+        config, fade_length, swipe_direction,
     };
 
     #[test]
@@ -1016,6 +1023,36 @@ mod tests {
                 assert_eq!(fading.level(from + length), None);
             }
         }
+    }
+
+    #[test]
+    fn workspace_swipe_and_cancel_preserve_an_active_recording() {
+        let mut phase = Phase::Drawing(Drawing {
+            monitor: "DP-1".into(),
+            ticket: 7,
+            mode: Mode::Record {
+                name: "circle".into(),
+                taken: Vec::new(),
+            },
+            templates: Vec::new(),
+            stroke: Vec::new(),
+            pressed: false,
+        });
+        assert!(!phase.update_preview(Some(Preview {
+            monitor: "DP-1".into(),
+            index: 2,
+            dx: 70.,
+            dy: 0.,
+        })));
+        assert!(!phase.update_preview(None));
+        assert!(matches!(
+            phase,
+            Phase::Drawing(Drawing {
+                ticket: 7,
+                mode: Mode::Record { .. },
+                ..
+            })
+        ));
     }
 
     #[test]
