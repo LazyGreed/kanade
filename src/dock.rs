@@ -1094,11 +1094,12 @@ pub(crate) fn between(
      */
     if folds {
         let rest = shell.unfold(1.0, body.height) * (1.0 - unfold);
-        let running: Vec<&Item> = items
+        let running: Vec<_> = items
             .iter()
             .zip(&appearances)
             .filter_map(|(item, appearance)| {
-                (!appearance.leaving && !item.windows.is_empty()).then_some(item)
+                (!appearance.leaving && !item.windows.is_empty())
+                    .then_some((item, appearance.length))
             })
             .collect();
 
@@ -1106,8 +1107,10 @@ pub(crate) fn between(
             let room = body.width - 2.0 * size.inset();
             let pitch = room / running.len() as f32;
 
-            for (index, item) in running.iter().enumerate() {
-                let Some((width, height, color)) = dot(item, axes, &roles, design.indicator) else {
+            for (index, (item, length)) in running.into_iter().enumerate() {
+                let Some((width, height, color)) =
+                    dot(item, axes, &roles, design.indicator, length)
+                else {
                     continue;
                 };
                 let centre = body.x + size.inset() + pitch * (index as f32 + 0.5);
@@ -2443,7 +2446,13 @@ mod tests {
         let roles = theme::ISLAND_DARK;
 
         let dot = |item: &Item, axes: Axes, roles: &ThemeRoles| {
-            super::dot(item, axes, roles, design::Indicator::Adaptive)
+            super::dot(
+                item,
+                axes,
+                roles,
+                design::Indicator::Adaptive,
+                super::running_length(item),
+            )
         };
         let quiet = dot(&running(false, false), axes, &roles).expect("a running app has a dot");
         let focused = dot(&running(true, false), axes, &roles).expect("a running app has a dot");
