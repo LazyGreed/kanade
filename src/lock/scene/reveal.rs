@@ -15,10 +15,13 @@ use crate::{config, theme};
 
 const LENGTH: Duration = Duration::from_millis(240);
 
-#[derive(Default)]
-struct Reveal {
-    unlock: Option<Instant>,
-    entry: Option<Instant>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reveal {
+    #[default]
+    Idle,
+    Pending,
+    Entering(Instant),
+    Desktop(Instant),
 }
 
 impl Service for Reveal {
@@ -28,15 +31,42 @@ impl Service for Reveal {
 }
 
 impl Reveal {
-    fn observe(&mut self, news: News, newest: u64, was_locked: bool, now: Instant) {
-        self.unlock = (was_locked && news == News::Unlocked(newest)).then_some(now);
-        if news != News::Locked(newest) {
-            self.entry = None;
+    fn begin_lock(motion: Mode) -> Self {
+        match motion {
+            Mode::Spring => Self::Pending,
+            Mode::Reduced => Self::Idle,
         }
     }
 
-    fn opacity(&self, now: Instant, motion: Mode) -> f32 {
-        let Some(start) = self.unlock else { return 0.0 };
+    fn observe(&mut self, news: News, newest: u64, was_locked: bool, now: Instant) {
+        match news {
+            News::Locked(id) if id == newest && *self == Self::Pending => {
+                *self = Self::Entering(now)
+            }
+            News::Locked(id) if id == newest && matches!(self, Self::Desktop(_)) => {
+                *self = Self::Idle
+            }
+            News::Unlocked(id) if id == newest && was_locked => *self = Self::Desktop(now),
+            News::Finished(id) | News::Unlocked(id) if id == newest => *self = Self::Idle,
+            News::Gone => *self = Self::Idle,
+            _ => {}
+        }
+    }
+
+    fn clock_size(self, px: u8, motion: Mode, now: Instant) -> u8 {
+        // Keep the first secure frame still until the compositor confirms the lock.
+        let elapsed = match self {
+            Self::Pending => Duration::ZERO,
+            Self::Entering(start) => now.saturating_duration_since(start),
+            _ => return px,
+        };
+        size(px, elapsed, motion)
+    }
+
+    fn opacity(self, now: Instant, motion: Mode) -> f32 {
+        let Self::Desktop(start) = self else {
+            return 0.0;
+        };
         if motion == Mode::Reduced {
             return 0.0;
         }
@@ -48,13 +78,18 @@ impl Reveal {
 }
 
 pub(in crate::lock) fn transition(news: News, newest: u64, was_locked: bool) {
-    let entry = {
+    let start = {
         let mut reveal = Reveal::write();
+        let previous = *reveal;
         reveal.observe(news, newest, was_locked, Instant::now());
-        reveal.entry
-    };
-    let Some(start) = entry else {
-        return;
+        if previous == *reveal {
+            reveal.quiet();
+            return;
+        }
+        let Reveal::Entering(start) = *reveal else {
+            return;
+        };
+        start
     };
     // The desktop overlay is hidden while locked, so it receives no frame callbacks.
     // A service write refreshes the secure scenes, including the last settled frame.
@@ -64,26 +99,24 @@ pub(in crate::lock) fn transition(news: News, newest: u64, was_locked: bool) {
             loop {
                 std::thread::sleep(Duration::from_millis(16));
                 let mut reveal = Reveal::write();
-                if reveal.entry != Some(start) {
+                if *reveal != Reveal::Entering(start) {
+                    reveal.quiet();
                     break;
                 }
                 if start.elapsed() >= LENGTH {
-                    reveal.entry = None;
+                    *reveal = Reveal::Idle;
                     break;
                 }
             }
         });
     if timer.is_err() {
-        Reveal::write().entry = None;
+        *Reveal::write() = Reveal::Idle;
     }
 }
 
 pub(super) fn begin_lock() {
-    let entry = (config::get().island.motion != Mode::Reduced).then(Instant::now);
-    *Reveal::write() = Reveal {
-        unlock: None,
-        entry,
-    };
+    let state = Reveal::begin_lock(config::get().island.motion);
+    *Reveal::write() = state;
 }
 
 fn size(px: u8, elapsed: Duration, motion: Mode) -> u8 {
@@ -96,10 +129,7 @@ fn size(px: u8, elapsed: Duration, motion: Mode) -> u8 {
 }
 
 pub(super) fn clock_size(px: u8, motion: Mode) -> u8 {
-    let Some(start) = Reveal::read().entry else {
-        return px;
-    };
-    size(px, start.elapsed(), motion)
+    Reveal::read().clock_size(px, motion, Instant::now())
 }
 
 pub(super) fn opacity() -> f32 {
@@ -111,6 +141,7 @@ pub(super) fn window(monitor: &Monitor, opacity: f32) -> LayerWindow {
     if opacity > 0.0 {
         request_frame();
     }
+    let roles = theme::island();
     LayerWindow::new()
         .width(Full)
         .height(Full)
@@ -124,7 +155,7 @@ pub(super) fn window(monitor: &Monitor, opacity: f32) -> LayerWindow {
             Rectangle::new()
                 .width(Parent)
                 .height(Parent)
-                .fill(theme::island().surface)
+                .fill(theme::mix(roles.surface, roles.primary, opacity * 0.15))
                 .opacity(opacity),
         )
 }
@@ -146,21 +177,36 @@ mod tests {
     }
 
     #[test]
-    fn only_the_current_lock_acknowledgement_keeps_the_entrance_running() {
+    fn delayed_ack_starts_from_the_first_secure_frame() {
         let now = Instant::now();
-        for news in [
-            News::Locked(2),
-            News::Locked(1),
-            News::Finished(2),
-            News::Unlocked(2),
-            News::Gone,
-        ] {
-            let mut reveal = Reveal {
-                entry: Some(now),
-                unlock: None,
-            };
-            reveal.observe(news, 2, true, now);
-            assert_eq!(reveal.entry.is_some(), news == News::Locked(2));
+        let ack = now + LENGTH * 4;
+        let mut reveal = Reveal::begin_lock(Mode::Spring);
+        assert_eq!(reveal.clock_size(96, Mode::Spring, now), 88);
+        assert_eq!(reveal.clock_size(96, Mode::Spring, ack), 88);
+        reveal.observe(News::Locked(2), 2, false, ack);
+        assert_eq!(reveal.clock_size(96, Mode::Spring, ack), 88);
+        reveal.observe(News::Locked(2), 2, true, ack + LENGTH / 2);
+        assert_eq!(reveal.clock_size(96, Mode::Spring, ack + LENGTH / 2), 94);
+        assert_eq!(reveal.clock_size(96, Mode::Spring, ack + LENGTH), 96);
+        let mut reduced = Reveal::begin_lock(Mode::Reduced);
+        reduced.observe(News::Locked(2), 2, false, ack);
+        assert_eq!(reduced, Reveal::Idle);
+    }
+
+    #[test]
+    fn stale_news_preserves_each_phase_and_current_cancellation_stops_it() {
+        let now = Instant::now();
+        for phase in [Reveal::Pending, Reveal::Entering(now), Reveal::Desktop(now)] {
+            for news in [News::Locked(1), News::Finished(1), News::Unlocked(1)] {
+                let mut reveal = phase;
+                reveal.observe(news, 2, true, now + LENGTH / 2);
+                assert_eq!(reveal, phase);
+            }
+            for news in [News::Finished(2), News::Gone, News::Unlocked(2)] {
+                let mut reveal = phase;
+                reveal.observe(news, 2, false, now);
+                assert_eq!(reveal, Reveal::Idle);
+            }
         }
     }
 

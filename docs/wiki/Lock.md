@@ -36,4 +36,4 @@ To mark a foreground subject, save a transparent PNG beside your wallpaper. For 
 
 [Reduced motion](Accessibility.md#reduce-motion-and-increase-contrast) keeps clock depth but disables the moving color and spectrum. Settings uses sample hills and a matching mask for its still preview.
 
-After the compositor confirms the unlock, a tint fades away over 240 milliseconds. Reduced motion skips the fade.
+The clock holds its opening size until the compositor confirms the lock, then settles to your chosen size over 240 milliseconds. After the compositor confirms the unlock, a tint drawn from your theme fades away over 240 milliseconds. Reduced motion skips both animations.
