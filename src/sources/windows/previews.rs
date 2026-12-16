@@ -278,6 +278,7 @@ impl Job {
 
 struct Entry {
     job: Job,
+    preferred: bool,
     requested: Instant,
     due: Instant,
     image: Option<Arc<Bitmap>>,
@@ -290,7 +291,18 @@ struct Queue {
 }
 
 impl Queue {
+    #[cfg(test)]
     fn request(&mut self, source: Source, visit: Option<u64>, now: Instant) -> Option<Image> {
+        self.demand(source, visit, false, now)
+    }
+
+    fn demand(
+        &mut self,
+        source: Source,
+        visit: Option<u64>,
+        preferred: bool,
+        now: Instant,
+    ) -> Option<Image> {
         self.expire(now);
         let job = Job {
             source,
@@ -299,11 +311,22 @@ impl Queue {
         };
         if let Some(entry) = self.entries.iter_mut().find(|e| e.job == job) {
             entry.requested = now;
+            entry.preferred = preferred;
             return entry.image.clone().map(Image::contain_bitmap);
+        }
+        if preferred
+            && self.entries.len() == LIMIT
+            && let Some(index) = self
+                .entries
+                .iter()
+                .rposition(|e| !e.preferred && e.job.visit.is_some())
+        {
+            self.entries.remove(index);
         }
         if self.entries.len() < LIMIT {
             self.entries.push_back(Entry {
                 job,
+                preferred,
                 requested: now,
                 due: now,
                 image: None,
@@ -348,7 +371,14 @@ impl Queue {
 
     fn next(&mut self, now: Instant) -> Option<Job> {
         self.expire(now);
-        let i = self.entries.iter().position(|e| e.due <= now)?;
+        // Give interactive windows one refresh interval of head start. Older
+        // requests still win, and equal deadlines keep their round-robin order.
+        let (i, _) = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.due <= now)
+            .min_by_key(|(_, e)| if e.preferred { e.due } else { e.due + REFRESH })?;
         let entry = self.entries.remove(i)?;
         let job = entry.job.clone();
         self.entries.push_back(entry);
@@ -377,21 +407,21 @@ impl Service for Frames {
 }
 
 impl super::Windows {
-    pub(crate) fn overview_preview(window: u64, visit: u64) -> Option<Image> {
-        preview(window, Some(visit))
+    pub(crate) fn overview_preview(window: u64, visit: u64, preferred: bool) -> Option<Image> {
+        preview(window, Some(visit), preferred)
     }
 }
 
 pub(super) fn request(window: u64) -> Option<Image> {
-    preview(window, None)
+    preview(window, None, true)
 }
 
-fn preview(window: u64, visit: Option<u64>) -> Option<Image> {
+fn preview(window: u64, visit: Option<u64>, preferred: bool) -> Option<Image> {
     drop(lock::Said::read());
     let source = source(window)?;
     drop(Frames::read());
     let mut queue = QUEUE.locked();
-    let image = queue.request(source, visit, Instant::now());
+    let image = queue.demand(source, visit, preferred, Instant::now());
     if !queue.running {
         queue.running = thread::Builder::new()
             .name("window-previews".into())
@@ -589,6 +619,30 @@ mod tests {
         );
         assert!(queue.request(source, Some(2), now).is_none());
         assert!(queue.entries.iter().all(|e| e.image.is_none()));
+    }
+
+    #[test]
+    fn interactive_demand_preempts_a_full_queue_without_starving_older_frames() {
+        let mut queue = Queue {
+            entries: VecDeque::new(),
+            running: false,
+            epoch: 1,
+        };
+        let now = Instant::now();
+        let source = |window| Source::Niri { stream: 8, window };
+        for id in 0..LIMIT as u64 {
+            queue.request(source(id), Some(3), now);
+        }
+        queue.demand(source(99), Some(3), true, now);
+        assert_eq!(queue.entries.len(), LIMIT);
+        let first = queue.next(now).unwrap();
+        assert_eq!(first.source, source(99));
+        queue.publish(
+            &first,
+            Some(Arc::new(Bitmap::from_rgba(1, 1, vec![0; 4]))),
+            now + TICK,
+        );
+        assert_eq!(queue.next(now + TICK + REFRESH).unwrap().source, source(0));
     }
 
     #[test]
