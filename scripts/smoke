@@ -124,7 +124,11 @@ def compare(frame, finish, tone, surface):
         # A horizontal slice through the header measures both edges.
         row = frame.crop((320, 48, 960, 50))
         bg = Image.new('RGB', row.size, row.getpixel((0, 0)))
-        bounds = ImageChops.difference(row, bg).getbbox()
+        delta = ImageChops.difference(row, bg)
+        if finish == 'blur':
+            # The tinted shadow can lift black by a few RGB levels.
+            delta = delta.point(lambda value: 0 if value <= 3 else value)
+        bounds = delta.getbbox()
         inset = 60 if surface == 'notifications' else 100
         if not bounds or abs(bounds[0] - inset) > 5 or abs(bounds[2] - (640 - inset)) > 5:
             raise ValueError(f'panel edges {bounds}, expected inset {inset}')
