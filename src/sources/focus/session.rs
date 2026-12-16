@@ -245,6 +245,23 @@ impl Service for Wake {
     }
 }
 
+fn wait_until(
+    end: Instant,
+    mut now: impl FnMut() -> Instant,
+    mut recv: impl FnMut(Duration) -> Result<(), mpsc::RecvTimeoutError>,
+) -> bool {
+    loop {
+        let remaining = end.checked_duration_since(now()).unwrap_or_default();
+        // Poll even for overdue periods so cancellation stops a backlog of wakes.
+        if recv(remaining) != Err(mpsc::RecvTimeoutError::Timeout) {
+            return false;
+        }
+        if remaining.is_zero() {
+            return true;
+        }
+    }
+}
+
 pub(super) fn start(plan: Plan) -> Result<Vec<String>, String> {
     static WATCH: Once = Once::new();
     let mut session = SESSION.locked();
@@ -261,9 +278,7 @@ pub(super) fn start(plan: Plan) -> Result<Vec<String>, String> {
         .name("focus-session".into())
         .spawn(move || {
             for end in ends {
-                if wait.recv_timeout(end.saturating_duration_since(Instant::now()))
-                    != Err(mpsc::RecvTimeoutError::Timeout)
-                {
+                if !wait_until(end, Instant::now, |duration| wait.recv_timeout(duration)) {
                     break;
                 }
                 drop(Wake::write());
@@ -449,6 +464,42 @@ mod tests {
                 (Phase::LongBreak, 2, 320)
             ]
         );
+    }
+
+    #[test]
+    fn early_timeout_retries_until_the_final_period_can_expire() {
+        let start = Instant::now();
+        let length = Duration::from_secs(1);
+        let mut periods = Schedule::Single(length).periods(Pomodoro::default(), start);
+        let end = periods[0].clock.ends;
+        let early = Duration::from_millis(1);
+        let mut times = [start, end - early, end].into_iter();
+        let mut waits = Vec::new();
+        assert!(wait_until(
+            end,
+            || times.next().unwrap(),
+            |duration| {
+                waits.push(duration);
+                Err(mpsc::RecvTimeoutError::Timeout)
+            }
+        ));
+        assert_eq!(waits, [length, early, Duration::ZERO]);
+        assert!(expired(&mut periods, end));
+        assert!(periods.is_empty());
+    }
+
+    #[test]
+    fn cancellation_or_disconnect_stops_the_clock() {
+        let now = Instant::now();
+        let (cancel, wait) = mpsc::channel();
+        cancel.send(()).unwrap();
+        assert!(!wait_until(
+            now + Duration::from_secs(1),
+            || now,
+            |d| wait.recv_timeout(d)
+        ));
+        drop(cancel);
+        assert!(!wait_until(now, || now, |d| wait.recv_timeout(d)));
     }
 
     #[test]
