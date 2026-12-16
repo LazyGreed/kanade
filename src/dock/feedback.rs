@@ -55,8 +55,39 @@ impl Pulse {
     }
 }
 
+struct Transition {
+    from: f32,
+    started: Instant,
+    duration: Duration,
+}
+
+impl Transition {
+    fn active(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.started) < self.duration
+    }
+
+    fn sample(&self, target: f32, now: Instant) -> f32 {
+        if !self.active(now) {
+            return target;
+        }
+        let t =
+            now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32();
+        self.from + (target - self.from) * t * t * (3.0 - 2.0 * t)
+    }
+
+    fn retarget(previous: Option<&Self>, old: f32, now: Instant, duration: Duration) -> Self {
+        Self {
+            from: previous.map_or(old, |transition| transition.sample(old, now)),
+            started: now,
+            duration,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Feedback {
+    indicators: HashMap<String, Transition>,
+    previews: HashMap<WindowId, Transition>,
     previous: Option<Vec<Item>>,
     states: HashMap<WindowId, bool>,
     pulses: HashMap<String, Pulse>,
@@ -108,17 +139,36 @@ impl Feedback {
             .collect();
         let previous = std::mem::replace(&mut self.states, states);
         if duration.is_zero() {
+            self.indicators.clear();
+            self.previews.clear();
             self.pulses.clear();
             self.leaving.clear();
             return;
         }
         let Some(old) = old else { return };
+        self.previews
+            .retain(|id, fade| self.states.contains_key(id) && fade.active(now));
+        for (&id, &minimized) in &self.states {
+            if let Some(&was) = previous.get(&id)
+                && was != minimized
+            {
+                let fade =
+                    Transition::retarget(self.previews.get(&id), preview_level(was), now, duration);
+                self.previews.insert(id, fade);
+            }
+        }
         let before = ids(&old);
         self.pulses.retain(|_, pulse| pulse.progress(now).is_some());
         let keys = row
             .iter()
             .filter_map(bounce_key)
             .collect::<std::collections::HashSet<_>>();
+        let lengths: HashMap<_, _> = old
+            .iter()
+            .filter_map(|item| Some((bounce_key(item)?, running_length(item))))
+            .collect();
+        self.indicators
+            .retain(|key, change| keys.contains(key) && change.active(now));
         self.leaving.retain(|(_, item)| {
             bounce_key(item)
                 .is_some_and(|key| self.pulses.contains_key(&key) && !keys.contains(&key))
@@ -157,7 +207,16 @@ impl Feedback {
                     _ => None,
                 }
             });
-            if let (Some(key), Some(event)) = (bounce_key(item), event) {
+            let Some(key) = bounce_key(item) else {
+                continue;
+            };
+            if let Some(&old) = lengths.get(&key)
+                && old != running_length(item)
+            {
+                let change = Transition::retarget(self.indicators.get(&key), old, now, duration);
+                self.indicators.insert(key.clone(), change);
+            }
+            if let Some(event) = event {
                 record(key, event);
             }
         }
@@ -166,6 +225,7 @@ impl Feedback {
 
 #[derive(Clone, Copy)]
 pub(super) struct Appearance {
+    pub(super) length: f32,
     pub(super) opacity: f32,
     pub(super) scale: f32,
     pub(super) leaving: bool,
@@ -174,6 +234,7 @@ pub(super) struct Appearance {
 impl Feedback {
     fn appearance(&self, item: &Item, now: Instant, reduced: bool) -> Appearance {
         let mut a = Appearance {
+            length: running_length(item),
             opacity: 1.0,
             scale: 1.0,
             leaving: false,
@@ -192,6 +253,9 @@ impl Feedback {
         let Some(key) = bounce_key(item) else {
             return a;
         };
+        if let Some(change) = self.indicators.get(&key) {
+            a.length = change.sample(a.length, now);
+        }
         let Some(pulse) = self.pulses.get(&key) else {
             return a;
         };
@@ -226,6 +290,30 @@ impl Feedback {
     }
 }
 
+fn preview_level(minimized: bool) -> f32 {
+    if minimized { 0.62 } else { 1.0 }
+}
+
+pub(super) fn preview_opacity(id: WindowId, opened: Instant) -> f32 {
+    let feedback = Feedback::read();
+    let target = preview_level(feedback.states.get(&id) == Some(&true));
+    let config = config::get();
+    if config.island.motion == Mode::Reduced {
+        return target;
+    }
+    let now = clock::now();
+    let reveal = Transition {
+        from: 0.0,
+        started: opened,
+        duration: config::scale_animation(Duration::from_millis(150), config.animation_speed),
+    };
+    let fade = feedback.previews.get(&id);
+    if reveal.active(now) || fade.is_some_and(|fade| fade.active(now)) {
+        request_frame();
+    }
+    reveal.sample(1.0, now) * fade.map_or(target, |fade| fade.sample(target, now))
+}
+
 pub(super) fn leaving_count() -> usize {
     if config::get().island.motion == Mode::Reduced {
         return 0;
@@ -245,10 +333,14 @@ pub(super) fn row() -> (Vec<Item>, Vec<Appearance>) {
     let reduced = config::get().island.motion == Mode::Reduced;
     let feedback = Feedback::read();
     if !reduced
-        && feedback
-            .pulses
+        && (feedback
+            .indicators
             .values()
-            .any(|pulse| pulse.progress(now).is_some())
+            .any(|change| change.active(now))
+            || feedback
+                .pulses
+                .values()
+                .any(|pulse| pulse.progress(now).is_some()))
     {
         request_frame();
         let pins = row.iter().take_while(|item| item.pinned()).count();
@@ -308,6 +400,54 @@ mod tests {
         );
         feedback.update_row(vec![item], &report(true), now + duration, duration);
         assert!(feedback.pulses.is_empty());
+    }
+
+    #[test]
+    fn focus_reversal_keeps_the_current_length_and_reduced_motion_snaps() {
+        let mut feedback = Feedback::default();
+        let mut item = app();
+        let now = Instant::now();
+        let duration = Duration::from_millis(200);
+        let middle = now + duration / 2;
+        let unknown = HashMap::new();
+        feedback.update_row(vec![item.clone()], &unknown, now, duration);
+        item.windows[0].focused = true;
+        feedback.update_row(vec![item.clone()], &unknown, now, duration);
+        let length = feedback.appearance(&item, middle, false).length;
+        assert!(length > DOT && length < FOCUSED_DOT);
+        assert_eq!(feedback.appearance(&item, middle, true).length, FOCUSED_DOT);
+        item.windows[0].focused = false;
+        feedback.update_row(vec![item.clone()], &unknown, middle, duration);
+        assert_eq!(feedback.appearance(&item, middle, false).length, length);
+        assert_eq!(
+            feedback.appearance(&item, middle + duration, false).length,
+            DOT
+        );
+        assert!(feedback.pulses.is_empty());
+    }
+
+    #[test]
+    fn thumbnail_fades_are_per_window_and_unknown_cancels_them() {
+        let mut feedback = Feedback::default();
+        let mut item = app();
+        let id = WindowId(8);
+        item.windows.push(Window {
+            id,
+            ..item.windows[0].clone()
+        });
+        let now = Instant::now();
+        let duration = Duration::from_millis(200);
+        let reports = |value| HashMap::from([(WindowId(7), false), (id, value)]);
+        feedback.update_row(vec![item.clone()], &reports(false), now, duration);
+        feedback.update_row(vec![item.clone()], &reports(true), now, duration);
+        assert_eq!(feedback.previews.len(), 1);
+        let middle = now + duration / 2;
+        let dim = feedback.previews[&id].sample(preview_level(true), middle);
+        assert!(dim > preview_level(true) && dim < 1.0);
+        feedback.update_row(vec![item.clone()], &reports(false), middle, duration);
+        assert_eq!(feedback.previews[&id].sample(1.0, middle), dim);
+        feedback.update_row(vec![item], &HashMap::new(), middle, duration);
+        assert!(feedback.previews.is_empty());
     }
 
     #[test]
