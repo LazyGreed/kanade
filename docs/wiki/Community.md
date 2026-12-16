@@ -4,6 +4,7 @@
 
 Open **Settings → Marketplace** and type in the page’s search field. Each word must match the section name, ID, kind or description. Try `bundled widget` or `installed theme`. Choose **Refresh** after changing files or using the CLI.
 
+- **Preview** opens a static Island for a bundled or installed theme or widget pack. Packs also show their Desk widgets. Missing appearance settings use your current preferences. **Close preview** dismisses the sample. Only **Apply** changes preferences or shows live widgets.
 - **Inspect** shows validated TOML below an entry. **Install** saves a bundled copy without applying it. To save another local file, choose **Install from file**, enter a new ID and an absolute TOML path, then choose **Install file**.
 - **Apply** uses the copy in the selected section. Themes write preferences to Settings. Widgets need a running shell and space on the Desk. A pack can do both. **Remove** asks for confirmation and deletes only the installed copy. Applied preferences and active widgets remain.
 - **Enabled plugins** lists local manifests. **Inspect** shows the declared output and producer source. **Disable** asks for confirmation before removing the enabled copy. The page never starts a producer or downloads content.
