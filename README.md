@@ -16,7 +16,7 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## Things to try in 0.1.9
+## Things to try in 0.1.10
 
 - Drag **Media** above **Timer** in [Activity priority](docs/wiki/Island.md#activity-priority). Set a compact Island on just your laptop in [Displays](docs/wiki/Settings.md#displays).
 - Choose **Studio** in [Quick Settings](docs/wiki/Quick-Settings.md#arrange-tiles) and save. Open [Media](docs/wiki/Media.md#queue) to browse a supported player’s queue or [Capture](docs/wiki/Capture.md#pause-stop-or-recover-a-recording) to check recording time.
