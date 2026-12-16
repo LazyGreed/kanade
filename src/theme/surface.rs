@@ -1,13 +1,40 @@
 //! Resolve solid colors before accent selection. Pane effects follow the visible (possibly
 //! transitioning) colors, so the contrast check uses the ink actually drawn this frame.
 
+use kanade_runtime::service::Service;
+
 use super::{
     Appearance, Color, ThemeRoles, contrast, contrasting_ink, luminance, mix, readable_on,
 };
 use crate::appearance::hex;
 use crate::look::Finish;
 
+// Signed edge correction. Dark surfaces need light at the lip, light ones need shade.
+// Compare encoded channels, matching the wallpaper service's mean luma.
+fn edge_balance(surface: Color, light: f32) -> f32 {
+    if !light.is_finite() {
+        return 0.0;
+    }
+    let [r, g, b] = super::channels(surface);
+    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let separation = (luma - light).abs().clamp(0.0, 1.0);
+    (1.0 - separation) * (1.0 - 2.0 * luma)
+}
+
 impl ThemeRoles {
+    pub(crate) fn edge_balance(self) -> f32 {
+        super::OUTPUT.with_borrow(|frame| {
+            let Some(frame) = frame else { return 0.0 };
+            if frame.config.appearance.high_contrast {
+                return 0.0;
+            }
+            crate::sources::wallpaper::Shown::read()
+                .on(&frame.name)
+                .and_then(|image| image.light)
+                .map_or(0.0, |light| edge_balance(self.surface, light))
+        })
+    }
+
     pub(crate) fn personalized(mut self, a: &Appearance, wallpaper: Option<Color>) -> Self {
         if a.high_contrast {
             return self;
@@ -162,6 +189,15 @@ mod tests {
     use super::*;
     use crate::look::Tone;
     use crate::theme::widget;
+
+    #[test]
+    fn matching_wallpapers_need_opposite_edges_and_strong_contrast_needs_neither() {
+        for (surface, light, sign) in [(Color::BLACK, 0.0, 1.0), (Color::WHITE, 1.0, -1.0)] {
+            assert!((edge_balance(surface, light) - sign).abs() < 1e-5);
+            assert!(edge_balance(surface, 1.0 - light).abs() < 1e-5);
+            assert_eq!(edge_balance(surface, f32::NAN), 0.0);
+        }
+    }
 
     #[test]
     fn paper_grain_starts_at_zero_and_increases_with_noise() {

@@ -59,12 +59,14 @@ fn nothing() -> Rectangle {
     Rectangle::new().width(0.0).height(0.0)
 }
 
-fn shader_values(body: Rect, radius: f32) -> Vec<[f32; 4]> {
+fn shader_values(body: Rect, radius: f32, balance: f32) -> Vec<[f32; 4]> {
     let ambient = ShadowStyle::AMBIENT;
     let contact = ShadowStyle::CONTACT;
     let reach = ambient.reach() as f32;
     let channel = |value: u8| f32::from(value) / 255.0;
 
+    let strength = balance.abs();
+    let drop_fraction = contact.drop as f32 / ambient.drop as f32;
     vec![
         [reach, reach, body.width, body.height],
         [
@@ -77,14 +79,15 @@ fn shader_values(body: Rect, radius: f32) -> Vec<[f32; 4]> {
             channel(ambient.color.red()),
             channel(ambient.color.green()),
             channel(ambient.color.blue()),
-            channel(ambient.color.alpha()),
+            channel(ambient.color.alpha()) * (1.0 - 0.12 * strength),
         ],
         [
             channel(contact.color.red()),
             channel(contact.color.green()),
             channel(contact.color.blue()),
-            channel(contact.color.alpha()),
+            channel(contact.color.alpha()) * (1.0 + 0.20 * strength),
         ],
+        [drop_fraction * strength, 0.0, 0.0, 0.0],
     ]
 }
 
@@ -96,7 +99,7 @@ pub(crate) fn draw(layers: &mut Vec<Box<dyn Widget>>, body: Rect, radius: f32) {
             .height(body.height + reach * 2.0)
             .translate(body.x - reach, body.y - reach)
             .shader(pane::shadow_shader().clone())
-            .shader_values(shader_values(body, radius)),
+            .shader_values(shader_values(body, radius, theme::island().edge_balance())),
     ));
 }
 
@@ -125,14 +128,27 @@ mod tests {
             width: 280.0,
             height: 48.0,
         };
-        let values = shader_values(body, 22.0);
+        let values = shader_values(body, 22.0, 0.0);
 
-        assert_eq!(values.len(), 4);
+        assert_eq!(values.len(), 5);
+        assert_eq!(values[4][0], 0.0);
         assert_eq!(values[0], [37.0, 37.0, 280.0, 48.0]);
         assert_eq!(values[1], [22.0, 12.0, 4.0, 3.0]);
         assert!(values[2][3] > 0.0 && values[2][3] < 0.5);
         assert!(values[3][3] > 0.0 && values[3][3] < 0.5);
         assert!(values[2][3] > values[3][3]);
+
+        for balance in [-1.0, 1.0] {
+            let adapted = shader_values(body, 22.0, balance);
+            assert_eq!(adapted[..2], values[..2]);
+            assert!(adapted[2][3] < values[2][3]);
+            assert!(adapted[3][3] > values[3][3]);
+            assert!(adapted[2][3] > adapted[3][3]);
+            assert_eq!(
+                adapted[4][0] * adapted[1][2],
+                ShadowStyle::CONTACT.drop as f32
+            );
+        }
     }
 
     #[test]

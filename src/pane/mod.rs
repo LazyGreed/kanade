@@ -70,6 +70,8 @@ fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
         theme::pane_rim(),
         theme::pane_outer_border(),
     );
+    let balance = roles.edge_balance();
+    values[BODY_ROW + 2][3] = balance;
     if tray {
         values[BODY_ROW + 2][2] = 1.0;
     }
@@ -79,7 +81,9 @@ fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
         let [x, y] = effects.axis;
         let span = (x.abs() * pane.width + y.abs() * pane.height).max(f32::EPSILON);
         values[GRADIENT_ROW] = rgba(effects.end);
-        values[EFFECTS_ROW] = [x / span, y / span, effects.grain, 1.0];
+        // Quiet the texture where the outline already struggles for contrast.
+        let grain = effects.grain * (1.0 - 0.25 * balance.abs());
+        values[EFFECTS_ROW] = [x / span, y / span, grain, 1.0];
     }
 
     Rectangle::new()

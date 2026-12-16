@@ -5,6 +5,7 @@
 //   values[1]: [radius, ambient_sigma, ambient_drop_y, contact_sigma]
 //   values[2]: [ambient_r, ambient_g, ambient_b, ambient_alpha]
 //   values[3]: [contact_r, contact_g, contact_b, contact_alpha]
+//   values[4].x: contact drop as a fraction of the ambient drop
 
 fn gaussian_tail(z: f32) -> f32 {
     let a = min(abs(z), 6.0);
@@ -41,7 +42,9 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     let d_key = continuous_distance(p - vec2<f32>(0.0, drop_y), half, radius);
     let a_amb = values[2].a * outside * gaussian_tail(d_key / ambient_sigma);
-    let a_con = values[3].a * outside * gaussian_tail(edge / contact_sigma);
+    // Interpolate the two existing distances to lower the contact without a third SDF.
+    let contact = mix(edge, d_key, values[4].x);
+    let a_con = values[3].a * outside * gaussian_tail(contact / contact_sigma);
 
     // Porter-Duff source-over composite of contact shadow over ambient shadow in one pass.
     let raw_alpha = a_con + a_amb * (1.0 - a_con);

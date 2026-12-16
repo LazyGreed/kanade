@@ -6,6 +6,7 @@
 //   with the Dock, the whole rect being the two's bounds: the body's rect, the second
 //   rect, then the second's radius and the fillet radius
 //   values[3].z: standalone Dock tray clip coverage, independent of the join
+//   values[3].w: wallpaper edge balance, positive for light, negative for shade
 //   values[4]: the fill, plain rgba, reached ~72% of the way down
 //   values[5]: the fill at the top, lifted in OKLCH lightness for overhead sheen
 //   values[6]: the top specular lip, rgba softly blended along the upper 1 px rim
@@ -104,7 +105,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
 
     // Single 1 px luminous inner rim + subtle top-edge highlight, reusing `aa` with no extra SDF.
-    let rim_band = inside * (1.0 - smoothstep(aa, -aa, d + 1.0));
+    let rim_band = inside * smoothstep(-aa, aa, d + 1.0);
     let top_edge = 1.0 - smoothstep(0.0, min(radius + 2.0, size.y * 0.35), uv.y * size.y);
     let rim = values[7];
     let edge = values[6];
@@ -113,7 +114,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     // Whisper-subtle outer dark separation along the outermost half-pixel without boosting opacity.
     let outer = values[8];
-    let outer_hair = inside * (1.0 - smoothstep(aa, -aa, d + 0.5));
+    let outer_hair = inside * smoothstep(-aa, aa, d + 0.5);
     color = mix(color, outer.rgb, outer.a * outer_hair);
 
     var alpha = base_fill.a;
@@ -130,6 +131,12 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
             color = mix(color, outer.rgb, outer.a * lower);
         }
     }
+
+    // Keep the correction visible across the opaque blur seal, inside the same rim.
+    let balance = values[3].w;
+    let light = select(outer.rgb, edge.rgb, balance > 0.0);
+    let weight = select(1.0 - top_edge, top_edge, balance > 0.0);
+    color = mix(color, light, 0.08 * abs(balance) * rim_band * (0.4 + 0.6 * weight));
 
     let dither = (ign(uv * size) - 0.5) / 255.0;
     color = clamp(color + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));

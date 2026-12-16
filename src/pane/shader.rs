@@ -101,7 +101,13 @@ mod tests {
     #[test]
     fn embedded_pane_and_shadow_shaders_define_clock_free_fragment_entrypoints() {
         for source in [include_str!("../pane.wgsl"), include_str!("../shadow.wgsl")] {
-            assert!(source.contains("@fragment"));
+            assert_eq!(source.matches("@fragment").count(), 1);
+            assert!(!source.contains("textureSample"));
+            assert!(!source.contains("smoothstep(aa, -aa"));
+            for row in source.split("values[").skip(1) {
+                let index = row.split(']').next().unwrap().parse::<usize>().unwrap();
+                assert!(index < 16, "uniform row {index} exceeds the runtime budget");
+            }
             assert!(source.contains("fn main("));
             assert!(source.contains("fn ign("));
             assert!(!source.contains("tpdf_dither"));
