@@ -40,6 +40,8 @@ On a built-in face, right-click either grip to hide or restore the background be
 
 With **Edit Desk widgets** on, click the numbered face buttons at the bottom of the output. Each click adds or removes a face. Outlines mark the selection. Drag any selected bar to move the group together. The group stops when its outer edge reaches a margin. Escape during the drag restores every member. Release saves all positions together under that output’s `desk.place`. A diagonal grip still resizes only its own face.
 
+Select just one face to show four corner handles. Drag one to resize against the opposite corner. With focus on a grip or toolbar button, the arrow keys move the original diagonal grip in 16-pixel steps. Guides show where the edge snaps. Press Enter to save or Escape to undo the resize.
+
 **Front** and **Back** move the selection above or below the other faces, keeping the selected faces in order. Use the numbered buttons to reach a covered face. **Clear** drops the selection. **Grid** snaps the group’s top left or the edge being resized to a 16-pixel grid. Nearby alignment guides take priority. Grid snapping starts off and applies only in edit mode. Kanade remembers grid and layer choices per output in `$XDG_STATE_HOME/kanade/desk-canvas.json` (normally `~/.local/state/kanade/desk-canvas.json`).
 
 With keyboard focus on a grip or toolbar button, use the displayed number keys to toggle faces, Page Up for Front, Page Down for Back, G for Grid and Escape to clear. A note being typed keeps its keys.
