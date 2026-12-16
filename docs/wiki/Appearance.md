@@ -24,6 +24,8 @@ To import a local [preset](Presets.md) directly, enter its path and choose **Imp
 
 Check the Island preview and the contrast ratios for text and the pause icon. Choose a swatch or type a `#RRGGBB` value for the accent, surface, foreground or gradient end. Clearing a color leaves it out of the theme and shows your local color.
 
+Under **Wallpaper colors**, choose a swatch to copy it to the matching draft field, or choose **Copy all colors** for all four. Edit the hex values below. Copies stay fixed when the wallpaper changes. **Follow wallpaper accent** links just the accent to the current wallpaper and tone. If Matugen colors are unavailable, the accent follows the finish until colors arrive.
+
 Under **Typography and spacing**, search for an installed font and select a family to preview it. **Inherit local font** leaves the family out of the exported theme. The preview scales the sample text. **Interface size** scales the whole shell when applied. Restart Kanade to use a new font. Adjust spacing independently with the minus and plus buttons or type an exact percentage.
 
 Under **Corners**, choose a style and leave the radius at 0 to follow it. A radius of 1–48 pixels overrides the style. Under **Finish and shadows**, choose Paper for a flat Island or Mono or Blur for a shadow where supported. The preview approximates the shadow. Actual blur and shadows depend on the compositor. Changing finish or corner style switches the draft to Custom and preserves the other profile choices. Adjust opacity, wallpaper ambient light and gradient angle in the same section.
