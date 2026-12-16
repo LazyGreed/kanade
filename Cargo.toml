@@ -1,6 +1,6 @@
 [package]
 name = "kanade"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -13,9 +13,9 @@ members = ["crates/lock", "crates/runtime", "crates/install"]
 # the runtime owns every other use of Wayland but the lock screen's
 wayland-client = "0.31"
 # the lock screen, held and drawn over its own Wayland connection the moment niri asks
-kanade-lock = { path = "crates/lock", version = "=0.1.10" }
+kanade-lock = { path = "crates/lock", version = "=0.1.11" }
 # Kanade's runtime: Wayland, windows, input, drawing and Services
-kanade-runtime = { path = "crates/runtime", version = "=0.1.10" }
+kanade-runtime = { path = "crates/runtime", version = "=0.1.11" }
 # the default speaker's and microphone's levels
 libpulse-binding = "2.30"
 # the audio visualizer's capture of the default sink's monitor, in process
