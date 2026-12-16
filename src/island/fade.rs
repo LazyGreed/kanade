@@ -23,7 +23,9 @@ pub fn section_pose(section: usize, arrival: f32, mode: Mode) -> (f32, f32) {
     let lift = if mode == Mode::Reduced {
         0.0
     } else {
-        8.0 * (1.0 - opacity)
+        // Keep moving after the labels become legible, easing to rest at the destination.
+        let distance = 8.0 + 2.0 * section.min(5) as f32;
+        distance * (1.0 - share).powi(2) * (1.0 + 2.0 * share)
     };
     (opacity, lift)
 }
@@ -135,7 +137,7 @@ impl<T: InPlace> Crossfade<T> {
         }
         let [from, to] = self.shown(progress);
         let into = self.enter(progress);
-        let arrival = self.arrival + (1.0 - self.arrival) * into;
+        let arrival = self.incoming_arrival(progress);
 
         self.from_x = self.offset(progress, Mode::Spring);
         self.to_x *= 1.0 - into;
@@ -178,13 +180,19 @@ impl<T: InPlace> Crossfade<T> {
         }
     }
 
+    // Opacity rises quickly. Give the spatial stagger the full incoming interval.
+    fn incoming_arrival(&self, progress: f32) -> f32 {
+        let start = if self.from.is_some() { CROSSOVER } else { 0.0 };
+        let fraction = ((progress - start) / (IN_END - start)).clamp(0.0, 1.0);
+        self.arrival + (1.0 - self.arrival) * fraction
+    }
+
     // The view applies this same arrival to every section, including while it fades out.
     pub fn arrival(&self, progress: f32) -> f32 {
         if self.outgoing(progress).is_some() {
             self.from_arrival
         } else {
-            let into = self.enter(progress);
-            self.arrival + (1.0 - self.arrival) * into
+            self.incoming_arrival(progress)
         }
     }
 }
