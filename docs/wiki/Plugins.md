@@ -1,6 +1,6 @@
 # Plugins
 
-Use `kanade plugin run` to run a local shell script once in a sandbox and publish one passive Desk widget. Importing a community file never starts a producer. Programs you run directly can also send data through `kanade activity plugin v1`.
+Use `kanade plugin run` to run a local shell script once in a sandbox and show one passive Desk widget or start one Island Activity. Importing a community file never starts a producer. Programs you run directly can also send data through `kanade activity plugin v1`.
 
 ## Try a sandboxed producer
 
@@ -27,9 +27,36 @@ percent = 60
 
 Only `value` and `percent` are optional. Use 1–32 ASCII letters, digits, periods, underscores or hyphens for `id`. Supply whole numbers for `seconds` (1–3600) and `percent` (0–100). Keep `text` nonempty and within 48 characters, and `value` within 24. Control characters, unknown fields and actions are rejected.
 
-Kanade prefixes the ID with `local.` and a hash of the source, then sends only a v1 `widget show` request. Identical scripts share a prefix. The command prints the full ID on success. The Desk expires the widget automatically. Wait for expiry before reusing the same ID or remove it with the v1 command below.
+For this widget, Kanade prefixes the ID with `local.` and a hash of the source, then sends one v1 `widget show` request. Identical scripts share a prefix. The command prints the full ID on success. The Desk expires the widget automatically. Wait for expiry before reusing the same ID or remove it with the v1 command below.
 
-### Sandbox requirements and failures
+## Named plugins
+
+Save this example as `reading.toml` outside the config directory. A manifest contains exactly four fields. The producer is inline shell source. Keep the whole file within the same 16 KiB limit as a script.
+
+~~~toml
+version = 1
+name = "reading"
+output = "island"
+producer = '''
+printf '%s\n' '{"version":1,"island":{"id":"book","title":"Reading"}}'
+'''
+~~~
+
+Choose a name of 1–64 ASCII letters, digits, periods, underscores or hyphens. A leading period is forbidden. Use `output = "widget"` for the widget format above or `"island"` for an Activity. Both plain scripts and named producers can emit either format. A named producer must match its declaration or nothing is published.
+
+~~~sh
+kanade plugin inspect-manifest reading.toml
+kanade plugin enable reading.toml
+kanade plugin inspect-named reading
+~~~
+
+Inspection prints the name, output type, ID prefix and escaped source. Enabling rereads the file and saves a private copy in `$XDG_STATE_HOME/kanade/plugins/reading.toml` (normally `~/.local/state/kanade/plugins/reading.toml`). Neither step executes code. Check the saved copy with `inspect-named` before running it. The directory and saved file must belong to you and deny all group and other permissions. Keep secrets out of both files.
+
+With Kanade running and `live` enabled, run `kanade plugin run-named reading`. This runs the saved producer once in the sandbox. Island output sends only `island start`, with a 1–32 character ID as above and a nonempty, single-line title of up to 80 characters. Use the full ID printed after `Started` in `kanade activity plugin v1 island end <id>` to finish it.
+
+Editing the original file leaves the saved copy unchanged. To replace it, run `kanade plugin disable reading`, then inspect and enable the new file. Enabling twice fails. Disabling deletes the saved copy and leaves existing widgets and Activities alone.
+
+## Sandbox requirements and failures
 
 The runner supports x86-64 Linux with `/usr/bin/prlimit`, `/usr/bin/bwrap`, unprivileged user namespaces, seccomp and a compatible dynamically linked `/bin/sh`. It mounts the shell, loader and selected libraries read-only. The producer receives no host environment, home, display, session sockets, network access or external utilities. The syscall filter blocks creating sockets and child processes. Extra inherited descriptors that could survive exec cause the runner to refuse startup.
 

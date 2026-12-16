@@ -20,6 +20,30 @@ kanade notifications dnd on until 17:30
 
 `kanade activity run` returns the child process's exit code. For lock confirmation, see [Session and power](#session-and-power). While locked, the shell accepts status checks for the shell, lock, idle and Modules, and another lock request. It blocks UI actions.
 
+## JSON API v1
+
+Pass ordinary command arguments after `call`. Each request prints one JSON object on stdout.
+
+~~~sh
+kanade api v1 commands
+kanade api v1 capabilities
+kanade api v1 call volume status
+~~~
+
+- `commands` works offline. Each entry in `result.commands` has `name`, `about`, `usage` and the owning `modules`. The list includes local commands.
+- `capabilities` needs an unlocked running shell. Read `result.shell_version`, the internal socket `protocol`, `modules` (each with `name` and `enabled`) and [compositor features](Compatibility.md). The public JSON version is independent of the socket protocol.
+- `call` runs a shell command with its usual side effects. On success, read the original reply string in `result.text`. Even a JSON reply from `ui describe` needs a second parse. Keep arguments, replies and errors out of public logs. They can contain private text.
+
+Use the regular CLI for local commands, `dmenu`, `activity run`, Activity waits, `ui wait` and local dictation setup. You cannot nest `api` inside `call`.
+
+On success the command exits 0, `version` is `1`, `ok` is `true` and `result` contains the fields described above. For example, `kanade api v2 commands` exits 2 and returns this error.
+
+~~~json
+{"version":1,"ok":false,"error":{"code":"unsupported_version","message":"expected v1"}}
+~~~
+
+Branch on `error.code` and use `error.message` for diagnostics. Exit 1 covers `locked`, `refused`, `no_shell`, `ipc_error` and `invalid_reply`. Exit 2 covers `unsupported_version`, `invalid_request`, `invalid_command`, `invalid_argument` and `local_only`. On exit 3 (`unknown_outcome`), check the current state before repeating an action.
+
 ## Surfaces
 
 Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For example, `kanade controls open` opens [Quick Settings](Quick-Settings.md) and `kanade island collapse` closes the open Island. See [Keyboard](Keyboard.md) for shortcuts.
@@ -41,7 +65,7 @@ Use `kanade <name> open`, `close` or `toggle` on the focused monitor. For exampl
 
 ### Switch windows by workspace
 
-Run `kanade strip open` or `kanade minimap open` on niri or Umbriel. Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. Use **Up** or **Down** in a workspace header to reorder workspaces. On Umbriel, you can move only the focused window or workspace. See [Workspace overview](Overview.md).
+Run `kanade strip open` or `kanade minimap open` on niri, Umbriel, [Sway or Hyprland](Compatibility.md#sway-and-hyprland-workspaces). Click a window or use the arrows and Enter to focus it. Drag a window to another workspace to move it. On niri and Umbriel, use **Up** or **Down** in a workspace header to reorder workspaces. On Umbriel, you can move only the focused window or workspace. See [Workspace overview](Overview.md).
 
 ### Choose a line from stdin
 
@@ -171,18 +195,32 @@ Move [portable settings](Configuration.md#moving-settings) between machines offl
 kanade config export desktop.toml
 kanade config inspect desktop.toml
 kanade config migrate desktop.toml current.toml
-kanade config import current.toml
+kanade config preview current.toml
 ```
 
-Export global [appearance presets](Presets.md) with `kanade preset export "My desktop" desktop.toml`. Check a file with `kanade preset inspect desktop.toml` before applying it with `kanade preset import desktop.toml`. Store presets outside the config directory.
+`inspect` lists keys, which can include app IDs and output names. A successful `preview` reports schema versions and counts only. Run `kanade config import current.toml` to merge the file into Settings. It skips assignments defined in your user config files and preserves unrelated overrides.
+
+### Restore Settings
+
+When import or restore replaces an existing `settings.toml`, it saves the previous bytes beside it in `$XDG_STATE_HOME/kanade/` (normally `~/.local/state/kanade/`). Creating a file or leaving it unchanged produces no backup. Check the printed backup path. **`0` is the first actual backup**, `settings.toml.bak.0`. Kanade uses the first free number from 0 through 999, so a number identifies a file regardless of its age.
+
+If you have `settings.toml.bak.0`, preview it offline with `kanade config restore 0 --dry-run`. The comparison shows counts without keys or values. If current settings cannot be parsed, the preview warns that it cannot compare them.
+
+Run `kanade config restore 0` only if you trust that snapshot. It replaces the **entire Settings file**, removing newer overrides absent from the backup and potentially restoring local hooks. Your config directory stays untouched. The backup must be a private regular file you own, with no group or other permissions. Symlinks are refused. Keep backups private and restart Kanade for changes that require it.
+
+### Presets and modules
+
+Export global [appearance presets](Presets.md) with `kanade preset export "My desktop" colors.toml`. Check a file with `kanade preset inspect colors.toml` before applying it with `kanade preset import colors.toml`. Store presets outside the config directory.
 
 `module list` shows dependencies and pending changes. `module enable <name>` and `module disable <name>` take effect after restart.
 
 ## Plugins
 
-Use `kanade plugin inspect <file>` to inspect a local plugin and `kanade plugin run <file>` to run it. Only run files you trust.
+Use `kanade plugin inspect <script>` before `kanade plugin run <script>`. For a [named plugin](Plugins.md#named-plugins), start with `kanade plugin inspect-manifest <file>`. Enabling saves a copy. Only an explicit run starts the producer.
 
 ## Community themes and widgets
+
+Browse bundled entries offline with `kanade community catalog`. Use `kanade community catalog inspect study` to check a [widget pack](Widget-Packs.md).
 
 Use `kanade community inspect shared.toml` to check a local file before running `kanade community import shared.toml`. A theme writes Settings overrides. A widget appears temporarily on the Desk and needs a running shell with `live` and `desk` enabled.
 
@@ -201,7 +239,7 @@ kanade umbriel-config get layout.gap
 
 Both editors accept `get <path>`, `set <path> <value>`, `remove <path>`, `validate` and `rules`. Check `rules` before using `rules apply <id>` or `rules remove <id>`.
 
-To undo an edit, run `kanade niri-config undo` or `kanade umbriel-config undo` while the file still matches the last write. For older changes, list `backups` before choosing `restore <n>`. `restore orig` restores the original backup.
+To undo an edit, run `kanade niri-config undo` or `kanade umbriel-config undo` while the file still matches the last write. Run `kanade niri-config backups` or `kanade umbriel-config backups` before choosing `restore <n>`. Both compositor editors number the newest backup `1`. `restore orig` restores the original backup.
 
 - `niri-config bindings` lists editable chords and actions. `niri-config rebind 'Mod+Return' 'Mod+B'` changes just the chord. See [niri file restrictions](Settings.md#niri).
 - For niri outputs, quote the name exactly as in the file. A connector and a make/model/serial string can refer to the same display. The CLI cannot resolve that alias. Prefer Displays if unsure. `remove 'output["eDP-1"]'` removes all managed keys in that block.
