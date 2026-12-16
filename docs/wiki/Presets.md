@@ -5,6 +5,7 @@ Save the global appearance from your configuration and Settings, review a shared
 ```sh
 kanade preset export "My desktop" desktop.toml
 kanade preset inspect morning.toml
+kanade preset preview morning.toml
 kanade preset import morning.toml
 ```
 
@@ -34,7 +35,23 @@ Version 1 also accepts `font`, `icon_theme` and `cursor_theme`. Use installed na
 
 The `preset` commands work offline. See [Community](Community.md) to download a shared preset or publish a Desk widget. Unset optional preferences are omitted on export. Import leaves omitted keys, per-output overrides, accessibility preferences and automatic tone schedules alone. Those local choices can affect the result.
 
-Use a name of 1–80 characters on one line and a local UTF-8 TOML file up to 16 KiB. `inspect` checks it without writing. An unknown key, unsupported version or invalid value rejects the whole preset. Import writes all changes together to the Settings file. The running shell watches that file and reloads it. Restart Kanade for font changes and reopen existing windows for scale changes.
+Use a name of 1–80 characters on one line and a local UTF-8 TOML file up to 16 KiB. `inspect` prints the validated TOML. `preview` compares each incoming setting with your current configuration and prints `set` or `keep`. Both leave Settings untouched. An unknown key, unsupported version or invalid value rejects the whole preset. Import writes all changes together to the Settings file. The running shell watches that file and reloads it. Restart Kanade for font changes and reopen existing windows for scale changes.
+
+## Local workspace scenes
+
+Save the monitor and workspace of each open window with an app ID and a workspace. Move a window, then preview and restore the arrangement in the same Umbriel or niri session.
+
+```sh
+kanade scene save work
+kanade scene preview work
+kanade scene restore work
+```
+
+Preview labels each saved window `keep` or `move` and shows its destination without moving it. Restore checks the entire scene against the current compositor session, window IDs, exact app IDs, workspace IDs and outputs. A closed window, a missing workspace or a changed monitor can invalidate the scene. Save again to replace it. Extra windows stay put. Restore never launches apps or recreates workspaces.
+
+Niri moves by ID even if workspace numbers change. Umbriel uses the saved output and workspace index and focuses each window before moving it. Avoid switching focus during restore. Kanade checks focus immediately before the move, but the compositor handles those requests separately. If a check or move fails, restore stops and earlier moves remain in place. Preview again before retrying.
+
+Use 1–64 ASCII letters, digits, underscores or hyphens for the name. Save replaces the private file at `$XDG_STATE_HOME/kanade/scenes/<name>.json` (normally under `~/.local/state`). The file is limited to 256 KiB. Scenes omit window titles and stay separate from shared appearance presets.
 
 ## Temporary profiles
 
