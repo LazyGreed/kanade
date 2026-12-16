@@ -168,6 +168,38 @@ fn targets(output: &Output, name: &str) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Choice {
+    #[default]
+    Configured,
+    Ripple,
+    Dissolve,
+    Radial,
+}
+
+impl Choice {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Configured => Self::Ripple,
+            Self::Ripple => Self::Dissolve,
+            Self::Dissolve => Self::Radial,
+            Self::Radial => Self::Configured,
+        }
+    }
+
+    fn apply(self, mut transition: Transition) -> Transition {
+        if animate(transition, false) {
+            transition.kind = match self {
+                Self::Configured => transition.kind,
+                Self::Ripple => "ripple",
+                Self::Dissolve => "fade",
+                Self::Radial => "grow",
+            };
+        }
+        transition
+    }
+}
+
 fn configured(name: &str) -> Transition {
     let cfg = config::on(name);
     let mut transition = cfg.transition;
@@ -180,21 +212,22 @@ fn configured(name: &str) -> Transition {
 pub(super) fn plan(
     output: &Output,
     default: Transition,
+    choice: Choice,
 ) -> (Transition, Vec<(String, Transition)>) {
     let monitors: Vec<_> = Monitors::read()
         .all()
         .iter()
         .filter(|m| targets(output, &m.name))
-        .map(|m| (m.name.clone(), configured(&m.name)))
+        .map(|m| (m.name.clone(), choice.apply(configured(&m.name))))
         .collect();
     // awww accepts only one effect, so never animate an output that opted out.
     let fallback = match output {
-        Output::Named(name) => configured(name),
+        Output::Named(name) => choice.apply(configured(name)),
         Output::All if monitors.iter().any(|(_, t)| !animate(*t, false)) => Transition {
             kind: "none",
             ..default
         },
-        Output::All => default,
+        Output::All => choice.apply(default),
     };
     (resolve(fallback), monitors)
 }
@@ -565,8 +598,8 @@ pub(crate) fn can_preview(name: &str) -> bool {
     effect(configured(name))
 }
 
-pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, from: Option<From>) {
-    let transition = configured(name);
+pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, picked: super::Picked) {
+    let transition = picked.choice.apply(configured(name));
     if source == target || !effect(transition) {
         return;
     }
@@ -578,7 +611,7 @@ pub(crate) fn preview(name: &str, source: PathBuf, target: PathBuf, from: Option
             source,
             target,
             transition: resolve(transition),
-            origin: origin(from),
+            origin: origin(picked.from),
         })),
         ..Trial::default()
     };
@@ -900,6 +933,34 @@ mod tests {
         let layers: Vec<_> = sources(monitors, &previous, Path::new("new.png")).collect();
         assert_eq!(layers, vec![(String::from("a"), effect, &previous["a"])]);
         assert_eq!(select_backend(effect, false, false).kind, "fade");
+    }
+
+    #[test]
+    fn picker_cycles_native_effects_without_enabling_disabled_outputs() {
+        let configured = Transition {
+            kind: "ink",
+            ..Transition::default()
+        };
+        let mut choice = Choice::default();
+        for kind in ["ripple", "fade", "grow", "ink"] {
+            choice = choice.next();
+            let selected = choice.apply(configured);
+            assert_eq!(selected, Transition { kind, ..configured });
+            assert_eq!(select_backend(selected, false, true).kind, "none");
+            for disabled in [
+                Transition {
+                    kind: "none",
+                    ..configured
+                },
+                Transition {
+                    duration: Duration::ZERO,
+                    ..configured
+                },
+            ] {
+                assert_eq!(choice.apply(disabled), disabled);
+            }
+        }
+        assert_eq!(choice, Choice::Configured);
     }
 
     #[test]

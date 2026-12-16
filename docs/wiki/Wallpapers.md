@@ -28,6 +28,8 @@ Kanade uses `awww` for still images. If nothing changes, check `kanade doctor` a
 
 ## Animate a change
 
+Click **Default** in the picker footer or press Ctrl+T to cycle through **Ripple**, **Dissolve** (crossfade), **Radial** (a circle opening from the selection) and **Default**. Ctrl+P previews the choice. Enter and Shuffle use it for this visit. Reopening the picker restores each monitor’s configured transition. The control appears only when transitions are enabled.
+
 ```toml
 [wallpaper]
 transition = "ripple"
