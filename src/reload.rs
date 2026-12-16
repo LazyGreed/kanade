@@ -18,18 +18,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::Timelike;
 use inotify::{EventMask, Inotify, WatchDescriptor, WatchMask};
 use kanade_runtime::{
     Monitors, MutexExt, Toplevels,
     service::{self, Service},
 };
 
+use crate::clock::{self, WallClock};
 use crate::config::context::{self, Rules, Snapshot};
 use crate::look::Profile;
 use crate::sources::{
     battery::BatteryLevel,
     fullscreen::{self, Fullscreen},
-    niri::Niri,
+    niri::{FocusedWindow, Niri, WorkspaceInfo},
     privacy::Privacy,
     umbriel::Umbriel,
 };
@@ -129,9 +131,11 @@ impl Overlay {
 }
 
 static CONTEXTS: AtomicBool = AtomicBool::new(false);
+static TIMED: AtomicBool = AtomicBool::new(false);
 
 impl State {
     fn set_rules(&mut self, rules: Rules) {
+        TIMED.store(rules.timed(), Ordering::Release);
         self.rules = rules.enabled().then_some(rules);
         CONTEXTS.store(self.rules.is_some(), Ordering::Release);
     }
@@ -143,9 +147,15 @@ impl State {
             now.battery = BatteryLevel::read().draining_percent();
         }
         now.casting = modules::on("privacy") && Privacy::read().casting();
-        let (app, output) = focus();
-        now.app = app;
-        if let Some(name) = output {
+        if rules.timed() {
+            // Arm the next wall minute even when no window draws the clock.
+            clock::today();
+            now.time = clock::local_time(clock::unix_seconds()).map(|local| config::DayTime {
+                hour: local.hour() as u8,
+                minute: local.minute() as u8,
+            });
+        }
+        if let Some(name) = focus(&mut now) {
             now.fullscreen = Monitors::read()
                 .all()
                 .iter()
@@ -155,27 +165,35 @@ impl State {
     }
 }
 
-// Read the app and output from one snapshot. Only the selected backend runs its stream.
-fn focus() -> (Option<String>, Option<String>) {
+fn focused(now: &mut Snapshot, workspaces: &[WorkspaceInfo], window: Option<&FocusedWindow>) {
+    let workspace = workspaces.iter().find(|ws| ws.is_focused);
+    // A compositor can remember the last window after focus moves to an empty workspace.
+    now.app = window
+        .filter(|w| !matches!((workspace, w.workspace_id), (Some(ws), Some(id)) if ws.id != id))
+        .and_then(|w| w.app_id.clone());
+    if let Some(ws) = workspace {
+        now.workspace_name.clone_from(&ws.name);
+        now.workspace_index = Some(ws.index);
+    }
+}
+
+// Read the app, workspace and output from one snapshot, including empty workspaces.
+fn focus(now: &mut Snapshot) -> Option<String> {
     {
         let umbriel = Umbriel::read();
         if umbriel.connected {
             let seen = &umbriel.seen;
-            return (
-                seen.focused_window.as_ref().and_then(|w| w.app_id.clone()),
-                seen.focused_output.clone(),
-            );
+            focused(now, &seen.workspaces, seen.focused_window.as_ref());
+            return seen.focused_output.clone();
         }
     }
     let niri = Niri::read();
     if !niri.is_connected() {
-        return (None, None);
+        return None;
     }
     let seen = &niri.seen;
-    (
-        seen.focused_window.as_ref().and_then(|w| w.app_id.clone()),
-        seen.focused_output.clone(),
-    )
+    focused(now, &seen.workspaces, seen.focused_window.as_ref());
+    seen.focused_output.clone()
 }
 
 fn context_changed() {
@@ -222,7 +240,17 @@ pub fn spawn() {
     service::watch::<Fullscreen>(context_changed);
     service::watch::<Niri>(context_changed);
     service::watch::<Umbriel>(context_changed);
-    context_changed();
+    service::watch::<WallClock>(|| {
+        if TIMED.load(Ordering::Acquire) {
+            context_changed();
+        }
+    });
+    if TIMED.load(Ordering::Acquire) {
+        // clock::spawn runs next. Derive the initial tick after its timer exists.
+        drop(WallClock::write());
+    } else {
+        context_changed();
+    }
 
     // at start, handed to the worker as every other write of it is
     keep_last_good();
@@ -702,6 +730,40 @@ fn relevant(watches: &HashMap<WatchDescriptor, Vec<Want>>, event: &inotify::Even
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn empty_workspace_ignores_the_previous_outputs_active_window() {
+        let active = WorkspaceInfo {
+            id: 1,
+            index: 1,
+            name: Some("code".into()),
+            output: Some("DP-1".into()),
+            is_active: true,
+            is_focused: false,
+        };
+        let empty = WorkspaceInfo {
+            id: 2,
+            index: 3,
+            name: None,
+            output: Some("DP-2".into()),
+            is_active: true,
+            is_focused: true,
+        };
+        let window = FocusedWindow {
+            id: 42,
+            title: String::new(),
+            app_id: Some("editor".into()),
+            is_floating: false,
+            tile_count: 1,
+            column_width: None,
+            workspace_id: Some(active.id),
+        };
+        let mut now = Snapshot::default();
+        focused(&mut now, &[active, empty], Some(&window));
+        assert_eq!(now.workspace_index, Some(3));
+        assert_eq!(now.workspace_name, None);
+        assert_eq!(now.app, None);
+    }
+
     #[test]
     fn context_switches_restore_the_current_schedule_and_keep_contrast() {
         use crate::look::{Finish, ToneMode};
