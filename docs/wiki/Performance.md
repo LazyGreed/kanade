@@ -25,6 +25,15 @@ The first line gives p50, p95 and p99 CPU time from redraw start through submiss
 
 Use `--window kanade` for the Island on one output. Multiple outputs can share a namespace. A whole-session log includes startup and idle pauses, so use a single interaction or the stress script's active sample to judge pacing. At 60, 120 and 144 Hz, `work_misses` and `gap_misses` count samples longer than one refresh period. These are comparisons against budgets. They cannot establish the display refresh rate, GPU completion time or dropped frames.
 
+## GPU buffer uploads
+
+Run `grep '^gpu uploads ' frames.log` on the manual log above. The [GPU renderer](../../crates/runtime/src/graphics/gpu/upload.rs) logs one row per submitted frame. Rows have no window name, so a log with several windows mixes their samples.
+
+- `created` counts new draw-input buffers, including replacements when an input grows.
+- `reused` counts uploads into existing buffers, including reuse within the same frame.
+- `bytes` sums the input data copied during that frame.
+- `destination_bytes` is the capacity retained for future uploads at frame end. It excludes staging memory and temporary buffers larger than 512 KiB. Compare this value across frames without adding it up.
+
 The [runtime diagnostics](../../crates/runtime/src/diagnostics.rs) keep only the last 512 successful redraws. Their GPU estimate counts retained image textures, spare textures and the glyph atlas. It excludes padding, driver allocations, Vello and in-flight work.
 
 ## Stress a headless session
@@ -50,10 +59,14 @@ With dbus-python and PyGObject, the script also simulates logind sleep and wake 
 Use the stress script’s prerequisites, Bubblewrap (`bwrap`) with user namespaces and a release build. [scripts/reopen](../../scripts/reopen) starts a fresh temporary home and private bus with motion enabled. It verifies that Umbriel reports one 1280×720 headless output at the requested refresh rate.
 
 ```sh
-scripts/reopen target/release/kanade --hz 120 --rounds 5
-scripts/reopen target/release/kanade --hz 144 --rounds 5
-scripts/reopen-test
+scripts/reopen-test && (
+    for hz in 60 120 144 240; do
+        scripts/reopen target/release/kanade --hz "$hz" --rounds 5 || exit 1
+    done
+)
 ```
+
+The loop stops at the first failure, including a mismatch between the requested and current mode. Omit `--hz` for 120 Hz. The 240 Hz option applies to `scripts/reopen` only.
 
 The session uses light Paper with appearance sync off. The Dock starts without pinned apps so its icons do not warm the renderer. Quick Settings shows both numeric readouts. Volume defaults to 0 with Pulse pointed at an absent private socket. Bubblewrap mounts a read-only fixture at `/sys/class/backlight` for 65% brightness. The script sends no level changes.
 

@@ -38,14 +38,20 @@ class ReopenTest(unittest.TestCase):
             self.assertEqual(int((device / 'max_brightness').read_text()), 100)
 
     def test_single_current_mode(self):
-        mode = dict(width=1280, height=720, current=True, refresh_mhz=144000)
+        mode = dict(width=1280, height=720, current=True)
         output = dict(name='HEADLESS-1', enabled=True, modes=[mode])
         check = bench['check_output']
-        check([output], 144)
-        with self.assertRaises(RuntimeError):
-            check([output], 120)
-        with self.assertRaises(RuntimeError):
-            check([output, output], 144)
+        self.assertEqual(bench['parse_args'](['kanade']).hz, 120)
+        for hz in (60, 120, 144, 240):
+            with self.subTest(hz=hz):
+                args = bench['parse_args'](['kanade', '--hz', str(hz)])
+                mode['refresh_mhz'] = hz * 1000
+                check([output], args.hz)
+                with self.assertRaises(RuntimeError):
+                    check([output, output], args.hz)
+                mode['refresh_mhz'] -= 1
+                with self.assertRaisesRegex(RuntimeError, 'unexpected current modes'):
+                    check([output], args.hz)
 
     def test_each_round_starts_collapsed_and_switches_directly(self):
         steps = list(bench['steps'](2))
@@ -55,13 +61,13 @@ class ReopenTest(unittest.TestCase):
 
     def test_first_work_and_skipped_gap_but_no_idle_or_dock(self):
         lines = [FIRST, 'frame kanade-dock 1x1 gap 500 submitted true work_ns 90000000\n',
-                 'frame kanade 1x1 gap 4.0 submitted false work_ns 10\n', SECOND]
-        for hz, misses in [(120, 0), (144, 1)]:
+                 'frame kanade 1x1 gap 4.0 submitted false work_ns 10\n', SECOND.replace('1000000', '5000000')]
+        for hz, work_misses, gap_misses in [(60, 0, 0), (120, 1, 0), (144, 1, 1), (240, 2, 1)]:
             with redirect_stdout(StringIO()) as output:
                 args = bench['parse_args'](['kanade', '--hz', str(hz)])
                 bench['report']('cold', args, os.getpid(), lines, 18, 25)
             self.assertIn('redraws=3 submitted=2 first_work_ms=12.000 peak_work_ms=12.000', output.getvalue())
-            self.assertIn(f'work_misses=1 gaps=1 peak_gap_ms=8.0 gap_misses={misses}', output.getvalue())
+            self.assertIn(f'work_misses={work_misses} gaps=1 peak_gap_ms=8.0 gap_misses={gap_misses}', output.getvalue())
         with redirect_stdout(StringIO()), self.assertRaisesRegex(RuntimeError, 'no Island submission intervals'):
             bench['report']('cold', args, os.getpid(), [FIRST], 18, 18)
 
