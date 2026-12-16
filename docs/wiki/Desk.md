@@ -36,6 +36,14 @@ Release to save the position and size for that output, or press Escape during th
 
 On a built-in face, right-click either grip to hide or restore the background behind that face. Kanade remembers the choice separately for each output in `$XDG_STATE_HOME/kanade/desk-backgrounds.json` (normally `~/.local/state/kanade/desk-backgrounds.json`). Live plugin widgets have no background. Turn on **Edit Desk widgets** in Settings to reveal their move and resize grips. Turn it off after arranging them to let clicks pass through again. Built-in grips remain available.
 
+### Move and layer a selection
+
+With **Edit Desk widgets** on, click the numbered face buttons at the bottom of the output. Each click adds or removes a face. Outlines mark the selection. Drag any selected bar to move the group together. The group stops when its outer edge reaches a margin. Escape during the drag restores every member. Release saves all positions together under that output’s `desk.place`. A diagonal grip still resizes only its own face.
+
+**Front** and **Back** move the selection above or below the other faces, keeping the selected faces in order. Use the numbered buttons to reach a covered face. **Clear** drops the selection. **Grid** snaps the group’s top left or the edge being resized to a 16-pixel grid. Nearby alignment guides take priority. Grid snapping starts off and applies only in edit mode. Kanade remembers grid and layer choices per output in `$XDG_STATE_HOME/kanade/desk-canvas.json` (normally `~/.local/state/kanade/desk-canvas.json`).
+
+With keyboard focus on a grip or toolbar button, use the displayed number keys to toggle faces, Page Up for Front, Page Down for Back, G for Grid and Escape to clear. A note being typed keeps its keys.
+
 To edit plugins on one display, set `desk.edit = true` under its `[output."eDP-1"]` section. Manual placements use the slots `plugin-1` through `plugin-3`.
 
 To place a face by hand, set its top-left position in pixels from the output's top left. Add both `width` and `height` in whole pixels or omit both for the default size. Kanade limits the size to fit the output. Faces without a position stack in `clock_corner`.
