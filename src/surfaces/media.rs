@@ -215,6 +215,29 @@ fn line_progress(view: &View, position: Duration, length: Duration, reduced: boo
         .then(|| (position - start).as_secs_f32() / (end - start).as_secs_f32())
 }
 
+const LYRIC_HEIGHT: f32 = 19.0;
+const CAPTION_HEIGHT: f32 = 18.0;
+
+fn lyric_meter_top(view: Option<&View>, live: bool) -> Option<f32> {
+    match view {
+        Some(View::Lines {
+            active: Some(index),
+            ..
+        }) if live => Some(CAPTION_HEIGHT + *index as f32 * LYRIC_HEIGHT + 2.5),
+        _ => None,
+    }
+}
+
+fn lyric_accent(deck: &Deck, now: Instant) -> Color {
+    let roles = theme::island();
+    theme::readable_on(
+        theme::paper().map_or_else(|| media_accent(deck, now), |p| p.link),
+        roles.on_surface,
+        &[roles.surface],
+        crate::config::get().appearance.high_contrast,
+    )
+}
+
 fn lyric_rows(
     view: &View,
     deck: &Deck,
@@ -237,13 +260,7 @@ fn lyric_rows(
             target,
             ..
         } => {
-            let roles = theme::island();
-            let accent = theme::readable_on(
-                theme::paper().map_or_else(|| media_accent(deck, now), |p| p.link),
-                roles.on_surface,
-                &[roles.surface],
-                crate::config::get().appearance.high_contrast,
-            );
+            let accent = lyric_accent(deck, now);
             let progress = line_progress(
                 view,
                 deck.timeline.position(now),
@@ -273,7 +290,7 @@ fn lyric_rows(
                 let mut contents = children![
                     Rectangle::new()
                         .width(width)
-                        .height(19.0)
+                        .height(LYRIC_HEIGHT)
                         .align_child(Start, Center)
                         .child(text)
                 ];
@@ -281,7 +298,7 @@ fn lyric_rows(
                     contents.push(Box::new(
                         Rectangle::new()
                             .width(width)
-                            .height(19.0)
+                            .height(LYRIC_HEIGHT)
                             .align_child(Start, End)
                             .child(
                                 Rectangle::new()
@@ -293,8 +310,8 @@ fn lyric_rows(
                 }
                 let row = Rectangle::new()
                     .width(width)
-                    .height(19.0)
-                    .child(Stack::new(contents).width(width).height(19.0));
+                    .height(LYRIC_HEIGHT)
+                    .child(Stack::new(contents).width(width).height(LYRIC_HEIGHT));
                 let at = line.at;
                 let row = if let Some(focus) =
                     lyric_seek(target, deck.can_seek, deck.timeline.length, at)
@@ -364,19 +381,19 @@ fn header(
             Row::new(children![
                 Rectangle::new()
                     .width(left)
-                    .height(18.0)
+                    .height(CAPTION_HEIGHT)
                     .align_child(Start, Center)
                     .child(title),
                 Rectangle::new()
                     .width(available - left - 6.0)
-                    .height(18.0)
+                    .height(CAPTION_HEIGHT)
                     .align_child(Start, Center)
                     .child(artist)
             ])
             .gap(6.0)
         };
         Column::new(children![
-            caption.width(available).height(18.0),
+            caption.width(available).height(CAPTION_HEIGHT),
             lyric_rows(view, deck, available, now, ring, open)
         ])
     } else {
@@ -386,18 +403,26 @@ fn header(
     let shown = deck.map(|deck| deck.name.as_str());
 
     // no player, no visualizer: a paused one would read as a player that is paused
+    let meter_top = lyric_meter_top(lyrics.filter(|_| browser.is_none()), track.has_spectrum());
     let moving = Rectangle::new()
         .width(words)
         .height(ART)
         .align_child(End, Start)
         .padding(Padding {
-            top: 4.0,
+            top: meter_top.unwrap_or(4.0),
             right: 0.0,
             bottom: 0.0,
             left: 0.0,
         });
     let moving = match deck {
-        Some(deck) => moving.child(state(track, media_accent(deck, now))),
+        Some(deck) => {
+            let ink = if meter_top.is_some() {
+                lyric_accent(deck, now)
+            } else {
+                media_accent(deck, now)
+            };
+            moving.child(state(track, ink))
+        }
         None => moving,
     };
 
@@ -1835,6 +1860,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn live_meter_follows_the_active_row_and_leaves_gaps_clear() {
+        let lines = |active| View::Lines {
+            rows: vec![],
+            active,
+            end: None,
+            target: "song".into(),
+        };
+        assert_eq!(lyric_meter_top(Some(&lines(Some(0))), true), Some(20.5));
+        assert_eq!(lyric_meter_top(Some(&lines(Some(1))), true), Some(39.5));
+        assert_eq!(lyric_meter_top(Some(&lines(None)), true), None);
+        assert_eq!(lyric_meter_top(Some(&lines(Some(0))), false), None);
+        assert_eq!(lyric_meter_top(None, true), None);
     }
 
     #[test]

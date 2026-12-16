@@ -319,6 +319,10 @@ impl<'a> Change<'a> {
         Stack::new(layers).width(side).height(side)
     }
 
+    pub(crate) fn has_spectrum(self) -> bool {
+        self.bars.is_some()
+    }
+
     fn accent(self) -> Color {
         let to = accent(self.to);
         let Some(((base, _), overlays)) = self.from.split_first() else {
@@ -712,6 +716,7 @@ mod tests {
                 rise: 1.0,
                 bars,
             };
+            assert_eq!(change.has_spectrum(), bars.is_some());
             let row = state(change, Color::rgb(255, 255, 255));
             assert_eq!(Widget::height(&row), Size::Fixed(TALL));
         }
