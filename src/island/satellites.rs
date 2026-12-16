@@ -17,7 +17,7 @@ pub enum Mark {
 
 impl Mark {
     // the same Satellite across Frames, whatever it draws now
-    pub(crate) fn key(&self) -> Option<&Id> {
+    pub fn key(&self) -> Option<&Id> {
         match self {
             Mark::Activity(activity) => Some(activity.id()),
             Mark::Overflow(_) => None,

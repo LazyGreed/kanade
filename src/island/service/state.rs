@@ -1,5 +1,4 @@
 use super::*;
-use crate::sources::sound::interaction::{self, Event as Cue};
 
 fn activity_layout(layout: &'static str, frame: &Frame) -> &'static str {
     let ongoing = frame
@@ -219,11 +218,6 @@ impl IslandService {
         if was != self.dnd() {
             self.cue(Cue::Toggle);
         }
-    }
-
-    fn cue(&self, event: Cue) {
-        let volume = crate::config::get().shell.interaction_volume;
-        interaction::play(event, volume, self.dnd());
     }
 
     fn active_surface(&self) -> Option<Surface> {
