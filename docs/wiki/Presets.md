@@ -53,17 +53,28 @@ apps = ["steam_app_12345"]
 profile = "notebook"
 apps = ["dev.zed.Zed", "foot"]
 
+[[workspace]]
+name = "Code"
+profile = "notebook"
+
 [battery]
 profile = "studio"
 at_or_below = 30
+
+[[time]]
+start = "22:45"
+end = "06:15"
+profile = "glass"
 ```
 
-The first match in this priority order wins, regardless of file order.
+The first match in this priority order wins, using file order to break ties within each list.
 
 1. **Presentation** applies while the privacy module reports an open screen cast, including paused casts and recordings. Optionally list presentation apps that also trigger it when focused and fullscreen.
 2. **Gaming** requires a listed app in focus and fullscreen on the focused output.
 3. **Work** requires a listed app in focus, including windowed apps.
-4. **Battery** requires the battery module to report a percentage and no charger. Omit `at_or_below` to match any percentage, or set it to 0–100 inclusive.
+4. **Workspace** matches the focused workspace. Give each `[[workspace]]` either an exact, case-sensitive `name` or a positive `index` such as `index = 2`.
+5. **Battery** requires the battery module to report a percentage and no charger. Omit `at_or_below` to match any percentage, or set it to 0–100 inclusive.
+6. **Time** uses local 24-hour time. Each `[[time]]` includes `start` and excludes `end`. The example crosses midnight. The two times must differ.
 
 Each section needs a `profile` of `studio`, `notebook`, `glass` or `custom`. The last uses your configured finish, corners and accent. Tone schedules and high contrast still apply. When a match ends, Kanade uses the next match or restores your current manual or scheduled profile. These changes affect the shell only and leave Settings and desktop appearance sync alone.
 

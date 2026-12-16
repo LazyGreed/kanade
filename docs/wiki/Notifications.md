@@ -13,6 +13,12 @@ Run `kanade notifications open`. Search matches the app name, summary or body re
 | Enter or Space | Activate the focused control. |
 | Backspace on a card | Dismiss it, except while editing a reply. |
 
+## Save titles across restarts
+
+Saving is off by default. Choose **Save titles** or press Ctrl+H to save eligible cards already in the center and subsequent updates. Kanade stores the app name, plain title, timestamp and critical flag in the owner-only file `$XDG_STATE_HOME/kanade/notification-history`. Restored cards have no message body, images, replies or app actions.
+
+Kanade skips notifications marked private or transient, progress updates and some likely security codes. **Titles can still contain personal information.** Choose **Saving titles** or press Ctrl+H again to stop saving and delete the file. **Clear all** empties history but keeps saving enabled.
+
 ## Grouped history
 
 Notifications from the same app appear in a stack with the newest message on top. Choose **Expand** or press Enter on the stack to see its cards. Choose **Collapse** in the heading to return to the stack. The number beside each label counts the cards that match your filters. Stacks start closed each time you open the center.

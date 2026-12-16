@@ -16,7 +16,14 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## Things to try in 0.1.8
+## Things to try in 0.1.9
+
+- Drag **Media** above **Timer** in [Activity priority](docs/wiki/Island.md#activity-priority). Set a compact Island on just your laptop in [Displays](docs/wiki/Settings.md#displays).
+- Choose **Studio** in [Quick Settings](docs/wiki/Quick-Settings.md#arrange-tiles) and save. Open [Media](docs/wiki/Media.md#queue) to browse a supported player’s queue or [Capture](docs/wiki/Capture.md#pause-stop-or-recover-a-recording) to check recording time.
+- Try `units: 80 Mbps to MB/s` in [Launcher](docs/wiki/Launcher.md) and press Enter to copy the result.
+- Run `kanade strip open` for the [workspace overview](docs/wiki/Overview.md). Clear any filter, select a window with the arrows and press Ctrl+M. Choose a workspace with Up or Down, then press Enter to move or Escape to cancel. Umbriel can move only the focused window.
+
+## More things to try
 
 - Choose **Expand timers** in the [Island layout](docs/wiki/Island.md#layout). Start a timer while music plays and scroll between the two.
 - Try **Notebook** on one [display](docs/wiki/Settings.md#displays). Preview a theme in [Theme Studio](docs/wiki/Appearance.md#theme-studio) and export it without changing your desktop.

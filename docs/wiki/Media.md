@@ -6,6 +6,12 @@ With Audio enabled, choose **Output →** beside the volume slider to cycle thro
 
 In the [Island](Island.md) Peek, drag the timeline to seek in the active track, even if you selected another player in Media. The player must support seeking and report a duration. When there’s room and Audio is enabled, click the speaker to mute or unmute system sound.
 
+## Queue
+
+Choose **Queue** to browse two tracks at a time. Use **Earlier** and **Later** to change pages. Select a track to ask the player to jump to it. **Back** returns to the player list.
+
+The button appears only when the player reports an MPRIS track list and allows control. **Queue unavailable** means Kanade couldn’t read the list. **Queue empty** means the player returned no tracks.
+
 ## Album art and visualizer
 
 With the Blur finish, the play button and current lyric use the cover’s accent. Kanade adjusts the color for contrast and uses a neutral color for gray or missing artwork. When you switch players, the previous cover and accent clear without a fade.
