@@ -33,8 +33,8 @@ use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::modules;
 use crate::sources::calendar::{Calendars, Events, Occurrence, add};
-use crate::sources::google;
 use crate::sources::subscriptions::Subscriptions;
+use crate::sources::{google, reminders};
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
 use crate::view::rise;
@@ -50,6 +50,9 @@ const HEIGHT: f32 = geometry::CALENDAR.height - 2.0 * INSET;
 const CELL: f32 = 32.0;
 const WEEKS: usize = 6;
 const MONTH: f32 = 7.0 * CELL;
+// A 31-day month can start six cells into the grid. Include the week after its last day.
+const LOOKAHEAD: usize = 7;
+const RANGE: usize = 6 + 31 + LOOKAHEAD;
 
 const HEADER: f32 = 28.0;
 const WEEKDAYS: f32 = 18.0;
@@ -303,11 +306,14 @@ struct Month {
     start: NaiveDate,
     events: Events,
     days: Vec<Vec<usize>>,
+    // First new event per date, excluding continuations from earlier days.
+    starts: Vec<Option<usize>>,
 }
 
 impl Month {
     fn new(events: Events, start: NaiveDate) -> Self {
-        let mut days = vec![Vec::new(); 7 * WEEKS];
+        let mut days = vec![Vec::new(); RANGE];
+        let mut starts = vec![None; RANGE];
 
         // only the days from its start to its end can hold an event, its end before its start
         // across a change back from summer time
@@ -321,6 +327,9 @@ impl Month {
             ) {
                 if event.on(date) {
                     day.push(at);
+                    if date == event.start.date() {
+                        starts[(date - start).num_days() as usize].get_or_insert(at);
+                    }
                 }
             }
         }
@@ -329,7 +338,20 @@ impl Month {
             start,
             events,
             days,
+            starts,
         }
+    }
+
+    fn upcoming(&self, day: NaiveDate) -> impl Iterator<Item = &Occurrence> {
+        let room = ROWS.saturating_sub(self.on(day).len().max(1));
+        let offset = (day - self.start).num_days() + 1;
+        self.starts
+            .iter()
+            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+            .take(LOOKAHEAD)
+            .flatten()
+            .take(room)
+            .map(|&index| &self.events.occurrences[index])
     }
 
     // a month with no events yet
@@ -577,7 +599,7 @@ fn expand() {
         let expanding = Wanted::of(&calendars, start);
         running.0 = Some(expanding);
 
-        let end = start + Days::new(7 * WEEKS as u64);
+        let end = start + Days::new(RANGE as u64);
         let month = Arc::new(Month::new(calendars.occurrences(start, end), start));
 
         // the month replaced is freed here, after the lock, not on the draw thread
@@ -909,6 +931,16 @@ fn agenda(
         .gap(GAP)
         .align(Center);
 
+    let mut previews: Vec<Box<dyn Widget>> = month
+        .upcoming(day)
+        .enumerate()
+        .map(|(index, event)| Box::new(preview(monitor, event, index + 1)) as Box<dyn Widget>)
+        .collect();
+    let height = if previews.is_empty() {
+        LIST
+    } else {
+        events.len().max(1) as f32 * (ROW + ROW_GAP) - ROW_GAP
+    };
     let list: Box<dyn Widget> = if events.is_empty() {
         let quiet = theme::island().on_surface_variant;
         let message = Text::new(match pending {
@@ -923,7 +955,7 @@ fn agenda(
 
         // an empty day, not a failure or a wait, is marked with the calendar's own glyph
         let mut parts: Vec<Box<dyn Widget>> = Vec::new();
-        if pending.is_none() && !partial {
+        if pending.is_none() && !partial && previews.is_empty() {
             parts.push(Box::new(Icon::Calendar.on(24.0, quiet)));
         }
         parts.push(Box::new(message));
@@ -931,7 +963,7 @@ fn agenda(
         Box::new(
             Rectangle::new()
                 .width(AGENDA)
-                .height(LIST)
+                .height(height)
                 .align_child(Center, Center)
                 .child(Column::new(parts).gap(8.0).align(Center)),
         )
@@ -941,7 +973,7 @@ fn agenda(
         Box::new(
             Rectangle::new()
                 .width(AGENDA)
-                .height(LIST)
+                .height(height)
                 .align_child(Start, Start)
                 .semantics(|| Semantics::new(Role::List, "events"))
                 .on_scroll(|Scroll { y, .. }| wheel(y))
@@ -961,6 +993,13 @@ fn agenda(
                     .gap(ROW_GAP),
                 ),
         )
+    };
+
+    let list: Box<dyn Widget> = if previews.is_empty() {
+        list
+    } else {
+        previews.insert(0, list);
+        Box::new(Column::new(previews).height(LIST).gap(ROW_GAP))
     };
 
     let count = match events.len() {
@@ -1023,6 +1062,86 @@ fn agenda(
     .width(AGENDA)
     .height(HEIGHT)
     .gap(GAP)
+}
+
+// Preview the configured alarm schedule without consulting dismissal or snooze history.
+fn next_alarm(event: &Occurrence, minutes: u32, now: i64) -> Option<i64> {
+    let candidate = reminders::Candidate {
+        event: String::new(),
+        title: String::new(),
+        link: None,
+        start: event.span.0,
+        end: event.span.1,
+        all_day: event.all_day,
+        triggers: event.alarms.clone(),
+    };
+    let lead = (minutes > 0).then_some(i64::from(minutes) * 60);
+    reminders::plan(&[candidate], &reminders::Fired::default(), lead, now).next
+}
+
+fn preview(monitor: &str, event: &Occurrence, number: usize) -> Rectangle {
+    let day = event.start.date();
+    let title = if event.title.is_empty() {
+        "Untitled event"
+    } else {
+        &event.title
+    };
+    let hours = config::get().clock;
+    let time = if event.all_day {
+        String::from("All day")
+    } else {
+        clock::time(event.start.time(), hours)
+    };
+    let mut detail = format!("{} · {time}", day.format("%a %-d %b"));
+    if modules::on("calendar-reminders")
+        && let Some(alarm) = next_alarm(event, config::get().reminder, clock::unix_seconds())
+            .and_then(clock::local_time)
+    {
+        if alarm.date() == day {
+            detail.push_str(" · Alert ");
+        } else {
+            detail = format!(
+                "{} {time} · Alert {} ",
+                day.format("%-d %b"),
+                alarm.format("%-d %b")
+            );
+        }
+        detail.push_str(&clock::time(alarm.time(), hours));
+    }
+    let monitor = monitor.to_owned();
+    Rectangle::new()
+        .width(AGENDA)
+        .height(ROW)
+        .padding(Padding {
+            top: 0.0,
+            right: ROW_INSET,
+            bottom: 0.0,
+            left: ROW_INSET,
+        })
+        .align_child(Start, Center)
+        .cursor(Cursor::Pointer)
+        .semantics(|| {
+            Semantics::new(Role::Button, "upcoming")
+                .label(format!("Upcoming {number}"))
+                .content(format!("{title} · {detail}"))
+        })
+        .on_click(super::on_left(move || choose(&monitor, day)))
+        .child(
+            Column::new(children![
+                Text::new(format!("{number}  {title}"))
+                    .size(theme::text::BODY)
+                    .weight(theme::text::SEMIBOLD)
+                    .color(theme::island().primary)
+                    .elide(),
+                Text::new(detail)
+                    .size(theme::text::LABEL_SMALL)
+                    .weight(theme::text::MEDIUM)
+                    .color(theme::island().on_surface_variant)
+                    .elide(),
+            ])
+            .width(Parent)
+            .gap(2.0),
+        )
 }
 
 // icon only, so the day's title keeps its room; it is named "sign-in" for `kanade ui`
@@ -1729,7 +1848,16 @@ fn pressed(monitor: &str, key: Key) -> bool {
     let browse = Browse::read().of(visit);
     let day = browse.day(today);
     let calendars = Calendars::read().clone();
-    let count = month_of(&calendars, grid_start(day)).month.on(day).len();
+    let shown = month_of(&calendars, grid_start(day));
+    if let Key::Character(number @ '1'..='3') = key {
+        let index = (number as u8 - b'1') as usize;
+        if let Some(event) = shown.month.upcoming(day).nth(index) {
+            choose(monitor, event.start.date());
+            return true;
+        }
+        return false;
+    }
+    let count = shown.month.on(day).len();
 
     let Some(browse) = browse.bounded(count).step(key, today, count) else {
         return false;
@@ -1778,6 +1906,77 @@ mod tests {
 
     use super::*;
     use crate::sources::calendar::Added;
+
+    fn appointment(day: NaiveDate) -> Occurrence {
+        let start = day.and_hms_opt(9, 0, 0).unwrap();
+        let at = start.and_utc().timestamp();
+        Occurrence {
+            title: String::from("Review"),
+            location: None,
+            start,
+            end: start + TimeDelta::hours(1),
+            span: (at, at + 3600),
+            all_day: false,
+            added: None,
+            repeat: None,
+            alarms: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn previews_cover_the_week_after_a_late_month_end_without_repeating_days() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 31).unwrap();
+        let start = month_start(day, "monday");
+        let month = |offsets: &[u64]| {
+            Month::new(
+                Events {
+                    occurrences: offsets
+                        .iter()
+                        .map(|&offset| appointment(day + Days::new(offset)))
+                        .collect(),
+                    partial: false,
+                },
+                start,
+            )
+        };
+        assert_eq!(month(&[]).upcoming(day).count(), 0);
+        assert_eq!(month(&[0, 0, 0, 0, 1]).upcoming(day).count(), 0);
+        assert_eq!(month(&[0, 0, 1, 2, 3]).upcoming(day).count(), 2);
+        let dates = month(&[1, 1, 7, 8])
+            .upcoming(day)
+            .map(|event| event.start.date())
+            .collect::<Vec<_>>();
+        assert_eq!(dates, [day + Days::new(1), day + Days::new(7)]);
+    }
+
+    #[test]
+    fn all_day_continuations_do_not_hide_new_events_or_get_default_alerts() {
+        let day = NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
+        let mut trip = appointment(day);
+        trip.start = day.and_time(NaiveTime::MIN);
+        trip.end = trip.start + Days::new(3);
+        trip.span = (
+            trip.start.and_utc().timestamp(),
+            trip.end.and_utc().timestamp(),
+        );
+        trip.all_day = true;
+        let now = trip.span.0 - 3600;
+        assert_eq!(next_alarm(&trip, 10, now), None);
+        trip.alarms
+            .push(crate::sources::calendar::Trigger::Start(-900));
+        assert_eq!(next_alarm(&trip, 10, now), Some(trip.span.0 - 900));
+        let call = appointment(day + Days::new(1));
+        assert_eq!(next_alarm(&call, 10, now), Some(call.span.0 - 600));
+        assert_eq!(next_alarm(&call, 0, now), None);
+        let month = Month::new(
+            Events {
+                occurrences: vec![trip, call.clone()],
+                partial: false,
+            },
+            day,
+        );
+        assert_eq!(month.upcoming(day).collect::<Vec<_>>(), [&call]);
+    }
 
     #[test]
     fn week_start_aligns_the_grid_across_years() {
