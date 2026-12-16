@@ -1,0 +1,344 @@
+//! Local, session-bound window placements. Never persist titles or launch commands.
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::atomic::{self, Mode};
+use crate::sources::{
+    compositor::{self, Compositor},
+    niri, umbriel,
+};
+
+#[cfg(test)]
+mod tests;
+
+const LIMIT: u64 = 256 * 1024;
+const STALE: &str = "scene no longer matches the session, window or workspace";
+
+fn path(name: &str) -> Result<PathBuf, String> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(
+            "use 1–64 letters (ASCII), digits, hyphens or underscores for a scene name".into(),
+        );
+    }
+    let home = std::env::var("HOME").ok();
+    crate::config::base("XDG_STATE_HOME", ".local/state", home.as_deref())
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("kanade/scenes").join(format!("{name}.json")))
+        .ok_or_else(|| "expected absolute XDG_STATE_HOME or HOME".into())
+}
+
+// Window IDs may be reused after the compositor restarts.
+fn session(backend: Compositor) -> Result<Value, String> {
+    let socket = match backend {
+        Compositor::Umbriel => umbriel::socket_path(),
+        Compositor::Niri => std::env::var_os("NIRI_SOCKET").map(PathBuf::from),
+        Compositor::None => None,
+    }
+    .ok_or("scenes require Umbriel or niri")?;
+    let meta = fs::metadata(socket).map_err(|e| e.to_string())?;
+    Ok(json!([
+        format!("{backend:?}"),
+        meta.dev(),
+        meta.ino(),
+        meta.ctime(),
+        meta.ctime_nsec()
+    ]))
+}
+
+struct Desktop {
+    backend: Compositor,
+    workspaces: Vec<Value>,
+    windows: Vec<Value>,
+}
+
+fn rows(mut reply: Value, key: &str) -> Result<Vec<Value>, String> {
+    if reply["err"].is_null()
+        && let Some(Value::Array(rows)) = reply.get_mut(key).map(Value::take)
+    {
+        return Ok(rows);
+    }
+    Err("invalid compositor response".into())
+}
+
+fn unique<'a>(mut candidates: impl Iterator<Item = &'a Value>) -> Result<&'a Value, String> {
+    let row = candidates.next().ok_or(STALE)?;
+    if candidates.next().is_some() {
+        return Err(STALE.into());
+    }
+    Ok(row)
+}
+
+fn label(value: &Value) -> Result<&str, String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+        .ok_or_else(|| STALE.into())
+}
+
+impl Desktop {
+    fn query(backend: Compositor, expected: &Value) -> Result<Self, String> {
+        let (workspaces, windows) = match backend {
+            Compositor::Umbriel => (
+                rows(umbriel::request(r#"{"cmd":"workspaces"}"#)?, "ok")?,
+                rows(umbriel::windows()?, "ok")?,
+            ),
+            Compositor::Niri => (
+                rows(
+                    niri::ask("\"Workspaces\"").map_err(|e| e.to_string())?,
+                    "Workspaces",
+                )?,
+                rows(
+                    niri::ask("\"Windows\"").map_err(|e| e.to_string())?,
+                    "Windows",
+                )?,
+            ),
+            Compositor::None => return Err(STALE.into()),
+        };
+        if session(backend)? != *expected {
+            return Err(STALE.into());
+        }
+        Ok(Self {
+            backend,
+            workspaces,
+            windows,
+        })
+    }
+
+    fn source<'a>(&self, window: &'a Value) -> &'a Value {
+        &window[if self.backend == Compositor::Niri {
+            "workspace_id"
+        } else {
+            "workspace"
+        }]
+    }
+
+    fn by_id<'a>(&self, rows: &'a [Value], id: &Value) -> Result<&'a Value, String> {
+        if self.backend == Compositor::Niri {
+            id.as_u64().ok_or(STALE)?;
+        } else {
+            label(id)?;
+        }
+        unique(rows.iter().filter(|row| row["id"] == *id))
+    }
+
+    fn workspace(&self, id: &Value) -> Result<&Value, String> {
+        let ws = self.by_id(&self.workspaces, id)?;
+        label(&ws["output"])?;
+        let key = if self.backend == Compositor::Niri {
+            "idx"
+        } else {
+            "index"
+        };
+        let index = ws[key].as_u64().ok_or(STALE)?;
+        if !(1..=u64::from(u32::MAX)).contains(&index) {
+            return Err(STALE.into());
+        }
+        unique(
+            self.workspaces
+                .iter()
+                .filter(|row| row["output"] == ws["output"] && row[key] == index),
+        )
+    }
+
+    fn placement(&self, window: &Value, target: &Value) -> Result<Value, String> {
+        label(&window["app_id"])?;
+        let ws = self.workspace(target)?;
+        let mut placement = json!({"window":window["id"],"app":window["app_id"],"workspace":target,"output":ws["output"]});
+        // Niri renumbers workspaces as empty ones disappear. It accepts stable IDs directly.
+        if self.backend == Compositor::Umbriel {
+            placement["index"] = ws["index"].clone();
+        }
+        Ok(placement)
+    }
+
+    fn capture(&self, session: &Value) -> Result<Value, String> {
+        let mut placements = Vec::new();
+        for window in &self.windows {
+            if window["app_id"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty())
+                || self.source(window).is_null()
+            {
+                continue;
+            }
+            self.by_id(&self.windows, &window["id"])?;
+            placements.push(self.placement(window, self.source(window))?);
+        }
+        if placements.is_empty() {
+            return Err("no open windows with app and workspace IDs".into());
+        }
+        Ok(json!({"version":1,"session":session,"placements":placements}))
+    }
+
+    fn check(&self, placement: &Value) -> Result<&Value, String> {
+        let window = self.by_id(&self.windows, &placement["window"])?;
+        if self.placement(window, &placement["workspace"])? != *placement {
+            return Err(STALE.into());
+        }
+        self.workspace(self.source(window))?;
+        Ok(window)
+    }
+
+    fn plan(&self, scene: &Value, session: &Value) -> Result<Vec<Step>, String> {
+        if scene["version"] != 1
+            || scene["session"] != *session
+            || scene.as_object().is_none_or(|o| o.len() != 3)
+        {
+            return Err(STALE.into());
+        }
+        let placements = scene["placements"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or("empty or invalid scene")?;
+        let mut steps = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for placement in placements {
+            let window = self.check(placement)?;
+            if !seen.insert(window["id"].to_string()) {
+                return Err("duplicate scene window".into());
+            }
+            steps.push(Step {
+                placement: placement.clone(),
+                from: self.source(window).clone(),
+            });
+        }
+        Ok(steps)
+    }
+
+    // Umbriel moves the focused window. Verify both focus reports after the focus request.
+    fn confirm_focus(&self, step: &Step) -> Result<(), String> {
+        let window = self.check(&step.placement)?;
+        let focused = unique(
+            self.workspaces
+                .iter()
+                .filter(|ws| ws.get("is_focused").unwrap_or(&ws["focused"]) == true),
+        )?;
+        let active = unique(self.windows.iter().filter(|w| {
+            w["active"] == true || (w["workspace"] == step.from && w["focused"] == true)
+        }))?;
+        if focused["id"] != step.from
+            || focused["focused_window"] != window["id"]
+            || window["workspace"] != step.from
+            || active["id"] != window["id"]
+            || !window["active"].is_boolean()
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+}
+
+struct Step {
+    placement: Value,
+    from: Value,
+}
+
+impl Step {
+    fn needed(&self) -> bool {
+        self.from != self.placement["workspace"]
+    }
+
+    fn restore(&self, backend: Compositor, session: &Value) -> Result<(), String> {
+        let p = &self.placement;
+        let live = Desktop::query(backend, session)?;
+        if *live.source(live.check(p)?) != self.from {
+            return Err(STALE.into());
+        }
+        match backend {
+            Compositor::Niri => match niri::move_window_to_workspace(
+                p["window"].as_u64().ok_or(STALE)?,
+                p["workspace"].as_u64().ok_or(STALE)?,
+            )
+            .map_err(|e| e.to_string())?
+            {
+                niri::Acted::Done => (),
+                niri::Acted::Unknown(why) => return Err(format!("move outcome unknown: {why}")),
+            },
+            Compositor::Umbriel => {
+                umbriel::focus_window(label(&p["window"])?)?;
+                Desktop::query(backend, session)?.confirm_focus(self)?;
+                let action = json!({
+                    "cmd": "action",
+                    "action": "window-move-to-workspace-silent",
+                    "workspace": p["index"],
+                    "output": p["output"],
+                });
+                umbriel::request_action(&action.to_string())?;
+            }
+            Compositor::None => return Err(STALE.into()),
+        }
+        let after = Desktop::query(backend, session)?;
+        if *after.source(after.check(p)?) != p["workspace"] {
+            return Err("move not confirmed".into());
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn run(args: &[&str]) -> Result<String, String> {
+    let [verb @ ("save" | "preview" | "restore"), name] = args else {
+        return Err("usage: kanade scene save|preview|restore <name>".into());
+    };
+    let file = path(name)?;
+    let backend = compositor::active();
+    let session = session(backend)?;
+    let desktop = Desktop::query(backend, &session)?;
+    if *verb == "save" {
+        let scene = desktop.capture(&session)?;
+        let bytes = scene.to_string();
+        if bytes.len() as u64 > LIMIT {
+            return Err("scene exceeds 256 KiB".into());
+        }
+        atomic::write(&file, bytes.as_bytes(), Mode::Private).map_err(|e| e.to_string())?;
+        return Ok(format!("Saved scene {name} to {}\n", file.display()));
+    }
+    if !file.is_file() {
+        return Err(format!("missing scene {name}"));
+    }
+    let mut bytes = Vec::new();
+    File::open(&file)
+        .and_then(|input| input.take(LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > LIMIT {
+        return Err("scene exceeds 256 KiB".into());
+    }
+    let scene = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let steps = desktop.plan(&scene, &session)?;
+    apply(&steps, *verb == "preview", |step| {
+        step.restore(backend, &session)
+    })
+}
+
+fn apply(
+    steps: &[Step],
+    preview: bool,
+    mut restore: impl FnMut(&Step) -> Result<(), String>,
+) -> Result<String, String> {
+    let mut report = String::new();
+    for step in steps {
+        let p = &step.placement;
+        let action = if !step.needed() {
+            "keep"
+        } else if preview {
+            "move"
+        } else {
+            restore(step)
+                .map_err(|why| format!("{report}restore stopped at {}: {why}", p["app"]))?;
+            "moved"
+        };
+        report.push_str(&format!(
+            "{action} {} ({}) to {} workspace {}\n",
+            p["app"], p["window"], p["output"], p["workspace"]
+        ));
+    }
+    Ok(report)
+}
