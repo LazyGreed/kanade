@@ -13,7 +13,7 @@ use crate::theme::{self, DISABLED, radius};
 use crate::view;
 
 use super::super::{Outline, RING, on_left};
-use super::chrome::{centered_in, label_in, pill, pill_label};
+use super::chrome::{label_in, pill};
 use super::focus::{Part, click};
 use super::model::{Card, Group, Press};
 use super::reply::{Field, send, typing};
@@ -105,20 +105,6 @@ pub(super) fn lines(card: &Card, critical: bool, words_width: f32) -> Vec<Box<dy
     }
 
     lines
-}
-
-fn badge(count: usize, width: f32) -> Rectangle {
-    let roles = theme::island();
-    let label = pill_label(&format!("Expand {count}")).color(roles.on_surface);
-
-    Rectangle::new()
-        .width(width)
-        .height(18.0)
-        .radius(9.0)
-        .fill(theme::faded(roles.surface_container_high, 0.85))
-        .border(1.0, theme::faded(roles.outline, 0.4))
-        .align_child(Center, Center)
-        .child(centered_in(label, width))
 }
 
 /*
@@ -235,13 +221,20 @@ pub(super) fn stack(monitor: &str, group: &Group, ring: Option<usize>, controls:
                 notifications::silence::covers(&card.toast.app, &card.desktop),
                 ring == Some(1),
             ),
-            badge(group.ids.len(), controls),
+            card_button(
+                monitor,
+                controls,
+                Press::SnoozeGroup(group.ids.clone()),
+                "snooze-group",
+                "Snooze 1h",
+                ring == Some(2)
+            ),
         ])
-        .gap(4.0),
+        .gap(2.0),
         dismiss(
             monitor,
             Press::DismissAll(group.ids.clone()),
-            ring == Some(2)
+            ring == Some(3)
         ),
     ])
     .gap(TILE_GAP)
