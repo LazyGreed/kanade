@@ -110,6 +110,19 @@ fn pose(height: f32, radius: f32, compact: bool) -> [f32; 6] {
     } else {
         (PEEK.height, LEAD, TOP, ART_PEEK)
     };
+    // A collapsing spring can squeeze below the resting pill. Keep the cover
+    // and playback mark centered together until the body rebounds.
+    if height < small {
+        let scale = height / small;
+        return [
+            lead,
+            top * scale,
+            (small - 2.0 * top) * scale,
+            corner * scale,
+            14.0,
+            height / 2.0,
+        ];
+    }
     let t = ((height - small) / (MEDIA.height - small)).clamp(0.0, 1.0);
     let mix = |a: f32, b: f32| a + (b - a) * t;
     [
@@ -273,6 +286,16 @@ mod tests {
         assert!(!matches_player("one", &song, "one", &skip));
         let empty = Track::default();
         assert!(!matches_player("one", &empty, "one", &empty));
+    }
+
+    #[test]
+    fn collapse_undershoot_keeps_cover_and_mark_centered() {
+        for compact in [false, true] {
+            let [_, y, side, radius, _, center] = pose(24.0, ART / 2.0, compact);
+            assert_eq!(center, 12.0);
+            assert!((y + side / 2.0 - center).abs() < 1e-5);
+            assert!(y > 0.0 && radius <= side / 2.0);
+        }
     }
 
     #[test]
