@@ -26,11 +26,19 @@ fn preview_is_read_only_and_undo_restores_missing_files_and_preserves_local_hook
     let workflow = d.rules.join(FILES[5]);
     transfer::create(&settings, "appearance.scale=110\nhooks.lock=['secret']\ncalendar.subscriptions=['https://example.org/secret']").unwrap();
     transfer::create(&canvas, r#"{"DP-1":[true,["clock"]]}"#).unwrap();
-    transfer::create(
-        &workflow,
-        "# secret\n[[rule]]\nwhen='charging'\nvalue=''\naction='saver'",
-    )
-    .unwrap();
+    let rules = r#"
+        # secret
+        [[rule]]
+        when = 'charging'
+        value = ''
+        action = 'saver'
+        [[rule]]
+        when = 'app'
+        value = 'editor'
+        action = ['glass', 'square', 'adaptive']
+        priority = 'high' # secret
+    "#;
+    transfer::create(&workflow, rules).unwrap();
     d.execute("save", "work", false).unwrap();
     let dir = d.state.join("snapshots");
     let archive = dir.join("work.json");
@@ -49,7 +57,13 @@ fn preview_is_read_only_and_undo_restores_missing_files_and_preserves_local_hook
     d.execute("restore", "work", false).unwrap();
     let text = fs::read_to_string(&settings).unwrap();
     assert!(text.contains("110") && text.contains("local") && !text.contains("secret"));
-    assert!(canvas.exists() && workflow.exists());
+    assert!(canvas.exists());
+    let restored = fs::read_to_string(&workflow).unwrap();
+    assert!(!restored.contains("secret"));
+    assert_eq!(
+        restored.parse::<toml::Table>().unwrap(),
+        rules.parse::<toml::Table>().unwrap()
+    );
     assert!(
         !fs::read_to_string(dir.join("undo-0.json"))
             .unwrap()
