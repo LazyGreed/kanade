@@ -87,7 +87,7 @@ fn fit(query: &str, name: &str, description: &str, exec: &str) -> Option<Fit> {
         return Some(Fit::Anywhere);
     }
 
-    provider::typo(query, &name)
+    super::intent::app(query, &anywhere).or_else(|| provider::typo(query, &name))
 }
 
 // the app's icon, or its name's initial for one without

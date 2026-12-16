@@ -253,6 +253,14 @@ pub(super) fn press(monitor: &str, visit: u64, action: Action, query: &str) {
         }
         Action::Copy(text) => copy(text.clone(), done),
         Action::Run(verb) => run(verb, done),
+        Action::Chain(chain) => {
+            let chain = chain.clone();
+            thread::Builder::new()
+                .name("launcher-chain".into())
+                .spawn(move || done(chain.run()))
+                .map(drop)
+                .map_err(|error| commands::not_run(&error.to_string()))
+        }
         Action::Browse(address) => browse(visit, address.clone(), done),
         Action::Quicklink(argv) => quicklink(argv.clone(), done),
         Action::Launch(..)

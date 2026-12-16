@@ -39,6 +39,7 @@ mod destinations;
 pub mod detached;
 mod execute;
 mod input;
+mod intent;
 mod layout;
 mod local;
 mod provider;
