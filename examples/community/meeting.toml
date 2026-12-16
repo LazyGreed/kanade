@@ -1,0 +1,14 @@
+version = 1
+name = "Meeting checklist"
+
+[[widgets]]
+id = "org.kanade.meeting.start"
+seconds = 300
+text = "Before sharing"
+value = "Hide private windows"
+
+[[widgets]]
+id = "org.kanade.meeting.end"
+seconds = 1800
+text = "Before leaving"
+value = "Confirm next steps"

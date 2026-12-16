@@ -1,0 +1,13 @@
+version = 1
+name = "Paper"
+
+[appearance]
+profile = "custom"
+tone = "light"
+accent = "custom"
+custom_accent = "#166252"
+surface = "#FFFCF3"
+foreground = "#252C29"
+gradient_end = "#E6F1EA"
+noise = 0
+ambient = 0
