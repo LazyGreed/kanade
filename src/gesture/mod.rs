@@ -53,6 +53,11 @@ const LONGEST_VERB: usize = 200;
 const GLOW_WIDTH: f32 = 16.0;
 const CORE_WIDTH: f32 = 4.0;
 
+// the runtime commits a swipe at 60 logical pixels; the preview is full by then
+const SWIPE_COMMIT: f32 = 60.0;
+// how far the preview label follows the finger, as a share of the swipe delta
+const PREVIEW_FOLLOW: f64 = 0.5;
+
 // what a verb asks of the gesture launcher
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -160,6 +165,7 @@ enum Phase {
         index: u32,
         since: Instant,
     },
+    Preview(Preview),
 }
 
 struct Drawing {
@@ -190,6 +196,51 @@ struct Fading {
     until: Instant,
 }
 
+// a workspace swipe still under the fingers, before it settles or reverts
+struct Preview {
+    monitor: String,
+    index: u32,
+    dx: f64,
+    dy: f64,
+}
+
+impl Preview {
+    // the delta along the dominant axis, which the label follows
+    fn travel(&self) -> f64 {
+        if self.dx.abs() >= self.dy.abs() {
+            self.dx
+        } else {
+            self.dy
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        (self.travel().abs() as f32 / SWIPE_COMMIT).clamp(0.0, 1.0)
+    }
+}
+
+fn swipe_direction(dx: f64, dy: f64) -> &'static str {
+    if dx.abs() >= dy.abs() {
+        if dx < 0.0 {
+            "swipe-left"
+        } else {
+            "swipe-right"
+        }
+    } else if dy < 0.0 {
+        "swipe-up"
+    } else {
+        "swipe-down"
+    }
+}
+
+// the direction a configured swipe maps to, when that action is a workspace switch
+fn workspace_direction(name: &str) -> Option<bool> {
+    match check(config::get().gestures.get(name)?).ok()?.as_slice() {
+        [verb, direction] if verb == "workspace" => Some(direction == "next"),
+        _ => None,
+    }
+}
+
 impl Service for Gesture {
     fn new() -> Self {
         Self::default()
@@ -209,13 +260,25 @@ fn answer(reply: &Reply) {
 }
 
 pub fn spawn() {
-    kanade_runtime::on_pointer_gesture(|name| {
-        if config::get().gestures.contains_key(name)
-            && let Err(why) = trigger(name)
-            && !lock::holds()
-            && !drawing()
-        {
-            live::gesture(name, &why);
+    kanade_runtime::on_pointer_gesture(|name, dx, dy| match name {
+        "swipe" => swipe(dx, dy),
+        "swipe-cancel" => clear_preview(),
+        name => {
+            // a workspace switch settles the preview itself, or clears it on failure
+            let settles = workspace_direction(name).is_some();
+            if !settles {
+                clear_preview();
+            }
+            if config::get().gestures.contains_key(name)
+                && let Err(why) = trigger(name)
+            {
+                if settles {
+                    clear_preview();
+                }
+                if !lock::holds() && !drawing() {
+                    live::gesture(name, &why);
+                }
+            }
         }
     });
 
@@ -307,6 +370,48 @@ fn drawing() -> bool {
     matches!(Gesture::read().phase, Phase::Drawing(_))
 }
 
+// the destination follows the finger while a mapped workspace swipe is under way
+fn swipe(dx: f64, dy: f64) {
+    let target = (!lock::holds())
+        .then(|| workspace_direction(swipe_direction(dx, dy)))
+        .flatten()
+        .and_then(workspace::preview);
+
+    let mut gesture = Gesture::write();
+    match target {
+        Some((monitor, index)) => {
+            gesture.phase = Phase::Preview(Preview {
+                monitor,
+                index,
+                dx,
+                dy,
+            })
+        }
+        None if matches!(gesture.phase, Phase::Preview(_)) => gesture.phase = Phase::Idle,
+        None => gesture.quiet(),
+    }
+}
+
+fn clear_preview() {
+    let mut gesture = Gesture::write();
+    if matches!(gesture.phase, Phase::Preview(_)) {
+        gesture.phase = Phase::Idle;
+    } else {
+        gesture.quiet();
+    }
+}
+
+// the switch worker clears a preview it could not settle
+pub(super) fn preview_clear(monitor: &str, index: u32) {
+    let mut gesture = Gesture::write();
+    if matches!(&gesture.phase, Phase::Preview(preview) if preview.monitor == monitor && preview.index == index)
+    {
+        gesture.phase = Phase::Idle;
+    } else {
+        gesture.quiet();
+    }
+}
+
 // the output the user is on, else the first one
 fn target() -> Option<String> {
     let monitors = Monitors::read();
@@ -396,10 +501,15 @@ const WORKSPACE_HOLD: Duration = Duration::from_millis(450);
 
 // The switch worker wakes the view once the stationary label can fade.
 fn settle(monitor: String, index: u32) {
+    let mut gesture = Gesture::write();
+    if matches!(&gesture.phase, Phase::Preview(preview) if preview.monitor == monitor && preview.index == index)
+    {
+        gesture.phase = Phase::Idle;
+    }
     if lock::holds() {
+        gesture.quiet();
         return;
     }
-    let mut gesture = Gesture::write();
     if matches!(gesture.phase, Phase::Drawing(_)) {
         gesture.quiet();
         return;
@@ -418,7 +528,7 @@ fn settle(monitor: String, index: u32) {
     }
 }
 
-fn workspace_badge(index: u32, level: f32) -> Rectangle {
+fn workspace_badge(index: u32, level: f32, x: f32, y: f32) -> Rectangle {
     let roles = theme::island();
     Rectangle::new()
         .width(Parent)
@@ -432,6 +542,7 @@ fn workspace_badge(index: u32, level: f32) -> Rectangle {
                 .radius(theme::radius::ROW)
                 .fill(roles.surface)
                 .opacity(level)
+                .translate(x, y)
                 .align_child(Center, Center)
                 .child(
                     Text::new(format!("Workspace {index}"))
@@ -459,6 +570,11 @@ fn fade(phase: &mut Phase, stroke: Vec<Point>) {
 // closes the overlay if it is open (and, with `only`, still on that timeout); a recording then fails
 fn cancel(only: Option<u64>, why: &str) {
     let mut gesture = Gesture::write();
+
+    if only.is_none() && matches!(gesture.phase, Phase::Preview(_)) {
+        gesture.phase = Phase::Idle;
+        return;
+    }
 
     let drawn = match &mut gesture.phase {
         Phase::Drawing(drawing) if only.is_none_or(|ticket| ticket == drawing.ticket) => {
@@ -726,16 +842,40 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
             } if *output == monitor.name && !lock::holds() => {
                 let elapsed = now.saturating_duration_since(*since);
                 if elapsed < WORKSPACE_HOLD {
-                    return base.click_through().child(workspace_badge(*index, 1.0));
+                    return base
+                        .click_through()
+                        .child(workspace_badge(*index, 1.0, 0.0, 0.0));
                 }
                 let elapsed = elapsed - WORKSPACE_HOLD;
                 let fade = fade_length(&config::get());
                 if !reduced && elapsed < fade {
                     let level = 1.0 - elapsed.as_secs_f32() / fade.as_secs_f32();
                     request_frame();
-                    return base.click_through().child(workspace_badge(*index, level));
+                    return base
+                        .click_through()
+                        .child(workspace_badge(*index, level, 0.0, 0.0));
                 }
                 None
+            }
+            Phase::Preview(preview) if preview.monitor == monitor.name && !lock::holds() => {
+                let level = if reduced {
+                    1.0
+                } else {
+                    0.35 + 0.65 * preview.progress()
+                };
+                let follow = if reduced {
+                    0.0
+                } else {
+                    (preview.travel() * PREVIEW_FOLLOW) as f32
+                };
+                let (x, y) = if preview.dx.abs() >= preview.dy.abs() {
+                    (follow, 0.0)
+                } else {
+                    (0.0, follow)
+                };
+                return base
+                    .click_through()
+                    .child(workspace_badge(preview.index, level, x, y));
             }
             Phase::Drawing(drawing) if drawing.monitor == monitor.name => {
                 Some((drawing.stroke.clone(), 1.0, Some(hint(drawing))))
@@ -851,7 +991,10 @@ fn scene(stroke: &[Point], level: f32, reduced: bool, hint: Option<String>) -> S
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Fading, Instant, Motion, Request, action, check, config, fade_length};
+    use super::{
+        Duration, Fading, Instant, Motion, Preview, Request, action, check, config, fade_length,
+        swipe_direction,
+    };
 
     #[test]
     fn trail_fade_scales_with_speed_and_settles_at_the_deadline() {
@@ -873,6 +1016,22 @@ mod tests {
                 assert_eq!(fading.level(from + length), None);
             }
         }
+    }
+
+    #[test]
+    fn a_swipe_preview_follows_its_dominant_axis_and_fills_at_the_commit() {
+        let preview = |dx, dy| Preview {
+            monitor: String::new(),
+            index: 2,
+            dx,
+            dy,
+        };
+        assert_eq!(swipe_direction(10., 20.), "swipe-down");
+        assert_eq!(swipe_direction(-30., 20.), "swipe-left");
+        assert_eq!(preview(30., 0.).progress(), 0.5);
+        assert_eq!(preview(0., -90.).progress(), 1.0);
+        assert_eq!(preview(15., 0.).travel(), 15.0);
+        assert_eq!(preview(0., 15.).travel(), 15.0);
     }
 
     #[test]

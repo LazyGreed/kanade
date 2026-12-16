@@ -18,10 +18,12 @@ use wayland_client::{
 
 use super::WaylandState;
 
-static HANDLER: OnceLock<fn(&str)> = OnceLock::new();
+static HANDLER: OnceLock<fn(&str, f64, f64)> = OnceLock::new();
 
-/// Register once before starting the event loop. Receives completed swipes and edge dwells.
-pub fn on_pointer_gesture(handler: fn(&str)) {
+/// Register once before starting the event loop. Receives `(name, dx, dy)`: a completed swipe or
+/// edge dwell name, `"swipe"` while a swipe is in progress with its accumulated logical-pixel
+/// delta, or `"swipe-cancel"` when it ends without a completed direction.
+pub fn on_pointer_gesture(handler: fn(&str, f64, f64)) {
     let _ = HANDLER.set(handler);
 }
 
@@ -36,6 +38,15 @@ pub(super) struct Gestures {
 }
 
 impl Gestures {
+    // a swipe that ends without an End event still reverts its preview
+    fn drop_swipe(&mut self) {
+        if let Some((_, swipe)) = self.swipe.take()
+            && let Some(handler) = HANDLER.get()
+        {
+            handler("swipe-cancel", swipe.x, swipe.y);
+        }
+    }
+
     fn dwell_target(
         &mut self,
         kind: &PointerEventKind,
@@ -44,7 +55,7 @@ impl Gestures {
         match kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. } => {
                 self.buttons = 0;
-                self.swipe = None;
+                self.drop_swipe();
                 self.fired_edge = None;
                 if matches!(kind, PointerEventKind::Leave { .. }) {
                     return None;
@@ -58,7 +69,7 @@ impl Gestures {
             }
             PointerEventKind::Press { .. } => {
                 self.buttons += 1;
-                self.swipe = None;
+                self.drop_swipe();
                 return None;
             }
             PointerEventKind::Release { .. } => {
@@ -92,7 +103,15 @@ struct Swipe {
 }
 
 impl Swipe {
-    fn finish(self, cancelled: bool) -> Option<&'static str> {
+    fn event(&self, cancelled: bool) -> (&'static str, f64, f64) {
+        (
+            self.finish(cancelled).unwrap_or("swipe-cancel"),
+            self.x,
+            self.y,
+        )
+    }
+
+    fn finish(&self, cancelled: bool) -> Option<&'static str> {
         if cancelled {
             return None;
         }
@@ -134,6 +153,7 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for WaylandState {
                 surface, fingers, ..
             } => {
                 state.cancel_dwell_timer();
+                state.gestures.drop_swipe();
                 state.gestures.swipe = (fingers == 3
                     && state.gestures.buttons == 0
                     && state.window(&surface).is_some())
@@ -143,15 +163,18 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for WaylandState {
                 if let Some((_, swipe)) = &mut state.gestures.swipe {
                     swipe.x += dx;
                     swipe.y += dy;
+                    if let Some(handler) = HANDLER.get() {
+                        handler("swipe", swipe.x, swipe.y);
+                    }
                 }
             }
             Event::End { cancelled, .. } => {
                 if let Some((surface, swipe)) = state.gestures.swipe.take()
-                    && let Some(name) = swipe.finish(cancelled != 0)
                     && state.window(&surface).is_some()
                     && let Some(handler) = HANDLER.get()
                 {
-                    handler(name);
+                    let (name, x, y) = swipe.event(cancelled != 0);
+                    handler(name, x, y);
                 }
             }
             _ => {}
@@ -179,7 +202,7 @@ impl WaylandState {
         self.cancel_dwell_timer();
         self.gestures.fired_edge = None;
         self.gestures.buttons = 0;
-        self.gestures.swipe = None;
+        self.gestures.drop_swipe();
         if let Some(device) = self.gestures.device.take() {
             device.destroy();
         }
@@ -219,7 +242,7 @@ impl WaylandState {
                     && edge(position, window.width, window.height) == Some(name)
                 {
                     state.gestures.fired_edge = Some(name);
-                    handler(name);
+                    handler(name, 0.0, 0.0);
                 }
                 TimeoutAction::Drop
             })
@@ -245,6 +268,17 @@ mod tests {
             assert_eq!(Swipe { x, y }.finish(false), expected);
             assert_eq!(Swipe { x, y }.finish(true), None);
         }
+    }
+
+    #[test]
+    fn a_swipe_reports_its_delta_and_cancels_without_a_direction() {
+        let swipe = Swipe { x: 70., y: -20. };
+        assert_eq!(swipe.event(false), ("swipe-right", 70., -20.));
+        assert_eq!(swipe.event(true), ("swipe-cancel", 70., -20.));
+        assert_eq!(
+            Swipe { x: 59., y: 0. }.event(false),
+            ("swipe-cancel", 59., 0.)
+        );
     }
 
     #[test]

@@ -23,7 +23,7 @@ swipe-up = "workspace next"
 swipe-down = "workspace previous"
 ```
 
-Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. Release to switch. To cancel, slide back below 60 logical pixels before lifting. After the compositor accepts the switch, a brief label shows the workspace number. Umbriel uses `umbriel msg workspace-switch` with the focused output and an index from 1 to 64. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
+Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. While you swipe, a preview of the destination workspace follows your fingers; release to switch and cancel to revert. To cancel, slide back below 60 logical pixels before lifting. After the compositor accepts the switch, a brief label shows the workspace number. Umbriel uses `umbriel msg workspace-switch` with the focused output and an index from 1 to 64. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
 
 ## Desktop-wide and keyboard bindings
 
