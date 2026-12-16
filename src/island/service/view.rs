@@ -1,4 +1,40 @@
 use super::*;
+use geometry::Edge;
+
+impl DismissDrag {
+    fn sample(&mut self, dx: f32, dy: f32, now: Instant) -> [f32; 2] {
+        let (toward, across) = match self.edge {
+            Edge::Top => (-dy, dx),
+            Edge::Bottom => (dy, dx),
+            Edge::Left => (-dx, dy),
+            Edge::Right => (dx, dy),
+        };
+        let distance = if toward > across.abs() { toward } else { 0.0 };
+        let elapsed = now.saturating_duration_since(self.sampled).as_secs_f32();
+        self.velocity = if elapsed > 0.0 {
+            (toward - self.distance) / elapsed
+        } else {
+            0.0
+        };
+        self.sampled = now;
+        self.distance = toward;
+        self.aligned = distance > 0.0;
+        let travel = (distance - 5.0).max(0.0);
+        let shrink = -48.0 * travel / (48.0 + travel);
+        match self.edge {
+            Edge::Top | Edge::Bottom => [0.0, shrink],
+            Edge::Left | Edge::Right => [shrink, 0.0],
+        }
+    }
+
+    fn commits(&self, now: Instant) -> bool {
+        self.aligned
+            && (self.distance >= 64.0
+                || (self.distance >= 18.0
+                    && self.velocity >= 700.0
+                    && now.saturating_duration_since(self.sampled) <= Duration::from_millis(80)))
+    }
+}
 
 impl IslandService {
     pub fn presentation(&self, monitor: &str) -> Presentation {
@@ -66,6 +102,73 @@ impl IslandService {
         }
     }
 
+    pub(crate) fn can_dismiss(&self, monitor: &str) -> bool {
+        self.expanded(monitor)
+            && !self.overview()
+            && !self.waits(monitor)
+            && !self.presentations.auth_open()
+            && self.presentation(monitor) != Presentation::Expanded(Surface::Session)
+    }
+
+    pub(crate) fn dismissing(&self, monitor: &str) -> bool {
+        self.get(monitor).dismiss.is_some()
+    }
+
+    pub(crate) fn begin_dismiss(&mut self, monitor: &str, visit: u64, now: Instant) {
+        if self.visit() != visit || !self.can_dismiss(monitor) {
+            return;
+        }
+        self.claim(now);
+        let edge = self.sizes.hang.edge;
+        let island = self.island(monitor);
+        if island.due.take().is_some() {
+            nudge();
+        }
+        island.dismiss = Some(DismissDrag {
+            visit,
+            edge,
+            distance: 0.0,
+            aligned: false,
+            sampled: now,
+            velocity: 0.0,
+        });
+    }
+
+    pub(crate) fn drag_dismiss(&mut self, monitor: &str, dx: f32, dy: f32, now: Instant) {
+        let mode = self.timings.motion;
+        let island = self.island(monitor);
+        let Some(drag) = &mut island.dismiss else {
+            return;
+        };
+        let offset = drag.sample(dx, dy, now);
+        if mode == Mode::Spring {
+            island.stretch = Some(Spring::new(offset, mode));
+        }
+    }
+
+    pub(crate) fn end_dismiss(&mut self, monitor: &str, released: bool, now: Instant) {
+        let island = self.island(monitor);
+        let Some(drag) = island.dismiss.take() else {
+            return;
+        };
+        if let Some(stretch) = &mut island.stretch {
+            stretch.damp(CRITICAL);
+            stretch.to([0.0; 2], PRESS, now);
+        }
+        if self.visit() != drag.visit || !self.can_dismiss(monitor) {
+            return;
+        }
+        if released && drag.edge == self.sizes.hang.edge && drag.commits(now) {
+            self.input(monitor, Input::Collapse, now);
+        } else if !self.inside(monitor) && !self.pinned(monitor) {
+            self.island(monitor).due = Some(Due {
+                at: now + self.timings.grace,
+                input: Input::Collapse,
+            });
+            nudge();
+        }
+    }
+
     pub fn begin_pull(&mut self, monitor: &str) {
         let island = self.island(monitor);
         island.pull = Some(Pull {
@@ -92,7 +195,7 @@ impl IslandService {
         if pull.dragged && mode == Mode::Spring {
             let distance = if down { (dy - 6.0).max(0.0) } else { 0.0 };
             let stretch = 24.0 * distance / (distance + 32.0);
-            island.stretch = Some(Spring::new([stretch], mode));
+            island.stretch = Some(Spring::new([0.0, stretch], mode));
         }
     }
 
@@ -103,9 +206,9 @@ impl IslandService {
             return true;
         };
         if let Some(stretch) = &mut island.stretch
-            && stretch.target() != [0.0]
+            && stretch.target() != [0.0; 2]
         {
-            stretch.to([0.0], PRESS, now);
+            stretch.to([0.0; 2], PRESS, now);
         }
         if released && pull.commit && !self.expanded(monitor) && !self.overview() {
             self.input(monitor, Input::Click(pull.segment), now);
@@ -476,7 +579,9 @@ impl IslandService {
             |spring| Shape::from(spring.at(now)),
         );
         if let Some(stretch) = self.get(monitor).stretch {
-            shape.height += stretch.at(now)[0];
+            let [width, height] = stretch.at(now);
+            shape.width += width;
+            shape.height += height;
         }
         geometry::bounded(shape, self.canvas(monitor))
     }
@@ -772,6 +877,102 @@ impl IslandService {
             Keyboard::OnDemand
         } else {
             Keyboard::None
+        }
+    }
+}
+
+#[cfg(test)]
+mod dismiss_tests {
+    use super::*;
+
+    #[test]
+    fn resistance_and_release_follow_each_edge() {
+        let start = Instant::now();
+        for (edge, dx, dy) in [
+            (Edge::Top, 0., -1.),
+            (Edge::Bottom, 0., 1.),
+            (Edge::Left, -1., 0.),
+            (Edge::Right, 1., 0.),
+        ] {
+            let mut drag = DismissDrag {
+                visit: 1,
+                edge,
+                distance: 0.,
+                aligned: false,
+                sampled: start,
+                velocity: 0.,
+            };
+            let at = |ms| start + Duration::from_millis(ms);
+            let [x, y] = drag.sample(dx * 24., dy * 24., at(20));
+            assert!(x + y < 0. && x + y > -24.);
+            assert_eq!((x * dy, y * dx), (0., 0.));
+            assert!(drag.commits(at(25)));
+            assert!(!drag.commits(at(110)));
+            let [x, y] = drag.sample(dx * 180., dy * 180., at(600));
+            assert!(x + y > -48.);
+            assert!(drag.commits(at(900)));
+            drag.sample(dx * 25., dy * 25., at(920));
+            assert!(!drag.commits(at(925)));
+            for (x, y) in [
+                (-dx * 90., -dy * 90.),
+                (dx * 70. + dy * 100., dy * 70. + dx * 100.),
+                (dx * 4., dy * 4.),
+            ] {
+                assert_eq!(drag.sample(x, y, at(950)), [0.; 2]);
+                assert!(!drag.commits(at(951)));
+            }
+        }
+    }
+
+    #[test]
+    fn dismiss_cancellation_preserves_the_visit_and_springs_back() {
+        let mut service = IslandService::new();
+        let monitor = "eDP-1";
+        let start = Instant::now();
+        service.hover(monitor, true, true, start);
+        service.open(monitor, Surface::Controls, start);
+        let now = start + Duration::from_secs(1);
+        let visit = service.visit();
+        let before = service.shape(monitor, now);
+        let keyboard = service.keyboard(monitor);
+        service.begin_dismiss(monitor, visit, now);
+        service.drag_dismiss(monitor, 0., -90., now);
+        let during = service.shape(monitor, now);
+        assert!(during.height < before.height);
+        service.end_dismiss(monitor, false, now);
+        service.end_dismiss(monitor, true, now);
+        assert_eq!(service.shape(monitor, now), during);
+        assert_eq!(service.shape(monitor, now + Duration::from_secs(1)), before);
+        assert_eq!(service.visit(), visit);
+        assert_eq!(service.keyboard(monitor), keyboard);
+        assert!(service.expanded(monitor));
+    }
+
+    #[test]
+    fn reduced_dismiss_tracks_no_motion_and_cannot_close_another_visit() {
+        let mut service = IslandService::new();
+        let monitor = "eDP-1";
+        let now = Instant::now();
+        service.retime(Timings {
+            motion: Mode::Reduced,
+            ..Timings::default()
+        });
+        service.open(monitor, Surface::Controls, now);
+        let before = service.shape(monitor, now);
+        service.begin_dismiss(monitor, service.visit(), now);
+        service.drag_dismiss(monitor, 0., -90., now);
+        assert_eq!(service.shape(monitor, now), before);
+        service.open(monitor, Surface::Calendar, now);
+        service.end_dismiss(monitor, true, now);
+        assert_eq!(service.surface(), Some(Surface::Calendar));
+        service.begin_dismiss(monitor, service.visit(), now);
+        service.drag_dismiss(monitor, 0., -90., now);
+        service.end_dismiss(monitor, true, now);
+        assert!(!service.expanded(monitor));
+        for surface in [Surface::Session, Surface::Welcome, Surface::Auth] {
+            service.open(monitor, surface, now);
+            service.begin_dismiss(monitor, service.visit(), now);
+            assert!(!service.dismissing(monitor));
         }
     }
 }

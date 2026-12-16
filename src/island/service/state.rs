@@ -591,6 +591,15 @@ impl IslandService {
         }
     }
 
+    pub fn reveal_satellite(&mut self, monitor: &str, id: &Id, now: Instant) {
+        if self.overview() || self.expanded(monitor) || self.presentations.auth_open() {
+            return;
+        }
+        if self.frame(monitor, now).can_reveal(Some(id)) {
+            self.select_activity(monitor, id, now);
+        }
+    }
+
     fn select_activity(&mut self, monitor: &str, next: &Id, now: Instant) {
         self.presentations.browse(monitor, next);
         let island = self.island(monitor);
@@ -761,6 +770,13 @@ impl IslandService {
             let content = Content::new(presentation, frame.primary, satellite, peeked);
 
             if let Some(island) = self.islands.get_mut(&monitor) {
+                if island.dismiss.as_ref().is_some_and(|drag| {
+                    drag.visit != self.presentations.visit()
+                        || !matches!(presentation, Presentation::Expanded(_))
+                }) {
+                    island.dismiss = None;
+                    island.stretch = None;
+                }
                 island.can_browse = can_browse;
                 if !can_browse {
                     island.scroll = 0.0;
@@ -834,7 +850,9 @@ impl IslandService {
             }
             (false, Presentation::Peek) if !pinned => Some((grace, Input::Unhover)),
             (false, Presentation::Tray(_)) => Some((grace, Input::Unhover)),
-            (false, Presentation::Expanded(_)) if !pinned => Some((grace, Input::Collapse)),
+            (false, Presentation::Expanded(_)) if !pinned && island.dismiss.is_none() => {
+                Some((grace, Input::Collapse))
+            }
             _ => None,
         };
 
