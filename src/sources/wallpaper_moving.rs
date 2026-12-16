@@ -16,7 +16,8 @@
 //! thread, nothing is encoded, and a long animation costs no more memory than a short one.
 //! Each active file has its own deadline. The first frames fade in over the poster.
 //!
-//! Pacing pauses, without losing the shot on screen, while the session is locked, while the
+//! Pacing pauses, without losing the shot on screen, on manual pause, Power Saver,
+//! low discharging battery, while the session is locked, while the
 //! compositor's overview is open, and over an output a fullscreen or maximized window covers. Each
 //! of those is a Service the shell already follows, so nothing here polls, and a paused wallpaper
 //! draws no frame at all.
@@ -41,14 +42,45 @@ use kanade_runtime::{
 use kanade_runtime::{MOST_PIXELS, MutexExt};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
+use super::battery::BatteryLevel;
 use super::niri::Showing;
+use super::power::{Profile, Profiles};
 use super::wallpaper::Output;
 use super::{compositor, fullscreen, niri, umbriel};
 use crate::island::motion::Mode;
 use crate::lock;
 
 pub(crate) mod effects;
+mod motion;
 mod poster;
+
+pub(crate) use motion::Pause;
+
+#[derive(Default)]
+struct Manual(bool);
+
+impl Service for Manual {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+pub(crate) fn pause_reason() -> Option<Pause> {
+    let manual = Manual::read().0;
+    let saver = Profiles::read().active == Some(Profile::PowerSaver);
+    // With the battery module off the initial sysfs sample is never refreshed.
+    let draining = if crate::modules::on("battery") {
+        BatteryLevel::read().draining_percent()
+    } else {
+        None
+    };
+    motion::reason(manual, saver, draining, crate::config::get().battery.low)
+}
+
+pub(crate) fn toggle_pause() {
+    let mut manual = Manual::write();
+    manual.0 = !manual.0;
+}
 
 // the most a moving wallpaper's file may be
 const MOST_BYTES: u64 = 64 << 20;
@@ -272,7 +304,9 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
 
     let image = effects.render(monitor, Image::bitmap(part.shot));
     let elapsed = clock::now().saturating_duration_since(part.arrived);
-    if let Some(opacity) = fade_opacity(elapsed, &crate::config::on(&monitor.name)) {
+    if pause_reason().is_none()
+        && let Some(opacity) = fade_opacity(elapsed, &crate::config::on(&monitor.name))
+    {
         request_frame();
         return shell().visible(true).child(
             Rectangle::new()
@@ -329,7 +363,12 @@ pub fn play(path: PathBuf, output: Output) {
     }
 
     STARTED.call_once(|| {
-        kanade_runtime::service::watch::<Monitors>(paused);
+        use kanade_runtime::service::watch;
+        watch::<Monitors>(paused);
+        watch::<Manual>(paused);
+        watch::<Profiles>(paused);
+        watch::<BatteryLevel>(paused);
+        watch::<crate::config::Reloads>(paused);
         crate::supervise::spawn("wallpaper-moving", run);
     });
 
@@ -446,7 +485,11 @@ pub fn run() {
             .chain(assignments.named.values_mut())
         {
             if let Some(stream) = &mut assignment.playing
-                && !stream.advance(&assignment.outputs, &mut until)
+                && !stream.advance(
+                    &assignment.outputs,
+                    &advancing(&assignment.outputs),
+                    &mut until,
+                )
             {
                 assignment.playing = None;
             }
@@ -485,9 +528,15 @@ impl Drop for Playing {
 }
 
 impl Playing {
-    fn advance(&mut self, outputs: &[String], until: &mut Option<Instant>) -> bool {
-        let live = advancing(outputs);
+    fn advance(
+        &mut self,
+        outputs: &[String],
+        live: &[String],
+        until: &mut Option<Instant>,
+    ) -> bool {
         if live.is_empty() {
+            // Discard the stale deadline so resume cannot consume two shots at once.
+            self.due = None;
             return true;
         }
         let now = Instant::now();
@@ -502,7 +551,7 @@ impl Playing {
                 Next::Frame(shot) => {
                     due = due_after(due, shot.delay, now);
                     self.due = Some(due);
-                    show(&live, shot);
+                    show(live, shot);
                 }
             }
         }
@@ -585,6 +634,9 @@ fn named(output: &Output) -> Vec<String> {
 }
 
 fn advancing(outputs: &[String]) -> Vec<String> {
+    if pause_reason().is_some() {
+        return Vec::new();
+    }
     let resting = Resting::read();
     let locked = lock::holds();
     outputs
@@ -1690,6 +1742,26 @@ mod tests {
         assert!(!all.playing.as_ref().unwrap().ring.stopped());
         assert_eq!(assignments.named["b"].outputs, ["b"]);
         assert!(assignments.named["b"].playing.is_none());
+    }
+
+    #[test]
+    fn paused_playback_keeps_queued_video_without_scheduling_a_frame() {
+        let mut stream = Playing {
+            ring: Arc::default(),
+            due: Some(Instant::now()),
+        };
+        assert!(stream.ring.push(Shot {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+            delay: UNSET
+        }));
+        let mut until = None;
+        let outputs = [String::from("screen")];
+        assert!(stream.advance(&outputs, &[], &mut until));
+        assert!(until.is_none());
+        assert!(stream.due.is_none());
+        assert_eq!(stream.ring.state.locked().shots.len(), 1);
     }
 
     // a file past the caps is refused rather than read
