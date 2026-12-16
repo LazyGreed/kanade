@@ -101,7 +101,7 @@ pub(super) fn key(key: Key) -> bool {
     true
 }
 
-pub(super) fn bar(percent: u16, interaction: Interaction, query: &str) -> Row {
+pub(super) fn bar(percent: u16, interaction: Interaction, query: &str, hint: Option<&str>) -> Row {
     let roles = theme::island();
     let button = |step: i16, text: &str, label: &str| {
         let enabled = next(percent, step) != percent;
@@ -136,17 +136,44 @@ pub(super) fn bar(percent: u16, interaction: Interaction, query: &str) -> Row {
         button(0, &format!("{percent}%"), "Reset zoom (0)"),
         button(20, "+", "Zoom in (+)"),
     ];
-    if let Some(zone) = interaction.close_zone() {
+    let close = interaction
+        .close_zone()
+        .filter(|_| hint.is_none() || interaction.window.is_some());
+    let compact = close.is_some();
+    if let Some(zone) = close {
         controls.push(Box::new(zone));
     }
     if query.is_empty() {
+        let help = if interaction.window.is_some() {
+            "Drag to move"
+        } else if compact {
+            "Filter · Ctrl+M Move"
+        } else {
+            "Type to filter · Ctrl+M to move a window"
+        };
         controls.push(Box::new(
-            Text::new("Type to filter")
+            Text::new(hint.unwrap_or(help))
+                .elide()
                 .size(theme::text::LABEL_SMALL)
                 .color(roles.on_surface_variant),
         ));
     } else {
-        let width = WIDTH - 2.0 * BAR - 64.0 - 3.0 * COLUMN_GAP;
+        let mut width = WIDTH - 2.0 * BAR - 64.0 - 3.0 * COLUMN_GAP;
+        if let Some(message) = hint {
+            width -= 208.0 + COLUMN_GAP;
+            controls.push(Box::new(
+                Rectangle::new()
+                    .width(208.0)
+                    .height(BAR)
+                    .align_child(Start, Center)
+                    .child(
+                        Text::new(message)
+                            .elide()
+                            .size(theme::text::LABEL_SMALL)
+                            .color(roles.on_surface_variant),
+                    ),
+            ));
+        }
         controls.push(Box::new(
             Rectangle::new()
                 .width(width)
