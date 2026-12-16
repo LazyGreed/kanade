@@ -144,7 +144,7 @@ impl State {
 
     fn profile(&self) -> Option<Action> {
         if let Some(profile) = SessionProfile::read().0 {
-            return Some(Action::Profile(profile));
+            return Some(Action::profile(profile));
         }
         let rules = self.rules.as_ref()?;
         let mut now = Snapshot::default();
@@ -786,9 +786,9 @@ mod tests {
         cfg.refresh_tone(43_200);
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
         let mut overlay = Overlay(None);
-        overlay.apply(&mut cfg.appearance, Some(Action::Profile(Profile::Glass)));
+        overlay.apply(&mut cfg.appearance, Some(Action::profile(Profile::Glass)));
         assert_eq!(cfg.appearance.finish, Finish::Mono);
-        overlay.apply(&mut cfg.appearance, Some(Action::Profile(Profile::Custom)));
+        overlay.apply(&mut cfg.appearance, Some(Action::profile(Profile::Custom)));
         assert_eq!(cfg.appearance.profile, Profile::Custom);
         overlay.apply(&mut cfg.appearance, None);
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
@@ -796,7 +796,7 @@ mod tests {
         night.refresh_tone(86_400);
         overlay.apply(
             &mut cfg.appearance,
-            Some(Action::Profile(Profile::Notebook)),
+            Some(Action::profile(Profile::Notebook)),
         );
         assert!(overlay.refresh(&mut cfg, 86_400));
         assert_eq!(cfg.appearance.profile, Profile::Notebook);
@@ -812,13 +812,20 @@ mod tests {
         base.blur_enabled = true;
         let mut current = base.clone();
         let mut overlay = Overlay(None);
-        overlay.apply(&mut current, Some(Action::Saver));
+        overlay.apply(&mut current, Some(Action::parse(["saver"]).unwrap()));
         assert!(!current.blur_enabled);
         assert_eq!(current.finish, base.finish.solid(base.tone));
-        overlay.apply(&mut current, Some(Action::Performance));
+        overlay.apply(&mut current, Some(Action::parse(["performance"]).unwrap()));
         assert!(!current.blur_enabled);
         assert_eq!(current.finish, base.finish);
-        overlay.apply(&mut current, Some(Action::Profile(Profile::Notebook)));
+        overlay.apply(
+            &mut current,
+            Some(Action::parse(["glass", "square", "saver"]).unwrap()),
+        );
+        assert_eq!(current.shape, crate::look::Corners::Square);
+        assert_eq!(current.finish, base.finish.solid(base.tone));
+        assert!(!current.blur_enabled);
+        overlay.apply(&mut current, Some(Action::profile(Profile::Notebook)));
         assert!(current.blur_enabled);
         assert_eq!(current.profile, Profile::Notebook);
         overlay.apply(&mut current, None);
