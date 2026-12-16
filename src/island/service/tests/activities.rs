@@ -174,6 +174,32 @@ fn a_satellite_coming_out_is_not_settled() {
 }
 
 #[test]
+fn overflow_skips_visible_entries_on_this_output_even_with_wheel_disabled() {
+    let now = Instant::now();
+    let mut island = focused_on(MONITOR, now);
+    island.wheel = false;
+    for key in ["a", "b", "c"] {
+        island.post(timer(key), now);
+    }
+    island.reveal_overflow(MONITOR, now);
+    assert_eq!(island.frame(MONITOR, now).primary, Some(timer("a")));
+    for key in ["d", "e"] {
+        island.post(timer(key), now);
+    }
+    for key in ["c", "b", "d"] {
+        let before = island.frame(MONITOR, now);
+        assert!(!before.satellites.contains(&timer(key)));
+        island.reveal_overflow(MONITOR, now);
+        assert_eq!(island.frame(MONITOR, now).primary, Some(timer(key)));
+        assert_eq!(island.frame(OTHER, now).primary, Some(timer("a")));
+    }
+    island.post(battery(), now);
+    island.reveal_overflow(MONITOR, now);
+    island.withdraw(battery().id(), now);
+    assert_eq!(island.frame(MONITOR, now).primary, Some(timer("d")));
+}
+
+#[test]
 fn wheel_reaches_overflow_and_keeps_the_selection_local_through_interruptions() {
     let now = Instant::now();
     let mut island = focused_on(MONITOR, now);

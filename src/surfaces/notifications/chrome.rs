@@ -335,16 +335,24 @@ pub(super) fn footer(
                 .translate(at, 0.0),
         );
 
+    let undo = super::undo::latest();
+    let undo_width =
+        (controls.search - DND_EXTRA - 2.0 * PILL_PADDING - CONTROL_GAP - 1.0).clamp(0.0, 116.0);
+    let dnd_width = if undo.is_some() {
+        controls.dnd.min(controls.search - undo_width - CONTROL_GAP)
+    } else {
+        controls.dnd
+    };
     let dnd = pill(
         monitor,
         Row::new(children![
             Icon::Moon.draw(MOON),
-            label_in(DND, controls.dnd - 2.0 * PILL_PADDING - DND_EXTRA),
+            label_in(DND, dnd_width - 2.0 * PILL_PADDING - DND_EXTRA),
             switch,
         ])
         .gap(CONTROL_GAP)
         .align(Center),
-        (controls.dnd, FOOTER),
+        (dnd_width, FOOTER),
         ring == Some(0),
         Some(Press::Dnd),
     )
@@ -373,7 +381,22 @@ pub(super) fn footer(
         .disabled(!any && !filtered)
     });
 
-    Row::new(children![dnd, clear])
+    let mut buttons = children![dnd];
+    if let Some(due) = undo {
+        buttons.push(Box::new(
+            pill(
+                monitor,
+                label_in("Undo  Ctrl+Z", undo_width - 2.0 * PILL_PADDING).color(roles.primary),
+                (undo_width, FOOTER),
+                false,
+                Some(Press::Undo(due)),
+            )
+            .identity(due)
+            .semantics(|| Semantics::new(Role::Button, "undo dismissal")),
+        ));
+    }
+    buttons.push(Box::new(clear));
+    Row::new(buttons)
         .width(width())
         .height(FOOTER)
         .justify(SpaceBetween)

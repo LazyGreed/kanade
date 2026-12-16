@@ -2,7 +2,7 @@
 //! columns, each column its windows stacked, widths and heights from the compositor. A viewport
 //! frame marks what the monitor shows of the active workspace's strip; off-screen columns dim.
 //! Clicking a tile focuses that window and collapses the island; arrows move a 2D ring across
-//! columns and stacked tiles, Enter focuses, Escape collapses.
+//! columns and stacked tiles. Type to filter by app or title, Enter focuses, Escape clears then closes.
 
 mod drag;
 mod reorder;
@@ -20,7 +20,7 @@ use super::pad::{self, Focus};
 use super::{Outline, on_left};
 use crate::icon::Icon;
 use crate::island::geometry::DEFAULT_LARGEST;
-use crate::island::presentation::Surface;
+use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::sources::compositor::{self, Compositor};
 use crate::sources::icons;
@@ -78,6 +78,69 @@ fn seen() -> Seen {
     }
 }
 
+#[derive(Default, Clone)]
+struct Filter {
+    visit: u64,
+    query: String,
+}
+
+impl Service for Filter {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Filter {
+    fn current(visit: u64) -> Self {
+        let filter = Self::read();
+        if filter.visit == visit {
+            filter.clone()
+        } else {
+            Self {
+                visit,
+                query: String::new(),
+            }
+        }
+    }
+
+    fn edit(&mut self, key: Key) -> bool {
+        match key {
+            Key::Character(c) if !c.is_control() => self.query.push(c),
+            Key::Space if !self.query.is_empty() => self.query.push(' '),
+            Key::Backspace if !self.query.is_empty() => {
+                self.query.pop();
+            }
+            Key::Escape if !self.query.is_empty() => self.query.clear(),
+            _ => return false,
+        }
+        true
+    }
+
+    fn selection(&self, grid: &[Vec<(At, f32)>]) -> Focus<At> {
+        let mut ring = super::ring::Ring::start(self.visit, true);
+        ring.at = ring.target(grid, 0);
+        Focus { ring }
+    }
+
+    fn apply(&self, seen: &mut Seen) {
+        if self.query.is_empty() {
+            return;
+        }
+        let query = self.query.to_lowercase();
+        seen.windows.retain(|window| {
+            window.title.to_lowercase().contains(&query)
+                || window
+                    .app_id
+                    .as_ref()
+                    .is_some_and(|app| app.to_lowercase().contains(&query))
+        });
+        seen.workspaces
+            .retain(|ws| seen.windows.iter().any(|w| w.workspace_id == Some(ws.id)));
+        // A partial layout offers window focus only, never workspace actions or drag targets.
+        seen.stream = None;
+    }
+}
+
 // the body's width, a list Surface's
 const WIDTH: f32 = DEFAULT_LARGEST.width - 2.0 * INSET;
 
@@ -112,10 +175,17 @@ pub fn fit() {
     let _ordered = super::fitting();
     let visit = IslandService::read().visit();
 
-    let workspaces = strip_workspaces(&seen()).len();
-    let height = height_for(workspaces, zoom::target_height());
-
-    super::ask(Surface::Strip, height, Some((visit, height)));
+    let mut seen = seen();
+    let height = zoom::target_height();
+    let fresh = height_for(seen.workspaces.len(), height);
+    let filter = Filter::current(visit);
+    filter.apply(&mut seen);
+    let current = if seen.workspaces.is_empty() && !filter.query.is_empty() {
+        height_for(0, height) + zoom::BAR + COLUMN_GAP
+    } else {
+        height_for(seen.workspaces.len(), height)
+    };
+    super::ask(Surface::Strip, fresh, Some((visit, current)));
 }
 
 // at start: the body follows the compositor's layout from now on
@@ -426,7 +496,9 @@ fn reveal_workspace(strips: &[Strip], ring: Option<At>, visit: u64) -> Option<(u
 
 // the view's own read of the visit, so this never reads IslandService again
 pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
-    let seen = seen();
+    let filter = Filter::current(visit);
+    let mut seen = seen();
+    filter.apply(&mut seen);
     let workspaces = strip_workspaces(&seen);
     let strips = strips(&seen.windows, &workspaces);
     let grid = navigation(&seen, &strips, &workspaces);
@@ -438,7 +510,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let shape = view::largest();
     let region = || Semantics::new(Role::Region, "strip").label("Workspace overview");
 
-    if strips.is_empty() {
+    if strips.is_empty() && filter.query.is_empty() {
         return Rectangle::new()
             .width(shape.width)
             .height(shape.height)
@@ -506,7 +578,13 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     .gap(WORKSPACE_GAP);
 
     // workspaces past the room scroll inside the body
-    let body: Box<dyn Widget> = if natural > room {
+    let body: Box<dyn Widget> = if strips.is_empty() {
+        Box::new(
+            Text::new("No matching windows")
+                .size(theme::text::BODY)
+                .color(theme::island().on_surface_variant),
+        )
+    } else if natural > room {
         Box::new(
             ScrollArea::new(
                 "strip workspaces",
@@ -526,9 +604,12 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         .align_child(Start, Start)
         .semantics(region)
         .child(
-            Column::new(vec![Box::new(zoom::bar(percent, interaction)), body])
-                .gap(COLUMN_GAP)
-                .width(WIDTH),
+            Column::new(vec![
+                Box::new(zoom::bar(percent, interaction, &filter.query)),
+                body,
+            ])
+            .gap(COLUMN_GAP)
+            .width(WIDTH),
         )
 }
 
@@ -667,7 +748,7 @@ fn strip_view(
         .map(|monitor| monitor.width as f64);
 
     let frame = screen_width
-        .filter(|_| active)
+        .filter(|_| active && seen.stream.is_some())
         .and_then(|width| viewport(strip, focused, width));
 
     let width_of = |column: &StripColumn| column.width.unwrap_or(1.0).max(1.0);
@@ -1070,12 +1151,30 @@ fn focus_and_close(id: u64, monitor: Option<&str>) {
  * pressed that the ring was not seen on
  */
 pub fn key(monitor: &str, key: Key) -> bool {
-    if zoom::key(monitor, key) {
+    let visit = {
+        let island = IslandService::read();
+        if island.presentation(monitor) != Presentation::Expanded(Surface::Strip) {
+            return false;
+        }
+        island.visit()
+    };
+    if zoom::key(key) {
         return true;
     }
-    let seen = seen();
+    let mut filter = Filter::current(visit);
+    let edited = filter.edit(key);
+    let mut seen = seen();
+    filter.apply(&mut seen);
     let workspaces = strip_workspaces(&seen);
     let grid = navigation(&seen, &strips(&seen.windows, &workspaces), &workspaces);
+    if edited {
+        drag::cancel();
+        *Focus::<At>::write() = filter.selection(&grid);
+        *Filter::write() = filter;
+        IslandService::write().attend(monitor, std::time::Instant::now());
+        fit();
+        return true;
+    }
 
     pad::key(
         monitor,
@@ -1387,6 +1486,65 @@ mod tests {
             workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
             vec![1, 2, 3]
         );
+    }
+
+    #[test]
+    fn filtering_selects_only_matching_windows_and_reveals_a_replacement_before_enter() {
+        let results = |filter: &Filter| {
+            let mut app = window(2, 2, 1, 1, 600.0);
+            app.app_id = Some("org.Editor".into());
+            let mut title = window(3, 3, 1, 1, 600.0);
+            title.title = "EDIT notes".into();
+            title.is_floating = true;
+            let mut seen = Seen {
+                stream: Some(drag::Stream::Niri(1)),
+                windows: vec![window(1, 1, 1, 1, 600.0), app, title],
+                workspaces: vec![info(1, 1), info(2, 2), info(3, 3)],
+                ..Seen::default()
+            };
+            filter.apply(&mut seen);
+            let workspaces = strip_workspaces(&seen);
+            navigation(&seen, &strips(&seen.windows, &workspaces), &workspaces)
+        };
+        let mut filter = Filter::default();
+        for c in "Edit".chars() {
+            assert!(filter.edit(Key::Character(c)));
+        }
+        let grid = results(&filter);
+        assert_eq!(
+            grid.iter()
+                .flatten()
+                .map(|entry| entry.0)
+                .collect::<Vec<_>>(),
+            [At::Window(2), At::Window(3)]
+        );
+        let selection = filter.selection(&grid);
+        assert_eq!(
+            selection.clone().step(Key::Enter, &grid).unwrap().1,
+            Some(At::Window(2))
+        );
+        let (replacement, action) = selection.step(Key::Enter, &grid[1..]).unwrap();
+        assert_eq!(action, None);
+        assert_eq!(replacement.ring(&grid[1..]), Some(At::Window(3)));
+        assert!(filter.edit(Key::Character('x')));
+        let empty = results(&filter);
+        assert!(filter.selection(&empty).step(Key::Enter, &empty).is_none());
+        assert!(filter.edit(Key::Backspace));
+        assert_eq!(results(&filter), grid);
+        assert!(filter.edit(Key::Space));
+        for c in "notes".chars() {
+            assert!(filter.edit(Key::Character(c)));
+        }
+        assert_eq!(filter.query, "Edit notes");
+        assert_eq!(results(&filter), grid[1..]);
+        assert!(filter.edit(Key::Escape));
+        assert!(!filter.edit(Key::Space));
+        let all = results(&filter);
+        assert_eq!(
+            filter.selection(&all).step(Key::Space, &all).unwrap().1,
+            Some(At::Window(1))
+        );
+        assert!(!filter.edit(Key::Escape));
     }
 
     #[test]

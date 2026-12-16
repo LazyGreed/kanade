@@ -139,6 +139,11 @@ def compare(frame, finish, tone, surface):
     colors = crop.getcolors(crop.width * crop.height)
 
     def matches(rgb):
+        if finish == 'mono' and surface != 'settings':
+            # The default gradient ends 35% toward surface_container (48 dark, 226 light).
+            low, high = (27, 34) if tone == 'dark' else (236, 241)
+            red, green, blue = rgb
+            return red == green == blue and low - 1 <= red <= high + 1
         if finish == 'blur' and surface != 'settings':
             red, _, blue = rgb
             return blue > red and expected[0] - 5 <= red <= (20 if tone == 'dark' else 250)

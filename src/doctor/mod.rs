@@ -34,6 +34,7 @@ const NIRI: (u32, u32) = (26, 4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
+    Info,
     Ok,
     Warn,
     Fail,
@@ -49,6 +50,10 @@ pub struct Check {
 }
 
 impl Check {
+    fn info(text: String) -> Check {
+        Check::new(Verdict::Info, text)
+    }
+
     fn ok(text: String) -> Check {
         Check::new(Verdict::Ok, text)
     }
@@ -71,6 +76,7 @@ impl Check {
 
     fn render(&self) -> String {
         let verdict = match self.verdict {
+            Verdict::Info => "info",
             Verdict::Ok => "ok",
             Verdict::Warn => "warn",
             Verdict::Fail => "fail",
@@ -133,9 +139,9 @@ fn gather(shell: Check, pid: Option<u32>) -> Vec<Check> {
         unit(pid),
     ];
 
-    checks.extend(compositor());
+    let blur = uses_blur(&config);
+    checks.extend(compositor(blur));
 
-    let blur = config.appearance.finish == Finish::Blur;
     // Umbriel has no background-effect protocol; its layer rule is what blurs behind a pane
     let protocol_blur = blur && compositor::active() != compositor::Compositor::Umbriel;
 
@@ -352,7 +358,17 @@ fn unit_check(shell: Option<u32>, state: &Unit) -> Check {
     }
 }
 
-fn umbriel() -> Vec<Check> {
+fn uses_blur(config: &Config) -> bool {
+    let enabled =
+        |a: &config::Appearance| a.finish == Finish::Blur && crate::theme::blur_enabled_for(a);
+    enabled(&config.appearance)
+        || config
+            .outputs
+            .keys()
+            .any(|name| enabled(&config.on(name).appearance))
+}
+
+fn umbriel(blur: bool) -> Vec<Check> {
     let binary = match Command::new("umbriel").arg("--version").output() {
         Ok(output) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -405,13 +421,13 @@ fn umbriel() -> Vec<Check> {
         Err(error) => Check::warn(format!("umbriel config: {error}")),
     };
 
-    vec![binary, socket, config_check, umbriel_blur_check()]
+    vec![binary, socket, config_check, umbriel_blur_check(blur)]
 }
 
 // the compositor Kanade is following: Umbriel when its socket answers, else niri
-fn compositor() -> Vec<Check> {
+fn compositor(blur: bool) -> Vec<Check> {
     match compositor::active() {
-        compositor::Compositor::Umbriel => umbriel(),
+        compositor::Compositor::Umbriel => umbriel(blur),
         _ => niri(),
     }
 }
@@ -875,31 +891,45 @@ fn login_screen(config: &Config) -> Vec<Check> {
     let qt6_found = greeter_found("sddm-greeter-qt6", path.as_ref());
     let qt5_found = greeter_found("sddm-greeter", path.as_ref());
     let theme_qt = sddm::configured_qt_version(config);
-    let made = checks.len() > 1;
+    // A blocked or unsafe installation can produce a single warning. Only a lone
+    // successful finding means SDDM is still using its own theme.
+    let needed = !matches!(
+        checks.as_slice(),
+        [Check {
+            verdict: Verdict::Ok,
+            ..
+        }]
+    );
+    checks.push(greeter_check(qt6_found, qt5_found, theme_qt, needed));
+    checks
+}
 
-    let greeter_check = match (qt6_found, qt5_found) {
+fn greeter_check(
+    qt6_found: Option<String>,
+    qt5_found: Option<String>,
+    theme_qt: u8,
+    needed: bool,
+) -> Check {
+    match (qt6_found, qt5_found) {
         (Some(qt6), _) if theme_qt == 6 => Check::ok(format!("sddm: greeter {qt6}")),
         (_, Some(qt5)) if theme_qt == 5 => Check::ok(format!("sddm: greeter {qt5}")),
-        (None, Some(qt5)) if theme_qt == 6 => Check::warn(format!(
+        (None, Some(qt5)) if needed && theme_qt == 6 => Check::warn(format!(
             "sddm: theme requests QtVersion=6, but only {qt5} (Qt5) was found (install sddm-greeter-qt6)"
         )),
-        (Some(qt6), None) if theme_qt == 5 => Check::warn(format!(
+        (Some(qt6), None) if needed && theme_qt == 5 => Check::warn(format!(
             "sddm: theme requests QtVersion=5, but only {qt6} (Qt6) was found (install sddm-greeter)"
         )),
         (Some(qt6), _) => Check::ok(format!("sddm: greeter {qt6}")),
         (_, Some(qt5)) => Check::ok(format!("sddm: greeter {qt5}")),
-        (None, None) if made => Check::warn(format!(
+        (None, None) if needed => Check::warn(format!(
             "sddm: none of {} was found, so there is no Qt greeter to draw the theme",
             SDDM_GREETERS.join(", ")
         )),
-        (None, None) => Check::ok(format!(
-            "sddm: none of {} was found (SDDM is not installed?)",
+        (None, None) => Check::info(format!(
+            "sddm: no Kanade overlay configured and no greeter found ({})",
             SDDM_GREETERS.join(", ")
         )),
-    };
-    checks.push(greeter_check);
-
-    checks
+    }
 }
 
 const SDDM_GREETERS: &[&str] = &["sddm-greeter-qt6", "sddm-greeter"];
@@ -1076,11 +1106,13 @@ fn blur_check() -> Option<Check> {
     })
 }
 
-fn umbriel_blur_status(text: &str) -> Check {
+fn umbriel_blur_status(text: &str, active: bool) -> Check {
     use crate::umbriel_config::rules::{Coverage, blur_rules};
     let blur = blur_rules(text);
     let message = format!("umbriel layer rule: blur-kanade {}", blur.summary());
-    let mut check = if blur.surfaces.into_iter().all(Coverage::enabled) {
+    let mut check = if !active {
+        Check::info(format!("{message} (Blur is off)"))
+    } else if blur.surfaces.into_iter().all(Coverage::enabled) {
         Check::ok(message)
     } else {
         Check::warn(message)
@@ -1089,6 +1121,9 @@ fn umbriel_blur_status(text: &str) -> Check {
         blur.surface_statuses()
             .map(|(id, status)| format!("{id}: {status}")),
     );
+    if !active {
+        return check;
+    }
     if blur.surfaces.contains(&Coverage::Missing) {
         check.detail.push(
             "apply missing rules with `kanade umbriel-config rules apply blur-kanade`".into(),
@@ -1107,10 +1142,12 @@ fn umbriel_blur_warns_on_partial_coverage() {
     let full = crate::umbriel_config::rules::preset("blur-kanade")
         .unwrap()
         .toml_body;
-    assert_eq!(umbriel_blur_status(full).verdict, Verdict::Ok);
-    let partial = umbriel_blur_status(&format!(
-        "{full}\n[[layer_rule]]\nmatch.namespace = '^kanade-dock$'\nblur = false\n"
-    ));
+    assert_eq!(umbriel_blur_status(full, true).verdict, Verdict::Ok);
+    let text = format!("{full}\n[[layer_rule]]\nmatch.namespace = '^kanade-dock$'\nblur = false\n");
+    let inactive = umbriel_blur_status(&text, false);
+    assert_eq!(inactive.verdict, Verdict::Info);
+    assert!(inactive.render().starts_with("info "));
+    let partial = umbriel_blur_status(&text, true);
     assert_eq!(partial.verdict, Verdict::Warn);
     assert!(partial.text.ends_with("partial 4/5"));
     assert!(
@@ -1128,23 +1165,24 @@ fn umbriel_blur_warns_on_partial_coverage() {
  * Umbriel blurs the layer surface where its alpha passes `blur_ignore_alpha`, not a region Kanade
  * sends
  */
-fn umbriel_blur_check() -> Check {
+fn umbriel_blur_check(active: bool) -> Check {
+    let unknown = |reason: String| {
+        if active {
+            Check::warn(format!(
+                "umbriel: {reason}, so panes draw an opaque wallpaper tint"
+            ))
+        } else {
+            Check::info(format!("umbriel: {reason} (Blur is off)"))
+        }
+    };
     let path = match crate::umbriel_config::target(None) {
         Ok(path) => path,
-        Err(problem) => {
-            return Check::warn(format!(
-                "umbriel: cannot find its config ({problem}), so no blur-kanade layer rule is \
-                 known and panes draw an opaque wallpaper tint"
-            ));
-        }
+        Err(problem) => return unknown(format!("cannot find its config ({problem})")),
     };
 
     match fs::read_to_string(&path) {
-        Ok(text) => umbriel_blur_status(&text),
-        Err(error) => Check::warn(format!(
-            "umbriel: cannot read {} ({error}), so panes draw an opaque wallpaper tint",
-            path.display()
-        )),
+        Ok(text) => umbriel_blur_status(&text, active),
+        Err(error) => unknown(format!("cannot read {} ({error})", path.display())),
     }
 }
 
@@ -1313,7 +1351,7 @@ fn capture_limits() -> Vec<Check> {
         };
         checks.push(found.check("capture", without));
     }
-    checks.push(Check::warn(String::from(
+    checks.push(Check::info(String::from(
         "module capture: recording the focused window captures a fixed region, including anything covering it. Window IDs, dynamic cast targets and Stop sharing need niri.",
     )));
     checks
@@ -1505,7 +1543,7 @@ mod tests {
             assert!(limits.iter().any(|check| check.text.contains("grim")));
             assert!(limits.iter().any(|check| check.text.contains("slurp")));
             assert!(limits.iter().any(|check| {
-                check.verdict == Verdict::Warn && check.text.contains("fixed region")
+                check.verdict == Verdict::Info && check.text.contains("fixed region")
             }));
             assert!(!limits.iter().any(|check| check.verdict == Verdict::Fail));
             assert!(!layer);
@@ -1562,6 +1600,50 @@ mod tests {
         assert_eq!(layers.verdict, Verdict::Ok);
         assert_eq!(layers.text, "niri layers: 1");
         assert_eq!(layers.detail, ["kanade on eDP-1 Top keyboard None"]);
+    }
+
+    #[test]
+    fn blur_follows_profiles_display_overrides_and_accessibility() {
+        let mut config = Config::default();
+        let apply = |config: &mut Config, text: &str| {
+            let table = text.parse().unwrap();
+            assert_eq!(config::apply_table(config, &table), Vec::<String>::new());
+            config.refresh_tone(0);
+        };
+        apply(
+            &mut config,
+            "appearance.profile='studio'\nappearance.finish='blur'",
+        );
+        assert!(!uses_blur(&config));
+        apply(&mut config, "output.external.appearance.finish='blur'");
+        assert!(uses_blur(&config));
+        config.appearance.blur_enabled = false;
+        assert!(!uses_blur(&config));
+        config.appearance.blur_enabled = true;
+        config.appearance.high_contrast = true;
+        assert!(!uses_blur(&config));
+        let mut glass = Config::default();
+        apply(
+            &mut glass,
+            "appearance.profile='glass'\nappearance.finish='paper'",
+        );
+        assert!(uses_blur(&glass));
+    }
+
+    #[test]
+    fn greeter_version_mismatch_only_warns_when_needed() {
+        for (needed, expected) in [(false, Verdict::Ok), (true, Verdict::Warn)] {
+            let qt5 = greeter_check(None, Some("sddm-greeter".into()), 6, needed);
+            let qt6 = greeter_check(Some("sddm-greeter-qt6".into()), None, 5, needed);
+            assert_eq!(qt5.verdict, expected);
+            assert_eq!(qt6.verdict, expected);
+        }
+    }
+
+    #[test]
+    fn missing_greeter_only_warns_when_needed() {
+        assert_eq!(greeter_check(None, None, 6, false).verdict, Verdict::Info);
+        assert_eq!(greeter_check(None, None, 6, true).verdict, Verdict::Warn);
     }
 
     #[test]

@@ -203,6 +203,9 @@ struct Island {
     // the track the content shows, while it is a Media Activity's, dissolving to each new one
     track: Option<Dissolve<Track>>,
 
+    // The Peek survives the empty part of the crossfade to or from its player.
+    media_peek: Option<(Id, Track)>,
+
     // beside the body, coming out from under it and tucking back
     satellites: Satellites,
 

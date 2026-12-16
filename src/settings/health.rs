@@ -26,7 +26,7 @@ const SETTLE: Duration = Duration::from_secs(30);
 pub fn needing(checks: &[Check]) -> usize {
     checks
         .iter()
-        .filter(|check| check.verdict != Verdict::Ok)
+        .filter(|check| matches!(check.verdict, Verdict::Warn | Verdict::Fail))
         .count()
 }
 
@@ -101,10 +101,16 @@ impl Settings {
         Some(self.visit_generation)
     }
 
-    fn finish_health(&mut self, generation: u64, checks: Vec<Check>) -> bool {
+    fn finish_health(&mut self, generation: u64, mut checks: Vec<Check>) -> bool {
         if generation != self.visit_generation {
             return false;
         }
+        checks.sort_by_key(|check| match check.verdict {
+            Verdict::Fail => 0,
+            Verdict::Warn => 1,
+            Verdict::Ok => 2,
+            Verdict::Info => 3,
+        });
         self.health = checks;
         self.health_loading = false;
         self.health_loaded = true;
@@ -114,7 +120,7 @@ impl Settings {
 
 fn finish(generation: u64, mut checks: Vec<Check>) {
     checks.push(Check {
-        verdict: Verdict::Ok,
+        verdict: Verdict::Info,
         text: String::from("Shell rendering statistics"),
         detail: runtime_metrics(),
     });
@@ -202,6 +208,32 @@ mod tests {
             assert!(settings.fonts_loading && settings.health_loading);
         }
         drop(reopened);
+    }
+
+    #[test]
+    fn attention_and_refresh_ignore_information() {
+        use Verdict::*;
+        let mut settings = Settings::default();
+        let checks = [Info, Ok, Warn, Fail].map(|verdict| Check {
+            verdict,
+            text: String::new(),
+            detail: vec![],
+        });
+        assert_eq!(needing(&checks), 2);
+        assert_eq!(needing(&checks[..2]), 0);
+        let generation = settings.start_health().unwrap();
+        assert!(settings.finish_health(generation, checks.to_vec()));
+        assert_eq!(
+            settings
+                .health
+                .iter()
+                .map(|check| check.verdict)
+                .collect::<Vec<_>>(),
+            [Fail, Warn, Ok, Info]
+        );
+        let generation = settings.start_health().unwrap();
+        assert!(settings.finish_health(generation, checks[..2].to_vec()));
+        assert_eq!(needing(&settings.health), 0);
     }
 
     #[test]

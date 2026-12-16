@@ -12,7 +12,7 @@ use super::commands;
 use super::commands::Rec;
 use super::destinations;
 use super::destinations::Destinations;
-use super::local::{Files, Scope};
+use super::local::{Files, Scope, exact_stem};
 use super::provider::{self, Action, Answer, Fit, LauncherProvider};
 use super::quicklinks::{Quicklink, Quicklinks};
 use super::web;
@@ -173,6 +173,7 @@ pub(super) fn learned_first(
             answer.fit,
             std::cmp::Reverse(learned),
             answer.action.needs_review(),
+            !exact_stem(answer, &query),
         )
     });
 }

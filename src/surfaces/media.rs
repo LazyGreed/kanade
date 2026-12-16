@@ -28,6 +28,7 @@ use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::island::timings::Timings;
 use crate::modules;
+use crate::sources::audio::{self, Direction, Mixer, Node, Switching};
 use crate::sources::lyrics::{self, View};
 use crate::sources::media::{self, Control};
 use crate::sources::playback::{Choice, Deck, Playback};
@@ -36,7 +37,7 @@ use crate::theme::{self, DISABLED, radius};
 use crate::view::{Change, bar, rise, state};
 
 // with INSET, concentric with the body's corner
-const ART: f32 = 80.0;
+pub(crate) const ART: f32 = 80.0;
 
 const GAP: f32 = 14.0;
 
@@ -50,7 +51,8 @@ const CHIP_MIN: f32 = 64.0;
 const BUTTON: f32 = 36.0;
 const PLAY: f32 = 44.0;
 const TRANSPORT_GAP: f32 = 8.0;
-const CONTROLS_GAP: f32 = 24.0;
+const CONTROLS_GAP: f32 = 12.0;
+const OUTPUT_WIDTH: f32 = 100.0;
 const VOLUME_GAP: f32 = 10.0;
 
 // the timeline's block: the ring's room around the bar and its thumb, then the times
@@ -73,6 +75,7 @@ enum At {
     Play,
     Next,
     Speaker,
+    Output,
     Controls,
 }
 
@@ -88,11 +91,19 @@ impl Service for Focus<At> {
  * `open` says the Surface is open rather than fading out, so only then does it ask the follower
  * to keep it fed
  */
-pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) -> Rectangle {
+pub fn surface(
+    monitor: &str,
+    open: bool,
+    visit: u64,
+    held: bool,
+    now: Instant,
+    shared_art: bool,
+) -> Rectangle {
     if open {
         media::watch();
     }
 
+    super::slider::begin_thumbs(super::slider::ThumbSurface::Media, open.then_some(visit));
     let playback = Playback::read();
     let shape = geometry::MEDIA;
     let width = shape.width - 2.0 * INSET;
@@ -103,7 +114,8 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
         .map(|deck| feedback_scope(monitor, visit, deck));
     FEEDBACK.with_borrow_mut(|feedback| feedback.begin(scope));
     let lyrics = deck.and_then(|d| lyrics_view(d, now));
-    let (grid, chips) = grid(&playback, lyrics.as_ref());
+    let output = Output::read();
+    let (grid, chips) = grid(&playback, lyrics.as_ref(), &output);
     let ring = open
         .then(|| Focus::<At>::read().of(visit, held).ring.on(&grid, chips))
         .flatten();
@@ -134,13 +146,21 @@ pub fn surface(monitor: &str, open: bool, visit: u64, held: bool, now: Instant) 
             Column::new(children![
                 rise(
                     0,
-                    header(track, &playback, lyrics.as_ref(), width, now, ring, open)
+                    header(
+                        track,
+                        &playback,
+                        lyrics.as_ref(),
+                        now,
+                        ring,
+                        open,
+                        shared_art
+                    )
                 ),
                 rise(
                     1,
                     timeline(deck, accent, width, now, ring == Some(&At::Timeline))
                 ),
-                rise(2, controls(monitor, deck, accent, width, ring)),
+                rise(2, controls(monitor, deck, accent, width, ring, &output)),
             ])
             .width(width)
             .gap(12.0),
@@ -300,13 +320,13 @@ fn header(
     track: Change,
     playback: &Playback,
     lyrics: Option<&View>,
-    width: f32,
     now: Instant,
     ring: Option<&At>,
     open: bool,
+    shared_art: bool,
 ) -> Row {
     let deck = playback.shown.as_ref();
-    let words = width - ART - GAP;
+    let words = geometry::MEDIA.width - 2.0 * INSET - ART - GAP;
 
     // the visualizer at the top right, the lines short of it
     const MOVING: f32 = 36.0;
@@ -368,7 +388,11 @@ fn header(
     };
 
     Row::new(children![
-        track.art(ART, artwork_radius(crate::config::get().artwork_shape)),
+        track.art_slot(
+            ART,
+            artwork_radius(crate::config::get().artwork_shape),
+            shared_art
+        ),
         Stack::new(children![
             lines.width(available),
             moving,
@@ -729,13 +753,105 @@ fn clock(time: Duration) -> String {
     }
 }
 
-// previous, play or pause, next; then the speaker, pressed to mute, its level, and Controls
+struct Output {
+    current: String,
+    next: Option<Node>,
+    caption: &'static str,
+}
+
+fn next_output(count: usize, current: Option<usize>, failed: Option<usize>) -> Option<usize> {
+    let start = failed.or(current).map_or(0, |i| i + 1);
+    (0..count)
+        .map(|offset| (start + offset) % count)
+        .find(|&i| Some(i) != current)
+}
+
+impl Output {
+    fn read() -> Self {
+        let mixer = Mixer::read();
+        let devices = &mixer.outputs;
+        let current = devices.iter().position(|d| d.default);
+        let switching = *Switching::read();
+        let failed = devices
+            .iter()
+            .position(|d| switching.failed(d.node, Direction::Output));
+        let next = next_output(devices.len(), current, failed).map(|i| devices[i].node);
+        let caption = match next {
+            _ if switching.busy() => "Switching…",
+            Some(node) if switching.failed(node, Direction::Output) => "Retry output",
+            Some(_) => "Output →",
+            None => "Output",
+        };
+        Self {
+            current: match current {
+                Some(i) => devices[i].name.clone(),
+                None if devices.is_empty() => "Unavailable".into(),
+                None => "No default".into(),
+            },
+            next: next.filter(|_| !switching.busy()),
+            caption,
+        }
+    }
+
+    fn button(&self, ring: bool) -> Rectangle {
+        let roles = theme::island();
+        let button = Rectangle::new()
+            .width(OUTPUT_WIDTH)
+            .height(PLAY)
+            .radius(theme::panel_radius(BUTTON / 2.0))
+            .fill(roles.surface_container_high)
+            .border_if(ring)
+            .align_child(Center, Center)
+            .semantics(|| {
+                Semantics::new(Role::Button, "output")
+                    .label(if self.next.is_some() {
+                        "Next system output"
+                    } else {
+                        "System output"
+                    })
+                    .content(&self.current)
+                    .disabled(self.next.is_none())
+                    .focused(ring)
+            })
+            .child(
+                Column::new(children![
+                    Text::new(self.caption)
+                        .size(theme::text::LABEL_SMALL)
+                        .color(roles.on_surface_variant)
+                        .elide(),
+                    Text::new(self.current.as_str())
+                        .size(theme::text::LABEL_SMALL)
+                        .color(roles.on_surface)
+                        .elide(),
+                ])
+                .width(OUTPUT_WIDTH - 16.0),
+            );
+        match self.next {
+            Some(node) => button
+                .cursor(Cursor::Pointer)
+                .on_click(pointed(move || switch_output(node))),
+            None => button,
+        }
+    }
+}
+
+fn switch_output(node: Node) {
+    if modules::on("audio") {
+        let mixer = Mixer::read();
+        if let Some(device) = mixer.outputs.iter().find(|d| d.node == node && !d.default) {
+            audio::ask_default(device, Direction::Output);
+        }
+    }
+}
+
+// Transport, speaker and level, system output, then Controls.
 fn controls(
     monitor: &str,
     deck: Option<&Deck>,
     accent: Color,
     width: f32,
     ring: Option<&At>,
+    output: &Output,
 ) -> Row {
     let transport = Row::new(children![
         button(
@@ -769,7 +885,7 @@ fn controls(
 
     // Controls is where the rest of the machine is, one press from the player
     let controls = modules::on("controls");
-    let layout = controls_layout(width, controls);
+    let layout = controls_layout(width, controls, modules::on("audio"));
     let mut row: Vec<Box<dyn Widget>> = vec![
         Box::new(transport),
         Box::new(volume(
@@ -778,6 +894,9 @@ fn controls(
             ring == Some(&At::Speaker),
         )),
     ];
+    if modules::on("audio") {
+        row.push(Box::new(output.button(ring == Some(&At::Output))));
+    }
     if controls {
         row.push(Box::new(to_controls(monitor, ring == Some(&At::Controls))));
     }
@@ -789,18 +908,25 @@ fn controls(
 struct ControlsLayout {
     volume_bar: f32,
     speaker_center: f32,
+    output_center: f32,
     controls_center: f32,
 }
 
-fn controls_layout(width: f32, controls: bool) -> ControlsLayout {
+fn controls_layout(width: f32, controls: bool, audio: bool) -> ControlsLayout {
     let transport = 2.0 * BUTTON + PLAY + 2.0 * TRANSPORT_GAP;
-    let group_gaps = CONTROLS_GAP * if controls { 2.0 } else { 1.0 };
-    let controls_width = if controls { TARGET } else { 0.0 };
-    let volume_bar = width - transport - group_gaps - controls_width - TARGET - VOLUME_GAP;
+    let output_end = width - if controls { TARGET + CONTROLS_GAP } else { 0.0 };
+    let volume_end = output_end
+        - if audio {
+            OUTPUT_WIDTH + CONTROLS_GAP
+        } else {
+            0.0
+        };
+    let speaker = transport + CONTROLS_GAP;
 
     ControlsLayout {
-        volume_bar,
-        speaker_center: transport + CONTROLS_GAP + TARGET / 2.0,
+        volume_bar: volume_end - speaker - TARGET - VOLUME_GAP,
+        speaker_center: speaker + TARGET / 2.0,
+        output_center: output_end - OUTPUT_WIDTH / 2.0,
         controls_center: width - TARGET / 2.0,
     }
 }
@@ -864,7 +990,7 @@ fn media_action(accent: Color) -> (Color, Color) {
     }
 }
 
-fn artwork_radius(shape: &str) -> f32 {
+pub(crate) fn artwork_radius(shape: &str) -> f32 {
     match shape {
         "square" => 0.0,
         "rounded" => ART / 4.0,
@@ -1069,7 +1195,11 @@ fn volume(width: f32, accent: Color, ring: bool) -> Rectangle {
  * transport, the speaker and Controls. The ring starts on the row after the chips, which are the
  * `header` rows
  */
-fn grid(playback: &Playback, lyrics: Option<&View>) -> (Vec<Vec<(At, f32)>>, usize) {
+fn grid(
+    playback: &Playback,
+    lyrics: Option<&View>,
+    output: &Output,
+) -> (Vec<Vec<(At, f32)>>, usize) {
     let width = geometry::MEDIA.width - 2.0 * INSET;
     let deck = playback.shown.as_ref();
     let mut rows = Vec::new();
@@ -1141,13 +1271,16 @@ fn grid(playback: &Playback, lyrics: Option<&View>) -> (Vec<Vec<(At, f32)>>, usi
         row.push((At::Next, (BUTTON + 8.0 + PLAY + 8.0 + BUTTON / 2.0) / width));
     }
 
-    if modules::on("audio") {
-        let layout = controls_layout(width, modules::on("controls"));
+    let audio = modules::on("audio");
+    let layout = controls_layout(width, modules::on("controls"), audio);
+    if audio {
         row.push((At::Speaker, layout.speaker_center / width));
+        if output.next.is_some() {
+            row.push((At::Output, layout.output_center / width));
+        }
     }
 
     if modules::on("controls") {
-        let layout = controls_layout(width, true);
         row.push((At::Controls, layout.controls_center / width));
     }
 
@@ -1230,14 +1363,15 @@ pub fn key(monitor: &str, key: Key) -> bool {
         .shown
         .as_ref()
         .and_then(|d| lyrics_view(d, Instant::now()));
-    let (grid, header) = grid(&playback, lyrics.as_ref());
+    let output = Output::read();
+    let (grid, header) = grid(&playback, lyrics.as_ref(), &output);
 
     let Some((focus, act)) = step(Focus::<At>::read().of(visit, held), key, &grid, header) else {
         return false;
     };
 
     if let Some(act) = act {
-        press(monitor, playback.shown.as_ref(), act);
+        press(monitor, playback.shown.as_ref(), act, &output);
     }
 
     store(focus);
@@ -1248,7 +1382,7 @@ pub fn key(monitor: &str, key: Key) -> bool {
 }
 
 // what a key's act does, as the pointer would on the same target; what the player cannot do is nothing
-fn press(monitor: &str, deck: Option<&Deck>, act: Act) {
+fn press(monitor: &str, deck: Option<&Deck>, act: Act, output: &Output) {
     match act {
         Act::Press(At::Chip(name)) => media::control(Control::Select(name)),
         Act::Press(At::More(page)) => media::control(Control::Page(page)),
@@ -1270,6 +1404,11 @@ fn press(monitor: &str, deck: Option<&Deck>, act: Act) {
         Act::Press(At::Speaker) => {
             if modules::on("audio") {
                 Audio::toggle_mute();
+            }
+        }
+        Act::Press(At::Output) => {
+            if let Some(node) = output.next {
+                switch_output(node);
             }
         }
         Act::Press(At::Controls) => crate::view::open(monitor, Surface::Controls, false),
@@ -1454,6 +1593,48 @@ mod tests {
         let (after, _) = step(focus, Key::Down, &grid(), 0).unwrap();
 
         assert_eq!(after.ring.on(&grid(), 0), Some(At::Play));
+    }
+
+    #[test]
+    fn output_fits_between_volume_and_controls() {
+        let width = geometry::MEDIA.width - 2.0 * INSET;
+        for controls in [false, true] {
+            let layout = controls_layout(width, controls, true);
+            let volume_end = layout.speaker_center + TARGET / 2.0 + VOLUME_GAP + layout.volume_bar;
+            assert!(layout.volume_bar >= TARGET);
+            assert!(volume_end < layout.output_center - OUTPUT_WIDTH / 2.0);
+            let end = layout.output_center + OUTPUT_WIDTH / 2.0;
+            assert!(end <= width);
+            assert!(!controls || end < layout.controls_center - TARGET / 2.0);
+        }
+    }
+
+    #[test]
+    fn output_cycles_only_when_another_device_is_available() {
+        assert_eq!(next_output(0, None, None), None);
+        assert_eq!(next_output(1, None, None), Some(0));
+        assert_eq!(next_output(1, Some(0), None), None);
+        assert_eq!(next_output(3, Some(1), None), Some(2));
+        assert_eq!(next_output(3, Some(2), None), Some(0));
+    }
+
+    #[test]
+    fn failed_output_is_skipped_unless_it_is_the_only_alternative() {
+        let (a, b, c) = (Some(0), Some(1), Some(2));
+        assert_eq!(next_output(3, a, None), b);
+        assert_eq!(next_output(3, a, b), c);
+        assert_eq!(next_output(3, c, None), a);
+        assert_eq!(next_output(2, a, b), b);
+        assert_eq!(next_output(3, c, a), b);
+    }
+
+    #[test]
+    fn consecutive_failures_advance_past_each_failed_output_and_wrap_past_the_default() {
+        let (a, b, c, d) = (Some(0), Some(1), Some(2), Some(3));
+        assert_eq!(next_output(4, a, None), b);
+        assert_eq!(next_output(4, a, b), c);
+        assert_eq!(next_output(4, a, c), d);
+        assert_eq!(next_output(4, a, d), b);
     }
 
     #[test]

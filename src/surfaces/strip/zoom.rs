@@ -1,6 +1,5 @@
 use super::*;
 use crate::island::motion::{Mode, Spring};
-use crate::island::presentation::Presentation;
 use kanade_runtime::Cursor;
 use std::time::Instant;
 
@@ -90,10 +89,7 @@ fn change(step: i16) {
     fit();
 }
 
-pub(super) fn key(monitor: &str, key: Key) -> bool {
-    if IslandService::read().presentation(monitor) != Presentation::Expanded(Surface::Strip) {
-        return false;
-    }
+pub(super) fn key(key: Key) -> bool {
     let step = match key {
         Key::Character('+' | '=') => 20,
         Key::Character('-') => -20,
@@ -105,7 +101,7 @@ pub(super) fn key(monitor: &str, key: Key) -> bool {
     true
 }
 
-pub(super) fn bar(percent: u16, interaction: Interaction) -> Row {
+pub(super) fn bar(percent: u16, interaction: Interaction, query: &str) -> Row {
     let roles = theme::island();
     let button = |step: i16, text: &str, label: &str| {
         let enabled = next(percent, step) != percent;
@@ -142,6 +138,28 @@ pub(super) fn bar(percent: u16, interaction: Interaction) -> Row {
     ];
     if let Some(zone) = interaction.close_zone() {
         controls.push(Box::new(zone));
+    }
+    if query.is_empty() {
+        controls.push(Box::new(
+            Text::new("Type to filter")
+                .size(theme::text::LABEL_SMALL)
+                .color(roles.on_surface_variant),
+        ));
+    } else {
+        let width = WIDTH - 2.0 * BAR - 64.0 - 3.0 * COLUMN_GAP;
+        controls.push(Box::new(
+            Rectangle::new()
+                .width(width)
+                .height(BAR)
+                .align_child(Start, Center)
+                .semantics(|| {
+                    Semantics::new(Role::TextInput, "search")
+                        .label("Filter windows by app or title")
+                        .text(query)
+                        .focused(true)
+                })
+                .child(super::super::search::tail(query, width)),
+        ));
     }
     Row::new(controls)
         .width(WIDTH)

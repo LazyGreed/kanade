@@ -8,7 +8,7 @@ use super::*;
  * the dragged one with the pointer, the ones between it and its provisional place parting by one
  * slot. Nothing moves before the drag passes its threshold, so a click never shifts the row
  */
-pub(super) fn offset(index: usize, drag: &Drag) -> f32 {
+pub(super) fn offset(index: usize, drag: &Drag, mode: Mode) -> f32 {
     if drag.axis.abs() < DRAG_THRESHOLD {
         return 0.0;
     }
@@ -17,18 +17,21 @@ pub(super) fn offset(index: usize, drag: &Drag) -> f32 {
         return drag.axis;
     }
 
-    let last = drag.pinned.max(1) as isize - 1;
-    let from = drag.from as isize;
-    let destination = (from + (drag.axis / drag.pitch).round() as isize).clamp(0, last);
-    let index = index as isize;
-
-    if from < destination && (from..=destination).contains(&index) {
-        -drag.pitch
-    } else if destination < from && (destination..from).contains(&index) {
-        drag.pitch
-    } else {
-        0.0
+    let direction = drag.axis.signum();
+    if index >= drag.pinned || (index > drag.from) != (direction > 0.0) {
+        return 0.0;
     }
+
+    // Part each neighbor over the middle half of a slot. Reversing retraces the
+    // same path, with the halfway point matching the persisted drop boundary.
+    let travel = drag.axis.abs() / drag.pitch - (index.abs_diff(drag.from) - 1) as f32;
+    let fraction = if mode == Mode::Reduced {
+        if travel >= 0.5 { 1.0 } else { 0.0 }
+    } else {
+        let t = ((travel - 0.25) * 2.0).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    -direction * drag.pitch * fraction
 }
 
 // `pins` with the one at `from` moved `shift` slots along it, kept within the list
@@ -61,7 +64,7 @@ pub(super) fn dragged(
     let mut pointers = Pointers::write();
 
     pointers.part(&monitor);
-    pointers.start_or_update(pin, from, pinned, pitch, local);
+    pointers.start_or_update(monitor, pin, from, pinned, pitch, local);
 }
 
 // whether the click now released ended a drag that moved, which launches and focuses nothing; the
@@ -81,7 +84,9 @@ pub(super) fn took_drag() -> bool {
  * slots and is written there in one settings write; let go any other way, nothing moves
  */
 pub(super) fn drag_end(monitor: &str, pin: &str, released: bool) {
-    let dragging = Pointers::read().dragging();
+    let dragging = Pointers::read()
+        .drag(monitor)
+        .is_some_and(|drag| drag.pin == pin);
 
     if !dragging {
         return;
@@ -99,19 +104,12 @@ pub(super) fn drag_end(monitor: &str, pin: &str, released: bool) {
         return;
     };
 
-    let shift = (drag.axis / drag.pitch).round() as isize;
-
-    if !released || drag.axis.abs() < DRAG_THRESHOLD || shift == 0 {
+    if !released {
         return;
     }
-
-    // the list may have been reloaded since the drag started, so the pin is followed by its id
-    let pins = config::get().pinned.clone();
-    let from = pins
-        .iter()
-        .position(|pinned| pinned == pin)
-        .unwrap_or(drag.from);
-    let order = reordered(&pins, from, shift);
+    let Some(order) = drag.order(&config::get().pinned) else {
+        return;
+    };
 
     thread::spawn(move || {
         if let Err(problem) = crate::settings::set_pinned_order(order) {
@@ -127,12 +125,26 @@ pub(super) fn drag_end(monitor: &str, pin: &str, released: bool) {
  */
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Drag {
+    pub(super) monitor: String,
     pub(super) pin: String,
     pub(super) from: usize,
     pub(super) pinned: usize,
     pub(super) anchor: f32,
     pub(super) axis: f32,
     pub(super) pitch: f32,
+}
+
+impl Drag {
+    pub(super) fn order(&self, pins: &[String]) -> Option<Vec<String>> {
+        let shift = (self.axis / self.pitch).round() as isize;
+        if self.axis.abs() < DRAG_THRESHOLD || shift == 0 {
+            return None;
+        }
+        // A reload can move or remove the source while the pointer is down.
+        let from = pins.iter().position(|pin| pin == &self.pin)?;
+        let order = reordered(pins, from, shift);
+        (order != pins).then_some(order)
+    }
 }
 
 // the pointer over each output's Dock, by output name
@@ -148,14 +160,9 @@ pub struct Pointers {
 }
 
 impl Pointers {
-    // whether a pinned icon is being dragged
-    pub(super) fn dragging(&self) -> bool {
-        self.drag.is_some()
-    }
-
     // the pinned icon being dragged, and how far along the row
-    pub(super) fn drag(&self) -> Option<&Drag> {
-        self.drag.as_ref()
+    pub(super) fn drag(&self, monitor: &str) -> Option<&Drag> {
+        self.drag.as_ref().filter(|drag| drag.monitor == monitor)
     }
 
     /*
@@ -164,13 +171,14 @@ impl Pointers {
      */
     pub(super) fn start_or_update(
         &mut self,
+        monitor: &str,
         pin: &str,
         from: usize,
         pinned: usize,
         pitch: f32,
         local: f32,
     ) -> f32 {
-        if self.drag.as_ref().is_some_and(|drag| drag.pin == pin) {
+        if self.drag(monitor).is_some_and(|drag| drag.pin == pin) {
             if let Some(drag) = &mut self.drag {
                 drag.axis = local - drag.anchor;
             }
@@ -178,6 +186,7 @@ impl Pointers {
             // a new press: what the last drag's release does is not this one's
             self.moved = false;
             self.drag = Some(Drag {
+                monitor: monitor.to_owned(),
                 pin: pin.to_owned(),
                 from,
                 pinned,
@@ -407,7 +416,7 @@ pub(super) fn hover(monitor: &str, inside: bool) {
         context_menu::hide_tooltip(monitor);
 
         // a Dock that never grew, as with magnification off, has nothing to draw shrinking
-        if pointer.grow.at(now) != [0.0] {
+        if pointer.grow.target() != [0.0] {
             pointer.grow.to(
                 [0.0],
                 config::scale_animation(SHRINK, config.animation_speed),
@@ -497,7 +506,7 @@ pub(super) fn pointed(monitor: &str, x: f32) {
             .get(monitor)
             .is_some_and(|entry| (entry.target - x).abs() < 0.25);
 
-        if !same {
+        if !same || !growing {
             // the last place stays after the pointer leaves, so the icons shrink back toward it
             match pointed.get_mut(monitor) {
                 Some(entry) if growing && inside => {
@@ -526,7 +535,7 @@ pub(super) fn pointed(monitor: &str, x: f32) {
         }
 
         // growing already, or nowhere to grow from, a move changes nothing a window draws
-        if (same && growing) || !inside {
+        if growing || !inside {
             return;
         }
     }
@@ -554,11 +563,46 @@ pub(super) fn pointed(monitor: &str, x: f32) {
 }
 
 // The spring shapes the wave. Only the actual cursor anchors the hit targets.
-pub(super) fn pointer_at(monitor: &str, mode: Mode, now: Instant) -> Option<(f32, f32)> {
+pub(super) fn pointer_at(
+    monitor: &str,
+    mode: Mode,
+    now: Instant,
+    size: Size,
+) -> Option<(f32, f32)> {
     POINTED
         .locked()
         .get(monitor)
-        .map(|entry| (entry.target, entry.spring.at_in(mode, now)[0]))
+        .map(|entry| entry.sample(mode, now, size))
+}
+
+impl SmoothedPointer {
+    fn sample(&self, mode: Mode, now: Instant, size: Size) -> (f32, f32) {
+        // A fast sweep should never leave the wave peaking several icons behind.
+        let lag = size.icon * 0.4;
+        let wave = self.spring.at_in(mode, now)[0].clamp(self.target - lag, self.target + lag);
+        (self.target, wave)
+    }
+}
+
+#[test]
+fn fast_sweeps_bound_wave_lag_without_moving_the_hit_anchor() {
+    let now = Instant::now();
+    let size = Size::of(DockSize::Medium);
+    let mut pointer = SmoothedPointer {
+        target: 500.0,
+        spring: Spring::new([0.0], Mode::Spring),
+    };
+    pointer.spring.damp(CRITICAL);
+    pointer.spring.to([pointer.target], POINTER_FOLLOW, now);
+    let (anchor, wave) = pointer.sample(Mode::Spring, now, size);
+    assert_eq!(anchor, 500.0);
+    assert!(wave < anchor && anchor - wave < size.icon / 2.0);
+    assert_eq!(pointer.sample(Mode::Reduced, now, size), (anchor, anchor));
+    assert!(!moving(
+        &pointer.spring,
+        Mode::Spring,
+        now + Duration::from_secs(1)
+    ));
 }
 
 pub(super) fn pointer_moving(monitor: &str, mode: Mode, now: Instant) -> bool {

@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::reexports::calloop::{
     LoopHandle,
@@ -35,6 +35,21 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
         })
         .expect("failed to insert wake ping");
 
+    let handle = handle.downgrade();
+    crate::graphics::Gpu::on_prewarm(move || {
+        if let Some(handle) = handle.upgrade() {
+            let timer = Timer::from_duration(Duration::from_secs(3));
+            handle
+                .insert_source(timer, |_, _, _| {
+                    if crate::graphics::Gpu::discard_prewarm() {
+                        crate::graphics::Gpu::poll_device();
+                        crate::allocator::trim_heap();
+                    }
+                    TimeoutAction::Drop
+                })
+                .expect("failed to insert paths prewarm timer");
+        }
+    });
     changes::set_waker(move || ping.ping());
 }
 

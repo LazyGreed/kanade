@@ -44,6 +44,7 @@ pub(super) struct Pins<'a> {
 
     // the drag in progress, if one is
     pub(super) drag: Option<&'a Drag>,
+    pub(super) motion: Mode,
 }
 
 // how a slot draws where the Dock is: its theme, whether it takes input, and icon lift/bounce
@@ -157,7 +158,7 @@ pub(super) fn slot(
      * the press stays where it is, so its hit area never follows the icon and the press is kept
      */
     let moved = pins
-        .and_then(|pins| pins.drag.map(|drag| offset(pins.from, drag)))
+        .and_then(|pins| pins.drag.map(|drag| offset(pins.from, drag, pins.motion)))
         .unwrap_or(0.0);
     let step = axes.size(moved, if far { look.lift } else { 0.0 });
 

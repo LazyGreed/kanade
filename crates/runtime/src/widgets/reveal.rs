@@ -6,6 +6,9 @@ use crate::input::Target;
 use crate::{Size, Widget};
 
 thread_local! {
+    // A scroll row built around a Reveal must draw even offscreen to report its position.
+    static BUILT: Cell<u64> = const { Cell::new(0) };
+
     // where the last widget to ask was drawn, for the scroll area around it to take
     static MARK: Cell<Option<(Area, u64)>> = const { Cell::new(None) };
 
@@ -17,7 +20,7 @@ thread_local! {
     static HONORED: RefCell<HashMap<&'static str, u64>> = RefCell::new(HashMap::new());
 
     // the scroll area drawing right now, whose name tells a widget asking which one it is in
-    static AREA: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static AREA: Cell<Option<(&'static str, Area)>> = const { Cell::new(None) };
 }
 
 /*
@@ -30,8 +33,17 @@ pub struct Reveal {
     token: u64,
 }
 
+pub(super) fn viewport() -> Option<Area> {
+    AREA.get().map(|(_, area)| area)
+}
+
+pub(super) fn built() -> u64 {
+    BUILT.get()
+}
+
 impl Reveal {
     pub fn new(child: impl Widget + 'static, token: u64) -> Self {
+        BUILT.set(BUILT.get().wrapping_add(1));
         Self {
             child: Box::new(child),
             token,
@@ -50,7 +62,8 @@ impl Widget for Reveal {
 
     fn draw(&self, renderer: &mut Renderer, area: Area) {
         let honored = AREA
-            .with(|area| HONORED.with_borrow(|honored| honored.get(area.get().as_ref()?).copied()));
+            .get()
+            .and_then(|(id, _)| HONORED.with_borrow(|honored| honored.get(id).copied()));
 
         if honored != Some(self.token) {
             MARK.set(Some((area, self.token)));
@@ -68,8 +81,8 @@ impl Widget for Reveal {
  * the scroll area `id` starts drawing its child, so a widget inside it asks for that area; the one
  * already drawing, which an area inside this one is inside, is given back
  */
-pub(super) fn enter(id: &'static str) -> Option<&'static str> {
-    let outer = AREA.replace(Some(id));
+pub(super) fn enter(id: &'static str, area: Area) -> Option<(&'static str, Area)> {
+    let outer = AREA.replace(Some((id, area)));
 
     MARK.set(None);
 
@@ -80,7 +93,7 @@ pub(super) fn enter(id: &'static str) -> Option<&'static str> {
  * the area `id` finished drawing its child: the area of a widget that asked and was not acted on
  * yet, which is then the one token that area has acted on; `outer` draws again, if there is one
  */
-pub(super) fn leave(id: &'static str, outer: Option<&'static str>) -> Option<Area> {
+pub(super) fn leave(id: &'static str, outer: Option<(&'static str, Area)>) -> Option<Area> {
     let marked = MARK.take();
 
     AREA.set(outer);
@@ -119,8 +132,9 @@ mod tests {
     fn scroll(id: &'static str, child: Reveal) -> Option<Area> {
         let mut renderer = Renderer::new(1.0);
 
-        let outer = enter(id);
-        child.draw(&mut renderer, Area::new(0.0, 0.0, 10.0, 10.0));
+        let area = Area::new(0.0, 0.0, 10.0, 10.0);
+        let outer = enter(id, area);
+        child.draw(&mut renderer, area);
 
         leave(id, outer)
     }

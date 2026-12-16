@@ -50,6 +50,14 @@ pub(super) fn sample() -> Box<dyn Widget> {
         radius: theme::corner(a, a.finish, 18.0).min(18.0),
         united: None,
     });
+    sample_on(shell, backdrop, pane)
+}
+
+fn sample_on(
+    shell: theme::ThemeRoles,
+    backdrop: theme::ThemeRoles,
+    pane: Rectangle,
+) -> Box<dyn Widget> {
     Box::new(
         Stack::new(children![
             Rectangle::new()
@@ -143,66 +151,29 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
 
     let (preview, errors) = draft.preview(&settings.read);
     let a = &preview.appearance;
-    let shell = crate::appearance::active_roles(a, a.tone);
-    items.push(Box::new(
-        Rectangle::new()
-            .width(content())
-            .height(72.0)
-            .radius(theme::corner(a, a.finish, 36.0).min(36.0))
-            .fill(shell.surface)
-            .border(1.0, shell.outline)
-            .align_child(Center, Center)
-            .child(
-                Row::new(children![
-                    Rectangle::new()
-                        .width(18.0)
-                        .height(18.0)
-                        .radius(9.0)
-                        .fill(shell.primary),
-                    Rectangle::new()
-                        .width(content() - 116.0)
-                        .height(48.0)
-                        .align_child(Start, Center)
-                        .child(
-                            Text::new(if draft.name.trim().is_empty() {
-                                "Aa"
-                            } else {
-                                draft.name.as_str()
-                            })
-                            .size(theme::text::TITLE)
-                            .weight(theme::text::SEMIBOLD)
-                            .color(shell.on_surface)
-                            .elide()
-                        ),
-                ])
-                .gap(theme::space::scaled_for(12.0, a))
-                .align(Center),
-            ),
-    ));
+    let scene = previews::StudioPreview::new(a);
+    let shell = scene.shell;
+    items.push(scene.island(&draft.name));
     let end = a.gradient_end.as_deref().and_then(crate::appearance::hex);
-    if let Some(end) = end {
-        items.push(Box::new(
-            Rectangle::new()
-                .width(content())
-                .height(18.0)
-                .fill(kanade_runtime::Gradient::linear(
-                    a.gradient_angle as f32,
-                    [(0.0, shell.surface), (1.0, end)],
-                )),
-        ));
-    }
     let requested = a
         .foreground
         .as_deref()
         .and_then(crate::appearance::hex)
         .unwrap_or(shell.on_surface);
     let (mut contrast, low) = text_contrast(requested, shell.surface, end);
-    if requested != shell.on_surface {
-        contrast.push_str(&format!(
-            " Preview uses adjusted text at {:.2}:1 on the surface.",
-            theme::contrast(shell.on_surface, shell.surface)
-        ));
+    if requested != shell.on_surface || end.is_some_and(|color| color != scene.end) {
+        contrast = format!("Requested: {contrast}");
+        let (adjusted, _) = text_contrast(
+            shell.on_surface,
+            shell.surface,
+            Some(scene.end).filter(|&color| color != shell.surface),
+        );
+        contrast.push_str(&format!(" · Preview: {adjusted}"));
     }
+    contrast.push_str(&format!(
+        " · Pause icon on accent {:.2}:1",
+        theme::contrast(shell.on_primary, shell.primary)
+    ));
     if low {
         items.push(Box::new(notice(&contrast, roles.warning)));
     } else {
@@ -251,7 +222,7 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
             value.as_ref().and_then(Value::as_str),
             settings,
             roles,
-            Some(id),
+            Some((id, &scene)),
         ));
     }
     items.push(Box::new(section_heading("Export theme", roles)));
@@ -319,8 +290,9 @@ fn color_editor(
     current: Option<&str>,
     settings: &Settings,
     roles: &Palette,
-    draft: Option<&'static str>,
+    preview: Option<(&'static str, &previews::StudioPreview)>,
 ) -> Box<dyn Widget> {
+    let draft = preview.map(|(id, _)| id);
     let key = setting.key;
     let selected = SWATCHES
         .iter()
@@ -394,11 +366,11 @@ fn color_editor(
             change_all(edits(key, &text))
         })
     };
-    let mut details = if draft.is_some() {
-        Vec::new()
-    } else {
-        vec![sample()]
-    };
+    // Keep the resolved colors beside each field when the island scrolls out of view.
+    let mut details = vec![match preview {
+        Some((_, scene)) => sample_on(scene.shell, theme::roles(), scene.pane(88.0, 36.0)),
+        None => sample(),
+    }];
     if let Some(color) = current.and_then(crate::appearance::hex) {
         details.push(Box::new(
             Rectangle::new()

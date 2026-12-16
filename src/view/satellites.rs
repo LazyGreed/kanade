@@ -10,7 +10,7 @@ use crate::icon::Icon;
 use crate::island::activity::{Activity, Class, Clip, Detail, Kind, Leaving};
 use crate::island::geometry::{self, Canvas, Hang, Rect, Shape};
 use crate::island::motion::Mode;
-use crate::island::satellites::{Mark, Satellites};
+use crate::island::satellites::{Mark, Satellites, Shown};
 use crate::pane;
 use crate::sources::{session, timer};
 use crate::theme;
@@ -45,6 +45,13 @@ fn mark_opacity(content: f32, shape: f32) -> f32 {
     }
 }
 
+fn badge_visible(shown: &Shown<'_>, at: Rect, body: Rect) -> bool {
+    matches!(shown.mark, Mark::Overflow(_))
+        && !shown.leaving
+        && shown.content_opacity > 0.0
+        && (at.x >= body.right() || at.right() <= body.x || at.y >= body.bottom())
+}
+
 // the Satellites, then the ones past the cap as one "+N"
 pub(super) fn satellites(
     satellites: &Satellites,
@@ -54,7 +61,8 @@ pub(super) fn satellites(
     canvas: Canvas,
     shape: Shape,
     now: Instant,
-) -> Vec<Box<dyn Widget>> {
+) -> (Vec<Box<dyn Widget>>, Option<Rect>) {
+    let mut badge = None;
     let placed: Vec<_> = satellites
         .shown(now)
         .into_iter()
@@ -71,8 +79,15 @@ pub(super) fn satellites(
                     .child(mark)
                     .opacity(mark_opacity(shown.content_opacity, shown.opacity)),
             ) as Box<dyn Widget>;
-            let at = geometry::satellite(body, hang, canvas, shown.slot, shown.presence);
+            let at = shown.placement(body, hang, canvas);
 
+            if badge_visible(&shown, at, body) {
+                badge = Some(Rect {
+                    x: at.x.round(),
+                    y: at.y.round(),
+                    ..at
+                });
+            }
             (shown.slot, at, mark, shown.opacity)
         })
         .collect();
@@ -110,14 +125,16 @@ pub(super) fn satellites(
     );
     let joined = blob.is_some();
 
-    blob.map(|blob| Box::new(blob) as Box<dyn Widget>)
+    let layers = blob
+        .map(|blob| Box::new(blob) as Box<dyn Widget>)
         .into_iter()
         .chain(placed.into_iter().map(|(_, at, mark, opacity)| {
             let dot = dot(at, mark, !joined);
 
             Box::new(dot.opacity(opacity)) as Box<dyn Widget>
         }))
-        .collect()
+        .collect();
+    (layers, badge)
 }
 
 /*
@@ -251,6 +268,63 @@ pub(super) fn abbreviation(kind: Kind) -> &'static str {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn split_to_peek_keeps_overflow_clickable_on_the_same_side() {
+        let hang = Hang::default();
+        let canvas = Canvas::around(geometry::DEFAULT_LARGEST, hang).within(500.0, 800.0);
+        for slot in [1.0, 1.25, 1.5, 1.9, 2.0] {
+            let shown = Shown {
+                mark: &Mark::Overflow(2),
+                slot,
+                leaving: false,
+                presence: 1.0,
+                opacity: 1.0,
+                content_opacity: 1.0,
+            };
+            let mut shape = geometry::SPLIT;
+            shape.height += (geometry::PEEK.height - shape.height) * (slot - 1.0);
+            let body = geometry::body(shape, hang, canvas);
+            let at = shown.placement(body, hang, canvas);
+            assert_eq!((at.x, at.right()), (60.0, 92.0));
+            assert!(badge_visible(&shown, at, body));
+        }
+    }
+
+    #[test]
+    fn only_a_visible_detached_badge_takes_clicks() {
+        let mut shown = Shown {
+            mark: &Mark::Overflow(2),
+            leaving: false,
+            slot: 2.0,
+            presence: 1.0,
+            opacity: 1.0,
+            content_opacity: 1.0,
+        };
+        for side in [
+            geometry::Side::Start,
+            geometry::Side::Middle,
+            geometry::Side::End,
+        ] {
+            let hang = Hang {
+                side,
+                ..Hang::default()
+            };
+            let canvas = Canvas::around(geometry::DEFAULT_LARGEST, hang);
+            let body = geometry::body(geometry::PEEK, hang, canvas);
+            let dot = |slot, presence| geometry::satellite(body, hang, canvas, slot, presence);
+            let at = dot(2.0, 1.0);
+            assert!(badge_visible(&shown, dot(0.0, 1.0), body));
+            assert!(badge_visible(&shown, at, body));
+            assert!(!badge_visible(&shown, dot(2.0, 0.0), body));
+            shown.leaving = true;
+            assert!(!badge_visible(&shown, at, body));
+            shown.leaving = false;
+            shown.content_opacity = 0.0;
+            assert!(!badge_visible(&shown, at, body));
+            shown.content_opacity = 1.0;
+        }
+    }
 
     #[test]
     fn device_glyph_only_grows_between_snapped_positions() {

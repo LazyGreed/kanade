@@ -442,6 +442,9 @@ fn kitty_roles(scheme: &Scheme, tone: Tone) -> BTreeMap<String, String> {
 
 // SIGUSR1 to each of the user's kittys old enough to handle it
 fn reload_kittys() {
+    if cfg!(test) {
+        return;
+    }
     let Ok(entries) = fs::read_dir("/proc") else {
         return;
     };

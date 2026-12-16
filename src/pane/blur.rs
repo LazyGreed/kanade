@@ -39,10 +39,10 @@ fn translucent_with(finish: Finish, protocol: bool, umbriel_rule: bool) -> bool 
  * behind them, through `ext-background-effect` or, under Umbriel, its own layer rule. Without one
  * the tint stays opaque by default. A custom opacity can still reveal sharp windows.
  */
-pub fn translucent() -> bool {
-    theme::blur_enabled()
+pub(super) fn translucent(a: &crate::config::Appearance) -> bool {
+    theme::blur_enabled_for(a)
         && translucent_with(
-            theme::finish(),
+            a.finish,
             kanade_runtime::blur_available(),
             compositor::active() == Compositor::Umbriel && umbriel_rule().current_surface_enabled(),
         )

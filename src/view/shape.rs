@@ -236,6 +236,10 @@ pub(crate) fn shape(presentation: Presentation) -> Shape {
         compact_width(),
     );
 
+    if presentation == Presentation::Peek {
+        shape.width = FORM_WIDTH.get().unwrap_or(shape.width);
+    }
+
     // `bar.on`: Rest and its Tray strip along a top or bottom edge are a bar, not a pill
     if let Some(width) = super::bar::widened(presentation) {
         shape.width = shape.width.max(width);
@@ -266,7 +270,7 @@ thread_local! {
 
     // what the cluster takes from the small forms drawn now
     static ROOM: Cell<f32> = const { Cell::new(0.0) };
-    static COMPACT: Cell<f32> = const { Cell::new(geometry::COMPACT.width) };
+    static FORM_WIDTH: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
 // the output whose Island is drawn while it is held, which `largest()` and `shape()` follow
@@ -310,18 +314,18 @@ impl Drop for Room {
 }
 
 pub(super) fn compact_width() -> f32 {
-    COMPACT.get()
+    FORM_WIDTH.get().unwrap_or(geometry::COMPACT.width)
 }
 
-pub(super) struct Compact(f32);
+pub(super) struct Compact(Option<f32>);
 impl Compact {
     pub(super) fn take(width: f32) -> Self {
-        Self(COMPACT.replace(width))
+        Self(FORM_WIDTH.replace(Some(width)))
     }
 }
 impl Drop for Compact {
     fn drop(&mut self) {
-        COMPACT.set(self.0);
+        FORM_WIDTH.set(self.0);
     }
 }
 

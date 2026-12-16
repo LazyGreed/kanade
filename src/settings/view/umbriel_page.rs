@@ -540,9 +540,11 @@ pub fn bindings(settings: &Settings, roles: &Palette) -> Column {
             roles,
         )));
     } else {
-        let mut card: Vec<Box<dyn Widget>> = Vec::new();
+        let mut card: Vec<Box<dyn Widget>> = Vec::with_capacity(umb.bindings().len());
         for bind in umb.bindings() {
-            card.push(bind_row(bind, settings, roles));
+            card.push(Box::new(ScrollArea::viewport_row(|| {
+                bind_row(bind, settings, roles)
+            })));
         }
         items.push(Box::new(ruled(card, roles)));
     }
@@ -557,11 +559,8 @@ fn bind_row(
 ) -> Box<dyn Widget> {
     const WIDE: f32 = 240.0;
 
-    let chord = bind.chord.clone();
-    let pending = settings
-        .umbriel
-        .rebind_pending(&bind.chord)
-        .map(str::to_owned);
+    let chord = &bind.chord;
+    let pending = settings.umbriel.rebind_pending(chord);
     let mut marks: Vec<Box<dyn Widget>> = Vec::new();
 
     if pending.is_some() {
@@ -574,10 +573,10 @@ fn bind_row(
     }
 
     let control: Box<dyn Widget> = if settings.umbriel.editable() {
-        let id = bind_row_id("rebind", &chord);
+        let id = bind_row_id("rebind", chord);
         let old = chord.clone();
 
-        show_staged_bind(id, pending.as_deref());
+        show_staged_bind(id, pending);
 
         Box::new(
             Column::new(children![
@@ -597,7 +596,7 @@ fn bind_row(
     };
 
     let label = Label {
-        node: bind_row_id("bind", &chord),
+        node: bind_row_id("bind", chord),
         hover_id: format!("umbriel bind {chord}"),
         title: chord.clone(),
         help: bind.action.clone(),
@@ -620,10 +619,9 @@ thread_local! {
 
 fn show_staged_bind(id: &'static str, pending: Option<&str>) {
     BIND_FIELDS.with_borrow_mut(|fields| {
-        let wanted = pending.map(str::to_owned);
-        if fields.get(id) != Some(&wanted) {
-            TextInput::set_text(id, wanted.as_deref().unwrap_or(""));
-            fields.insert(id, wanted);
+        if fields.get(id).map(Option::as_deref) != Some(pending) {
+            TextInput::set_text(id, pending.unwrap_or(""));
+            fields.insert(id, pending.map(str::to_owned));
         }
     });
 }
@@ -631,8 +629,11 @@ fn show_staged_bind(id: &'static str, pending: Option<&str>) {
 fn bind_row_id(kind: &str, chord: &str) -> &'static str {
     let text = format!("umbriel {kind} {chord}");
     BIND_ROWS.with_borrow_mut(|rows| {
-        *rows
-            .entry(text.clone())
-            .or_insert_with(|| Box::leak(text.into_boxed_str()))
+        if let Some(&id) = rows.get(&text) {
+            return id;
+        }
+        let id = Box::leak(text.clone().into_boxed_str());
+        rows.insert(text, id);
+        id
     })
 }

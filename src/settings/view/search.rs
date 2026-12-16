@@ -1,5 +1,7 @@
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Column, Cursor, Rectangle, Row, Start, Text, Widget, children};
+use kanade_runtime::{
+    Center, Column, Cursor, Rectangle, Row, ScrollArea, Start, Text, Widget, children,
+};
 
 use crate::config::Kind;
 use crate::icon::Icon;
@@ -531,17 +533,57 @@ pub(crate) fn quick_link(
     )
 }
 
+fn one_typo(query: &str, word: &str) -> bool {
+    let mut a = query.as_bytes();
+    let mut b = word.as_bytes();
+    while !a.is_empty() && a.first() == b.first() {
+        a = &a[1..];
+        b = &b[1..];
+    }
+    match (a, b) {
+        ([_, rest @ ..], _) if rest == b => true,
+        (_, [_, rest @ ..]) if rest == a => true,
+        ([_, left @ ..], [_, right @ ..]) if left == right => true,
+        ([x, y, left @ ..], [u, v, right @ ..]) => x == v && y == u && left == right,
+        _ => false,
+    }
+}
+
+fn suggested_page(query: &str, comp: Compositor) -> Option<&'static Page> {
+    if query.len() < 4 || !query.is_ascii() {
+        return None;
+    }
+    let query = query.to_ascii_lowercase();
+    visible_pages(comp).into_iter().find(|page| {
+        std::iter::once(page.title)
+            .chain(page.sections.iter().map(|section| section.title))
+            .flat_map(str::split_whitespace)
+            .any(|word| one_typo(&query, &word.to_ascii_lowercase()))
+    })
+}
+
 fn empty_state(query: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
-    let title = Text::new(format!("No results for \u{201c}{query}\u{201d}"))
+    let comp = crate::sources::compositor::active();
+    let suggestion = suggested_page(query, comp);
+    let mut message = format!("No results for “{query}”");
+    if let Some(page) = suggestion {
+        message.push_str(&format!(". Did you mean {}?", page.title));
+    }
+    let title = Text::new(message)
         .size(theme::text::TITLE)
         .color(roles.ink)
         .weight(theme::text::SEMIBOLD);
 
-    let comp = crate::sources::compositor::active();
-    let buttons = SUGGESTED_PAGES
+    let defaults = SUGGESTED_PAGES
         .iter()
+        .copied()
         .filter(|(_, target, _)| *target != "compositor" || comp != Compositor::None)
-        .map(|&(label, target, icon)| quick_link(label, target, icon, settings, roles))
+        .filter(|(_, target, _)| suggestion.is_none_or(|page| page.name != *target));
+    let buttons = suggestion
+        .into_iter()
+        .map(|page| (page.title, page.name, page.icon))
+        .chain(defaults)
+        .map(|(label, target, icon)| quick_link(label, target, icon, settings, roles))
         .collect();
     Box::new(
         Column::new(children![
@@ -652,12 +694,17 @@ fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSect
     let mut matched_sections = Vec::new();
     for page in visible_pages(comp) {
         matched_sections.extend(binding_match(page, settings, query));
+        // Keep the former page names searchable, including in multi-word queries.
+        let title = match page.name {
+            "shell" | "data" => format!("{} {}", page.title, page.name),
+            _ => page.title.to_owned(),
+        };
         for section in page.sections {
             let mut matched_rows: Vec<(&'static Line, MatchScore)> = Vec::new();
             let mut max_score = 0;
 
             for row in section.rows {
-                let mut match_score = score_row(row, section.title, page.title, query, comp);
+                let mut match_score = score_row(row, section.title, &title, query, comp);
                 if matches!(row, Line::Outputs) {
                     let names = settings
                         .outputs
@@ -739,24 +786,28 @@ pub(crate) fn results(settings: &Settings, roles: &Palette) -> Column {
     for matched in matched_sections {
         // Display trials revert outside the Displays page. Open it before offering edits.
         if matched.rows.is_empty() || matches!(matched.rows[0].0, Line::Outputs) {
-            items.push(super::found_heading(
+            items.push(Box::new(ScrollArea::viewport_row(|| {
+                super::found_heading(
+                    matched.page,
+                    matched.title,
+                    matched.target.as_deref(),
+                    settings,
+                    roles,
+                )
+            })));
+            continue;
+        }
+        items.push(Box::new(ScrollArea::viewport_row(|| {
+            section_view_matched(
                 matched.page,
                 matched.title,
                 matched.target.as_deref(),
+                matched.rows,
                 settings,
+                Some(&query),
                 roles,
-            ));
-            continue;
-        }
-        items.push(Box::new(section_view_matched(
-            matched.page,
-            matched.title,
-            matched.target.as_deref(),
-            matched.rows,
-            settings,
-            Some(&query),
-            roles,
-        )));
+            )
+        })));
     }
 
     if !found {
@@ -801,6 +852,32 @@ fn module_word(module: &Module, query: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn typo_suggestions_only_navigate_to_available_pages() {
+        use kanade_runtime::Key;
+
+        assert!(suggested_page("unrelated", Compositor::None).is_none());
+        assert!(suggested_page("umbirel", Compositor::Niri).is_none());
+        assert_eq!(
+            suggested_page("umbirel", Compositor::Umbriel).unwrap().name,
+            "umbriel"
+        );
+        let settings = Settings {
+            query: "Notifcations".into(),
+            ..Default::default()
+        };
+        ring::begin();
+        ring::set_at("search");
+        results(&settings, &Palette::for_tone(crate::look::Tone::Dark));
+        ring::key(Key::Down);
+        assert!(ring::is_at("empty destination notifications"));
+        assert!(!ring::has_stop("switch notifications.sound"));
+        ring::key(Key::Down);
+        assert!(ring::is_at("empty destination displays"));
+        ring::key(Key::Escape);
+        assert!(ring::is_at("search"));
+    }
+
+    #[test]
     fn words_can_span_fields_but_must_match_the_same_row() {
         let row = Line::Key("appearance.tone");
         assert!(matches_for(&row, "tone   dark", Compositor::None));
@@ -839,6 +916,14 @@ mod tests {
                     .filter(|m| m.title == "Key bindings")
                     .count(),
                 usize::from(comp != Compositor::None)
+            );
+        }
+        for (query, page) in [("data", "data"), ("shell", "shell"), ("doctor", "health")] {
+            assert!(
+                ranked(&settings, query, Compositor::None)
+                    .iter()
+                    .any(|m| m.page.name == page),
+                "{query}"
             );
         }
         for (query, page) in [

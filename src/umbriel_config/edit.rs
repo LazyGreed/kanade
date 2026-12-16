@@ -134,10 +134,15 @@ pub(crate) fn unbom(text: &str) -> (&str, &str) {
 
 /// Retrieves the formatted string value at `path` from `text`.
 pub fn get(text: &str, path: &str) -> Result<String, String> {
+    get_in_doc(&parse(text)?, path)
+}
+
+pub(super) fn parse(text: &str) -> Result<DocumentMut, String> {
     let (_, body) = unbom(text);
-    let doc = body
-        .parse::<DocumentMut>()
-        .map_err(|e| format!("cannot parse TOML: {e}"))?;
+    body.parse().map_err(|e| format!("cannot parse TOML: {e}"))
+}
+
+pub(super) fn get_in_doc(doc: &DocumentMut, path: &str) -> Result<String, String> {
     let segments = parse_path(path)?;
 
     let mut current = Node::Item(doc.as_item());

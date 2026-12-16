@@ -692,13 +692,19 @@ pub const ISLAND: &[Setting] = &[
         label: "Island layout",
         help: "Choose automatic, compact or expanded layout for the Island",
         kind: Kind::Choice(
-            Choices::named(&["auto", "compact", "expanded"]),
+            Choices::labeled(
+                &["auto", "compact", "expanded", "media", "timers"],
+                &[("media", "Expand media"), ("timers", "Expand timers")],
+            ),
             Field {
                 get: |c| c.island_layout,
                 set: |c, v| c.island_layout = v,
             },
         ),
-        tail: Tail::DEFAULT,
+        tail: Tail {
+            hint: Some("Expand media or timers when they lead. Other activities use Auto."),
+            ..Tail::DEFAULT
+        },
     },
     Setting {
         key: "island.width",
@@ -943,3 +949,15 @@ pub const ISLAND: &[Setting] = &[
         },
     },
 ];
+
+#[test]
+fn activity_layouts_round_trip() {
+    let layout = ISLAND.iter().find(|s| s.key == "island.layout").unwrap();
+    for name in ["media", "timers"] {
+        let mut config = Config::default();
+        let text = format!("island.layout = '{name}'");
+        let (problems, _) = layer(&mut config, &text, MIGRATIONS, None);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(layout.kind.value(&config), Some(Value::String(name.into())));
+    }
+}

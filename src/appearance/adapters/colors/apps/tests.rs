@@ -59,6 +59,32 @@ fn adapter_ignores_malformed_entries_when_called_without_validation() {
 }
 
 #[test]
+fn kitty_sync_and_restore_preserve_explicit_dim_opacity() {
+    let root = env::temp_dir().join(format!("kanade-kitty-dim-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let config = root.join("kitty.conf");
+    let original = "font_size 14\ndim_opacity 0.73\n";
+    fs::write(&config, original).unwrap();
+    for tone in [Tone::Dark, Tone::Light] {
+        apply_kitty(&root, &scheme(), tone).unwrap();
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            format!("{original}{KITTY_INCLUDE}\n")
+        );
+        let colors = fs::read_to_string(root.join("kanade.conf")).unwrap();
+        assert!(
+            !colors
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some("dim_opacity"))
+        );
+    }
+    restore_kitty(&root).unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), original);
+    assert!(!root.join("kanade.conf").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
     let root = env::temp_dir().join(format!("kanade-app-overrides-{}", std::process::id()));
     fs::create_dir(&root).unwrap();

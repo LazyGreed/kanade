@@ -124,6 +124,11 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         alpha = mix(base_fill.a, 1.0, seal);
         let cutoff = values[9].rgb + (fill - base_fill.rgb);
         color = mix(color, cutoff, seal / max(alpha, 1e-6));
+        if effects.w == 0.0 {
+            // Shade the lower bevel across the seal without drawing another rim.
+            let lower = smoothstep(0.65, 1.0, uv.y) * (1.0 - smoothstep(0.0, 6.0, -d));
+            color = mix(color, outer.rgb, outer.a * lower);
+        }
     }
 
     let dither = (ign(uv * size) - 0.5) / 255.0;

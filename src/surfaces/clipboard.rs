@@ -8,9 +8,9 @@
 //! and size. Only the pins are kept across restarts; the rest of the history never leaves
 //! memory.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
@@ -23,6 +23,9 @@ use kanade_runtime::{
 };
 
 use crate::icon::Icon;
+use crate::island::activity::{
+    Activity, Detail, Ended, Id, Interrupt, Job, Kind, Lifetime, Priority, Scope,
+};
 use crate::island::geometry;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
@@ -86,6 +89,7 @@ pub struct Search {
     visit: u64,
     query: String,
     pinned_only: bool,
+    collection: Option<String>,
     panel: Panel,
 
     // in the entries the query finds
@@ -334,6 +338,12 @@ impl Search {
             }
             Panel::List => {}
         }
+        if key == Key::Shortcut('n') {
+            return Some((
+                self.next_collection(&collections(entries, &pins::names())),
+                None,
+            ));
+        }
         let any = self.footer_enabled(entries.iter().any(|entry| !entry.pinned));
         let found = self.results(entries);
         let search = self.bounded(found.len(), any);
@@ -356,6 +366,7 @@ impl Search {
     }
 
     fn filtered(mut self) -> Self {
+        self.collection = None;
         self.pinned_only = !self.pinned_only;
         self.reset()
     }
@@ -578,11 +589,53 @@ fn matches_entry(entry: &Entry, query: &str, names: &pins::Names) -> bool {
     }
 }
 
+fn collections(entries: &[Entry], names: &pins::Names) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for entry in entries.iter().filter(|e| e.pinned) {
+        if let Some(name) = names.get(&entry.id) {
+            *counts.entry(name.clone()).or_default() += 1;
+        }
+    }
+    counts
+}
+
 impl Search {
+    fn drop_empty_collection(&mut self, counts: &BTreeMap<String, usize>) {
+        if self
+            .collection
+            .as_ref()
+            .is_some_and(|name| !counts.contains_key(name))
+        {
+            self.collection = None;
+        }
+    }
+
+    fn next_collection(mut self, counts: &BTreeMap<String, usize>) -> Self {
+        self.collection = counts
+            .keys()
+            .find(|name| {
+                self.collection
+                    .as_ref()
+                    .is_none_or(|current| *name > current)
+            })
+            .cloned();
+        self.pinned_only = true;
+        self.reset()
+    }
+
     fn results(&self, entries: &[Entry]) -> Vec<usize> {
+        self.results_in(entries, &pins::names())
+    }
+
+    fn results_in(&self, entries: &[Entry], names: &pins::Names) -> Vec<usize> {
         let mut found = found_at(entries, &self.query);
         if self.pinned_only {
             found.retain(|&at| entries[at].pinned);
+            if let Some(name) = &self.collection
+                && collections(entries, names).contains_key(name)
+            {
+                found.retain(|&at| names.get(&entries[at].id) == Some(name));
+            }
         }
         found
     }
@@ -774,35 +827,70 @@ pub fn surface(monitor: &str, visit: u64) -> Rectangle {
 
     let shape = view::largest();
 
+    let counts = collections(entries, &pins::names());
+    let mut header = children![
+        super::search::field(
+            Icon::Search,
+            &search.query,
+            if search.pinned_only {
+                "Search pins"
+            } else {
+                "Search clipboard"
+            },
+            width() - PILL - GAP - if counts.is_empty() { 0.0 } else { 140.0 + GAP }
+        ),
+        button(
+            if search.pinned_only {
+                "All entries"
+            } else {
+                "Pins only"
+            },
+            move || {
+                let search = Search::read().of(visit);
+                store(search.filtered());
+            }
+        ),
+    ];
+    if !counts.is_empty() {
+        let (name, count) = search
+            .collection
+            .as_ref()
+            .and_then(|name| counts.get(name).map(|n| (name.as_str(), *n)))
+            .unwrap_or(("Collections", counts.len()));
+        header.push(Box::new(
+            Rectangle::new()
+                .width(140.0)
+                .height(TARGET)
+                .radius(theme::panel_radius(TARGET / 2.0))
+                .fill(theme::island().surface_container)
+                .cursor(Cursor::Pointer)
+                .align_child(Center, Center)
+                .semantics(|| {
+                    Semantics::new(Role::Button, "Next collection")
+                        .content(format!("{name} ({count})"))
+                })
+                .child(
+                    Row::new(children![
+                        Text::new(name)
+                            .size(theme::text::LABEL_SMALL)
+                            .color(theme::island().on_surface)
+                            .elide(),
+                        Text::new(format!("({count}) ›"))
+                            .size(theme::text::LABEL_SMALL)
+                            .color(theme::island().on_surface),
+                    ])
+                    .width(120.0)
+                    .align(Center)
+                    .gap(4.0),
+                )
+                .on_click(super::on_left(move || {
+                    let search = Search::read().of(visit);
+                    store(search.next_collection(&counts));
+                })),
+        ));
+    }
     let sections = vec![
-        Box::new(view::rise(
-            0,
-            Row::new(children![
-                super::search::field(
-                    Icon::Search,
-                    &search.query,
-                    if search.pinned_only {
-                        "Search pins"
-                    } else {
-                        "Search clipboard"
-                    },
-                    width() - PILL - GAP
-                ),
-                button(
-                    if search.pinned_only {
-                        "All entries"
-                    } else {
-                        "Pins only"
-                    },
-                    move || {
-                        let search = Search::read().of(visit);
-                        store(search.filtered());
-                    }
-                ),
-            ])
-            .gap(GAP)
-            .align(Center),
-        )) as Box<dyn Widget>,
+        Box::new(view::rise(0, Row::new(header).gap(GAP).align(Center))) as Box<dyn Widget>,
         Box::new(view::rise(1, list)),
         Box::new(view::rise(
             2,
@@ -1378,7 +1466,12 @@ fn run(monitor: &str, visit: u64, press: Press) {
             search.stop = Stop::Entry;
             store(Search { panel, ..search });
         }
-        Press::Remove(id) => clipboard::remove(id),
+        Press::Remove(id) => {
+            clipboard::remove(id);
+            let mut search = Search::read().of(visit);
+            search.drop_empty_collection(&collections(Clipboard::read().entries(), &pins::names()));
+            store(search);
+        }
         Press::Clear => confirm::press(CLEAR, Arc::new(move || clear_history(visit))),
     }
 }
@@ -1403,11 +1496,12 @@ fn toggle(visit: u64, id: u64, collection: Option<&str>) {
     };
 
     // read apart, since `store` writes; the entry moved, so the ring follows it
-    let search = Search::read().of(visit);
+    let mut search = Search::read().of(visit);
 
     let follow = {
         let clipboard = Clipboard::read();
         let entries = clipboard.entries();
+        search.drop_empty_collection(&collections(entries, &pins::names()));
         let found = search.results(entries);
 
         search.following(entries, &found, id)
@@ -1418,6 +1512,22 @@ fn toggle(visit: u64, id: u64, collection: Option<&str>) {
         panel: Panel::List,
         ..follow
     });
+}
+
+fn confirmation() -> Activity {
+    Activity::new(
+        Id::new(Kind::Live, "clipboard copied"),
+        Priority::Actionable,
+        Lifetime::Transient(Duration::from_secs(2)),
+        Scope::FocusedOutput,
+        Interrupt::None,
+    )
+    .expect("a transient confirmation without interruption is valid")
+    .with_detail(Detail::Live(Job {
+        title: String::from("Copied to clipboard"),
+        ended: Some(Ended::Done),
+        ..Job::default()
+    }))
 }
 
 /*
@@ -1438,6 +1548,7 @@ fn copied(monitor: &str, visit: u64, done: bool) {
 
     if done {
         view::collapse(monitor);
+        IslandService::write().post(confirmation(), Instant::now());
         return;
     }
 
@@ -1490,6 +1601,52 @@ mod tests {
         assert!(!matches_entry(&item, "team budget", &names));
         item.pinned = false;
         assert!(!matches_entry(&item, "team", &names));
+    }
+
+    #[test]
+    fn copy_confirmation_is_brief_and_does_not_reopen_the_island() {
+        let notice = confirmation();
+        assert_eq!(notice.interrupt(), Interrupt::None);
+        assert_eq!(
+            notice.lifetime(),
+            Lifetime::Transient(Duration::from_secs(2))
+        );
+        assert!(notice.actions().is_empty());
+        assert!(
+            matches!(notice.detail(), Detail::Live(job) if job.title == "Copied to clipboard" && job.detail.is_empty())
+        );
+    }
+
+    #[test]
+    fn collection_cycle_counts_pins_and_keeps_search_after_last_unpin() {
+        let _turn = MEMO_TURN.locked();
+        let names = pins::Names::from([(11, "A".into()), (12, "A".into()), (13, "B".into())]);
+        let mut entries = [entry(11, "note"), entry(12, "task"), entry(13, "note")];
+        for item in &mut entries {
+            item.pinned = true;
+        }
+        let counts = collections(&entries, &names);
+        assert_eq!(counts["A"], 2);
+        let mut search = Search {
+            query: "note".into(),
+            ..Search::default()
+        }
+        .next_collection(&counts);
+        assert_eq!(search.results_in(&entries, &names), [0]);
+        assert_eq!(
+            search
+                .clone()
+                .next_collection(&counts)
+                .results_in(&entries, &names),
+            [2]
+        );
+        entries[0].pinned = false;
+        assert!(search.results_in(&entries, &names).is_empty());
+        entries[1].pinned = false;
+        search.drop_empty_collection(&collections(&entries, &names));
+        assert!(search.collection.is_none() && search.pinned_only);
+        assert_eq!(search.query, "note");
+        assert_eq!(search.results_in(&entries, &names), [2]);
     }
 
     #[test]

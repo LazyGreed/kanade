@@ -34,7 +34,7 @@ use crate::config;
 use crate::island::arbiter::SATELLITES;
 use crate::island::geometry::{self, Hang, Rect, Shape};
 use crate::island::motion::{CRITICAL, Mode, Spring};
-use crate::island::satellites::Satellites;
+use crate::island::satellites::{Satellites, Shown};
 use crate::island::service::IslandService;
 use crate::look::{Along, Anchor, DockSize, Edge, Magnify, Merge, Placement};
 use crate::merge;
@@ -135,8 +135,8 @@ const MAX_ICON_LIFT: f32 = 4.0;
 
 // damped parabolic launch-bounce animation when launching or dropping files onto an app
 const LAUNCH_BOUNCE_HOPS: u32 = 3;
-const LAUNCH_BOUNCE_HOP: f32 = 0.48;
-const LAUNCH_BOUNCE_HEIGHT: f32 = 16.0;
+const LAUNCH_BOUNCE_HOP: f32 = 0.34;
+const LAUNCH_BOUNCE_HEIGHT: f32 = 10.0;
 const LAUNCH_BOUNCE_DECAY: f32 = 0.60;
 
 // refined macOS hairline divider height relative to the rest icon size
@@ -177,7 +177,7 @@ fn launch_bounce_offset(elapsed: Duration, speed: u32) -> Option<f32> {
 }
 
 // active per-app launch bounce start times (kept outside Services so views never write)
-static BOUNCES: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+static BOUNCES: LazyLock<Mutex<HashMap<String, LaunchBounce>>> = LazyLock::new(Default::default);
 
 fn bounce_key(item: &Item) -> Option<String> {
     if let Some(pin) = &item.pin {
@@ -191,13 +191,40 @@ fn bounce_key(item: &Item) -> Option<String> {
     }
 }
 
+struct LaunchBounce {
+    started: Instant,
+    initial: f32,
+}
+
+impl LaunchBounce {
+    fn height(&self, now: Instant, speed: u32) -> Option<f32> {
+        // A frame can be stamped just before the click that requested it.
+        let elapsed = now.saturating_duration_since(self.started);
+        let height = launch_bounce_offset(elapsed, speed)?;
+        let hop = config::scale_animation(Duration::from_secs_f32(LAUNCH_BOUNCE_HOP), speed);
+        if elapsed < hop / 2 {
+            // Relaunch from the current height, meeting the same apex at zero velocity.
+            return Some(self.initial + height * (1.0 - self.initial / LAUNCH_BOUNCE_HEIGHT));
+        }
+        Some(height)
+    }
+}
+
 fn trigger_bounce(item: &Item) {
-    if config::get().island.motion == Mode::Reduced {
+    let config = config::get();
+    if config.island.motion == Mode::Reduced {
         return;
     }
 
     if let Some(key) = bounce_key(item) {
-        BOUNCES.locked().insert(key, Instant::now());
+        let started = Instant::now();
+        let mut bounces = BOUNCES.locked();
+        let initial = bounces
+            .get(&key)
+            .and_then(|bounce| bounce.height(started, config.animation_speed))
+            .unwrap_or_default();
+        bounces.insert(key, LaunchBounce { started, initial });
+        drop(bounces);
         request_frame();
     }
 }
@@ -212,36 +239,20 @@ fn active_bounce(item: &Item, now: Instant, config: &config::Config) -> f32 {
         return 0.0;
     };
 
-    let mut bounces = BOUNCES.locked();
-    let Some(&started) = bounces.get(&key) else {
-        return 0.0;
-    };
-
-    match now
-        .checked_duration_since(started)
-        .and_then(|elapsed| launch_bounce_offset(elapsed, config.animation_speed))
-    {
-        Some(offset) => offset,
-        None => {
-            bounces.remove(&key);
-            0.0
-        }
-    }
+    BOUNCES
+        .locked()
+        .get(&key)
+        .and_then(|bounce| bounce.height(now, config.animation_speed))
+        .unwrap_or_default()
 }
 
 fn has_active_bounce(now: Instant, config: &config::Config) -> bool {
-    let motion = config.island.motion;
-    if motion == Mode::Reduced {
+    let mut bounces = BOUNCES.locked();
+    if config.island.motion == Mode::Reduced {
+        bounces.clear();
         return false;
     }
-
-    let mut bounces = BOUNCES.locked();
-    bounces.retain(|_, started| {
-        now.checked_duration_since(*started)
-            .and_then(|elapsed| launch_bounce_offset(elapsed, config.animation_speed))
-            .is_some()
-    });
-
+    bounces.retain(|_, bounce| bounce.height(now, config.animation_speed).is_some());
     !bounces.is_empty()
 }
 
@@ -695,7 +706,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let pieces = pieces(&items);
 
     let pointer = pointers.by.get(&monitor.name);
-    let drag = pointers.drag().cloned();
+    let drag = pointers.drag(&monitor.name);
     let autohide = autohides(place);
 
     // our springs, pointer smoothing, and launch bounces, so the view asks for frames until settled
@@ -764,7 +775,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     let extra = grow * (most - 1.0);
 
     // where along the row at rest the pointer is, so the icon that grows most is the one under it
-    let cursor = pointer.and_then(|_| pointer_at(&monitor.name, config.island.motion, now));
+    let cursor = pointer.and_then(|_| pointer_at(&monitor.name, config.island.motion, now, size));
     let at = cursor.map(|(_, x)| {
         under(
             &pieces,
@@ -865,7 +876,8 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                         from,
                         pinned,
                         pitch,
-                        drag: drag.as_ref(),
+                        drag,
+                        motion: config.island.motion,
                     }
                 });
                 let side = size.icon * scale;
@@ -981,7 +993,7 @@ pub(crate) fn between(
     let lift = balance(far, size);
 
     let pointer = pointers.by.get(&monitor.name);
-    let drag = pointers.drag().cloned();
+    let drag = pointers.drag(&monitor.name);
 
     if pointer.is_some_and(|pointer| {
         moving(&pointer.grow, config.island.motion, now)
@@ -1010,7 +1022,7 @@ pub(crate) fn between(
         * (config.magnify.most() - 1.0)
         * unfold.min(1.0);
     let (grown_before, grown_after) = pointer
-        .zip(pointer_at(&monitor.name, config.island.motion, now))
+        .zip(pointer_at(&monitor.name, config.island.motion, now, size))
         .map_or_else(
             || (vec![1.0; wings.cut], vec![1.0; pieces.len() - wings.cut]),
             |(_, (_, x))| {
@@ -1180,7 +1192,8 @@ pub(crate) fn between(
                         from,
                         pinned,
                         pitch,
-                        drag: drag.as_ref(),
+                        drag,
+                        motion: config.island.motion,
                     }
                 });
 
@@ -1762,12 +1775,11 @@ fn covered(
         let output = (monitor.width as f32, monitor.height as f32);
         let strip = dock_strip(output, anchor, canvas_width, row, room, depth);
         let hits = |shape: Shape| {
-            let slots = shown.iter().map(|shown| (shown.slot, shown.presence));
             let reach = island_reach(
                 geometry::bounded(shape, island_canvas),
                 island_anchor.hang(),
                 island_canvas,
-                slots,
+                &shown,
             );
 
             overlap(
@@ -1792,12 +1804,11 @@ fn covered(
 
     // whether the Island at a shape, with its Satellites as they are now, reaches across the row
     let reach = |shape: Shape| {
-        let slots = shown.iter().map(|shown| (shown.slot, shown.presence));
         let span = island_span(
             geometry::bounded(shape, island_canvas),
             island_anchor.hang(),
             island_canvas,
-            slots,
+            &shown,
         );
 
         reaches(
@@ -1880,9 +1891,9 @@ fn island_span(
     shape: Shape,
     hang: Hang,
     canvas: geometry::Canvas,
-    slots: impl Iterator<Item = (f32, f32)>,
+    shown: &[Shown<'_>],
 ) -> (f32, f32) {
-    let reach = island_reach(shape, hang, canvas, slots);
+    let reach = island_reach(shape, hang, canvas, shown);
 
     if hang.sideways() {
         (reach.y, reach.y + reach.height)
@@ -1892,27 +1903,12 @@ fn island_span(
 }
 
 // what in its window the Island's body and its Satellites, at their slots and how far out, cover
-fn island_reach(
-    shape: Shape,
-    hang: Hang,
-    canvas: geometry::Canvas,
-    slots: impl Iterator<Item = (f32, f32)>,
-) -> Rect {
+fn island_reach(shape: Shape, hang: Hang, canvas: geometry::Canvas, shown: &[Shown<'_>]) -> Rect {
     let body = geometry::body(shape, hang, canvas);
 
-    slots
-        .map(|(slot, presence)| geometry::satellite(body, hang, canvas, slot, presence))
-        .fold(body, |reach, dot| {
-            let x = reach.x.min(dot.x);
-            let y = reach.y.min(dot.y);
-
-            Rect {
-                x,
-                y,
-                width: reach.right().max(dot.right()) - x,
-                height: (reach.y + reach.height).max(dot.y + dot.height) - y,
-            }
-        })
+    shown.iter().fold(body, |reach, dot| {
+        reach.around(dot.placement(body, hang, canvas))
+    })
 }
 
 /*
@@ -2174,6 +2170,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dock_coverage_follows_the_mark_across_animated_slots() {
+        use crate::island::activity::{Id, Kind, Priority, fixture};
+        use crate::island::satellites::Mark;
+        let top = Anchor {
+            edge: Edge::Top,
+            along: Along::Center,
+        };
+        let hang = top.hang();
+        let output = (500.0, 800.0);
+        let canvas =
+            geometry::Canvas::around(geometry::DEFAULT_LARGEST, hang).within(output.0, output.1);
+        let activity = Mark::Activity(fixture::persistent(
+            Id::new(Kind::Timer, "dot"),
+            Priority::Ongoing,
+        ));
+        let overflow = Mark::Overflow(3);
+        for (mark, left) in [(&overflow, true), (&activity, false)] {
+            for slot in [1.0, 1.9, 2.0, 2.1] {
+                let shown = [Shown {
+                    mark,
+                    slot,
+                    presence: 1.0,
+                    opacity: 1.0,
+                    content_opacity: 1.0,
+                    leaving: false,
+                }];
+                let span = island_span(geometry::PEEK, hang, canvas, &shown);
+                let reach = island_reach(geometry::PEEK, hang, canvas, &shown);
+                let placed = geometry::placed(reach, hang, canvas, output);
+                for (edge, row, expected) in [
+                    (Edge::Left, (60.0, 92.0), left),
+                    (Edge::Right, (430.0, 500.0), !left),
+                ] {
+                    assert_eq!(reaches(500.0, top, 500.0, span, top, 500.0, row), expected);
+                    let strip = dock_strip(
+                        output,
+                        Anchor { edge, ..top },
+                        800.0,
+                        (20.0, 40.0),
+                        0.0,
+                        70.0,
+                    );
+                    assert_eq!(overlap(placed, strip), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn reduced_satellite_visibility_keeps_coverage_scheduled_until_settled() {
         use crate::island::activity::{Id, Kind, Priority, fixture};
         use crate::island::presentation::Presentation;
@@ -2292,6 +2337,7 @@ mod tests {
 
     fn drag(from: usize, axis: f32, pinned: usize) -> Drag {
         Drag {
+            monitor: String::from("test"),
             pin: format!("{from}.desktop"),
             from,
             pinned,
@@ -2306,23 +2352,23 @@ mod tests {
     fn a_dragged_slot_parts_the_ones_it_passes() {
         let right = drag(1, 20.0, 4);
 
-        assert_eq!(offset(0, &right), 0.0);
-        assert_eq!(offset(1, &right), 20.0);
-        assert_eq!(offset(2, &right), -10.0);
-        assert_eq!(offset(3, &right), -10.0);
+        assert_eq!(offset(0, &right, Mode::Spring), 0.0);
+        assert_eq!(offset(1, &right, Mode::Spring), 20.0);
+        assert_eq!(offset(2, &right, Mode::Spring), -10.0);
+        assert_eq!(offset(3, &right, Mode::Spring), -10.0);
 
         // the same two it passed, going the other way
         let left = drag(3, -20.0, 4);
 
-        assert_eq!(offset(0, &left), 0.0);
-        assert_eq!(offset(1, &left), 10.0);
-        assert_eq!(offset(2, &left), 10.0);
-        assert_eq!(offset(3, &left), -20.0);
+        assert_eq!(offset(0, &left, Mode::Spring), 0.0);
+        assert_eq!(offset(1, &left, Mode::Spring), 10.0);
+        assert_eq!(offset(2, &left, Mode::Spring), 10.0);
+        assert_eq!(offset(3, &left, Mode::Spring), -20.0);
 
         // past either end the provisional place is the last one, so the rest stay put
         let past = drag(3, 90.0, 4);
-        assert_eq!(offset(2, &past), 0.0);
-        assert_eq!(offset(3, &past), 90.0);
+        assert_eq!(offset(2, &past, Mode::Spring), 0.0);
+        assert_eq!(offset(3, &past, Mode::Spring), 90.0);
     }
 
     // a press that has not moved far enough to be a drag shifts nothing
@@ -2331,8 +2377,42 @@ mod tests {
         let press = drag(1, 4.0, 4);
 
         for index in 0..4 {
-            assert_eq!(offset(index, &press), 0.0, "slot {index}");
+            assert_eq!(offset(index, &press, Mode::Spring), 0.0, "slot {index}");
         }
+    }
+
+    #[test]
+    fn drag_preview_and_release_share_the_half_slot_boundary() {
+        let mut drag = drag(0, 20.0, 3);
+        drag.pitch = 40.0;
+        assert_eq!(offset(1, &drag, Mode::Spring), -20.0);
+        assert_eq!(offset(1, &drag, Mode::Reduced), -40.0);
+        let pins = [String::from("0.desktop"), String::from("1.desktop")];
+        assert_eq!(
+            drag.order(&pins),
+            Some(vec![pins[1].clone(), pins[0].clone()])
+        );
+        assert_eq!(drag.order(&pins[1..]), None);
+        assert_eq!(drag.order(&pins[..1]), None);
+        drag.axis = 19.0;
+        assert!(offset(1, &drag, Mode::Spring) > -20.0);
+        assert_eq!(offset(1, &drag, Mode::Reduced), 0.0);
+        assert_eq!(drag.order(&pins), None);
+    }
+
+    #[test]
+    fn interrupted_launch_keeps_its_height_even_on_an_earlier_frame() {
+        let started = Instant::now();
+        let bounce = LaunchBounce {
+            started,
+            initial: 6.0,
+        };
+        assert_eq!(
+            bounce.height(started - Duration::from_millis(1), 100),
+            Some(6.0)
+        );
+        assert_eq!(bounce.height(started, 100), Some(6.0));
+        assert_eq!(bounce.height(started + Duration::from_secs(2), 100), None);
     }
 
     fn running(focused: bool, urgent: bool) -> Item {

@@ -2,6 +2,10 @@
 
 Run `kanade media open` and select a player. If the player supports seeking, drag the timeline or focus it and press Left or Right to move five seconds.
 
+With Audio enabled, choose **Output →** beside the volume slider to cycle through system playback devices. This changes the default for all apps that follow it. To route one stream, use the [Quick Settings mixer](Quick-Settings.md#sound-and-brightness).
+
+In the [Island](Island.md) Peek, drag the timeline to seek in the active track, even if you selected another player in Media. The player must support seeking and report a duration. When there’s room and Audio is enabled, click the speaker to mute or unmute system sound.
+
 ## Album art and visualizer
 
 With the Blur finish, the play button and current lyric use the cover’s accent. Kanade adjusts the color for contrast and uses a neutral color for gray or missing artwork. When you switch players, the previous cover and accent clear without a fade.

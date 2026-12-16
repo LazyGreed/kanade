@@ -2,6 +2,8 @@
 
 Run `kanade controls open`. Use Tab or the arrow keys to move the focus ring. Enter or Space activates the selected control. Escape goes back one level or closes Quick Settings.
 
+The header shows the battery level and time left or time to full when available. On external power it can also show **Charging**, **Full** or **Plugged in**. Privacy indicators take priority. When the microphone is in use, choose **Mute default microphone** to mute the system’s default input.
+
 ## Wi-Fi and Bluetooth
 
 Press the round icon to turn a radio on or off. Press the name beside it to open the list without changing the radio.

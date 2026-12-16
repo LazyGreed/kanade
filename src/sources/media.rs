@@ -792,10 +792,33 @@ pub fn request(transport: Transport, later: Later) {
  * the place a press or drag along the timeline asked for, and whose player. A drag asks on every
  * move, so only the newest waits here and the follower seeks once per look
  */
-static SEEK: Mutex<Option<(TrackTarget, Duration)>> = Mutex::new(None);
+enum Seek {
+    Deck(TrackTarget),
+    Peek(PeekTarget),
+}
+
+impl Seek {
+    fn player<'a>(&self, players: &'a Players, watcher: &Watcher) -> Option<&'a String> {
+        let ((name, player), target) = match self {
+            Self::Deck(target) => (watcher.shown(players)?, target),
+            Self::Peek(target) => (
+                players.open.get_key_value(players.active.as_ref()?)?,
+                &target.track,
+            ),
+        };
+        player.accepts_seek(target).then_some(name)
+    }
+}
+
+static SEEK: Mutex<Option<(Seek, Duration)>> = Mutex::new(None);
 
 pub fn seek(target: TrackTarget, to: Duration) {
-    *SEEK.locked() = Some((target, to));
+    *SEEK.locked() = Some((Seek::Deck(target), to));
+    send(Event::Seek);
+}
+
+pub(crate) fn peek_seek(target: PeekTarget, to: Duration) {
+    *SEEK.locked() = Some((Seek::Peek(target), to));
     send(Event::Seek);
 }
 
@@ -982,8 +1005,7 @@ fn follow_players(
                 let asked = SEEK.locked().take();
 
                 if let Some((target, to)) = asked
-                    && let Some((name, player)) = watcher.shown(players)
-                    && player.accepts_seek(&target)
+                    && let Some(name) = target.player(players, watcher)
                 {
                     let name = name.clone();
                     set_position(bus, players, &name, to);
@@ -1006,8 +1028,16 @@ fn follow_players(
 }
 
 // The expanded deck may follow a different player and stops updating when closed.
+#[derive(Clone, PartialEq)]
+pub(crate) struct PeekControls {
+    pub target: PeekTarget,
+    pub buttons: [Option<Control>; 3],
+    pub timeline: Timeline,
+    pub can_seek: bool,
+}
+
 #[derive(Default, PartialEq)]
-struct Peek(Option<(Track, PeekTarget, [Option<Control>; 3])>);
+struct Peek(Option<(Track, PeekControls)>);
 
 impl Service for Peek {
     fn new() -> Self {
@@ -1017,10 +1047,10 @@ impl Service for Peek {
     fn listen() {}
 }
 
-pub(crate) fn peek(track: &Track) -> Option<(PeekTarget, [Option<Control>; 3])> {
+pub(crate) fn peek(track: &Track) -> Option<PeekControls> {
     let peek = Peek::read();
-    let (shown, target, buttons) = peek.0.as_ref()?;
-    (shown == track).then(|| (target.clone(), buttons.clone()))
+    let (shown, controls) = peek.0.as_ref()?;
+    (shown == track).then(|| controls.clone())
 }
 
 pub(crate) fn press(target: PeekTarget, control: Control) {
@@ -1032,8 +1062,12 @@ fn publish(players: &Players, chosen: Option<&Seen>) {
         let player = players.open.get(&seen.key)?;
         Some((
             seen.track.clone(),
-            player.peek_target(),
-            player.peek_buttons(),
+            PeekControls {
+                target: player.peek_target(),
+                buttons: player.peek_buttons(),
+                timeline: player.timeline,
+                can_seek: player.can_seek,
+            },
         ))
     });
     if Peek::read().0 != peek {
@@ -1472,6 +1506,30 @@ mod tests {
         assert!(watcher.previous_deck("other", &p).is_none());
         p.owner = ":1.3".into();
         assert!(watcher.previous_deck("mpv", &p).is_none());
+    }
+
+    #[test]
+    fn peek_seek_follows_only_the_active_track_even_with_a_different_deck_selection() {
+        let mut active = player(&[], &[]);
+        active.can_seek = true;
+        active.track_id = Some("/track/1".into());
+        active.timeline.length = Duration::from_secs(60);
+        let seek = Seek::Peek(active.peek_target());
+        let mut players = Players::default();
+        players.open.insert("active".into(), active);
+        players.open.insert("deck".into(), player(&[], &[]));
+        players.active = Some("active".into());
+        let watcher = Watcher {
+            selected: Some("deck".into()),
+            ..Watcher::default()
+        };
+        assert_eq!(seek.player(&players, &watcher), players.active.as_ref());
+        players.open.get_mut("active").unwrap().can_seek = false;
+        assert!(seek.player(&players, &watcher).is_none());
+        let active = players.open.get_mut("active").unwrap();
+        active.can_seek = true;
+        active.track_id = Some("/track/2".into());
+        assert!(seek.player(&players, &watcher).is_none());
     }
 
     #[test]

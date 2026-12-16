@@ -428,12 +428,15 @@ impl Body {
         self.settle = None;
         // Width makes room first; height reveals the content; corners finish the silhouette.
         for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip([0.92, 1.0, 1.06]) {
-            let pace = if self.mode == Mode::Reduced {
-                1.0
-            } else {
-                pace
+            if axis.target() == [target] && !response.is_zero() {
+                continue;
+            }
+            // Reduced geometry snaps, but its heading lasts one unscaled response.
+            let duration = match self.mode {
+                Mode::Reduced => response,
+                Mode::Spring => response.mul_f32(pace),
             };
-            axis.aim([target], response.mul_f32(pace), self.mode, now);
+            axis.aim([target], duration, self.mode, now);
         }
     }
 
@@ -652,6 +655,36 @@ mod tests {
             }
             assert!(body.settled(start + ms(1000)));
         }
+    }
+
+    #[test]
+    fn width_measurements_leave_the_other_axes_on_their_original_trajectory() {
+        let start = Instant::now();
+        let mut body = Body::new([100.0, 30.0, 12.0], Mode::Spring);
+        body.to([220.0, 60.0, 18.0], ms(150), start);
+        let reference = body.clone();
+        body.resize([240.0, 60.0, 18.0], ms(80), start + ms(40));
+        let at = start + ms(100);
+        assert_eq!(body.at(at)[1..], reference.at(at)[1..]);
+        assert_eq!(body.velocity(at)[1..], reference.velocity(at)[1..]);
+    }
+
+    #[test]
+    fn reduced_measurements_snap_without_extending_the_fade() {
+        let start = Instant::now();
+        let mut body = Body::new([100.0, 30.0, 12.0], Mode::Reduced);
+        body.to([220.0, 60.0, 18.0], ms(80), start);
+        let at = start + ms(60);
+        let target = [280.0, 60.0, 18.0];
+        body.resize(target, ms(80), at);
+        assert_eq!(body.at(at), target);
+        assert_eq!(body.velocity(at), [0.0; 3]);
+        assert_eq!(body.progress(start + ms(80)), 1.0);
+
+        // The heading lasts one response from the last changed measurement.
+        body.resize(target, ms(80), at + ms(40));
+        assert!(!body.settled(at + ms(79)));
+        assert!(body.settled(at + ms(80)));
     }
 
     // a leg turned around, or aimed elsewhere, at any point of its way starts from where it is, as fast as it moves

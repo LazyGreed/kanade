@@ -185,6 +185,52 @@ fn configured_timings_time_the_island() {
     assert!(!island.settled(MONITOR, now + ms(1_000) + EXPAND));
 }
 
+#[test]
+fn level_peek_uses_the_selected_segment_and_returns_to_the_interrupted_form() {
+    use crate::island::activity::{Device, Volume};
+    let start = Instant::now();
+    let level = fixture::persistent(Id::new(Kind::Volume, "speaker"), Priority::Ongoing)
+        .with_detail(Detail::Volume(Volume {
+            device: Device::Speaker,
+            percent: 70,
+            muted: false,
+        }));
+    for (segment, small) in [
+        (Segment::Primary, geometry::COMPACT),
+        (Segment::Satellite, geometry::SPLIT),
+    ] {
+        let mut island = IslandService::new();
+        island.post(level.clone(), start);
+        if segment == Segment::Satellite {
+            island.post(battery(), start);
+        }
+        let now = start + ms(1000);
+        assert_eq!(island.shape(MONITOR, now), small);
+        island.hover(MONITOR, true, true, now);
+        island.input(MONITOR, Input::Hover(segment), now);
+        let target = island.heading(MONITOR, now).unwrap();
+        assert_eq!(target.width, 268.0);
+        let content = island.get(MONITOR).content.target();
+        assert_eq!(island.compact_width(MONITOR, Some(content)), target.width);
+        assert_eq!(island.compact_width(MONITOR, None), geometry::COMPACT.width);
+        assert_eq!(island.under(MONITOR), Some(small));
+        let at = now + ms(40);
+        let moving = island.shape(MONITOR, at);
+        island.input(MONITOR, Input::Unhover, at);
+        assert_eq!(island.shape(MONITOR, at), moving);
+        assert_eq!(island.shape(MONITOR, at + ms(1000)), small);
+    }
+
+    let mut island = IslandService::new();
+    island.timings.motion = Mode::Reduced;
+    island.post(level, start);
+    island.input(MONITOR, Input::Hover(Segment::Primary), start);
+    assert_eq!(island.shape(MONITOR, start).width, 268.0);
+    let mut island = compact(start);
+    island.input(MONITOR, Input::Hover(Segment::Primary), start);
+    assert_eq!(island.heading(MONITOR, start), Some(geometry::PEEK));
+}
+
 // geometry is there at once, the content crossfades for the configured reduced-motion duration
 #[test]
 fn reduced_motion_snaps_the_shape_and_fades_the_content() {
@@ -339,6 +385,63 @@ fn a_size_reaim_uses_the_reloaded_motion_mode() {
     assert_eq!(island.shape(MONITOR, now).height, 300.0);
     assert_ne!(island.shape(MONITOR, now + ms(20)).height, 300.0);
     assert_eq!(island.shape(MONITOR, now + ms(2000)).height, 350.0);
+}
+
+#[test]
+fn playback_update_during_collapse_keeps_only_the_same_cover() {
+    let now = Instant::now();
+    let mut island = IslandService::new();
+    island.layout = "expanded";
+    let mut track = Track {
+        art: Some("cover".into()),
+        playing: true,
+        ..Track::default()
+    };
+    island.post(media().with_detail(Detail::Media(track.clone())), now);
+    island.input(MONITOR, Input::Open(Surface::Media), now);
+    let start = now + ms(1000);
+    island.input(MONITOR, Input::Collapse, start);
+    assert_eq!(island.presentation(MONITOR), Presentation::Peek);
+    let gap = (0..400)
+        .map(|step| start + ms(step))
+        .find(|at| island.content(MONITOR, *at) == [None, None])
+        .unwrap();
+    track.playing = false;
+    island.post(media().with_detail(Detail::Media(track.clone())), gap);
+    assert_eq!(island.content(MONITOR, gap), [None, None]);
+    assert_eq!(
+        island.media_peek(MONITOR, gap),
+        Some(&(media().id().clone(), track.clone()))
+    );
+    track.art = Some("replacement".into());
+    island.post(media().with_detail(Detail::Media(track)), gap);
+    assert!(island.media_peek(MONITOR, gap).is_none());
+}
+
+#[test]
+fn media_cover_survives_the_empty_handoff_and_stops_on_interruption() {
+    let now = Instant::now();
+    let mut island = IslandService::new();
+    let track = Track {
+        art: Some("cover".into()),
+        ..Track::default()
+    };
+    island.post(media().with_detail(Detail::Media(track.clone())), now);
+    island.input(MONITOR, Input::Hover(Segment::Primary), now);
+    let start = now + ms(1000);
+    assert_eq!(island.shape(MONITOR, start).width, geometry::PEEK.width);
+    island.input(MONITOR, Input::Click(Segment::Primary), start);
+    let gap = (0..400)
+        .map(|step| start + ms(step))
+        .find(|at| island.content(MONITOR, *at) == [None, None])
+        .unwrap();
+    assert_eq!(
+        island.media_peek(MONITOR, gap),
+        Some(&(media().id().clone(), track))
+    );
+    assert!(island.media_peek(MONITOR, start + ms(2000)).is_none());
+    island.input(MONITOR, Input::Open(Surface::Notifications), gap);
+    assert!(island.media_peek(MONITOR, gap).is_none());
 }
 
 // the old content fades out with the start of the morph, the new one in toward its end

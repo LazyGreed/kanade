@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::Instant;
 
+use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Button, Center, Color, Column, Cursor, Image, Padding, Parent, Rectangle, Row, Stack, Start,
@@ -18,7 +19,9 @@ use crate::island::motion::Mode;
 use crate::island::presentation::Presentation;
 use crate::look::Visualizer;
 use crate::sources::media::{self, Control};
+use crate::sources::pulse::Audio;
 use crate::sources::{playback, spectrum};
+use crate::surfaces::slider::clamp_fraction;
 use crate::theme::{self, ThemeRoles};
 
 use super::forms::sized;
@@ -114,32 +117,105 @@ fn peek_button(
     }
 }
 
-pub(super) fn media_peek(change: Change, _now: Instant) -> Rectangle {
-    let shape = shape(Presentation::Peek);
-    let art = shape.height - 14.0;
-    let lead = 12.0;
-    let right = 12.0;
-    let slots = peek_slots(shape.width - lead - right - art - 2.0 * PEEK_GAP);
-    let mut row = children![change.art(art, theme::radius::ART_PEEK), peek_lines(change)];
-    if !slots.is_empty()
-        && let Some((target, mut controls)) = media::peek(change.to)
+fn peek_volume() -> Rectangle {
+    let audio = Audio::read();
+    let muted = audio.muted();
+    let icon = if muted {
+        Icon::SpeakerMuted
+    } else {
+        Icon::Speaker(audio.volume())
+    };
+    Rectangle::new()
+        .width(PEEK_BUTTON)
+        .height(PEEK_BUTTON)
+        .identity(("peek-mute", muted))
+        .align_child(Center, Center)
+        .cursor(Cursor::Pointer)
+        .semantics(|| Semantics::new(Role::Toggle, "mute").checked(muted))
+        .on_click(|button| {
+            if button == Button::Left && crate::modules::on("audio") {
+                Audio::toggle_mute();
+            }
+        })
+        .child(icon.on(16.0, theme::island().on_surface))
+}
+
+fn peek_timeline(peek: &media::PeekControls, width: f32, ink: Color, now: Instant) -> Rectangle {
+    let timeline = peek.timeline;
+    let fraction = timeline.fraction(now);
+    let enabled = peek.can_seek && !timeline.length.is_zero();
+    if timeline.rate > 0.0
+        && fraction < 1.0
+        && !timeline.length.is_zero()
+        && config::get().island.motion != Mode::Reduced
     {
+        request_frame();
+    }
+    let target = peek.target.clone();
+    let rail = Rectangle::new()
+        .width(width)
+        .height(14.0)
+        .identity(("peek-timeline", &target, timeline.length, enabled))
+        .align_child(Start, Center)
+        .semantics(|| {
+            Semantics::new(Role::Slider, "timeline")
+                .level(fraction)
+                .disabled(!enabled)
+        })
+        .on_click(|_| {})
+        .child(super::bar(width, fraction, ink));
+    if !enabled {
+        return rail.opacity(theme::DISABLED);
+    }
+    rail.cursor(Cursor::Pointer).on_drag(move |point| {
+        let at = clamp_fraction(point.x / width);
+        media::peek_seek(target.clone(), timeline.length.mul_f64(f64::from(at)));
+    })
+}
+
+pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rectangle {
+    let shape = shape(Presentation::Peek);
+    let art = shape.height - 2.0 * super::artwork::TOP;
+    let lead = super::artwork::LEAD;
+    let right = 12.0;
+    let room = shape.width - lead - right - art - 2.0 * PEEK_GAP;
+    let slots = peek_slots(room);
+    let mut row = children![change.art_slot(art, theme::radius::ART_PEEK, shared_art)];
+    if !slots.is_empty()
+        && let Some(mut peek) = media::peek(change.to)
+    {
+        let volume = room >= 96.0 + 4.0 * PEEK_BUTTON && crate::modules::on("audio");
+        let width = room - (slots.len() + usize::from(volume)) as f32 * PEEK_BUTTON;
+        let timeline = peek_timeline(&peek, width, change.accent(), now);
+        row.push(Box::new(
+            Column::new(children![peek_lines(change), timeline]).width(Parent),
+        ));
         let toggle = if change.to.playing {
             (Icon::Pause, "pause")
         } else {
             (Icon::Play, "play")
         };
         let icons = [(Icon::Previous, "previous"), toggle, (Icon::Next, "next")];
-        let buttons = slots
+        let mut buttons: Vec<Box<dyn Widget>> = slots
             .map(|i| {
                 let (icon, name) = icons[i];
-                Box::new(peek_button(target.clone(), controls[i].take(), icon, name))
-                    as Box<dyn Widget>
+                Box::new(peek_button(
+                    peek.target.clone(),
+                    peek.buttons[i].take(),
+                    icon,
+                    name,
+                )) as Box<dyn Widget>
             })
             .collect();
+        if volume {
+            buttons.push(Box::new(peek_volume()));
+        }
         row.push(Box::new(Row::new(buttons).align(Center)));
-    } else if !slots.is_empty() {
-        row.push(Box::new(state(change, change.accent())));
+    } else {
+        row.push(Box::new(peek_lines(change)));
+        if !slots.is_empty() {
+            row.push(Box::new(state(change, change.accent())));
+        }
     }
 
     sized(Presentation::Peek)
@@ -206,6 +282,14 @@ impl<'a> Change<'a> {
                 rise: 1.0,
                 bars,
             },
+        }
+    }
+
+    pub(crate) fn art_slot(self, side: f32, radius: f32, shared: bool) -> Stack {
+        if shared {
+            Stack::new(Vec::new()).width(side).height(side)
+        } else {
+            self.art(side, radius)
         }
     }
 
@@ -287,6 +371,7 @@ fn cover(track: &Track, side: f32, radius: f32, zoom: f32) -> Stack {
         radius,
         &roles,
         zoom,
+        crate::surfaces::media::ART,
     )
 }
 
@@ -307,6 +392,7 @@ pub(crate) fn tile(
         radius,
         roles,
         1.0,
+        side,
     )
 }
 
@@ -317,6 +403,7 @@ fn tile_with(
     radius: f32,
     roles: &ThemeRoles,
     zoom: f32,
+    decode_side: f32,
 ) -> Stack {
     let tile = Rectangle::new()
         .width(side)
@@ -330,8 +417,8 @@ fn tile_with(
     let mut layers = children![tile];
 
     if let Some(path) = picture {
-        // decoded at twice its size, crisp at scale 2, and the cache keeps no full-size covers
-        let pixels = (side * 2.0) as u32;
+        // One cache key throughout the morph, including both endpoint tiles.
+        let pixels = (decode_side * 2.0) as u32;
 
         let image = Rectangle::new()
             .width(side)
@@ -557,6 +644,22 @@ mod tests {
     use super::*;
     use kanade_runtime::{Size, Widget};
     use std::time::Duration;
+
+    #[test]
+    fn media_peek_keeps_the_full_transport_and_title_beside_the_cover() {
+        let side = crate::island::geometry::PEEK.height - 2.0 * super::super::artwork::TOP;
+        let width = crate::island::geometry::PEEK.width;
+        let room = width - super::super::artwork::LEAD - 12.0 - side - 2.0 * PEEK_GAP;
+        assert_eq!(peek_slots(room), 0..3);
+        assert!(room - 4.0 * PEEK_BUTTON >= 96.0);
+        let track = Track::default();
+        let change = Change::of(&track, None, Instant::now());
+        for shared in [false, true] {
+            let slot = change.art_slot(side, theme::radius::ART_PEEK, shared);
+            assert_eq!(Widget::width(&slot), Size::Fixed(side));
+            assert_eq!(Widget::height(&slot), Size::Fixed(side));
+        }
+    }
 
     #[test]
     fn peek_gives_up_skips_before_squeezing_the_title() {

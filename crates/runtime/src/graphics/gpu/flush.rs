@@ -16,6 +16,7 @@ use super::{Gpu, texture};
  */
 thread_local! {
     static PATHS: RefCell<Paths<Renderer>> = const { RefCell::new(Paths::new()) };
+    static ON_PREWARM: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 struct Paths<T> {
@@ -79,6 +80,12 @@ impl<T: Send + 'static> Paths<T> {
         self.renderer.get_or_insert_with(fallback)
     }
 
+    // First use takes the receiver. Keep the worker handle so a late draw still
+    // joins an unfinished build before constructing a replacement.
+    fn discard_prewarm(&mut self) -> bool {
+        self.result.take().is_some()
+    }
+
     fn release(&mut self) {
         self.renderer = None;
         // Disconnect even an unfinished build. Only a later draw waits for it to
@@ -98,6 +105,9 @@ pub(super) fn after_present(device: &Device) {
             }
         }) {
             crate::memory::pool_used();
+            if let Some(schedule) = ON_PREWARM.take() {
+                schedule();
+            }
         }
     });
 }
@@ -107,6 +117,14 @@ pub(super) fn release_pool() {
 }
 
 impl Gpu {
+    pub(crate) fn on_prewarm(schedule: impl FnOnce() + 'static) {
+        ON_PREWARM.set(Some(Box::new(schedule)));
+    }
+
+    pub(crate) fn discard_prewarm() -> bool {
+        PATHS.with_borrow_mut(Paths::discard_prewarm)
+    }
+
     // vello always clears what it draws into, so it draws apart and the result is laid on top
     pub(super) fn paint(&mut self, scene: &mut Scene, canvas: &Texture, size: (u32, u32)) {
         // the same place in the frame usually gets the same scene as last frame
@@ -264,6 +282,26 @@ mod tests {
         let (send, start) = mpsc::channel();
         assert!(paths.after_present(|| move || start.recv().ok()));
         paths.release();
+        send.send(1).unwrap();
+        assert_eq!(*paths.get(|| 2), 2);
+    }
+
+    #[test]
+    fn prewarm_timeout_keeps_a_motionless_visits_renderer() {
+        let mut paths = Paths::new();
+        assert!(paths.after_present(|| || Some(1)));
+        assert_eq!(*paths.get(|| unreachable!()), 1);
+        assert!(!paths.discard_prewarm());
+        assert_eq!(*paths.get(|| unreachable!()), 1);
+    }
+
+    #[test]
+    fn prewarm_timeout_disconnects_only_once_before_lazy_recreation() {
+        let mut paths = Paths::new();
+        let (send, start) = mpsc::channel();
+        assert!(paths.after_present(|| move || start.recv().ok()));
+        assert!(paths.discard_prewarm());
+        assert!(!paths.discard_prewarm());
         send.send(1).unwrap();
         assert_eq!(*paths.get(|| 2), 2);
     }

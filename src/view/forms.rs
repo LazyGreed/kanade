@@ -42,6 +42,7 @@ pub(super) fn surface(
     content: &Content,
     island: &IslandService,
     now: Instant,
+    shared_art: bool,
 ) -> Option<Rectangle> {
     let Presentation::Expanded(surface) = content.presentation else {
         return None;
@@ -56,6 +57,7 @@ pub(super) fn surface(
             island.visit(),
             island.held(monitor),
             now,
+            shared_art,
         )),
         Surface::Notifications => Some(surfaces::notifications::surface(
             monitor,
@@ -160,7 +162,9 @@ pub(super) fn split(
 
     let mut segments: Vec<Box<dyn Widget>> = Vec::new();
 
-    if let Some(form) = small_form(island, &leading, track, now).or_else(|| placeholder(&leading)) {
+    if let Some(form) =
+        small_form(island, &leading, track, now, false).or_else(|| placeholder(&leading))
+    {
         let (x, y) = at(swap * along, 0.0);
 
         segments.push(Box::new(form.translate(x, y)));
@@ -234,6 +238,7 @@ pub(super) fn small_form(
     content: &Content,
     track: Option<&Dissolve<Track>>,
     now: Instant,
+    shared_art: bool,
 ) -> Option<Rectangle> {
     let detail = content.activity.as_ref().map(Activity::detail);
     let progress = content
@@ -246,7 +251,7 @@ pub(super) fn small_form(
             Some(media_compact(Change::of(shown, track, now), now))
         }
         (Presentation::Peek, Some(Detail::Media(shown))) => {
-            Some(media_peek(Change::of(shown, track, now), now))
+            Some(media_peek(Change::of(shown, track, now), now, shared_art))
         }
         (Presentation::Compact, Some(Detail::Notification(toast))) => {
             Some(toast_compact(toast, critical(content)))

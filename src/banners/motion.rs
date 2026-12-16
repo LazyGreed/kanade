@@ -27,7 +27,9 @@ struct Card {
     depth: Spring<1>,
     height: Spring<1>,
     slide: Spring<1>,
-    dragged: bool,
+    drag_origin: f32,
+    pressed: Option<Instant>,
+    drag_delta: Option<f32>,
     expanded: bool,
     leaving: bool,
 }
@@ -74,17 +76,25 @@ impl Motion {
         }
     }
 
+    pub(super) fn begin_drag(&mut self, key: (u32, u64), now: Instant) {
+        if let Some(card) = self.current(key) {
+            card.pressed = Some(now);
+            card.drag_origin = card.slide.at(now)[0];
+            card.drag_delta = None;
+            card.slide = Spring::new([card.drag_origin], card.out.mode());
+        }
+    }
+
     pub fn drag(&mut self, key: (u32, u64), dx: f32, dy: f32) {
         if let Some(card) = self.current(key) {
-            card.dragged |= dx.hypot(dy) >= 6.0;
-            if card.dragged {
-                let shift = if dx.abs() >= dy.abs() * 2.0 {
-                    dx.clamp(-super::WIDTH * 0.7, super::WIDTH * 0.7)
-                } else {
-                    0.0
-                };
-                card.slide = Spring::new([shift], card.out.mode());
+            if card.drag_delta.is_none() && dx.hypot(dy) < 6.0 {
+                return;
             }
+            let delta = if dx.abs() >= dy.abs() * 2.0 { dx } else { 0.0 };
+            card.drag_delta = Some(delta);
+            let limit = super::DRAG_LIMIT;
+            let shift = (card.drag_origin + delta).clamp(-limit, limit);
+            card.slide = Spring::new([shift], card.out.mode());
         }
     }
 
@@ -97,11 +107,21 @@ impl Motion {
         now: Instant,
     ) -> Option<bool> {
         let card = self.current(key)?;
-        if !std::mem::take(&mut card.dragged) {
-            return None;
-        }
+        let delta = card.drag_delta.take();
+        card.drag_origin = 0.0;
         let shift = card.slide.at(now)[0];
-        let dismiss = released && shift.abs() >= 64.0;
+        // An interrupted cancellation may already be beyond the dismissal threshold.
+        // A short flick needs deliberate travel and speed from this press alone.
+        let elapsed = card
+            .pressed
+            .take()
+            .map(|start| now.saturating_duration_since(start).as_secs_f32());
+        let dismiss = released
+            && delta.is_some_and(|dx| {
+                let flick =
+                    dx.abs() >= 28.0 && elapsed.is_some_and(|s| s > 0.0 && dx.abs() >= 850.0 * s);
+                dx * shift > 0.0 && (shift.abs() >= 64.0 || flick)
+            });
         let timings = config.animation_timings();
         if dismiss {
             card.slide
@@ -110,7 +130,7 @@ impl Motion {
             card.slide.damp(timings.damping);
             card.slide.to([0.0], timings.surface_change, now);
         }
-        Some(dismiss)
+        delta.map(|_| dismiss)
     }
 
     /*
@@ -142,6 +162,8 @@ impl Motion {
                 card.depth = Spring::new(card.depth.at(now), motion);
                 card.height = Spring::new(card.height.at(now), motion);
                 card.slide = Spring::new([0.0], motion);
+                card.drag_origin = 0.0;
+                card.pressed = None;
             }
         }
 
@@ -154,6 +176,11 @@ impl Motion {
                 if card.slide.target()[0].abs() == super::WIDTH {
                     // Hold the entrance pose during a sideways exit.
                     card.out = Spring::new(card.out.at(now), motion);
+                    continue;
+                }
+                // A burst can be withdrawn before a delayed entrance even starts.
+                if card.out.at(now)[0] == 0.0 {
+                    card.out = Spring::new([0.0], motion);
                     continue;
                 }
                 // going, it never swings back out of the Island
@@ -173,6 +200,7 @@ impl Motion {
             .cloned()
             .collect();
         let mut slot = 0.0;
+        let mut stagger = std::time::Duration::ZERO;
 
         for (index, banner) in shown.iter().enumerate() {
             let height = height(banner);
@@ -182,8 +210,15 @@ impl Motion {
                     let mut card = card.clone();
 
                     if card.banner.version != banner.version || card.leaving {
-                        card.slide = Spring::new([0.0], motion);
-                        card.dragged = false;
+                        if card.leaving && card.slide.at(now)[0] != 0.0 {
+                            card.slide.damp(CRITICAL);
+                            card.slide.to([0.0], timings.surface_change, now);
+                        } else {
+                            card.slide = Spring::new([0.0], motion);
+                        }
+                        card.pressed = None;
+                        card.drag_origin = 0.0;
+                        card.drag_delta = None;
                     }
                     if card.banner.version != banner.version {
                         card.expanded = false;
@@ -204,12 +239,15 @@ impl Motion {
                         card.out.to([OUT], timings.expand, now);
                     }
 
+                    // Match depth and displacement on stack changes. A resize alone
+                    // follows the height spring so the gap stays constant.
+                    let displaced = card.depth.target() != [depth_target];
                     if card.slot.target() != [slot] {
-                        card.slot.damp(damping);
+                        card.slot.damp(if displaced { CRITICAL } else { damping });
                         card.slot.to([slot], timings.surface_change, now);
                     }
 
-                    if card.depth.target() != [depth_target] {
+                    if displaced {
                         card.depth.damp(CRITICAL);
                         card.depth.to([depth_target], timings.surface_change, now);
                     }
@@ -221,7 +259,8 @@ impl Motion {
                     let mut out = Spring::new([0.0], motion);
                     out.damp(damping);
                     if motion == Mode::Spring {
-                        out.to([OUT], timings.expand, now);
+                        out.to([OUT], timings.expand, now + stagger);
+                        stagger += timings.expand / 8;
                     } else {
                         out = Spring::new([OUT], motion);
                     }
@@ -234,7 +273,9 @@ impl Motion {
                         depth: Spring::new([depth_target], motion),
                         height: Spring::new([height], motion),
                         slide: Spring::new([0.0], motion),
-                        dragged: false,
+                        drag_origin: 0.0,
+                        pressed: None,
+                        drag_delta: None,
                         expanded: false,
                         leaving: false,
                     }
@@ -310,6 +351,55 @@ mod tests {
     }
 
     #[test]
+    fn burst_staggers_once_and_withdraws_pending_cards_without_a_tail() {
+        let config = config::Config::default();
+        let now = Instant::now();
+        let step = config.animation_timings().expand / 8;
+        let mut motion = Motion::default();
+        let shown = [sample_banner(1), sample_banner(2), sample_banner(3)];
+        motion.follow(&shown, |_| 80.0, 8.0, &config, now);
+        let first = motion.placed(now + step);
+        assert!(first[0].out > 0.0);
+        assert_eq!(first[1].out, 0.0);
+        motion.follow(&shown[..2], |_| 80.0, 8.0, &config, now + step);
+        let next = motion.placed(now + step * 2);
+        assert_eq!(next.len(), 2);
+        assert!(next[0].out > next[1].out && next[1].out > 0.0);
+        assert!(!motion.moving(now + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn only_a_quick_short_swipe_flicks_and_restoring_it_preserves_position() {
+        let config = config::Config::default();
+        let now = Instant::now();
+        let shown = [sample_banner(1)];
+        let mut motion = Motion::default();
+        motion.follow(&shown, |_| 80.0, 8.0, &config, now);
+        let key = (1, 0);
+        for (seconds, millis, dismiss) in [(2, 200, false), (4, 35, true)] {
+            let press = now + Duration::from_secs(seconds);
+            motion.begin_drag(key, press);
+            motion.drag(key, -40.0, 0.0);
+            let release = press + Duration::from_millis(millis);
+            assert_eq!(motion.finish(key, true, &config, release), Some(dismiss));
+            if dismiss {
+                motion.follow(&[], |_| 80.0, 8.0, &config, release);
+                let reverse = release + config.animation_timings().collapse;
+                let x = motion.placed(reverse)[0].slide;
+                assert!(x < -super::super::DRAG_LIMIT);
+                motion.follow(&shown, |_| 80.0, 8.0, &config, reverse);
+                let restored = &motion.placed(reverse)[0];
+                assert_eq!(restored.slide, x);
+                assert!(!super::super::takes_input(restored));
+                let end = reverse + Duration::from_secs(2);
+                assert!(super::super::takes_input(&motion.placed(end)[0]));
+                assert_eq!(motion.placed(end)[0].slide, 0.0);
+                assert!(!motion.moving(end));
+            }
+        }
+    }
+
+    #[test]
     fn swipes_consume_drags_return_or_continue_from_release_and_settle() {
         let config = config::Config::default();
         let now = Instant::now();
@@ -346,6 +436,37 @@ mod tests {
     }
 
     #[test]
+    fn regrab_holds_the_returning_card_and_tracks_press_relative_motion() {
+        let config = config::Config::default();
+        let now = Instant::now();
+        let mut motion = Motion::default();
+        motion.follow(&[sample_banner(1)], |_| 80.0, 8.0, &config, now);
+        let key = (1, 0);
+        motion.begin_drag(key, now);
+        motion.drag(key, 122.0, 0.0);
+        assert_eq!(motion.finish(key, false, &config, now), Some(false));
+
+        let grab = now + Duration::from_millis(10);
+        let origin = motion.placed(grab)[0].slide;
+        assert!(origin > 64.0 && origin < 122.0);
+        motion.begin_drag(key, grab);
+        let held = grab + Duration::from_millis(50);
+        motion.drag(key, 2.0, 0.0);
+        assert_eq!(motion.placed(held)[0].slide, origin);
+        motion.drag(key, 10.0, 0.0);
+        assert_eq!(motion.placed(held)[0].slide, origin + 10.0);
+        motion.drag(key, -8.0, 0.0);
+        assert_eq!(motion.placed(held)[0].slide, origin - 8.0);
+        motion.drag(key, 0.0, 0.0);
+        assert_eq!(motion.placed(held)[0].slide, origin);
+        assert_eq!(motion.finish(key, true, &config, held), Some(false));
+
+        motion.begin_drag(key, held);
+        assert_eq!(motion.finish(key, true, &config, held), None);
+        assert_eq!(motion.placed(held + Duration::from_secs(2))[0].slide, 0.0);
+    }
+
+    #[test]
     fn expansion_reflows_with_height_and_replacement_cancels_input() {
         let config = config::Config::default();
         let now = Instant::now();
@@ -362,6 +483,8 @@ mod tests {
         shown[0].version = 1;
         assert!(!motion.expanded(&shown[0]));
         motion.follow(&shown, |_| 80.0, 8.0, &config, now);
+        motion.begin_drag((1, 0), now);
+        motion.drag((1, 0), 122.0, 0.0);
         assert_eq!(motion.finish((1, 0), true, &config, now), None);
         assert_eq!(motion.placed(now)[0].slide, 0.0);
         assert!(!motion.placed(now)[0].expanded);
@@ -385,6 +508,7 @@ mod tests {
         motion.follow(&shown, |_| 80.0, 8.0, &config, now);
         assert_eq!(motion.placed(now)[0].out, 1.0);
         assert!(!motion.moving(now));
+        motion.begin_drag((1, 0), now);
         motion.drag((1, 0), 40.0, 0.0);
         motion.follow(&shown, |_| 80.0, 8.0, &config, now);
         assert_eq!(motion.placed(now)[0].slide, 40.0);

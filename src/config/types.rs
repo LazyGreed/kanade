@@ -511,9 +511,21 @@ impl Config {
     // only transitions scale; the pointer's hover and leave delays keep their meaning
     pub fn animation_timings(&self) -> Timings {
         let mut timings = self.island;
-        timings.expand = self.animation_duration(timings.expand);
-        timings.surface_change = self.animation_duration(timings.surface_change);
-        timings.collapse = self.animation_duration(timings.collapse);
+        // Give the critically damped spring more travel time. Playful reaches
+        // the target sooner to leave room for its longer rebound.
+        let response = match timings.motion {
+            Mode::Reduced => 1.0,
+            Mode::Spring => match Bounce::of(timings.damping) {
+                Bounce::Bouncy => 1.0,
+                Bounce::Smooth => 1.15,
+                Bounce::Snappy => 0.8,
+                Bounce::Playful => 0.9,
+            },
+        };
+        let transition = |duration: Duration| self.animation_duration(duration.mul_f64(response));
+        timings.expand = transition(timings.expand);
+        timings.surface_change = transition(timings.surface_change);
+        timings.collapse = transition(timings.collapse);
         timings.reduced_fade = self.animation_duration(REDUCED_FADE);
         timings
     }
@@ -1172,5 +1184,49 @@ impl Location {
             Value::Float(self.latitude),
             Value::Float(self.longitude),
         ])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spring_character_scales_only_normal_transitions_at_the_selected_speed() {
+        let ms = Duration::from_millis;
+        let mut config = Config {
+            animation_speed: 200,
+            island: Timings {
+                expand: ms(200),
+                surface_change: ms(240),
+                collapse: ms(160),
+                ..Timings::default()
+            },
+            ..Config::default()
+        };
+        for (bounce, expand, change, collapse) in [
+            (Bounce::Bouncy, 100, 120, 80),
+            (Bounce::Smooth, 115, 138, 92),
+            (Bounce::Snappy, 80, 96, 64),
+            (Bounce::Playful, 90, 108, 72),
+        ] {
+            config.island.damping = bounce.damping();
+            config.island.motion = Mode::Spring;
+            assert_eq!(
+                config.animation_timings(),
+                Timings {
+                    expand: ms(expand),
+                    surface_change: ms(change),
+                    collapse: ms(collapse),
+                    reduced_fade: ms(40),
+                    ..config.island
+                }
+            );
+
+            config.island.motion = Mode::Reduced;
+            let reduced = config.animation_timings();
+            assert_eq!(reduced.expand, ms(100));
+            assert_eq!(reduced.for_motion(reduced.expand), ms(40));
+        }
     }
 }

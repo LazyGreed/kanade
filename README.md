@@ -16,11 +16,11 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## Things to try in 0.1.7
+## Things to try in 0.1.8
 
-- Zoom the [overview](docs/wiki/Overview.md), drag a column into place or drop a window on the close target where supported.
-- Swap tiles in [Quick Settings](docs/wiki/Quick-Settings.md) or choose a microphone for one recording app.
-- Try `files:qbr` in the [Launcher](docs/wiki/Launcher.md) to find a recent file named *Quarterly Budget Report.pdf*. Swipe a [notification](docs/wiki/Notifications.md) until **Dismiss** appears.
+- Choose **Expand timers** in the [Island layout](docs/wiki/Island.md#layout). Start a timer while music plays and scroll between the two.
+- Try **Notebook** on one [display](docs/wiki/Settings.md#displays). Preview a theme in [Theme Studio](docs/wiki/Appearance.md#theme-studio) and export it without changing your desktop.
+- Press Ctrl+N in [Clipboard](docs/wiki/Clipboard.md) to cycle through pin collections, or join a [meeting](docs/wiki/Calendar.md) from its reminder.
 
 To customize your desktop, [edit the palette](docs/wiki/Appearance.md#edit-the-palette), arrange [Desk widgets](docs/wiki/Desk.md), set the [lock screen clock](docs/wiki/Lock.md), preview [wallpapers](docs/wiki/Wallpapers.md) or bind [touchpad gestures](docs/wiki/Gestures.md).
 

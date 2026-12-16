@@ -225,7 +225,7 @@ pub const PAGES: &[Page] = &[
         name: "appearance",
         title: "Appearance",
         summary: "Choose a profile, schedule light and dark mode, or set your own colors and corners.",
-        group: "Shell",
+        group: "Everyday",
         icon: Icon::Palette,
         sections: &[
             Section {
@@ -284,10 +284,165 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
+        name: "displays",
+        title: "Displays",
+        summary: "Arrange monitors and adjust resolution, scale and orientation.",
+        group: "Everyday",
+        icon: Icon::Capture,
+        sections: &[Section {
+            title: "Monitors",
+            rows: &[Row::Outputs],
+        }],
+    },
+    Page {
+        name: "notifications",
+        title: "Notifications & privacy",
+        summary: "Choose notification sounds, banner styles and privacy indicators.",
+        group: "Everyday",
+        icon: Icon::Bell,
+        sections: &[
+            Section {
+                title: "Banners",
+                rows: &[Row::Key("banners.entrance")],
+            },
+            Section {
+                title: "Sound",
+                rows: &[
+                    Row::Key("notifications.sound"),
+                    Row::Key("notifications.sound_file"),
+                    Row::Key("notifications.sound_volume"),
+                    Row::Key("notifications.sound_low"),
+                    Row::Key("notifications.sound_normal"),
+                    Row::Key("notifications.sound_critical"),
+                ],
+            },
+            Section {
+                title: "Rules",
+                rows: &[Row::Key("notifications.rules")],
+            },
+            Section {
+                title: "Quiet",
+                rows: &[Row::Key("notifications.fullscreen_silence")],
+            },
+            Section {
+                title: "Privacy",
+                rows: &[
+                    Row::Key("privacy.indicators"),
+                    Row::Key("clipboard.exclude"),
+                ],
+            },
+            Section {
+                title: "Dictation",
+                rows: &[Row::Key("dictate.insert"), Row::Key("dictate.never_in")],
+            },
+            Section {
+                title: "Screenshots",
+                rows: &[Row::Key("capture.annotate")],
+            },
+            Section {
+                title: "Screen recording",
+                rows: &[
+                    Row::Key("recording.quality"),
+                    Row::Key("recording.encoder"),
+                    Row::Key("recording.device"),
+                ],
+            },
+            Section {
+                title: "Live Activities",
+                rows: &[Row::Key("live.stale")],
+            },
+        ],
+    },
+    Page {
+        name: "power",
+        title: "Power & night light",
+        summary: "Set battery alerts, choose how to control brightness and schedule night light.",
+        group: "Everyday",
+        icon: Icon::Sunset,
+        sections: &[
+            Section {
+                title: "Battery",
+                rows: &[
+                    Row::Key("battery.low"),
+                    Row::Key("battery.critical"),
+                    Row::Key("battery.critical_action"),
+                ],
+            },
+            Section {
+                title: "Brightness",
+                rows: &[Row::Key("brightness.backend")],
+            },
+            Section {
+                title: "Night light",
+                rows: &[
+                    Row::Key("night-light.mode"),
+                    Row::Key("night-light.temperature"),
+                    Row::Key("night-light.sunset"),
+                    Row::Key("night-light.sunrise"),
+                ],
+            },
+            Section {
+                title: "Controls",
+                rows: &[Row::Key("controls.tiles")],
+            },
+            Section {
+                title: "Focus",
+                rows: &[
+                    Row::Key("focus.dnd"),
+                    Row::Key("focus.caffeine"),
+                    Row::Key("focus.night_light"),
+                ],
+            },
+        ],
+    },
+    Page {
+        name: "data",
+        title: "Wallpaper, calendar & weather",
+        summary: "Choose wallpapers, connect calendars and set your weather location.",
+        group: "Desktop",
+        icon: Icon::Data,
+        sections: &[
+            Section {
+                title: "Wallpaper",
+                rows: &[
+                    Row::Key("wallpaper.directory"),
+                    Row::Key("wallpaper.density"),
+                    Row::Key("wallpaper.collections"),
+                    Row::Key("wallpaper.per_monitor"),
+                    Row::Key("wallpaper.moving"),
+                    Row::Key("wallpaper.parallax"),
+                    Row::Key("wallpaper.gradient"),
+                    Row::Key("wallpaper.glow"),
+                    Row::Key("wallpaper.transition"),
+                    Row::Key("wallpaper.transition_duration"),
+                ],
+            },
+            Section {
+                title: "Calendar",
+                rows: &[
+                    Row::Key("calendar.week_start"),
+                    Row::Key("calendar.paths"),
+                    Row::Key("calendar.reminder"),
+                    Row::Key("calendar.subscriptions"),
+                    Row::Key("calendar.subscription_interval"),
+                ],
+            },
+            Section {
+                title: "Weather",
+                rows: &[
+                    Row::Place,
+                    Row::Key("weather.location"),
+                    Row::Key("weather.place"),
+                    Row::Key("weather.units"),
+                ],
+            },
+        ],
+    },
+    Page {
         name: "shell",
-        title: "Shell",
+        title: "Desktop layout",
         summary: "Show the Island and Dock separately or in one window.",
-        group: "Shell",
+        group: "Desktop",
         icon: Icon::Sliders,
         sections: &[
             Section {
@@ -307,7 +462,7 @@ pub const PAGES: &[Page] = &[
         name: "island",
         title: "Island",
         summary: "Position the Island in Separate mode and choose what it shows.",
-        group: "Shell",
+        group: "Desktop",
         icon: Icon::Island,
         sections: &[
             Section {
@@ -318,12 +473,12 @@ pub const PAGES: &[Page] = &[
                 }],
             },
             Section {
+                title: "Activities",
+                rows: &[Row::Key("island.layout")],
+            },
+            Section {
                 title: "Size",
-                rows: &[
-                    Row::Key("island.layout"),
-                    Row::Key("island.width"),
-                    Row::Key("island.height"),
-                ],
+                rows: &[Row::Key("island.width"), Row::Key("island.height")],
             },
             Section {
                 title: "Presence",
@@ -387,7 +542,7 @@ pub const PAGES: &[Page] = &[
         name: "dock",
         title: "Dock",
         summary: "Position the Dock in Separate mode and adjust how its icons move.",
-        group: "Shell",
+        group: "Desktop",
         icon: Icon::Dock,
         sections: &[
             Section {
@@ -419,7 +574,7 @@ pub const PAGES: &[Page] = &[
         name: "motion",
         title: "Motion & timing",
         summary: "Adjust animation speed and how quickly the Island responds.",
-        group: "Experience",
+        group: "Desktop",
         icon: Icon::Pulse,
         sections: &[
             Section {
@@ -451,69 +606,10 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
-        name: "notifications",
-        title: "Notifications & privacy",
-        summary: "Choose notification sounds, banner styles and privacy indicators.",
-        group: "Experience",
-        icon: Icon::Bell,
-        sections: &[
-            Section {
-                title: "Banners",
-                rows: &[Row::Key("banners.entrance")],
-            },
-            Section {
-                title: "Sound",
-                rows: &[
-                    Row::Key("notifications.sound"),
-                    Row::Key("notifications.sound_file"),
-                    Row::Key("notifications.sound_volume"),
-                    Row::Key("notifications.sound_low"),
-                    Row::Key("notifications.sound_normal"),
-                    Row::Key("notifications.sound_critical"),
-                ],
-            },
-            Section {
-                title: "Rules",
-                rows: &[Row::Key("notifications.rules")],
-            },
-            Section {
-                title: "Quiet",
-                rows: &[Row::Key("notifications.fullscreen_silence")],
-            },
-            Section {
-                title: "Privacy",
-                rows: &[
-                    Row::Key("privacy.indicators"),
-                    Row::Key("clipboard.exclude"),
-                ],
-            },
-            Section {
-                title: "Dictation",
-                rows: &[Row::Key("dictate.insert"), Row::Key("dictate.never_in")],
-            },
-            Section {
-                title: "Screenshots",
-                rows: &[Row::Key("capture.annotate")],
-            },
-            Section {
-                title: "Screen recording",
-                rows: &[
-                    Row::Key("recording.quality"),
-                    Row::Key("recording.encoder"),
-                    Row::Key("recording.device"),
-                ],
-            },
-            Section {
-                title: "Live Activities",
-                rows: &[Row::Key("live.stale")],
-            },
-        ],
-    },
-    Page {
         name: "timer",
         title: "Timer",
         summary: "Set how long you work and rest during each Pomodoro cycle.",
-        group: "Experience",
+        group: "Focus",
         icon: Icon::Stopwatch,
         sections: &[Section {
             title: "Pomodoro",
@@ -529,7 +625,7 @@ pub const PAGES: &[Page] = &[
         name: "screen-time",
         title: "Screen time",
         summary: "Set a daily focus limit and choose whether to save window titles.",
-        group: "Experience",
+        group: "Focus",
         icon: Icon::Focus,
         sections: &[Section {
             title: "Today",
@@ -540,106 +636,10 @@ pub const PAGES: &[Page] = &[
         }],
     },
     Page {
-        name: "modules",
-        title: "Modules",
-        summary: "Choose which modules run when Kanade restarts. The Island core stays on.",
-        group: "System",
-        icon: Icon::Grid,
-        sections: &[Section {
-            title: "",
-            rows: &[Row::Key(MODULES)],
-        }],
-    },
-    Page {
-        name: "data",
-        title: "Data",
-        summary: "Choose wallpapers, connect calendars and set your weather location.",
-        group: "System",
-        icon: Icon::Data,
-        sections: &[
-            Section {
-                title: "Wallpaper",
-                rows: &[
-                    Row::Key("wallpaper.directory"),
-                    Row::Key("wallpaper.density"),
-                    Row::Key("wallpaper.collections"),
-                    Row::Key("wallpaper.per_monitor"),
-                    Row::Key("wallpaper.moving"),
-                    Row::Key("wallpaper.parallax"),
-                    Row::Key("wallpaper.gradient"),
-                    Row::Key("wallpaper.glow"),
-                    Row::Key("wallpaper.transition"),
-                    Row::Key("wallpaper.transition_duration"),
-                ],
-            },
-            Section {
-                title: "Calendar",
-                rows: &[
-                    Row::Key("calendar.week_start"),
-                    Row::Key("calendar.paths"),
-                    Row::Key("calendar.reminder"),
-                    Row::Key("calendar.subscriptions"),
-                    Row::Key("calendar.subscription_interval"),
-                ],
-            },
-            Section {
-                title: "Weather",
-                rows: &[
-                    Row::Place,
-                    Row::Key("weather.location"),
-                    Row::Key("weather.place"),
-                    Row::Key("weather.units"),
-                ],
-            },
-        ],
-    },
-    Page {
-        name: "power",
-        title: "Power & night light",
-        summary: "Set battery alerts, choose how to control brightness and schedule night light.",
-        group: "System",
-        icon: Icon::Sunset,
-        sections: &[
-            Section {
-                title: "Battery",
-                rows: &[
-                    Row::Key("battery.low"),
-                    Row::Key("battery.critical"),
-                    Row::Key("battery.critical_action"),
-                ],
-            },
-            Section {
-                title: "Brightness",
-                rows: &[Row::Key("brightness.backend")],
-            },
-            Section {
-                title: "Night light",
-                rows: &[
-                    Row::Key("night-light.mode"),
-                    Row::Key("night-light.temperature"),
-                    Row::Key("night-light.sunset"),
-                    Row::Key("night-light.sunrise"),
-                ],
-            },
-            Section {
-                title: "Controls",
-                rows: &[Row::Key("controls.tiles")],
-            },
-            Section {
-                title: "Focus",
-                rows: &[
-                    Row::Key("focus.dnd"),
-                    Row::Key("focus.caffeine"),
-                    Row::Key("focus.night_light"),
-                ],
-            },
-        ],
-    },
-    Page {
         name: "lock",
         title: "Lock screen",
         summary: "Preview uses a sample account, wallpaper and player.",
-        group: "System",
+        group: "Sign-in",
         icon: Icon::Lock,
         sections: &[
             Section {
@@ -676,7 +676,7 @@ pub const PAGES: &[Page] = &[
         name: "login",
         title: "Login screen",
         summary: "Choose a theme and background for the SDDM login screen.",
-        group: "System",
+        group: "Sign-in",
         icon: Icon::Keypad,
         sections: &[
             Section {
@@ -700,38 +700,10 @@ pub const PAGES: &[Page] = &[
         ],
     },
     Page {
-        name: "health",
-        title: "Health",
-        summary: "Run kanade doctor to check the services Kanade needs.",
-        group: "System",
-        icon: Icon::Check,
-        sections: &[
-            Section {
-                title: "Checks",
-                rows: &[Row::Health],
-            },
-            Section {
-                title: "First start",
-                rows: &[Row::Key("settings.health_notice")],
-            },
-        ],
-    },
-    Page {
-        name: "displays",
-        title: "Displays",
-        summary: "Arrange monitors and adjust resolution, scale and orientation.",
-        group: "System",
-        icon: Icon::Capture,
-        sections: &[Section {
-            title: "Monitors",
-            rows: &[Row::Outputs],
-        }],
-    },
-    Page {
         name: "niri",
         title: "niri",
         summary: "Edit layout, focus and input settings in niri’s config.kdl. Save to apply your changes.",
-        group: "Compositor",
+        group: "Advanced",
         icon: Icon::Columns,
         sections: &[
             Section {
@@ -844,7 +816,7 @@ pub const PAGES: &[Page] = &[
         name: "umbriel",
         title: "Umbriel",
         summary: "Edit layout, appearance and input settings in Umbriel’s config.toml. Save to apply your changes.",
-        group: "Compositor",
+        group: "Advanced",
         icon: Icon::Columns,
         sections: &[
             Section {
@@ -1041,6 +1013,34 @@ pub const PAGES: &[Page] = &[
             },
         ],
     },
+    Page {
+        name: "modules",
+        title: "Modules",
+        summary: "Choose which modules run when Kanade restarts. The Island core stays on.",
+        group: "Advanced",
+        icon: Icon::Grid,
+        sections: &[Section {
+            title: "",
+            rows: &[Row::Key(MODULES)],
+        }],
+    },
+    Page {
+        name: "health",
+        title: "Health & Doctor",
+        summary: "Run kanade doctor to check the services Kanade needs.",
+        group: "Advanced",
+        icon: Icon::Check,
+        sections: &[
+            Section {
+                title: "Checks",
+                rows: &[Row::Health],
+            },
+            Section {
+                title: "First start",
+                rows: &[Row::Key("settings.health_notice")],
+            },
+        ],
+    },
 ];
 
 // the page showing `key`
@@ -1057,6 +1057,21 @@ pub fn page_of(key: &str) -> Option<&'static Page> {
 mod tests {
     use super::*;
     use crate::modules::{self, CORE};
+
+    #[test]
+    fn navigation_keeps_groups_together_and_everyday_pages_first() {
+        for comp in [Compositor::Niri, Compositor::Umbriel, Compositor::None] {
+            let pages = visible_pages(comp);
+            let ids: Vec<_> = pages.iter().map(|p| p.name).collect();
+            assert!(ids.starts_with(&["appearance", "displays"]));
+            assert!(ids.windows(2).any(|pair| pair == ["lock", "login"]));
+            assert!(ids.ends_with(&["modules", "health"]));
+            let mut groups = std::collections::HashSet::new();
+            for group in pages.chunk_by(|a, b| a.group == b.group) {
+                assert!(groups.insert(group[0].group));
+            }
+        }
+    }
 
     #[test]
     fn compositor_pages_and_routes_follow_detection() {

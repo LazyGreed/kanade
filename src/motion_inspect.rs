@@ -252,7 +252,7 @@ fn snapshot(
             json!({"mark": mark, "slot": dot.slot, "presence": dot.presence,
             "opacity": dot.opacity, "content_opacity": dot.content_opacity.min(dot.opacity),
             "content_opacity_raw": dot.content_opacity,
-            "rect": rect(geometry::satellite(body, options.hang, canvas, dot.slot, dot.presence))})
+            "rect": rect(dot.placement(body, options.hang, canvas))})
         })
         .collect();
     json!({"t_ns": ns, "frame": frame,

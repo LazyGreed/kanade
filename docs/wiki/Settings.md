@@ -8,9 +8,15 @@ kanade settings open displays
 kanade settings open compositor
 ```
 
+**Everyday** starts with Appearance and Displays. **Desktop** groups wallpaper, calendar and weather with layout, Island, Dock and motion. **Focus** covers Timer and Screen time. **Sign-in** pairs the lock and login screens. **Advanced** includes the active compositor, Modules and Health & Doctor.
+
+In narrow windows, page names wrap and replace the icons. Tab from Search to the page list, then press Up or Down to switch pages. The list scrolls to the selected page.
+
 Press Ctrl+F or `/` to search by label, section, description, alias or configuration key. Results update as you type. Try `tone dark` to combine words or `appearance.finish` to find a key. Down and Up move between result headings. Enter opens the selected destination. Escape from a heading returns to search. Escape in search clears the query. Tab reaches inline controls and links to individual settings. Search for `lock.clock_size` to adjust the clock alongside the lock screen preview.
 
 Run `kanade settings open appearance`. Under **Tone and schedule**, choose when to change [profiles and tones](Appearance.md#automatic-tone). **Shell** controls corners, opacity and blur. **Type and size** adjusts spacing. **Desktop** syncs [icons and cursors](Icons.md). See [Umbriel](Umbriel.md#blur-behind-kanade) for per-surface blur.
+
+If a search finds nothing, **Did you mean** can suggest a page for a typo in a page or section title. For example, search for `Notifcations` and choose **Notifications**.
 
 Search for **palette** to [edit colors and gradients](Appearance.md#edit-the-palette). Changes save immediately. Check [per-app overrides](App-Overrides.md) before sharing a [preset](Presets.md).
 
@@ -19,7 +25,9 @@ Search for **palette** to [edit colors and gradients](Appearance.md#edit-the-pal
 | Kanade settings | Immediately, unless marked Restart. Kanade stores overrides in `$XDG_STATE_HOME/kanade/settings.toml`. |
 | Compositor options and shortcuts | Save writes staged changes. Discard drops them. |
 | Recommended compositor rules | Each switch writes immediately. |
-| Monitor settings | A live trial starts immediately. Keep saves the changes. |
+| Monitor layout and modes | A live trial starts immediately. Keep saves the changes. |
+
+Search for **Animation speed** to adjust page slides and button presses. [Reduce motion](Accessibility.md#reduce-motion-and-increase-contrast) skips both effects.
 
 ## Reset and undo
 
@@ -29,7 +37,7 @@ Use **Undo** to reverse the last saved change, including a reset. A group of set
 
 ## Health
 
-Open Health and press Check again for the same diagnostics as `kanade doctor`. The checks report problems without changing your system.
+Open **Health & Doctor** with `kanade settings open health`. **Check again** reruns the same diagnostics as `kanade doctor`. Failures and warnings appear first and count toward the attention total. Informational notes and rendering statistics appear separately and don’t count as checks.
 
 ## Notifications and sounds
 
@@ -74,7 +82,9 @@ Only shortcuts in the main file can be renamed. Kanade refuses duplicate chords.
 
 ## Displays
 
-Open `kanade settings open displays`. Drop a monitor on the left or right half of another monitor to place it against that edge. With two active monitors, you can also use **Move left** or **Move right**. For precise placement, enter both coordinates and press Apply. Negative coordinates work. Each monitor card also lets you change the mode, scale, rotation, reflection and variable refresh rate where supported.
+Run `kanade settings open displays`. Under **Kanade appearance** on a monitor card, choose **Studio**, **Notebook** or **Glass**. Kanade immediately saves the finish, corner shape and accent source from that [profile](Appearance.md) for this monitor. **Inherit profile** clears those three Settings overrides. Tone and other overrides stay as they are.
+
+Drop a monitor on the left or right half of another monitor to place it against that edge. With two active monitors, you can also use **Move left** or **Move right**. For precise placement, enter both coordinates and press Apply. Negative coordinates work. Each monitor card also lets you change the mode, scale, rotation, reflection and variable refresh rate where supported.
 
 1. Change one monitor. Check the live result, including any scale rounding. The 15-second timer restarts with each change to that monitor.
 2. Press **Keep** to save the trial in the compositor config and request a reload. Check the footer for reload failures or differences between the saved and applied settings.

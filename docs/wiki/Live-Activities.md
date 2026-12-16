@@ -50,6 +50,6 @@ For a versioned CLI and a desktop widget example, see [Plugins](Plugins.md).
 
 ## Progress from other apps
 
-Kanade can show up to eight live Activities. If all slots are full, end one before starting another. Notifications with a `value` progress hint can use three slots and follow Banner rules, including Do Not Disturb. Unity launcher entries can use two. Any app on the session bus can claim a launcher entry's identity.
+Kanade can show up to eight live Activities. If all slots are full, end one before starting another. Notifications with a `value` progress hint can use three slots and follow Banner rules, including Do Not Disturb. Unity launcher entries can use two. If an app reports a visible item count alongside transfer progress, the Activity shows it up to **999+ items**. A count alone doesn’t start an Activity. Any app on the session bus can claim a launcher entry's identity.
 
 To run a command when Kanade locks or changes wallpaper, configure [Hooks](Hooks.md).

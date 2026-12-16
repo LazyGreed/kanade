@@ -18,8 +18,9 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::graphics::font;
 
-// like the glyph atlas, the caches start over when they reach this many entries
-const CACHE_LIMIT: usize = 512;
+// Leave room for dense settings pages while bounding long lines in each cache.
+const CACHE_LIMIT: usize = 2048;
+const CACHE_BYTES: usize = 4 * 1024 * 1024;
 
 // one glyph where it draws: `x` from the line's pen, `y` down from the baseline
 pub(crate) struct Glyph {
@@ -81,12 +82,7 @@ pub(crate) fn line(
 ) -> Arc<Line> {
     let key = Key::new(text, font, size, tabular);
 
-    let cached = LINES.with_borrow(|lines| {
-        lines
-            .get(&key)
-            .filter(|cached| cached.text == text)
-            .map(|cached| Arc::clone(&cached.line))
-    });
+    let cached = LINES.with_borrow(|lines| lines.get(&key, text));
 
     if let Some(line) = cached {
         return line;
@@ -95,17 +91,7 @@ pub(crate) fn line(
     let built = Arc::new(build(text, font, size, tabular));
 
     LINES.with_borrow_mut(|lines| {
-        if lines.len() >= CACHE_LIMIT {
-            lines.clear();
-        }
-
-        lines.insert(
-            key,
-            CachedLine {
-                text: String::from(text),
-                line: Arc::clone(&built),
-            },
-        );
+        lines.insert(key, text, &built, built.glyphs.capacity());
     });
 
     built
@@ -295,11 +281,7 @@ fn shaped_run(
 ) -> Arc<ShapedRun> {
     let key = Key::new_run(text, face, size, rtl, tabular);
 
-    let cached = RUNS.with_borrow(|runs| {
-        runs.get(&key)
-            .filter(|cached| cached.text == text)
-            .map(|cached| Arc::clone(&cached.run))
-    });
+    let cached = RUNS.with_borrow(|runs| runs.get(&key, text));
 
     if let Some(run) = cached {
         return run;
@@ -308,17 +290,7 @@ fn shaped_run(
     let built = Arc::new(build_run(text, face, size, rtl, tabular));
 
     RUNS.with_borrow_mut(|runs| {
-        if runs.len() >= CACHE_LIMIT {
-            runs.clear();
-        }
-
-        runs.insert(
-            key,
-            CachedRun {
-                text: String::from(text),
-                run: Arc::clone(&built),
-            },
-        );
+        runs.insert(key, text, &built, built.glyphs.capacity());
     });
 
     built
@@ -445,25 +417,50 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-struct CachedLine {
-    // the hash can collide, the text cannot
-    text: String,
-    line: Arc<Line>,
+struct Cache<T> {
+    entries: HashMap<Key, (String, Arc<T>)>,
+    bytes: usize,
 }
 
-struct CachedRun {
-    text: String,
-    run: Arc<ShapedRun>,
+impl<T> Cache<T> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&self, key: &Key, text: &str) -> Option<Arc<T>> {
+        // the hash can collide, the text cannot
+        let (cached, value) = self.entries.get(key)?;
+        (cached == text).then(|| Arc::clone(value))
+    }
+
+    fn insert(&mut self, key: Key, text: &str, value: &Arc<T>, glyph_capacity: usize) {
+        let bytes = text.len() + glyph_capacity * size_of::<Glyph>();
+        if bytes > CACHE_BYTES {
+            return;
+        }
+
+        if self.entries.len() >= CACHE_LIMIT || self.bytes + bytes > CACHE_BYTES {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+
+        self.entries
+            .insert(key, (text.to_owned(), Arc::clone(value)));
+        self.bytes += bytes;
+    }
 }
 
 thread_local! {
-    static LINES: RefCell<HashMap<Key, CachedLine>> = RefCell::new(HashMap::new());
-    static RUNS: RefCell<HashMap<Key, CachedRun>> = RefCell::new(HashMap::new());
+    static LINES: RefCell<Cache<Line>> = RefCell::new(Cache::new());
+    static RUNS: RefCell<Cache<ShapedRun>> = RefCell::new(Cache::new());
 }
 
 pub(crate) fn forget_cold() {
-    LINES.with_borrow_mut(|lines| *lines = HashMap::new());
-    RUNS.with_borrow_mut(|runs| *runs = HashMap::new());
+    LINES.with_borrow_mut(|lines| *lines = Cache::new());
+    RUNS.with_borrow_mut(|runs| *runs = Cache::new());
 }
 
 #[cfg(test)]
@@ -494,6 +491,36 @@ mod tests {
         let second = line("cached title", face(), 16.0, false);
 
         assert!(Arc::ptr_eq(&first, &second));
+    }
+
+    #[test]
+    fn a_dense_settings_page_reuses_its_labels() {
+        forget_cold();
+        let font = face();
+        let labels: Vec<_> = (0..900)
+            .map(|i| {
+                let text = format!("Shortcut {i}");
+                let shaped = line(&text, font, 16.0, false);
+                (text, shaped)
+            })
+            .collect();
+
+        for (text, first) in labels {
+            assert!(Arc::ptr_eq(&first, &line(&text, font, 16.0, false)));
+        }
+    }
+
+    #[test]
+    fn an_oversized_entry_leaves_cached_labels_intact() {
+        let mut cache = Cache::new();
+        let label = Key::new("Shortcut", face(), 16.0, false);
+        let large = Key::new("Large", face(), 16.0, false);
+        let value = Arc::new(());
+        cache.insert(label, "Shortcut", &value, 8);
+        cache.insert(large, "Large", &value, CACHE_BYTES / size_of::<Glyph>() + 1);
+
+        assert!(cache.get(&label, "Shortcut").is_some());
+        assert!(cache.get(&large, "Large").is_none());
     }
 
     // an Arabic word is shaped, not drawn as isolated placeholder boxes

@@ -1897,8 +1897,9 @@ fn read_all(editor: &Editor) -> Read {
         return read;
     }
 
+    let options = editor.options();
     for item in ITEMS {
-        read.values.insert(item.path, editor.read(item.path));
+        read.values.insert(item.path, options.read(item.path));
     }
 
     (read.rules, read.blur) = editor.rules_with_blur().unwrap_or_default();

@@ -89,6 +89,7 @@ pub(super) enum Press {
     // a stack: open it or close it, or dismiss all it holds
     Toggle(u64),
     DismissAll(Vec<CardKey>),
+    Undo(Instant),
     Critical,
     Reset,
     Dnd,
@@ -327,12 +328,14 @@ pub(super) fn cards() -> Vec<Card> {
         return history.clone();
     }
 
+    let pending = super::undo::Pending::read();
     let notifications = Notifications::read();
 
     let mut cards: Vec<Card> = notifications
         .active()
         .filter(|notification| notification.effects().history)
         .map(Card::of)
+        .filter(|card| !pending.hides(card.key()))
         .collect();
     cards.sort_by_key(|card| Reverse(card.received));
 

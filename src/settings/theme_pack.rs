@@ -72,6 +72,11 @@ impl Draft {
         if !self.valid_name() {
             return Err("Enter a theme name of 1 to 80 characters on one line.".into());
         }
+        // Path::file_name strips trailing separators and `/.` from directory paths.
+        let destination = path.to_str().ok_or("Expected a UTF-8 path.")?;
+        if destination.ends_with('/') || destination.ends_with("/.") {
+            return Err("Enter a file name after the directory.".into());
+        }
         let name = path.file_name().ok_or("Enter a new file path.")?;
         let parent = path
             .parent()
@@ -105,7 +110,10 @@ impl Draft {
         // file fails if the destination already exists, even after a race.
         let staged =
             atomic::stage(&target, text.as_bytes(), Mode::Private).map_err(|e| e.to_string())?;
-        Self::load(staged.path().to_str().ok_or("Expected a UTF-8 path.")?)?;
+        let loaded = Self::load(staged.path().to_str().ok_or("Expected a UTF-8 path.")?)?;
+        if loaded.name != self.name || loaded.appearance != self.appearance {
+            return Err("The exported file did not preserve the theme. No file was saved.".into());
+        }
         std::fs::hard_link(staged.path(), &target).map_err(|e| format!("{}: {e}", target.display()))
     }
 
@@ -113,7 +121,11 @@ impl Draft {
         let mut preview = base.clone();
         let table =
             Table::from_iter([("appearance".into(), Value::Table(self.appearance.clone()))]);
-        let errors = config::apply_table(&mut preview, &table);
+        let errors = if self.appearance.is_empty() {
+            vec!["Choose a color before applying or exporting this empty theme.".into()]
+        } else {
+            config::apply_table(&mut preview, &table)
+        };
         preview.appearance.high_contrast = config::get().appearance.high_contrast;
         preview.refresh_tone(crate::clock::unix_seconds());
         (preview, errors)
@@ -121,16 +133,24 @@ impl Draft {
 
     pub(super) fn edit(&mut self, base: &Config, entries: Vec<Entry>) {
         for (path, value) in entries {
-            let Some(key) = path.get(1) else {
+            let [section, key] = path.as_slice() else {
+                continue;
+            };
+            if section != "appearance" {
+                continue;
+            }
+            let Some(value) = value else {
+                // Version 1 themes are overlays. Omitted colors inherit the local palette.
+                self.appearance.remove(key);
                 continue;
             };
             if key == "accent" {
                 // A named profile would override the new accent. Keep its finish
                 // and corners when switching the draft to a custom profile.
                 let (preview, _) = self.preview(base);
+                self.appearance
+                    .insert("profile".into(), Value::String("custom".into()));
                 if preview.appearance.profile != crate::look::Profile::Custom {
-                    self.appearance
-                        .insert("profile".into(), Value::String("custom".into()));
                     for key in ["finish", "shape"] {
                         if let Some(value) = config::setting(&format!("appearance.{key}"))
                             .ok()
@@ -141,10 +161,7 @@ impl Draft {
                     }
                 }
             }
-            self.appearance.insert(
-                key.clone(),
-                value.unwrap_or_else(|| Value::String(String::new())),
-            );
+            self.appearance.insert(key.clone(), value);
         }
     }
 
@@ -174,7 +191,9 @@ pub(super) fn import() {
     let path = TextInput::text(PATH);
     match Draft::load(path.trim()) {
         Ok(draft) => begin(draft),
-        Err(error) => Settings::write().theme_error = Some(error),
+        Err(error) => {
+            Settings::write().theme_error = Some(format!("Could not import theme: {error}"))
+        }
     }
 }
 
@@ -258,6 +277,7 @@ pub(super) fn apply() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::path;
 
     #[test]
     fn new_theme_round_trips_visual_settings_without_local_overrides() {
@@ -280,6 +300,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kanade-studio-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join("winter.toml");
+        for directory in ["winter.toml/", "winter.toml/."] {
+            assert!(draft.export(&dir.join(directory)).is_err());
+            assert!(!path.exists());
+        }
         draft.export(&path).unwrap();
         let expected = draft.name.clone();
         draft.name = "Replacement".into();
@@ -294,6 +318,61 @@ mod tests {
         assert!(draft.export(&path).is_err());
         assert!(!path.exists());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn clearing_a_color_inherits_the_local_value_and_omits_it_from_apply() {
+        let mut base = Config::default();
+        base.appearance.surface = Some("#123456".into());
+        let mut draft = Draft {
+            name: "Overlay".into(),
+            appearance: Table::from_iter([
+                ("surface".into(), Value::String("#abcdef".into())),
+                ("opacity".into(), Value::Integer(77)),
+            ]),
+        };
+        let clear = (path("appearance.surface", None), None);
+        draft.edit(&base, vec![clear.clone()]);
+        let (preview, errors) = draft.preview(&base);
+        assert!(errors.is_empty());
+        assert_eq!(preview.appearance.surface, base.appearance.surface);
+        assert_eq!(
+            draft.changes(&base).unwrap(),
+            vec![(path("appearance.opacity", None), Some(Value::Integer(77)))]
+        );
+
+        draft.appearance = Table::from_iter([("surface".into(), Value::String("#abcdef".into()))]);
+        draft.edit(&base, vec![clear]);
+        assert!(draft.changes(&base).is_none());
+    }
+
+    #[test]
+    fn edited_accent_survives_a_different_local_profile() {
+        use crate::look::{Accent, Profile};
+        let mut base = Config::default();
+        base.appearance.profile = Profile::Custom;
+        let mut draft = Draft {
+            name: "Overlay".into(),
+            appearance: Table::from_iter([("opacity".into(), Value::Integer(77))]),
+        };
+        draft.edit(
+            &base,
+            vec![
+                (
+                    path("appearance.custom_accent", None),
+                    Some(Value::String("#abcdef".into())),
+                ),
+                (
+                    path("appearance.accent", None),
+                    Some(Value::String("custom".into())),
+                ),
+            ],
+        );
+        base.appearance.profile = Profile::Notebook;
+        let (preview, errors) = draft.preview(&base);
+        assert!(errors.is_empty());
+        assert_eq!(preview.appearance.accent, Accent::Custom);
+        assert_eq!(preview.appearance.custom_accent.as_deref(), Some("#abcdef"));
     }
 
     #[test]

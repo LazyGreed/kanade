@@ -2,9 +2,10 @@
 //! transitioning) colors, so the contrast check uses the ink actually drawn this frame.
 
 use super::{
-    Appearance, Color, ThemeRoles, contrast, contrasting_ink, current, luminance, mix, readable_on,
+    Appearance, Color, ThemeRoles, contrast, contrasting_ink, luminance, mix, readable_on,
 };
 use crate::appearance::hex;
+use crate::look::Finish;
 
 impl ThemeRoles {
     pub(crate) fn personalized(mut self, a: &Appearance, wallpaper: Option<Color>) -> Self {
@@ -66,24 +67,23 @@ pub(crate) struct PaneEffects {
     pub opacity: f32,
 }
 
-pub(crate) fn pane_effects(roles: ThemeRoles, opacity: f32) -> Option<PaneEffects> {
-    effects(&current().appearance, roles, opacity)
-}
-
-fn effects(a: &Appearance, roles: ThemeRoles, opacity: f32) -> Option<PaneEffects> {
+pub(crate) fn effects(a: &Appearance, roles: ThemeRoles, opacity: f32) -> Option<PaneEffects> {
     if a.high_contrast {
         return None;
     }
     let start = roles.surface;
-    let end = a.gradient_end.as_deref().and_then(hex).unwrap_or(start);
+    let custom = a.surface.is_some() || a.foreground.is_some() || a.ambient != 0;
+    let mut end = a.gradient_end.as_deref().and_then(hex).unwrap_or(start);
     let grain = a.noise.min(100) as f32 * 0.12;
-    if end == start
-        && grain == 0.0
-        && a.surface.is_none()
-        && a.foreground.is_none()
-        && a.ambient == 0
-    {
-        return None;
+    let mut angle = a.gradient_angle;
+    if !custom && end == start && grain == 0.0 {
+        if a.finish != Finish::Mono || opacity < 1.0 || a.gradient_end.is_some() {
+            return None;
+        }
+        end = mix(start, roles.surface_container, 0.35);
+        if angle == 0 {
+            angle = 90;
+        }
     }
 
     // Bound every interpolated color, including the brightest and darkest grain samples.
@@ -131,7 +131,7 @@ fn effects(a: &Appearance, roles: ThemeRoles, opacity: f32) -> Option<PaneEffect
     } else {
         opacity
     };
-    let (sin, cos) = (a.gradient_angle as f32).to_radians().sin_cos();
+    let (sin, cos) = (angle as f32).to_radians().sin_cos();
     Some(PaneEffects {
         end,
         axis: [cos, sin],
@@ -164,12 +164,48 @@ mod tests {
     use crate::theme::widget;
 
     #[test]
+    fn paper_grain_starts_at_zero_and_increases_with_noise() {
+        let mut a = Appearance::default();
+        a.finish = Finish::Paper;
+        for tone in [Tone::Dark, Tone::Light] {
+            let paper = crate::theme::Palette::notebook(tone).shell();
+            a.noise = 0;
+            assert_eq!(effects(&a, paper, 1.0), None);
+            a.noise = 1;
+            let paint = effects(&a, paper, 1.0).unwrap();
+            assert_eq!(paint.end, paper.surface);
+            assert!(paint.grain > 0.0);
+        }
+    }
+
+    #[test]
+    fn mono_defaults_to_a_restrained_tonal_gradient() {
+        let mut a = Appearance::default();
+        a.finish = Finish::Mono;
+        for tone in [Tone::Dark, Tone::Light] {
+            let mono = widget(tone, |_| None);
+            let paint = effects(&a, mono, 1.0).unwrap();
+            assert_ne!(paint.end, mono.surface);
+            assert_ne!(paint.end, mono.surface_container);
+            assert!(paint.axis[1] > 0.999);
+            assert_eq!(paint.grain, 0.0);
+            assert_eq!(effects(&a, mono, 0.65), None);
+            a.high_contrast = true;
+            assert_eq!(effects(&a, mono, 1.0), None);
+            a.high_contrast = false;
+        }
+    }
+
+    #[test]
     fn gradients_follow_the_selected_axis_and_leave_plain_panes_alone() {
         let mut a = Appearance::default();
         let roles = widget(Tone::Dark, |_| None);
+        a.finish = Finish::Blur;
         assert_eq!(effects(&a, roles, 1.0), None);
+        a.finish = Finish::Paper;
         a.gradient_end = Some("#253040".into());
         a.gradient_angle = 90;
+        assert_eq!(effects(&a, roles, 1.0).unwrap().grain, 0.0);
         a.noise = 80;
         let paint = effects(&a, roles, 1.0).unwrap();
         assert_eq!(paint.end, hex("#253040").unwrap());
