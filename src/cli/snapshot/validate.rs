@@ -1,6 +1,6 @@
 use crate::config::{
     DESK_FACES, DayTime,
-    context::{Rules, Workflow},
+    context::{Rules, WorkflowFile},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -78,23 +78,7 @@ pub(super) fn normalize(name: &str, text: &str) -> Option<String> {
                     }
                 }
             } else {
-                if table.keys().any(|k| k != "rule") {
-                    return None;
-                }
-                if let Some(rules) = table.get("rule") {
-                    for rule in rules.as_array()? {
-                        let fields = rule.as_table()?;
-                        if fields.len() != 3 {
-                            return None;
-                        }
-                        Workflow::new(
-                            fields.get("when")?.as_str()?,
-                            fields.get("value")?.as_str()?,
-                            fields.get("action")?.as_str()?,
-                        )
-                        .ok()?;
-                    }
-                }
+                WorkflowFile::parse(text.to_owned()).ok()?;
             }
             toml::to_string(&table).ok().filter(|s| s.len() <= 16384)
         }

@@ -542,7 +542,7 @@ impl WorkflowFile {
         Self::parse(text)
     }
 
-    fn parse(text: String) -> io::Result<Self> {
+    pub(crate) fn parse(text: String) -> io::Result<Self> {
         if text.len() as u64 > LIMIT {
             return Err(io::Error::other("Workflows exceed 16 KiB"));
         }
