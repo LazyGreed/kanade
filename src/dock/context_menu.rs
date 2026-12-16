@@ -15,6 +15,7 @@ use kanade_runtime::{
     Vertical, Widget, Zone,
 };
 
+use super::design::{self, Setting};
 use super::{Item, Press, carry_out, desktop};
 
 const WIDTH: f32 = 248.0;
@@ -388,7 +389,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
     };
 
     let count = row_count(&open);
-    let separated = divider_count(&open, 0, count) > 0;
+    let separated = divider_count(&open, 0, count);
     let screen = (monitor.width as f32, monitor.height as f32);
     let dock = super::standing(monitor);
     let tall = tallest(screen, dock);
@@ -490,6 +491,7 @@ fn build_window(monitor: &Monitor) -> LayerWindow {
 enum Entry<'a> {
     Pin,
     Silence,
+    Design(Setting),
     Window(&'a Titled),
 
     // by place in the entry's actions
@@ -516,6 +518,7 @@ fn entries(open: &Open) -> Vec<Entry<'_>> {
     if let Some(desktop) = desktop(&open.item.app) {
         entries.extend((0..desktop.actions.len()).map(Entry::Action));
     }
+    entries.extend(Setting::ALL.map(Entry::Design));
     entries
 }
 
@@ -547,7 +550,7 @@ fn row_height(preview: bool, tall: f32) -> f32 {
     }
 }
 
-fn size(width: f32, tall: f32, count: usize, separated: bool, row_height: f32) -> (f32, usize) {
+fn size(width: f32, tall: f32, count: usize, separated: usize, row_height: f32) -> (f32, usize) {
     let preferred = if row_height == PREVIEW_ROW {
         WIDTH + PREVIEW_WIDTH
     } else {
@@ -560,7 +563,7 @@ fn size(width: f32, tall: f32, count: usize, separated: bool, row_height: f32) -
         .rev()
         .find(|rows| {
             let rows = (*rows).max(1);
-            let separators = if separated { SEPARATOR + GAP } else { 0.0 };
+            let separators = (rows - 1).min(separated) as f32 * (SEPARATOR + GAP);
             rows as f32 * (row_height + GAP) - GAP + separators <= content_height
         })
         .unwrap_or(1)
@@ -718,6 +721,7 @@ fn section(entry: &Entry<'_>) -> u8 {
         Entry::Pin | Entry::Silence => 0,
         Entry::Window(_) => 1,
         Entry::Action(_) => 2,
+        Entry::Design(_) => 3,
     }
 }
 
@@ -802,6 +806,7 @@ fn rows(
                     false,
                 )
             }
+            Entry::Design(setting) => (setting.label(design::current()), false, false),
             Entry::Action(action) => (
                 desktop(&open.item.app)
                     .map_or_else(String::new, |entry| entry.actions[*action].name.clone()),
@@ -854,6 +859,9 @@ fn rows(
                     Semantics::new(Role::MenuItem, "window").content(label.as_str())
                 }
                 Entry::Silence => Semantics::new(Role::MenuItem, "silence").label(label.as_str()),
+                Entry::Design(_) => {
+                    Semantics::new(Role::MenuItem, "dock-design").label(label.as_str())
+                }
                 Entry::Action(_) => Semantics::new(Role::MenuItem, "action").label(label.as_str()),
             };
 
@@ -1034,7 +1042,7 @@ fn scroll(monitor: &str, monitor_width: u32, tall: f32, delta: f32) {
         return;
     };
     let count = row_count(open);
-    let separated = !open.windows_only && count > 1;
+    let separated = divider_count(open, 0, count);
     let visible = size(
         monitor_width as f32,
         tall,
@@ -1116,7 +1124,7 @@ fn move_selection(monitor: &str, tall: f32, down: bool) {
         (Some(current), true) => (current + 1) % count,
         (Some(current), false) => current.checked_sub(1).unwrap_or(count - 1),
     };
-    let separated = !open.windows_only && count > 1;
+    let separated = divider_count(open, 0, count);
     let visible = size(
         WIDTH.ceil() + 2.0 * SCREEN_GAP,
         tall,
@@ -1165,6 +1173,7 @@ fn activate(monitor: &str, index: usize) {
                 }
             });
         }
+        Some(Entry::Design(setting)) => setting.apply(),
         Some(Entry::Action(action)) => {
             let Some(entry) = desktop(&item.app) else {
                 return;
@@ -1229,7 +1238,7 @@ mod tests {
     #[test]
     fn previews_scroll_by_whole_thumbnails_and_fit_short_outputs() {
         let height = row_height(true, 180.0);
-        let (_, visible) = size(640.0, 180.0, 6, false, height);
+        let (_, visible) = size(640.0, 180.0, 6, 0, height);
         assert_eq!(visible, 2);
         assert_eq!(scrolled(0, 0.0, 10.0, 6, visible).0, 4);
         assert_eq!(row_height(false, 180.0), ROW);
@@ -1471,11 +1480,11 @@ mod tests {
     fn rows_fit_the_room_past_the_strip() {
         let dock = bottom_dock();
         let tall = tallest(SCREEN, Some(dock));
-        let (_, rows) = size(SCREEN.0, tall, 30, true, ROW);
+        let (_, rows) = size(SCREEN.0, tall, 30, 1, ROW);
         let list = rows as f32 * (ROW + GAP) - GAP + SEPARATOR + GAP;
 
         assert!(list + 2.0 * INSET <= tall - 2.0 * SCREEN_GAP);
-        assert!(rows < size(SCREEN.0, SCREEN.1, 30, true, ROW).1);
+        assert!(rows < size(SCREEN.0, SCREEN.1, 30, 1, ROW).1);
     }
 
     // the whole of it: the rows the room past the strip allows make a panel that place() then keeps
@@ -1493,7 +1502,7 @@ mod tests {
         let panel = |rows: usize| 2.0 * INSET + rows as f32 * (ROW + GAP) - GAP + SEPARATOR + GAP;
 
         let tall = tallest(SCREEN, Some(dock));
-        let (width, rows) = size(SCREEN.0, tall, 30, true, ROW);
+        let (width, rows) = size(SCREEN.0, tall, 30, 1, ROW);
         let height = panel(rows);
         let (_, y) = place(at, Edge::Bottom, SCREEN, (width, height), Some(dock));
 
@@ -1501,7 +1510,7 @@ mod tests {
         assert!(y >= SCREEN_GAP);
         assert!(y + height <= SCREEN.1 - SCREEN_GAP);
 
-        let (width, rows) = size(SCREEN.0, SCREEN.1, 30, true, ROW);
+        let (width, rows) = size(SCREEN.0, SCREEN.1, 30, 1, ROW);
         let height = panel(rows);
         let (_, y) = place(at, Edge::Bottom, SCREEN, (width, height), Some(dock));
 
@@ -1627,6 +1636,27 @@ mod tests {
             .iter()
             .any(|entry| matches!(entry, Entry::Silence));
         assert_eq!(has_silence, !off);
+    }
+
+    #[test]
+    fn a_short_menu_reserves_room_for_all_sections() {
+        let (_, visible) = size(640.0, 180.0, 10, 3, ROW);
+        assert_eq!(visible, 3);
+    }
+
+    #[test]
+    fn design_is_reachable_only_in_the_context_menu() {
+        let mut open = menu_of("eDP-1");
+        open.windows_only = false;
+        let count = |open: &Open| {
+            entries(open)
+                .iter()
+                .filter(|e| matches!(e, Entry::Design(_)))
+                .count()
+        };
+        assert_eq!(count(&open), 4);
+        open.windows_only = true;
+        assert_eq!(count(&open), 0);
     }
 
     #[test]

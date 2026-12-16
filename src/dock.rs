@@ -51,6 +51,8 @@ use crate::theme::{self, ThemeRoles, radius};
 use crate::view;
 
 mod context_menu;
+mod design;
+pub(crate) mod feedback;
 mod pointer;
 mod row;
 
@@ -84,16 +86,18 @@ struct Size {
     icon: f32,
     gap: f32,
     reach: f32,
+    curve: design::Curve,
 }
 
 impl Size {
-    const fn of(size: DockSize) -> Self {
+    fn of(size: DockSize) -> Self {
         let icon = size.icon();
 
         Self {
             icon,
             gap: (icon * 2.0 / 9.0).round(),
             reach: 5.0 * icon,
+            curve: design::current().curve,
         }
     }
 
@@ -473,6 +477,7 @@ fn niri_window(action: &str) -> Result<(), String> {
 
 // pins the configured apps, at start and after a reload
 pub fn pin() {
+    feedback::watch();
     windows::pin(config::get().pinned.clone());
 }
 
@@ -583,7 +588,10 @@ static WORKED: Mutex<Option<Worked>> = Mutex::new(None);
 pub fn extent() -> Option<Extent> {
     let counts = {
         let windows = Windows::read();
-        (windows.pinned().len(), unpinned(&windows).count())
+        (
+            windows.pinned().len(),
+            unpinned(&windows).count() + feedback::leaving_count(),
+        )
     };
     if counts == (0, 0) {
         return None;
@@ -689,7 +697,8 @@ fn wings(pieces: &[Piece], size: Size, along: Along) -> Wings {
  */
 pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     // reading subscribes this window to the running apps and the pointer over its own output
-    let items = items(&Windows::read());
+    let (items, appearances) = feedback::row();
+    let design = design::current();
     let pointers = Pointers::read_part(&monitor.name);
 
     let config = config::get();
@@ -813,7 +822,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     };
 
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
-    let mut slots = items.iter();
+    let mut slots = items.iter().zip(appearances);
 
     // the pins the row holds, a slot `pitch` apart at rest, and which of them is reached
     let pinned = items.iter().filter(|item| item.pinned()).count();
@@ -833,7 +842,9 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
 
         match piece {
             Piece::Divider => {
-                let divider_h = (size.icon * DIVIDER_RATIO).round();
+                let Some(divider_h) = design.separator.height(size.icon) else {
+                    continue;
+                };
                 let divider_pad = ((size.icon - divider_h) / 2.0).round();
                 let at = axes.rect(Rect {
                     x,
@@ -852,7 +863,9 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                 ));
             }
             Piece::Icon => {
-                let Some(item) = slots.next() else { break };
+                let Some((item, appearance)) = slots.next() else {
+                    break;
+                };
                 let pins = item.pinned().then(|| {
                     let from = pin_index;
                     pin_index += 1;
@@ -883,6 +896,8 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                         axes,
                         Look {
                             roles: &roles,
+                            appearance,
+                            design,
                             live: true,
                             lift: item_lift,
                             bounce: active_bounce(item, now, &config),
@@ -964,7 +979,8 @@ pub(crate) fn between(
     radius: f32,
     reach: Rect,
 ) -> Laid {
-    let items = items(&Windows::read());
+    let (items, appearances) = feedback::row();
+    let design = design::current();
     let pointers = Pointers::read_part(&monitor.name);
 
     let config = config::get();
@@ -1063,7 +1079,7 @@ pub(crate) fn between(
     );
     let context_origin = (origin.0 + shell.dock.0, origin.1 + shell.dock.1);
     let mut layers: Vec<Box<dyn Widget>> = Vec::new();
-    let mut slots = items.iter();
+    let mut slots = items.iter().zip(appearances.iter().copied());
     let axes = Axes::of(place.anchor);
 
     // the pins the row holds, a slot `pitch` apart at rest, and which of them is reached
@@ -1080,7 +1096,10 @@ pub(crate) fn between(
         let rest = shell.unfold(1.0, body.height) * (1.0 - unfold);
         let running: Vec<&Item> = items
             .iter()
-            .filter(|item| !item.windows.is_empty())
+            .zip(&appearances)
+            .filter_map(|(item, appearance)| {
+                (!appearance.leaving && !item.windows.is_empty()).then_some(item)
+            })
             .collect();
 
         if rest > 0.0 && !running.is_empty() {
@@ -1088,7 +1107,7 @@ pub(crate) fn between(
             let pitch = room / running.len() as f32;
 
             for (index, item) in running.iter().enumerate() {
-                let Some((width, height, color)) = dot(item, axes, &roles) else {
+                let Some((width, height, color)) = dot(item, axes, &roles, design.indicator) else {
                     continue;
                 };
                 let centre = body.x + size.inset() + pitch * (index as f32 + 0.5);
@@ -1150,7 +1169,9 @@ pub(crate) fn between(
                     continue;
                 }
 
-                let divider_h = (size.icon * DIVIDER_RATIO).round();
+                let Some(divider_h) = design.separator.height(size.icon) else {
+                    continue;
+                };
                 let divider_pad = ((size.icon - divider_h) / 2.0).round();
 
                 layers.push(Box::new(
@@ -1170,7 +1191,9 @@ pub(crate) fn between(
                 ));
             }
             Piece::Icon => {
-                let Some(item) = slots.next() else { break };
+                let Some((item, appearance)) = slots.next() else {
+                    break;
+                };
                 let pins = item.pinned().then(|| {
                     let from = pin_index;
                     pin_index += 1;
@@ -1211,6 +1234,8 @@ pub(crate) fn between(
                         axes,
                         Look {
                             roles: &roles,
+                            appearance,
+                            design,
                             live: alpha >= 0.5,
                             lift: item_lift,
                             bounce: active_bounce(item, now, &config),
@@ -2417,6 +2442,9 @@ mod tests {
         let axes = Axes::of(Anchor::BOTTOM);
         let roles = theme::ISLAND_DARK;
 
+        let dot = |item: &Item, axes: Axes, roles: &ThemeRoles| {
+            super::dot(item, axes, roles, design::Indicator::Adaptive)
+        };
         let quiet = dot(&running(false, false), axes, &roles).expect("a running app has a dot");
         let focused = dot(&running(true, false), axes, &roles).expect("a running app has a dot");
         let urgent = dot(&running(false, true), axes, &roles).expect("a running app has a dot");
