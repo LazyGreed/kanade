@@ -26,6 +26,13 @@ enum Dimension {
     // bytes
     Data,
 
+    Energy,
+    Power,
+    Pressure,
+    Angle,
+    Frequency,
+    DataRate,
+
     // degrees Celsius, Fahrenheit and kelvin
     Temperature,
 }
@@ -54,11 +61,14 @@ const fn unit(names: &'static [&'static str], dimension: Dimension, per: f64) ->
     }
 }
 
-use Dimension::{Area, Data, Length, Mass, Speed, Temperature, Time, Volume};
+use Dimension::{
+    Angle, Area, Data, DataRate, Energy, Frequency, Length, Mass, Power, Pressure, Speed,
+    Temperature, Time, Volume,
+};
 
 // one unit to a line, as a table reads
 #[rustfmt::skip]
-const UNITS: &[Unit] = &[
+pub(super) const UNITS: &[Unit] = &[
     unit(&["mm", "millimeter", "millimeters", "millimetre", "millimetres"], Length, 0.001),
     unit(&["cm", "centimeter", "centimeters", "centimetre", "centimetres"], Length, 0.01),
     unit(&["m", "meter", "meters", "metre", "metres"], Length, 1.0),
@@ -68,6 +78,8 @@ const UNITS: &[Unit] = &[
     unit(&["yd", "yard", "yards"], Length, 0.9144),
     unit(&["mi", "mile", "miles"], Length, 1609.344),
     unit(&["nmi", "nautical mile", "nautical miles"], Length, 1852.0),
+    unit(&["µm", "um", "micron", "microns", "micrometer", "micrometers"], Length, 1e-6),
+    unit(&["nm", "nanometer", "nanometers"], Length, 1e-9),
     unit(&["mg", "milligram", "milligrams"], Mass, 0.001),
     unit(&["g", "gram", "grams"], Mass, 1.0),
     unit(&["kg", "kilogram", "kilograms"], Mass, 1000.0),
@@ -85,11 +97,13 @@ const UNITS: &[Unit] = &[
     unit(&["pt", "pint", "pints"], Volume, 0.473_176_473),
     unit(&["qt", "quart", "quarts"], Volume, 0.946_352_946),
     unit(&["gal", "gallon", "gallons"], Volume, 3.785_411_784),
+    unit(&["m³", "m3", "cubic meter", "cubic meters", "cubic metre", "cubic metres"], Volume, 1000.0),
+    unit(&["ft³", "ft3", "cubic foot", "cubic feet"], Volume, 28.316_846_592),
     unit(&["cm²", "cm2", "sqcm"], Area, 0.0001),
-    unit(&["m²", "m2", "sqm"], Area, 1.0),
+    unit(&["m²", "m2", "sqm", "sq m", "square meter", "square meters", "square metre", "square metres"], Area, 1.0),
     unit(&["ha", "hectare", "hectares"], Area, 10_000.0),
     unit(&["km²", "km2", "sqkm"], Area, 1_000_000.0),
-    unit(&["ft²", "ft2", "sqft"], Area, 0.092_903_04),
+    unit(&["ft²", "ft2", "sqft", "sq ft", "square foot", "square feet"], Area, 0.092_903_04),
     unit(&["acre", "acres"], Area, 4_046.856_422_4),
     unit(&["mi²", "mi2", "sqmi"], Area, 2_589_988.110_336),
     unit(&["m/s", "mps"], Speed, 1.0),
@@ -103,6 +117,8 @@ const UNITS: &[Unit] = &[
     unit(&["h", "hr", "hrs", "hour", "hours"], Time, 3600.0),
     unit(&["d", "day", "days"], Time, 86_400.0),
     unit(&["wk", "week", "weeks"], Time, 604_800.0),
+    unit(&["µs", "us", "microsecond", "microseconds"], Time, 1e-6),
+    unit(&["ns", "nanosecond", "nanoseconds"], Time, 1e-9),
     unit(&["bit", "bits"], Data, 0.125),
     unit(&["B", "byte", "bytes"], Data, 1.0),
     unit(&["KB", "kilobyte", "kilobytes"], Data, 1e3),
@@ -113,6 +129,33 @@ const UNITS: &[Unit] = &[
     unit(&["MiB", "mebibyte", "mebibytes"], Data, 1_048_576.0),
     unit(&["GiB", "gibibyte", "gibibytes"], Data, 1_073_741_824.0),
     unit(&["TiB", "tebibyte", "tebibytes"], Data, 1_099_511_627_776.0),
+    unit(&["bps", "bit/s", "bits/s"], DataRate, 1.0),
+    unit(&["kbps", "kbit/s"], DataRate, 1e3),
+    unit(&["Mbps", "Mbit/s"], DataRate, 1e6),
+    unit(&["Gbps", "Gbit/s"], DataRate, 1e9),
+    unit(&["MB/s", "megabytes/s"], DataRate, 8e6),
+    unit(&["MiB/s", "mebibytes/s"], DataRate, 8_388_608.0),
+    unit(&["J", "joule", "joules"], Energy, 1.0),
+    unit(&["kJ", "kilojoule", "kilojoules"], Energy, 1000.0),
+    unit(&["Wh", "watt hour", "watt hours"], Energy, 3600.0),
+    unit(&["kWh", "kilowatt hour", "kilowatt hours"], Energy, 3.6e6),
+    unit(&["cal", "calorie", "calories"], Energy, 4.184),
+    unit(&["kcal", "kilocalorie", "kilocalories"], Energy, 4184.0),
+    unit(&["W", "watt", "watts"], Power, 1.0),
+    unit(&["kW", "kilowatt", "kilowatts"], Power, 1000.0),
+    unit(&["hp", "horsepower"], Power, 745.699_871_582_270_2),
+    unit(&["Pa", "pascal", "pascals"], Pressure, 1.0),
+    unit(&["kPa", "kilopascal", "kilopascals"], Pressure, 1000.0),
+    unit(&["bar", "bars"], Pressure, 100_000.0),
+    unit(&["atm", "atmosphere", "atmospheres"], Pressure, 101_325.0),
+    unit(&["psi"], Pressure, 6894.757_293_168),
+    unit(&["deg", "°", "degree", "degrees"], Angle, 1.0),
+    unit(&["rad", "radian", "radians"], Angle, 180.0 / std::f64::consts::PI),
+    unit(&["turn", "turns", "revolution", "revolutions"], Angle, 360.0),
+    unit(&["Hz", "hertz"], Frequency, 1.0),
+    unit(&["kHz", "kilohertz"], Frequency, 1e3),
+    unit(&["MHz", "megahertz"], Frequency, 1e6),
+    unit(&["GHz", "gigahertz"], Frequency, 1e9),
     unit(&["°C", "C", "celsius"], Temperature, 1.0),
     unit(&["°F", "F", "fahrenheit"], Temperature, 1.0),
     unit(&["K", "kelvin"], Temperature, 1.0),
@@ -259,6 +302,18 @@ mod tests {
         near(converted(-40.0, "°f", "°c"), -40.0);
         near(converted(0.0, "celsius", "k"), 273.15);
         near(converted(0.0, "k", "f"), -459.67);
+    }
+
+    #[test]
+    fn engineering_units_respect_dimensions_and_scales() {
+        near(converted(180.0, "degrees", "rad"), std::f64::consts::PI);
+        near(converted(1.0, "atm", "kPa"), 101.325);
+        near(converted(1.0, "kilowatt", "W"), 1000.0);
+        near(converted(1.0, "GHz", "MHz"), 1000.0);
+        near(converted(80.0, "Mbps", "MB/s"), 10.0);
+        near(converted(1.0, "m3", "L"), 1000.0);
+        near(converted(1.0, "kcal", "J"), 4184.0);
+        assert_eq!(converted(1.0, "MB/s", "MB"), None);
     }
 
     #[test]

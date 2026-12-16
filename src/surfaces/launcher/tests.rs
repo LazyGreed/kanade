@@ -452,7 +452,11 @@ fn navigation_follows_the_chosen_action_after_files_arrive() {
 #[test]
 fn scopes_isolate_apps_calculation_and_settings() {
     let apps = [named("Wi-Fi", "")];
-    let scoped = |query: &str| local::Scope::parse(query).unwrap().answers(&apps);
+    let scoped = |query: &str| {
+        local::Scope::parse(query)
+            .unwrap()
+            .answers(&apps, Rec::Idle)
+    };
     assert!(matches!(
         scoped(" APPS: wi-fi ")[0].action,
         Action::Launch(..)
@@ -469,6 +473,72 @@ fn scopes_isolate_apps_calculation_and_settings() {
         Some(local::Scope::Recent("a:b"))
     );
     assert!(local::Scope::parse("https://example.org").is_none());
+}
+
+#[test]
+fn scope_shortcut_keeps_the_term_and_resets_the_selection() {
+    let mut search = Search {
+        query: "Résumé:a".into(),
+        selected_action: Some(Action::Focus("42".into())),
+        selected: 2,
+        anchor: Some(0),
+        offset: ROW,
+        ..Default::default()
+    };
+    for scope in [
+        "apps", "files", "windows", "actions", "calc", "units", "apps",
+    ] {
+        let (next, intent) = search.step(Key::Shortcut('s'), &one()).unwrap();
+        assert_eq!(intent, Intent::Idle);
+        assert_eq!(next.query, format!("{scope}: Résumé:a"));
+        assert_eq!(next.caret, next.query.len());
+        assert_eq!((next.selected, next.offset), (0, 0.0));
+        assert!(next.anchor.is_none() && next.selected_action.is_none());
+        search = next;
+    }
+}
+
+#[test]
+fn scoped_misses_never_offer_web_or_quicklinks() {
+    let _turn = windows::TITLES_TURN.locked();
+    for prefix in ["apps", "files", "windows", "actions", "calc", "units"] {
+        let query = format!("{prefix}: $(invalid-123456789)");
+        assert!(found_at(1, 91, &[], &query, Rec::Idle, true).is_empty());
+    }
+}
+
+#[test]
+fn scoped_actions_include_short_queries_only_when_enabled() {
+    let mut app = named("Notes", "");
+    app.actions.push(sources::desktop::Action {
+        id: "compose".into(),
+        name: "New note".into(),
+        launch: app.launch.clone(),
+    });
+    let apps = [app];
+    let actions = super::apps::Actions(&apps, true);
+    assert!(actions.find("n").is_empty());
+    assert!(super::apps::Actions(&apps, false).scoped("").is_empty());
+    assert!(matches!(&actions.scoped("n")[0].action, Action::Perform(_, _, id) if id == "compose"));
+}
+
+#[test]
+fn scoped_units_offer_compatible_copyable_results_only() {
+    let scoped = |query: &str| local::Scope::parse(query).unwrap().answers(&[], Rec::Idle);
+    assert_eq!(scoped("calc: 6*7")[0].title, "42");
+    assert_eq!(scoped("UNITS: 2*3 kWh to kJ")[0].title, "21600 kJ");
+    for query in [
+        "units: 2+2",
+        "units: 1 kW to kWh",
+        "units: 255 to hex",
+        "units: 1/0 km",
+    ] {
+        assert!(scoped(query).is_empty());
+    }
+    let results = scoped("units: 32 °F");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].action, Action::Copy("0 °C".into()));
+    assert_eq!(results[1].action, Action::Copy("273.15 K".into()));
 }
 
 #[test]
@@ -1057,6 +1127,11 @@ fn only_a_typed_lone_prefix_hands_off() {
     // `u64::MAX` is taken by nothing, so a leftover global cannot rerank another test's visit.
     store(Choosing::showing(u64::MAX, &["one"]));
     assert_eq!(hands_off(u64::MAX, Key::Character('@'), "@", &on), None);
+    assert!(
+        Search::begin(u64::MAX)
+            .step(Key::Shortcut('s'), &one())
+            .is_none()
+    );
     store(Choosing::default());
 }
 
