@@ -585,6 +585,14 @@ impl Config {
             setting.kind.copy(&over.values, &mut config);
         }
 
+        // read_applied resolves desktop and environment preferences on the shared config.
+        // A display may request less motion, but cannot undo those preferences.
+        if over.keys.contains(&"reduced_motion")
+            && (self.island.motion == Mode::Reduced
+                || runtime::motion(env::var_os("KANADE_REDUCED_MOTION").as_deref()).is_some())
+        {
+            config.island.motion = self.island.motion;
+        }
         config.appearance.apply_contrast();
         Cow::Owned(config)
     }
@@ -1217,6 +1225,33 @@ impl Location {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_motion_overrides_keep_other_outputs_and_shared_delays_intact() {
+        let mut config = Config::default();
+        let table = r#"
+            animation.damping = 86
+            [output."DP.1"]
+            animation.speed = 200
+            appearance.motion = "custom"
+            reduced_motion = false
+        "#
+        .parse::<toml::Table>()
+        .unwrap();
+        let problems = apply_table(&mut config, &table);
+        assert!(problems.is_empty(), "{problems:?}");
+        let shared = config.animation_timings();
+        let local = config.on("DP.1").animation_timings();
+        assert_eq!(local.damping, 0.86);
+        assert_eq!(local.expand, shared.expand / 2);
+        assert_eq!(local.hover, shared.hover);
+        assert_eq!(local.grace, shared.grace);
+        assert_eq!(config.on("DP-2").animation_timings(), shared);
+        config.island.motion = Mode::Reduced;
+        let local = config.on("DP.1").animation_timings();
+        assert_eq!(local.motion, Mode::Reduced);
+        assert_eq!(local.reduced_fade, shared.reduced_fade / 2);
+    }
 
     #[test]
     fn spring_character_scales_only_normal_transitions_at_the_selected_speed() {

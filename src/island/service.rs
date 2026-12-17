@@ -87,6 +87,7 @@ pub struct IslandService {
 
     // from `retime`, else the defaults
     timings: Timings,
+    output_timings: HashMap<String, Timings>,
     layout: &'static str,
     output_layouts: HashMap<String, &'static str>,
     wheel: bool,
@@ -274,6 +275,7 @@ impl Service for IslandService {
             focused_output: None,
             confirmed_output: None,
             timings,
+            output_timings: HashMap::new(),
             layout: "auto",
             output_layouts: HashMap::new(),
             wheel: true,

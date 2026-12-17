@@ -13,6 +13,7 @@ pub const ISLAND: &[Setting] = &[
         }),
         tail: Tail {
             hint: Some("Snap to new shapes instead of morphing"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -616,6 +617,7 @@ pub const ISLAND: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("How fast the shell animates; 100% is the default"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
@@ -645,6 +647,7 @@ pub const ISLAND: &[Setting] = &[
         ),
         tail: Tail {
             hint: Some("How the Island and Dock settle into place"),
+            per_output: true,
             ..Tail::DEFAULT
         },
     },
