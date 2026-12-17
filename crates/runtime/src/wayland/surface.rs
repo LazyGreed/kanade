@@ -53,6 +53,7 @@ pub struct OpenWindow {
     pub ui_scale: f32,
 
     pub frame_requested: bool,
+    pub(super) presentation: Option<super::presentation::Presentation>,
 
     // when the last frame started drawing, for KANADE_FRAMES
     pub last_frame: Option<Instant>,
