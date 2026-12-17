@@ -30,7 +30,7 @@ use super::layout::{
     STATE, room, width,
 };
 use super::local;
-use super::provider::{Answer, Mark};
+use super::provider::{Answer, Fit, Mark};
 use super::rank::{Found, found_with_layout};
 use super::state::{DISPLAYED, Highlight, Search};
 use super::web;
@@ -623,6 +623,7 @@ fn heading(title: &str, roles: &ThemeRoles) -> Rectangle {
     let label = match title {
         "Recents" => "RECENTS",
         "Quicklinks" => "QUICKLINKS",
+        "Shortcuts" => "SHORTCUTS",
         "Commands" => "COMMANDS",
         "Windows" => "WINDOWS",
         "Apps" => "APPS",
@@ -670,7 +671,19 @@ fn row(
 
     let mut lines = children![title(answer, selected, roles)];
 
-    let detail = failed.unwrap_or(&answer.detail);
+    let suggested;
+    let detail = if let Some(failure) = failed {
+        failure
+    } else if answer.fit == Fit::Typo {
+        if answer.detail.is_empty() {
+            "Close match"
+        } else {
+            suggested = format!("Close match · {}", answer.detail);
+            &suggested
+        }
+    } else {
+        &answer.detail
+    };
 
     if !detail.is_empty() {
         lines.push(Box::new(
