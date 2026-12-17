@@ -146,6 +146,11 @@ impl Gpu {
         self.drawn.shrink_to_fit();
     }
 
+    pub(crate) fn release_idle_resources(&mut self) {
+        self.release_spares();
+        self.frame.release_idle_uploads();
+    }
+
     fn take(&mut self, width: u32, height: u32, usage: TextureUsages) -> Option<Texture> {
         let fits = |texture: &Texture| {
             texture.width() == width && texture.height() == height && texture.usage() == usage

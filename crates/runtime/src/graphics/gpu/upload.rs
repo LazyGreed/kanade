@@ -40,6 +40,13 @@ fn capacity(current: u64, size: u64) -> u64 {
 }
 
 impl FrameEncoder {
+    pub(super) fn release_idle_uploads(&mut self) {
+        // An unsubmitted encoder still needs its staging belt at submit time.
+        if self.encoder.is_none() {
+            self.uploads = Uploads::default();
+        }
+    }
+
     // The copy sits between the previous pass and the next one, even when both
     // use the same destination in one submission. Queue writes would run first.
     pub(super) fn upload(&mut self, device: &Device, input: Input, data: &[f32]) -> Buffer {
@@ -162,7 +169,11 @@ mod tests {
             frame
                 .acquire(&device)
                 .copy_buffer_to_buffer(&buffer, 0, &readback, i * 16, 16);
-            if i == 1 {
+            if i == 0 {
+                frame.release_idle_uploads();
+                assert!(frame.uploads.belt.is_some());
+                assert!(frame.uploads.buffers[Input::Quads as usize].is_some());
+            } else if i == 1 {
                 frame.flush(&device, &queue);
             } else if i == 2 {
                 frame.submit(&queue);
@@ -171,6 +182,15 @@ mod tests {
             }
         }
         assert_eq!((frame.uploads.created, frame.uploads.reused), (0, 1));
+        frame.submit(&queue);
+        frame.uploads.end_frame();
+        assert!(frame.uploads.belt.is_some());
+        frame.release_idle_uploads();
+        assert!(frame.uploads.belt.is_none());
+        assert!(frame.uploads.buffers.iter().all(Option::is_none));
+
+        frame.upload(&device, Input::Quads, &[0.0; 4]);
+        assert_eq!((frame.uploads.created, frame.uploads.reused), (1, 0));
         let burst = vec![0.0; (RETAIN / 4) as usize + 4];
         frame.upload(&device, Input::Quads, &burst);
         frame.submit(&queue);

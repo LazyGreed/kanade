@@ -81,6 +81,8 @@ impl Gpu {
         // presenting attaches the frame to the wayland surface and commits it
         before_present();
         self.queue.present(frame);
+        // Cached scenes and quad-only frames also reuse textures and upload buffers.
+        crate::memory::pool_used();
         if self.last_frame.is_none() {
             super::flush::after_present(&self.device);
         }

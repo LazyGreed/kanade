@@ -108,7 +108,12 @@ pub(crate) fn pool_released() {
 }
 
 pub(crate) fn defer_pool_release(schedule: impl FnOnce(Instant) -> PoolTimer) {
-    POOL.with_borrow_mut(|pool| pool.arm(schedule));
+    POOL.with_borrow_mut(|pool| {
+        // Normal window close already released Vello and cancelled its deadline.
+        // Surviving windows still own uploads, even if none of them redraw.
+        pool.used(Instant::now());
+        pool.arm(schedule);
+    });
 }
 
 // The loop removes the expired source itself. Only explicit teardown cancels it.
@@ -179,6 +184,22 @@ mod pool_tests {
         assert_eq!(pool.timeout(next_draw + POOL_IDLE), None);
         assert!(pool.timer.is_none());
         pool.released();
+    }
+
+    #[test]
+    fn normal_close_rearms_cleanup_without_another_draw() {
+        pool_used();
+        defer_pool_release(|_| Box::new(|| {}));
+        pool_released();
+
+        let closed = Instant::now();
+        defer_pool_release(|deadline| {
+            assert!(deadline >= closed + POOL_IDLE);
+            Box::new(|| panic!("expired timer was cancelled"))
+        });
+        let deadline = pool_timeout(closed).expect("surviving windows still need cleanup");
+        assert_eq!(pool_timeout(deadline), None);
+        pool_released();
     }
 
     #[test]
