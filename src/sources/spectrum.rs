@@ -17,7 +17,7 @@ mod analyzer;
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::{Condvar, Mutex, Once};
+use std::sync::{Condvar, LazyLock, Mutex, Once};
 use std::time::{Duration, Instant};
 
 use kanade_runtime::MutexExt;
@@ -98,6 +98,39 @@ fn want() {
 // Interpolate only until the next analysis frame is due. A steady signal needs no animation.
 const BLEND: Duration = Duration::from_millis(36);
 
+// Cap interpolation redraws to ~30 Hz instead of spinning at the display's refresh rate.
+const CADENCE: Duration = Duration::from_millis(33);
+
+static REDRAW_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+static REDRAW_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
+    crate::reactor::schedule("spectrum-redraw", crate::reactor::Next::Wait, || {
+        drop(Spectrum::write());
+        crate::reactor::Next::Wait
+    })
+});
+
+fn next_redraw_wake(scheduled: &mut Option<Instant>, now: Instant) -> Option<Instant> {
+    if scheduled.is_some_and(|at| at > now) {
+        return None;
+    }
+    let next = now + CADENCE;
+    *scheduled = Some(next);
+    Some(next)
+}
+
+fn schedule_redraw(now: Instant) -> bool {
+    let next = {
+        let mut scheduled = REDRAW_NEXT.locked();
+        next_redraw_wake(&mut scheduled, now)
+    };
+    if let Some(at) = next {
+        REDRAW_WAKE.wake_at(at);
+        true
+    } else {
+        false
+    }
+}
+
 impl Spectrum {
     fn at(&self, now: Instant) -> Option<([u8; BARS], bool)> {
         let target = self.bars?;
@@ -121,7 +154,7 @@ pub fn sample(now: Instant) -> Option<[u8; BARS]> {
     want();
     let (bars, moving) = Spectrum::read().at(now)?;
     if moving {
-        kanade_runtime::request_frame();
+        schedule_redraw(now);
     }
     Some(bars)
 }
@@ -594,5 +627,26 @@ mod tests {
         let mut info = spa::param::audio::AudioInfoRaw::new();
         assert!(info.parse(pod).is_ok());
         assert_eq!(info.format(), spa::param::audio::AudioFormat::F32LE);
+    }
+
+    #[test]
+    fn redraw_cadence_throttles_to_thirty_hertz() {
+        let t0 = Instant::now();
+        let mut scheduled = None;
+
+        // First moving sample arms a single wake at CADENCE (~30Hz).
+        assert_eq!(next_redraw_wake(&mut scheduled, t0), Some(t0 + CADENCE));
+
+        // High-refresh redraws (e.g. 144Hz = ~7ms apart) within CADENCE do not re-arm.
+        for ms in [7, 14, 21, 28, 32] {
+            assert_eq!(
+                next_redraw_wake(&mut scheduled, t0 + Duration::from_millis(ms)),
+                None
+            );
+        }
+
+        // Once CADENCE elapses, the next wake is armed.
+        let t1 = t0 + CADENCE;
+        assert_eq!(next_redraw_wake(&mut scheduled, t1), Some(t1 + CADENCE));
     }
 }
