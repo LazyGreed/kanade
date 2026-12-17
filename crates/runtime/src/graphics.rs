@@ -1,6 +1,9 @@
 mod cap;
 mod color;
 pub mod continuous;
+// Wired into Wayland surface handoff in Stream B.
+#[allow(dead_code)]
+pub(crate) mod cpu;
 pub(crate) mod emoji;
 pub mod font;
 mod geometry;
