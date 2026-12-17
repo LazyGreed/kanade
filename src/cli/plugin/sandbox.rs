@@ -273,6 +273,17 @@ mod tests {
         let output = produce(include_str!("../../../examples/plugins/focus.sh")).unwrap();
         let args = super::super::arguments("local.test", &output).unwrap();
         assert_eq!(args[9], "60%");
+        let request = super::super::produce_request(
+            include_str!("../../../examples/plugins/practice.sh"),
+            None,
+            produce,
+        )
+        .unwrap();
+        assert_eq!(&request[7..], ["Piano practice", "3 of 5 pieces", "60%"]);
+        let activity = r#"# kanade-sdk v1 island
+kanade_island book 'Read "A\B"'"#;
+        let request = super::super::produce_request(activity, None, produce).unwrap();
+        assert_eq!(request[6], r#"Read "A\B""#);
         let isolation = r#"
             test -z "$HOME$WAYLAND_DISPLAY$DISPLAY$XDG_RUNTIME_DIR$DBUS_SESSION_BUS_ADDRESS" || exit 1
             for p in /proc /home /run /tmp /dev /etc /sys; do test ! -e "$p" || exit 1; done
