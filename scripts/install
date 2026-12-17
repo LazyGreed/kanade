@@ -34,7 +34,8 @@ ref_ok() {
     return 0
 }
 
-# paru if it is already on PATH, otherwise yay if that is. Neither: pacman installs paru, then paru.
+# paru if it is already on PATH, otherwise yay if that is. Neither: fail with instructions,
+# since paru and yay are AUR packages and not in Arch's official repositories.
 # The helper itself is never run under sudo. Scan prints the same helper: line before this runs.
 ensure_helper() {
     if command -v paru > /dev/null; then
@@ -48,11 +49,11 @@ ensure_helper() {
         return 0
     fi
     echo "helper: none"
-    if ! sudo pacman -S --needed --noconfirm paru || ! command -v paru > /dev/null; then
-        echo "pacman could not install paru" >&2
-        exit 1
-    fi
-    helper=paru
+    echo "failed: no AUR helper (paru or yay) found on PATH" >&2
+    echo "paru is an AUR package and is not in Arch's official repositories; install paru or yay first, e.g.:" >&2
+    echo "  sudo pacman -S --needed base-devel git" >&2
+    echo "  git clone https://aur.archlinux.org/paru-bin.git /tmp/paru-bin && (cd /tmp/paru-bin && makepkg -si)" >&2
+    exit 1
 }
 
 # Kanade's packages, including build dependencies.
@@ -185,8 +186,30 @@ setup_sddm() {
         sudo chown root:root "$dir"
         sudo chmod 755 "$dir"
     done
-    sudo install -d -o "$uid" -g "$gid" -m 755 /usr/local/share/kanade-sddm-data
-    sudo "$root/bin/kanade" sddm setup
+    data_dir=/usr/local/share/kanade-sddm-data
+    if [ -L "$data_dir" ] || { [ -e "$data_dir" ] && [ ! -d "$data_dir" ]; }; then
+        echo "failed: $data_dir is not a plain directory" >&2
+        exit 1
+    fi
+    sudo install -d -o "$uid" -g "$gid" -m 755 "$data_dir"
+    kanade_bin="$root/bin/kanade"
+    if [ -L "$kanade_bin" ] || [ ! -f "$kanade_bin" ] || [ ! -x "$kanade_bin" ]; then
+        echo "failed: $kanade_bin is not a regular executable file" >&2
+        exit 1
+    fi
+    bin_owner=$(stat -c '%u' "$kanade_bin")
+    bin_perm=$(stat -c '%A' "$kanade_bin")
+    case "$bin_perm" in
+        ?????w???? | ????????w?)
+            echo "failed: $kanade_bin is group- or world-writable" >&2
+            exit 1
+            ;;
+    esac
+    if [ "$bin_owner" != "$uid" ] && [ "$bin_owner" != 0 ]; then
+        echo "failed: $kanade_bin is not owned by the current user or root" >&2
+        exit 1
+    fi
+    sudo env -u KANADE_SDDM_ROOT "$kanade_bin" sddm setup
     "$root/bin/kanade" sddm sync
 
     meta=/usr/local/share/kanade-sddm/themes/kanade/metadata.desktop
@@ -374,24 +397,36 @@ main() {
         # overlay, /etc/sddm.conf and every other drop-in stay. A sudo that is refused leaves them
         # too, and the note below says which are still there
         sddm_files='/etc/sddm.conf.d/zz-kanade.conf /etc/sddm.conf.d/zy-kanade-greeter.conf
-/usr/local/share/kanade-sddm/niri-greeter.kdl /usr/local/share/kanade-sddm/themes/kanade
-/usr/local/share/kanade-sddm-data/backdrop.png'
-        sddm_present=
+/usr/local/share/kanade-sddm/niri-greeter.kdl /usr/local/share/kanade-sddm-data/backdrop.png'
+        sddm_theme_dir='/usr/local/share/kanade-sddm/themes/kanade'
+        sddm_present_files=
+        sddm_present_dir=
         for file in $sddm_files; do
             if [ -e "$file" ] || [ -L "$file" ]; then
-                sddm_present="$sddm_present $file"
+                sddm_present_files="$sddm_present_files $file"
             fi
         done
+        if [ -d "$sddm_theme_dir" ] && [ ! -L "$sddm_theme_dir" ]; then
+            sddm_present_dir=$sddm_theme_dir
+        elif [ -e "$sddm_theme_dir" ] || [ -L "$sddm_theme_dir" ]; then
+            sddm_present_files="$sddm_present_files $sddm_theme_dir"
+        fi
+        sddm_present="$sddm_present_files${sddm_present_dir:+ $sddm_present_dir}"
         if [ -n "$sddm_present" ]; then
             echo "removing the SDDM files the installer wrote (sudo):$sddm_present"
-            # shellcheck disable=SC2086 # the list is split on purpose
-            sudo rm -f $sddm_present || true
+            if [ -n "$sddm_present_files" ]; then
+                # shellcheck disable=SC2086 # the list is split on purpose
+                sudo rm -f $sddm_present_files || true
+            fi
+            if [ -n "$sddm_present_dir" ]; then
+                sudo rm -rf "$sddm_present_dir" || true
+            fi
             # only when empty: another theme's overlay in themes/ stays, and so does the directory
             sudo rmdir /usr/local/share/kanade-sddm/themes /usr/local/share/kanade-sddm \
                 /usr/local/share/kanade-sddm-data 2> /dev/null || true
         fi
         sddm_left=
-        for file in $sddm_files; do
+        for file in $sddm_files "$sddm_theme_dir"; do
             if [ -e "$file" ] || [ -L "$file" ]; then
                 sddm_left="$sddm_left $file"
             fi
@@ -401,7 +436,11 @@ main() {
         if [ -n "$sddm_left" ]; then
             echo "left these root-owned SDDM files, which sudo could not remove; remove them yourself:" >&2
             for file in $sddm_left; do
-                echo "  sudo rm -f $file" >&2
+                if [ -d "$file" ] && [ ! -L "$file" ]; then
+                    echo "  sudo rm -rf $file" >&2
+                else
+                    echo "  sudo rm -f $file" >&2
+                fi
             done
             echo "  (they point SDDM at Kanade's theme; without them SDDM falls back to its own)" >&2
         elif [ -n "$sddm_present" ]; then
@@ -443,9 +482,9 @@ main() {
     "$root/bin/kanade" completions fish > "$config/fish/completions/kanade.fish"
     "$root/bin/kanade" completions zsh > "$data/zsh/site-functions/_kanade"
 
-    # A config of yours is never replaced. Explicit Niri or SDDM selection means Niri is the
-    # chosen session even when the rest of the desktop packages were skipped.
-    if { [ "$no_niri" = 0 ] && { [ "$desktop" = 1 ] || [ "$want_niri" = 1 ]; }; } || [ "$sddm" = 1 ]; then
+    # A config of yours is never replaced. --shell-only never writes a niri config,
+    # even when --niri or --sddm installs the niri package.
+    if [ "$desktop" = 1 ] && { [ "$no_niri" = 0 ] || [ "$want_niri" = 1 ] || [ "$sddm" = 1 ]; }; then
         if [ -e "$config/niri/config.kdl" ]; then
             echo "kept $config/niri/config.kdl, dist/niri/config.kdl is the default"
             echo "  add this as its last line for appearance.sync: include optional=true \"kanade.kdl\""

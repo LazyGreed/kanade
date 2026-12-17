@@ -1,5 +1,6 @@
 {
   lib,
+  stdenv,
   rustPlatform,
   pkg-config,
   wayland,
@@ -53,10 +54,17 @@ rustPlatform.buildRustPackage {
   installPhase = ''
     runHook preInstall
 
-    install -Dm755 target/release/kanade $out/bin/kanade
-    install -Dm755 target/release/kanade-install $out/bin/kanade-install
+    releaseDir="target/${stdenv.hostPlatform.rust.rustcTargetSpec}/release"
+    if [ ! -x "$releaseDir/kanade" ]; then
+      releaseDir="target/release"
+    fi
+
+    install -Dm755 "$releaseDir/kanade" $out/bin/kanade
+    install -Dm755 "$releaseDir/kanade-install" $out/bin/kanade-install
 
     install -Dm644 dist/kanade.service $out/lib/systemd/user/kanade.service
+    substituteInPlace $out/lib/systemd/user/kanade.service \
+      --replace-fail 'ExecStart=%h/.cargo/bin/kanade' "ExecStart=$out/bin/kanade"
     install -Dm644 dist/kanade.png $out/share/icons/hicolor/256x256/apps/kanade.png
     # the installer TUI finds this from $out/bin at ../share/kanade/install.sh
     install -Dm644 scripts/install $out/share/kanade/install.sh
@@ -64,7 +72,15 @@ rustPlatform.buildRustPackage {
     install -Dm644 LICENSE $out/share/licenses/kanade/LICENSE
     install -Dm644 NOTICE $out/share/licenses/kanade/NOTICE
     install -Dm644 THIRD_PARTY_NOTICES.md $out/share/licenses/kanade/THIRD_PARTY_NOTICES.md
-
+  '' + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    mkdir -p \
+      $out/share/bash-completion/completions \
+      $out/share/fish/vendor_completions.d \
+      $out/share/zsh/site-functions
+    $out/bin/kanade completions bash > $out/share/bash-completion/completions/kanade
+    $out/bin/kanade completions fish > $out/share/fish/vendor_completions.d/kanade.fish
+    $out/bin/kanade completions zsh > $out/share/zsh/site-functions/_kanade
+  '' + ''
     runHook postInstall
   '';
 
