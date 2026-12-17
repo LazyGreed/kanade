@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -9,35 +8,7 @@ use ttf_parser::Face;
 use crate::Weight;
 use crate::unpoisoned::MutexExt;
 
-const MMAP_THRESHOLD: u64 = 64 * 1024;
-
-mod mmap_file {
-    #![allow(unsafe_code)]
-
-    use std::fs::File;
-
-    use rustix::mm::{MapFlags, ProtFlags, mmap};
-
-    // Map a regular non-empty file read-only for the process lifetime; dropping `file` keeps the mapping.
-    pub(super) fn map(file: &File, len: usize) -> std::io::Result<&'static [u8]> {
-        // SAFETY: `ptr` is null so the kernel chooses a non-overlapping page-aligned mapping of `len`
-        // readable bytes backed by `file`; `len <= isize::MAX` is verified by caller and never unmapped.
-        let ptr = unsafe {
-            mmap(
-                std::ptr::null_mut(),
-                len,
-                ProtFlags::READ,
-                MapFlags::PRIVATE,
-                file,
-                0,
-            )
-        }
-        .map_err(std::io::Error::from)?;
-
-        // SAFETY: `mmap` succeeded for `len` bytes with `ProtFlags::READ`, never unmapped for process lifetime.
-        Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
-    }
-}
+const BUILT_IN_FONT: &[u8] = include_bytes!("../../../../assets/fonts/OpenSauceOne-Regular.ttf");
 
 // asked in this order for letters the text's own font lacks, so symbols resolve before CJK
 const FALLBACK_FAMILIES: [&str; 5] = [
@@ -185,11 +156,11 @@ fn open_family(family: &str, style: Option<&str>) -> Option<Face<'static>> {
     open(&found.path, index)
 }
 
-// the font the fontconfig crate carries, so text draws even when no file can be read
+// embedded fallback font so text still draws when fontconfig or system fonts are unavailable
 fn built_in() -> Face<'static> {
-    eprintln!("kanade: no font file to draw with, see appearance.font");
+    eprintln!("kanade: no font file to draw with, using built-in font (see appearance.font)");
 
-    Face::parse(&[], 0).expect("failed to parse the built-in font")
+    Face::parse(BUILT_IN_FONT, 0).expect("failed to parse the built-in font")
 }
 
 fn open(path: &Path, index: u32) -> Option<Face<'static>> {
@@ -210,22 +181,8 @@ pub fn read_file(path: &Path) -> std::io::Result<&'static [u8]> {
         return Ok(*bytes);
     }
 
-    let file = File::open(path)?;
-    let meta = file.metadata()?;
-    let len = meta.len();
-
-    let bytes = if meta.is_file()
-        && len >= MMAP_THRESHOLD
-        && len <= isize::MAX as u64
-        && let Ok(map_len) = usize::try_from(len)
-        && let Ok(mapped) = mmap_file::map(&file, map_len)
-    {
-        drop(file);
-        mapped
-    } else {
-        drop(file);
-        Vec::leak(std::fs::read(path)?)
-    };
+    // Owned heap bytes avoid SIGBUS/UB if the font file on disk is truncated or overwritten later.
+    let bytes: &'static [u8] = Vec::leak(std::fs::read(path)?);
 
     files.insert(path.to_path_buf(), bytes);
 
@@ -459,7 +416,14 @@ mod tests {
     }
 
     #[test]
-    fn large_font_file_maps_exact_bytes_and_caches_pointer() {
+    fn built_in_font_parses_and_covers_ascii() {
+        let face = built_in();
+        assert!(face.units_per_em() > 0);
+        assert!(face.glyph_index('a').is_some());
+    }
+
+    #[test]
+    fn large_font_file_reads_owned_bytes_and_survives_truncation() {
         struct RemoveOnDrop(PathBuf);
         impl Drop for RemoveOnDrop {
             fn drop(&mut self) {
@@ -468,15 +432,19 @@ mod tests {
         }
 
         let path =
-            std::env::temp_dir().join(format!("kanade-font-mmap-{}.bin", std::process::id()));
+            std::env::temp_dir().join(format!("kanade-font-read-{}.bin", std::process::id()));
         let _cleanup = RemoveOnDrop(path.clone());
 
-        let expected: Vec<u8> = (0..(MMAP_THRESHOLD as usize + 1234))
+        let expected: Vec<u8> = (0usize..(64 * 1024 + 1234))
             .map(|i| (i.wrapping_mul(31) & 0xff) as u8)
             .collect();
         std::fs::write(&path, &expected).expect("write temp font file");
 
-        let first = read_file(&path).expect("first read_file should map temp file");
+        let first = read_file(&path).expect("first read_file should read temp file");
+        assert_eq!(first, expected.as_slice());
+
+        // Truncating the backing file on disk must not invalidate or mutate the cached slice.
+        std::fs::write(&path, b"").expect("truncate temp font file");
         assert_eq!(first, expected.as_slice());
 
         let second = read_file(&path).expect("second read_file should hit cache");

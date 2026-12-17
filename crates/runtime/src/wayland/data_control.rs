@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::os::unix::io::{AsFd, BorrowedFd};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use wayland_client::backend::ObjectId;
@@ -20,8 +20,29 @@ use super::WaylandState;
 
 pub const LIMIT: usize = 16 << 20;
 pub const TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_ACTIVE_READS: usize = 4;
 
 static SELECTION_SEQ: AtomicU64 = AtomicU64::new(0);
+static ACTIVE_READS: AtomicUsize = AtomicUsize::new(0);
+
+struct ReadSlot;
+
+impl ReadSlot {
+    fn try_acquire() -> Option<Self> {
+        ACTIVE_READS
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < MAX_ACTIVE_READS).then_some(current + 1)
+            })
+            .ok()
+            .map(|_| Self)
+    }
+}
+
+impl Drop for ReadSlot {
+    fn drop(&mut self) {
+        ACTIVE_READS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 pub(super) enum DataControlManager {
     Ext(ext_manager::ExtDataControlManagerV1),
@@ -36,6 +57,11 @@ pub(super) enum DataControlDevice {
 pub(super) enum ActiveOffer {
     Ext(ext_offer::ExtDataControlOfferV1),
     Wlr(wlr_offer::ZwlrDataControlOfferV1),
+}
+
+pub(super) struct PendingOffer {
+    offer: ActiveOffer,
+    mime_types: Vec<String>,
 }
 
 impl ActiveOffer {
@@ -105,7 +131,9 @@ impl WaylandState {
         if let Some(offer) = self.data_control_active_offer.take() {
             offer.destroy();
         }
-        self.data_control_offers.clear();
+        for (_, pending) in self.data_control_offers.drain() {
+            pending.offer.destroy();
+        }
     }
 }
 
@@ -144,7 +172,13 @@ impl Dispatch<ext_device::ExtDataControlDeviceV1, ()> for WaylandState {
     ) {
         match event {
             ext_device::Event::DataOffer { id } => {
-                state.data_control_offers.insert(id.id(), Vec::new());
+                state.data_control_offers.insert(
+                    id.id(),
+                    PendingOffer {
+                        offer: ActiveOffer::Ext(id),
+                        mime_types: Vec::new(),
+                    },
+                );
             }
             ext_device::Event::Selection { id } => {
                 handle_selection(state, id.map(ActiveOffer::Ext));
@@ -176,7 +210,13 @@ impl Dispatch<wlr_device::ZwlrDataControlDeviceV1, ()> for WaylandState {
     ) {
         match event {
             wlr_device::Event::DataOffer { id } => {
-                state.data_control_offers.insert(id.id(), Vec::new());
+                state.data_control_offers.insert(
+                    id.id(),
+                    PendingOffer {
+                        offer: ActiveOffer::Wlr(id),
+                        mime_types: Vec::new(),
+                    },
+                );
             }
             wlr_device::Event::Selection { id } => {
                 handle_selection(state, id.map(ActiveOffer::Wlr));
@@ -206,12 +246,10 @@ impl Dispatch<ext_offer::ExtDataControlOfferV1, ()> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let ext_offer::Event::Offer { mime_type } = event {
-            state
-                .data_control_offers
-                .entry(offer.id())
-                .or_default()
-                .push(mime_type);
+        if let ext_offer::Event::Offer { mime_type } = event
+            && let Some(pending) = state.data_control_offers.get_mut(&offer.id())
+        {
+            pending.mime_types.push(mime_type);
         }
     }
 }
@@ -225,12 +263,10 @@ impl Dispatch<wlr_offer::ZwlrDataControlOfferV1, ()> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wlr_offer::Event::Offer { mime_type } = event {
-            state
-                .data_control_offers
-                .entry(offer.id())
-                .or_default()
-                .push(mime_type);
+        if let wlr_offer::Event::Offer { mime_type } = event
+            && let Some(pending) = state.data_control_offers.get_mut(&offer.id())
+        {
+            pending.mime_types.push(mime_type);
         }
     }
 }
@@ -243,13 +279,22 @@ fn handle_selection(state: &mut WaylandState, offer: Option<ActiveOffer>) {
     }
 
     let Some(offer) = offer else {
+        for (_, pending) in state.data_control_offers.drain() {
+            pending.offer.destroy();
+        }
         return;
     };
 
     let types = state
         .data_control_offers
         .remove(&offer.id())
+        .map(|pending| pending.mime_types)
         .unwrap_or_default();
+
+    // Any other DataOffer that was never promoted to Selection is unclaimed and must be destroyed.
+    for (_, pending) in state.data_control_offers.drain() {
+        pending.offer.destroy();
+    }
 
     if types.iter().any(|m| m == "x-kde-passwordManagerHint") {
         offer.destroy();
@@ -280,9 +325,13 @@ fn handle_selection(state: &mut WaylandState, offer: Option<ActiveOffer>) {
 }
 
 fn spawn_bounded_read(file: std::fs::File, mime: String, generation: u64) {
+    let Some(slot) = ReadSlot::try_acquire() else {
+        return;
+    };
     let _ = std::thread::Builder::new()
         .name("clipboard-transfer".into())
         .spawn(move || {
+            let _slot = slot;
             if let Some(bytes) = read_pipe_bounded(file, LIMIT, TIMEOUT, generation) {
                 send_selection(Some(mime), bytes, generation);
             }
@@ -555,5 +604,23 @@ mod tests {
         SELECTION_SEQ.fetch_add(1, Ordering::SeqCst);
         send_selection(Some("text/plain".into()), b"stale".to_vec(), gen2);
         assert!(RECEIVED.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn test_read_slot_bounds_concurrent_reads_and_releases_on_drop() {
+        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut slots = Vec::new();
+        for _ in 0..MAX_ACTIVE_READS {
+            slots.push(ReadSlot::try_acquire().expect("slot should be available"));
+        }
+        assert!(ReadSlot::try_acquire().is_none());
+
+        slots.pop();
+        let replacement = ReadSlot::try_acquire().expect("released slot should be reusable");
+        assert!(ReadSlot::try_acquire().is_none());
+
+        drop(replacement);
+        drop(slots);
+        assert_eq!(ACTIVE_READS.load(Ordering::Acquire), 0);
     }
 }

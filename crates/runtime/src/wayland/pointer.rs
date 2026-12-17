@@ -135,7 +135,7 @@ impl WaylandState {
             return;
         }
 
-        let Some(pointer) = &self.pointer_device else {
+        let Some((_, pointer)) = &self.pointer_device else {
             return;
         };
 

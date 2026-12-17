@@ -1,5 +1,5 @@
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState, pointer::ThemeSpec};
-use wayland_client::{Connection, QueueHandle, protocol::wl_seat::WlSeat};
+use wayland_client::{Connection, Proxy, QueueHandle, protocol::wl_seat::WlSeat};
 
 use super::WaylandState;
 
@@ -21,47 +21,69 @@ impl SeatHandler for WaylandState {
     ) {
         match capability {
             Capability::Pointer => {
+                if self
+                    .pointer_device
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner != &seat)
+                {
+                    return;
+                }
+
                 // a seat can offer the pointer again without having said it left
                 self.drop_pointer();
 
                 // the fallback theme draws its icons on a surface of their own
                 let cursor_surface = self.compositor.create_surface(qh);
 
-                let pointer = self
-                    .seat
-                    .get_pointer_with_theme::<_, ()>(
-                        qh,
-                        &seat,
-                        self.shm.wl_shm(),
-                        cursor_surface,
-                        ThemeSpec::default(),
-                    )
-                    .expect("failed to get pointer");
+                let pointer = match self.seat.get_pointer_with_theme::<_, ()>(
+                    qh,
+                    &seat,
+                    self.shm.wl_shm(),
+                    cursor_surface,
+                    ThemeSpec::default(),
+                ) {
+                    Ok(pointer) => pointer,
+                    Err(error) => {
+                        eprintln!("kanade: failed to get pointer: {error}");
+                        return;
+                    }
+                };
 
                 self.gestures.follow(pointer.pointer(), qh);
-                self.pointer_device = Some(pointer);
+                self.pointer_device = Some((seat.clone(), pointer));
 
                 self.follow_data_device(qh, &seat);
                 self.follow_data_control(qh, &seat);
             }
 
             Capability::Keyboard => {
+                if self
+                    .keyboard_device
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner != &seat)
+                {
+                    return;
+                }
+
                 // a seat can offer the keyboard again without having said it left
                 self.drop_keyboard();
 
                 // the compositor says only how soon and how often keys repeat; this loop does it
-                let keyboard = self
-                    .seat
-                    .get_keyboard_with_repeat(
-                        qh,
-                        &seat,
-                        None,
-                        self.loop_handle.clone(),
-                        Box::new(|state, _, event| state.repeat(&event)),
-                    )
-                    .expect("failed to get keyboard");
+                let keyboard = match self.seat.get_keyboard_with_repeat(
+                    qh,
+                    &seat,
+                    None,
+                    self.loop_handle.clone(),
+                    Box::new(|state, _, event| state.repeat(&event)),
+                ) {
+                    Ok(keyboard) => keyboard,
+                    Err(error) => {
+                        eprintln!("kanade: failed to get keyboard: {error}");
+                        return;
+                    }
+                };
 
-                self.keyboard_device = Some(keyboard);
+                self.keyboard_device = Some((seat.clone(), keyboard));
 
                 self.follow_data_device(qh, &seat);
                 self.follow_data_control(qh, &seat);
@@ -76,19 +98,48 @@ impl SeatHandler for WaylandState {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: WlSeat,
+        seat: WlSeat,
         capability: Capability,
     ) {
         match capability {
-            Capability::Pointer => self.drop_pointer(),
+            Capability::Pointer
+                if self
+                    .pointer_device
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == &seat) =>
+            {
+                self.drop_pointer();
+            }
 
-            Capability::Keyboard => self.drop_keyboard(),
+            Capability::Keyboard
+                if self
+                    .keyboard_device
+                    .as_ref()
+                    .is_some_and(|(owner, _)| owner == &seat) =>
+            {
+                self.drop_keyboard();
+            }
 
             _ => {}
         }
     }
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        if self
+            .pointer_device
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == &seat)
+        {
+            self.drop_pointer();
+        }
+        if self
+            .keyboard_device
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == &seat)
+        {
+            self.drop_keyboard();
+        }
+
         self.data_device = None;
         self.drop_data_control();
 
@@ -105,11 +156,13 @@ impl WaylandState {
      */
     fn drop_pointer(&mut self) {
         self.drop_gestures();
-        if let Some(pointer) = self.pointer_device.take() {
+        if let Some((_, pointer)) = self.pointer_device.take() {
             for window in &mut self.windows {
                 window.pointer.leave();
             }
-            pointer.pointer().release();
+            if pointer.pointer().version() >= 3 {
+                pointer.pointer().release();
+            }
         }
 
         self.cursor_shown = None;
@@ -122,7 +175,7 @@ impl WaylandState {
      * hears it here
      */
     fn drop_keyboard(&mut self) {
-        let keyboard = self.keyboard_device.take();
+        let keyboard = self.keyboard_device.take().map(|(_, keyboard)| keyboard);
 
         if keyboard.is_none() && self.keyboard_focus.is_none() {
             return;
@@ -144,7 +197,9 @@ impl WaylandState {
         crate::input::released::send();
         self.sync_ime();
 
-        if let Some(keyboard) = keyboard {
+        if let Some(keyboard) = keyboard
+            && keyboard.version() >= 3
+        {
             keyboard.release();
         }
 

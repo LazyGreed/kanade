@@ -25,7 +25,7 @@ pub(super) struct FileDrag {
 
 impl WaylandState {
     pub(super) fn start_file_drag(&mut self, origin: &WlSurface, serial: u32, path: &Path) {
-        let (Some(manager), Some(device), Some(pointer)) = (
+        let (Some(manager), Some(device), Some((_, pointer))) = (
             &self.data_device_manager,
             &self.data_device,
             &self.pointer_device,
