@@ -74,7 +74,7 @@ const PEEK_GAP: f32 = 8.0;
 const PEEK_TIMELINE_HEIGHT: f32 = 9.0;
 const PEEK_TIMELINE_GAP: f32 = 1.0;
 
-// Keep at least 96px for the title and meter beside the controls.
+// Keep at least 96px for the title beside the controls.
 fn peek_slots(room: f32) -> std::ops::Range<usize> {
     if room >= 96.0 + 3.0 * PEEK_BUTTON {
         0..3
@@ -285,13 +285,8 @@ pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rect
  * without one stands where the one before it did and nothing moves
  */
 fn peek_lines(change: Change) -> Column {
-    let title = change
-        .line(|track| &track.title, theme::island().on_surface)
-        .size(theme::text::LABEL)
-        .weight(theme::text::SEMIBOLD)
-        .elide();
     Column::new(children![
-        peek_title(change, title),
+        peek_title(change),
         change
             .line(|track| &track.artist, theme::island().on_surface_variant)
             .size(theme::text::LABEL_SMALL)
@@ -302,10 +297,12 @@ fn peek_lines(change: Change) -> Column {
     .gap(0.0)
 }
 
-fn peek_title(change: Change, title: Text) -> Row {
-    Row::new(children![title, state(change, change.accent())])
-        .gap(PEEK_GAP)
-        .align(Center)
+fn peek_title(change: Change) -> Text {
+    change
+        .line(|track| &track.title, theme::island().on_surface)
+        .size(theme::text::LABEL)
+        .weight(theme::text::SEMIBOLD)
+        .elide()
 }
 
 /*
@@ -726,11 +723,17 @@ mod tests {
     }
 
     #[test]
-    fn peek_title_includes_the_meter_even_before_capture_starts() {
+    fn peek_title_omits_the_visualizer_so_title_gets_full_width() {
         let track = Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
             playing: true,
             ..Track::default()
         };
+        let plain = Text::new("Song")
+            .size(theme::text::LABEL)
+            .weight(theme::text::SEMIBOLD)
+            .elide();
         for bars in [None, Some([0, 50, 100, 25])] {
             let change = Change {
                 from: &[],
@@ -738,14 +741,8 @@ mod tests {
                 rise: 1.0,
                 bars,
             };
-            let title = Text::new("Song");
-            let Size::Fixed(width) = Widget::width(&title) else {
-                panic!("fixed title")
-            };
-            assert_eq!(
-                Widget::width(&peek_title(change, title)),
-                Size::Fixed(width + compact_state_width(true) + PEEK_GAP)
-            );
+            assert_eq!(Widget::width(&peek_title(change)), Widget::width(&plain));
+            assert_eq!(Widget::width(&peek_lines(change)), Size::Parent);
         }
     }
 

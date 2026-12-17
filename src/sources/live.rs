@@ -27,6 +27,7 @@ pub use plugins::{DeskWidget, WidgetRequest, desk_widgets};
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write};
 use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Condvar, Mutex, PoisonError};
@@ -1369,13 +1370,14 @@ pub fn launch_failed(name: &str, why: &str) {
 // the id of a screenshot niri saved; a space is outside a client's alphabet, so no client has it
 const SAVED: &str = "screenshot saved";
 
-// how much of a path the island's title keeps; the end, where the file name is
+// how much of a screenshot's file name (or fallback path) the island's detail keeps
 const PATH: usize = 80;
 
 /*
  * a screenshot niri saved (`niri::on_screenshot`): the done form of a Live Activity a while on the
- * focused output, the path as its title, or that it was copied when niri kept no path. No
- * thumbnail, and the path is not logged. Shown even when the capture Module is off: niri saved it
+ * focused output, "Screenshot saved" with the file name as detail, or "Screenshot copied" when
+ * niri kept no path. No thumbnail, and the path is not logged. Shown even when the capture Module
+ * is off: niri saved it
  */
 pub fn screenshot_captured(path: Option<String>) {
     let (title, detail) = captured_words(path.as_deref());
@@ -1392,8 +1394,16 @@ pub fn screenshot_captured(path: Option<String>) {
 
 fn captured_words(path: Option<&str>) -> (String, String) {
     match path.map(str::trim).filter(|path| !path.is_empty()) {
-        Some(path) => (path_tail(path), String::new()),
-        None => (String::from("Screenshot"), String::from("Copied")),
+        Some(path) => {
+            let first_line = path.lines().next().unwrap_or(path).trim();
+            let label = Path::new(first_line)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(first_line);
+            (String::from("Screenshot saved"), path_tail(label))
+        }
+        None => (String::from("Screenshot copied"), String::new()),
     }
 }
 
@@ -2306,18 +2316,37 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_screenshot_shows_the_path_or_that_it_was_copied() {
+    fn a_saved_screenshot_shows_the_filename_or_that_it_was_copied() {
         assert_eq!(
-            captured_words(Some("/tmp/shot.png")),
-            (String::from("/tmp/shot.png"), String::new())
+            captured_words(Some(
+                "/home/k/Pictures/Screenshots/Screenshot from 2026-12-17.png"
+            )),
+            (
+                String::from("Screenshot saved"),
+                String::from("Screenshot from 2026-12-17.png")
+            )
         );
         assert_eq!(
+            captured_words(Some("/tmp/shot.png\nsecond-line.png")),
+            (String::from("Screenshot saved"), String::from("shot.png"))
+        );
+        assert_eq!(
+            captured_words(Some("/")),
+            (String::from("Screenshot saved"), String::from("/"))
+        );
+        let long_path = format!("/home/k/Pictures/{}.png", "a".repeat(200));
+        let (title, detail) = captured_words(Some(&long_path));
+        assert_eq!(title, "Screenshot saved");
+        assert!(detail.chars().count() <= PATH);
+        assert!(detail.starts_with('\u{2026}'));
+        assert!(detail.ends_with(".png"));
+        assert_eq!(
             captured_words(None),
-            (String::from("Screenshot"), String::from("Copied"))
+            (String::from("Screenshot copied"), String::new())
         );
         assert_eq!(
             captured_words(Some("  ")),
-            (String::from("Screenshot"), String::from("Copied"))
+            (String::from("Screenshot copied"), String::new())
         );
         assert!(path_tail(&"a".repeat(200)).chars().count() <= PATH);
         assert!(path_tail(&"a".repeat(200)).ends_with('a'));
