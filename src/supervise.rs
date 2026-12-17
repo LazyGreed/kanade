@@ -23,18 +23,26 @@ use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::{MutexExt, service};
 
 // how long a source that panicked waits before it runs again, as the runtime waits for a Service
 pub const RESTART: Duration = service::RESTART_DELAY;
 
-/*
- * runs `run` until it returns; a panic, already printed by the panic hook, is logged and `run`
- * runs again after `RESTART`, so a source that keeps panicking never spins. A return ends it, and
- * says so once
- */
+const MAX_RESTARTS: u32 = 3;
+const STABLE: Duration = Duration::from_secs(60);
+
+// Compositor and session infrastructure must keep trying, including while locked.
+fn restart_limit(name: &str) -> Option<u32> {
+    match name {
+        "niri" | "umbriel" | "workspaces" | "sleep" | "idle" | "idle-logind" | "session"
+        | "system bus" | "session bus" | "clock" | "seat" | "lock" => None,
+        _ => Some(MAX_RESTARTS),
+    }
+}
+
+// Each invocation owns its retries, even when two threads share a diagnostic name.
 pub fn run(name: &str, run: impl FnMut()) {
     keep(name, run, thread::sleep);
 }
@@ -92,11 +100,24 @@ fn keep(name: &str, run: impl FnMut(), sleep: impl FnMut(Duration)) {
 }
 
 fn keep_ending(name: &str, mut run: impl FnMut(), mut sleep: impl FnMut(Duration), end: End) {
+    let limit = restart_limit(name);
+    let mut restarts = 0u32;
     loop {
+        let started = Instant::now();
         match panic::catch_unwind(AssertUnwindSafe(&mut run)) {
             Err(payload) => {
                 panicked(name, payload.as_ref());
-                eprintln!("kanade: {name} panicked, running it again in {RESTART:?}");
+                if started.elapsed() >= STABLE {
+                    restarts = 0;
+                }
+                if limit == Some(restarts) {
+                    let why = format!("exhausted {restarts} restarts after repeated panics");
+                    eprintln!("kanade: {name} stopped: {why}");
+                    stopped(name, why);
+                    return;
+                }
+                restarts = restarts.saturating_add(1);
+                eprintln!("kanade: {name} panicked, restart {restarts} in {RESTART:?}");
 
                 sleep(RESTART);
             }
@@ -182,22 +203,38 @@ pub fn follow_services() {
     service::on_panic(panicked);
 }
 
+// Status is a line protocol. A message must not introduce another diagnostic.
+fn diagnostic(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut line: String = chars
+        .by_ref()
+        .take(512)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if chars.next().is_some() {
+        line.push_str("...");
+    }
+    line
+}
+
 // a source's panic, caught by whatever runs it again
 pub fn panicked(name: &str, payload: &(dyn Any + Send)) {
     let message = payload
         .downcast_ref::<&str>()
-        .map(|message| (*message).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| String::from("no message"));
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    let message = diagnostic(message);
 
     trouble(name, |trouble| {
-        trouble.panics += 1;
+        trouble.panics = trouble.panics.saturating_add(1);
         trouble.last = message;
     });
 }
 
 // a source that gave up for good, and why
 pub fn stopped(name: &str, why: String) {
+    let why = diagnostic(&why);
     trouble(name, |trouble| trouble.stopped = Some(why));
 }
 
@@ -214,7 +251,7 @@ pub fn note(name: &str, what: String) {
     }
 
     eprintln!("kanade: {name}: {what}");
-    notes.push((name.to_owned(), what));
+    notes.push((name.to_owned(), diagnostic(&what)));
 }
 
 // a line for each panic count and each stop, the sources in the order they first went wrong, then
@@ -278,6 +315,66 @@ mod tests {
         assert_eq!(runs, 4);
         assert_eq!(sleeps, [RESTART; 3]);
         assert!(RESTART >= Duration::from_secs(5));
+    }
+
+    #[test]
+    fn diagnostics_are_bounded_and_cannot_add_status_lines() {
+        assert_eq!(
+            diagnostic("bad\nsource idle stopped: x\r"),
+            "bad source idle stopped: x "
+        );
+        assert_eq!(
+            diagnostic(&"é".repeat(513)),
+            format!("{}...", "é".repeat(512))
+        );
+    }
+
+    #[test]
+    fn repeated_panics_stop_only_the_failing_worker() {
+        let name = "test exhausted";
+        let mut runs = 0;
+        let mut sleeps = Vec::new();
+        keep(
+            name,
+            || {
+                runs += 1;
+                assert!(runs > 5, "bad reading");
+            },
+            |delay| sleeps.push(delay),
+        );
+        assert_eq!(runs, 4);
+        assert_eq!(sleeps, [RESTART; 3]);
+        assert!(status().contains(&format!(
+            "source {name} stopped: exhausted 3 restarts after repeated panics"
+        )));
+
+        let mut other_runs = 0;
+        keep_ending(
+            name,
+            || {
+                other_runs += 1;
+                assert!(other_runs > 1);
+            },
+            |_| {},
+            End::ByDesign,
+        );
+        assert_eq!(other_runs, 2);
+    }
+
+    #[test]
+    fn compositor_and_lock_dependencies_keep_retrying() {
+        for name in [
+            "niri",
+            "umbriel",
+            "idle",
+            "idle-logind",
+            "sleep",
+            "system bus",
+            "session bus",
+        ] {
+            assert_eq!(restart_limit(name), None);
+        }
+        assert_eq!(restart_limit("weather"), Some(3));
     }
 
     #[test]
