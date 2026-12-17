@@ -71,7 +71,7 @@ pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
 const PEEK_BUTTON: f32 = 30.0;
 const PEEK_GAP: f32 = 8.0;
 
-// Keep at least 96px for the title when the cluster shares the pill.
+// Keep at least 96px for the title and meter beside the controls.
 fn peek_slots(room: f32) -> std::ops::Range<usize> {
     if room >= 96.0 + 3.0 * PEEK_BUTTON {
         0..3
@@ -216,9 +216,6 @@ pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rect
         row.push(Box::new(Row::new(buttons).align(Center)));
     } else {
         row.push(Box::new(peek_lines(change)));
-        if !slots.is_empty() {
-            row.push(Box::new(state(change, change.accent())));
-        }
     }
 
     sized(Presentation::Peek)
@@ -237,12 +234,13 @@ pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rect
  * without one stands where the one before it did and nothing moves
  */
 fn peek_lines(change: Change) -> Column {
+    let title = change
+        .line(|track| &track.title, theme::island().on_surface)
+        .size(theme::text::BODY)
+        .weight(theme::text::SEMIBOLD)
+        .elide();
     Column::new(children![
-        change
-            .line(|track| &track.title, theme::island().on_surface)
-            .size(theme::text::BODY)
-            .weight(theme::text::SEMIBOLD)
-            .elide(),
+        peek_title(change, title),
         change
             .line(|track| &track.artist, theme::island().on_surface_variant)
             .size(theme::text::LABEL_SMALL)
@@ -251,6 +249,12 @@ fn peek_lines(change: Change) -> Column {
     ])
     .width(Parent)
     .gap(2.0)
+}
+
+fn peek_title(change: Change, title: Text) -> Row {
+    Row::new(children![title, state(change, change.accent())])
+        .gap(PEEK_GAP)
+        .align(Center)
 }
 
 /*
@@ -553,8 +557,8 @@ pub(crate) fn state(change: Change, ink: Color) -> Row {
     }
 
     let style = config::get().visualizer;
-    // Keep the chosen mark's dimensions while waiting for the first sample.
-    let bars = change.bars.unwrap_or([32, 80, 56, 24]);
+    // A disconnected monitor must not look like a sustained chord.
+    let bars = change.bars.unwrap_or([0; spectrum::BARS]);
     match style {
         Visualizer::Bars | Visualizer::Audio => audio_bars(bars, ink),
         Visualizer::Wave => audio_wave(bars, ink),
@@ -578,14 +582,16 @@ fn audio_bars(bars: [u8; spectrum::BARS], ink: Color) -> Row {
         .into_iter()
         .enumerate()
         .map(|(index, bar)| {
-            let level = f32::from(bar) / f32::from(spectrum::PEAK);
-            let height = 3.5 + (TALL - 3.5) * level;
-
-            Box::new(mark(3.0, height, ink, bar_opacity(index, total))) as Box<dyn Widget>
+            Box::new(audio_bar(bar, ink, bar_opacity(index, total))) as Box<dyn Widget>
         })
         .collect();
 
     Row::new(marks).height(TALL).gap(2.0).align(Center)
+}
+
+fn audio_bar(bar: u8, ink: Color, opacity: f32) -> Rectangle {
+    let level = f32::from(bar) / f32::from(spectrum::PEAK);
+    mark(3.0, 3.5 + (TALL - 3.5) * level, ink, opacity)
 }
 
 // 7 wave bars interpolated from the spectrum's frequency bins
@@ -669,6 +675,30 @@ mod tests {
     }
 
     #[test]
+    fn peek_title_includes_the_meter_even_before_capture_starts() {
+        let track = Track {
+            playing: true,
+            ..Track::default()
+        };
+        for bars in [None, Some([0, 50, 100, 25])] {
+            let change = Change {
+                from: &[],
+                to: &track,
+                rise: 1.0,
+                bars,
+            };
+            let title = Text::new("Song");
+            let Size::Fixed(width) = Widget::width(&title) else {
+                panic!("fixed title")
+            };
+            assert_eq!(
+                Widget::width(&peek_title(change, title)),
+                Size::Fixed(width + compact_state_width(true) + PEEK_GAP)
+            );
+        }
+    }
+
+    #[test]
     fn peek_gives_up_skips_before_squeezing_the_title() {
         assert_eq!(peek_slots(220.0), 0..3);
         assert_eq!(peek_slots(160.0), 1..2);
@@ -677,7 +707,15 @@ mod tests {
 
     #[test]
     fn audio_bars_renders_four_bars_sized_by_audio() {
-        let row = audio_bars([0, 50, 100, 25], Color::rgb(255, 255, 255));
+        let ink = Color::rgb(255, 255, 255);
+        let row = audio_bars([0, 50, 100, 25], ink);
+        assert_eq!(Widget::width(&row), Size::Fixed(18.0));
+        for (level, height) in [(0, 3.5), (50, 8.75), (100, TALL)] {
+            assert_eq!(
+                Widget::height(&audio_bar(level, ink, 1.0)),
+                Size::Fixed(height)
+            );
+        }
         assert_eq!(Widget::height(&row), Size::Fixed(TALL));
     }
 

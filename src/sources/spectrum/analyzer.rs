@@ -18,7 +18,8 @@ const EDGES: [f32; BARS + 1] = [20.0, 250.0, 1000.0, 4000.0, 16000.0];
 
 // Keep the absolute level for sustained notes. A 6 dB accent above a band's recent
 // level adds half a bar, even when the whole mix is quiet.
-const FLOOR: f32 = 60.0;
+// Post-volume monitor samples can fall below -60 dBFS even during playback.
+const FLOOR: f32 = 80.0;
 const ACCENT_DB: f32 = 12.0;
 const ATTACK: f32 = 0.95;
 const RELEASE: f32 = 0.55;
@@ -68,6 +69,15 @@ impl Analyzer {
             average: [0.0; BARS],
             levels: [0.0; BARS],
         }
+    }
+
+    // A resumed sink starts a new window, even if the previous buffer ended mid-frame.
+    pub(crate) fn reset(&mut self) {
+        self.pending.clear();
+        self.sum = 0.0;
+        self.in_frame = 0;
+        self.average = [0.0; BARS];
+        self.levels = [0.0; BARS];
     }
 
     // the height of each bar now, the last frame's smoothed levels
@@ -121,8 +131,12 @@ impl Analyzer {
             self.peaks()
         };
 
+        // Keep leakage from a loud tone below the old threshold while extending
+        // the range for quiet mixes. The loudest bin sets a relative floor.
+        let strongest = peaks.into_iter().fold(0.0_f32, f32::max);
+        let leakage = strongest * 0.001; // -60 dB relative to the strongest bin
         for ((level, average), peak) in self.levels.iter_mut().zip(&mut self.average).zip(peaks) {
-            let db = (FLOOR + 20.0 * peak.max(1e-6).log10()).clamp(0.0, FLOOR);
+            let db = (FLOOR + 20.0 * (peak - leakage).max(1e-6).log10()).clamp(0.0, FLOOR);
             // Bound the accent after silence so the first note doesn't pin the bar.
             // At 48 kHz the reference follows the music over about half a second.
             let accent = (db - *average).clamp(-6.0, 6.0);
@@ -306,7 +320,7 @@ mod tests {
         // One band doubles (+6 dB) every three frames over a continuous four-tone bed.
         // The former 60 dB meter with sqrt rendering rose 0.31 px and 0.61 px respectively.
         let tones = [4, 22, 85, 341].map(|bin| sine(bin as f32 * RATE as f32 / N as f32, 1.0, N));
-        for gain in [0.1, 0.005] {
+        for gain in [0.1, 0.005, 0.0005] {
             let mut analyzer = Analyzer::new(RATE, 1);
             let mut previous = [0.0; BARS];
             let mut rise = [0.0; BARS];
@@ -339,6 +353,21 @@ mod tests {
             eprintln!("gain {gain}, beat rise (px) {rise:?}");
             assert!(rise.iter().all(|&pixels| pixels >= 4.0));
         }
+    }
+
+    #[test]
+    fn a_quiet_stereo_note_survives_output_attenuation_but_noise_stays_flat() {
+        let mut analyzer = Analyzer::new(RATE, 2);
+        let stereo = |gain| {
+            sine(468.75, gain, N)
+                .into_iter()
+                .flat_map(|x| [x, x])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(settled(&mut analyzer, &stereo(0.00001), 12), [0; BARS]);
+        let quiet = settled(&mut analyzer, &stereo(0.0005), 60);
+        assert!(quiet[1] >= 10, "{quiet:?}");
+        assert_eq!(settled(&mut analyzer, &stereo(0.0), 8), [0; BARS]);
     }
 
     #[test]
@@ -383,6 +412,16 @@ mod tests {
 
         assert!(cancelled.iter().all(|&height| height == 0), "{cancelled:?}");
         assert!(kept[1] >= 60, "{kept:?}");
+    }
+
+    #[test]
+    fn a_suspended_sink_discards_partial_frames_and_stale_levels() {
+        let mut analyzer = Analyzer::new(RATE, 2);
+        assert_ne!(analyzer.push(&sine(250.0, 0.5, 3 * N + 1)), Some([0; BARS]));
+        analyzer.reset();
+        assert_eq!(analyzer.bars(), [0; BARS]);
+        assert_eq!(analyzer.push(&[0.0; 2 * N - 1]), None);
+        assert_eq!(analyzer.push_sample(0.0), Some([0; BARS]));
     }
 
     #[test]

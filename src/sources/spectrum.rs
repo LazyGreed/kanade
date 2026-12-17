@@ -39,10 +39,10 @@ const LAPSE: Duration = Duration::from_millis(1500);
 
 // how long a connected stream that gives no audio is kept, as when the sink is idle, suspended or
 // gone: then nothing would come until it moves, so it is let go and tried again later
-const STALL: Duration = Duration::from_secs(15);
+const STALL: Duration = Duration::from_secs(5);
 
 // how long a capture that could not run is left alone before the next ask tries again
-const RETRY: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(3);
 
 // a bar that moves by less than this, out of `PEAK`, does not redraw
 const DELTA: u8 = 2;
@@ -152,7 +152,9 @@ fn follow() {
 
         let outcome = run();
 
-        clear_bars();
+        // If setup outlasted the first request, even an empty spectrum needs
+        // one invalidation so a still-visible reader can ask again.
+        clear_bars(outcome.is_ok());
         if let Err(why) = outcome {
             eprintln!("kanade: spectrum: {why}, holding the visualizer still");
             // A still view may have no other reason to renew its request.
@@ -163,10 +165,10 @@ fn follow() {
     }
 }
 
-fn clear_bars() {
+fn clear_bars(renew: bool) {
     let mut spectrum = Spectrum::write();
     spectrum.from = None;
-    if spectrum.bars.take().is_none() {
+    if spectrum.bars.take().is_none() && !renew {
         spectrum.quiet();
     }
 }
@@ -256,10 +258,13 @@ fn run() -> Result<(), String> {
 
         // A suspended sink may stop delivering buffers altogether. Retire stale levels
         // and renew demand at the same low rate as a silent stream until STALL.
-        if starved && refreshed.elapsed() >= LAPSE / 2 {
+        if starved && (feed.published.is_some() || refreshed.elapsed() >= LAPSE / 2) {
             refreshed = Instant::now();
-            *Spectrum::write() = Spectrum::default();
+            clear_bars(true);
             feed.published = None;
+            if let Some(analyzer) = &mut feed.analyzer {
+                analyzer.reset();
+            }
         }
         drop(feed);
 
@@ -376,38 +381,33 @@ fn on_process(stream: &pw::stream::Stream, feed: &mut Rc<RefCell<Feed>>) {
     let end = offset.saturating_add(size).min(bytes.len());
     let samples = &bytes[offset.min(end)..end];
 
-    let publish = {
-        let mut feed = feed.borrow_mut();
-
-        let now = Instant::now();
-
-        // A large PipeWire buffer can contain several FFT windows. Preserve short beats
-        // in earlier windows even when the last window has already decayed.
-        let mut peaks = None;
-
-        if let Some(analyzer) = feed.analyzer.as_mut() {
-            for sample in samples.as_chunks::<4>().0 {
-                let sample = f32::from_le_bytes(*sample);
-
-                if let Some(bars) = analyzer.push_sample(sample) {
-                    peaks = Some(buffer_peaks(peaks, bars));
-                }
-            }
-        }
-
-        if peaks.is_some() {
-            feed.last = Some(now);
-        }
-        peaks
-            .filter(|bars| should_publish(feed.published, *bars, now))
-            .inspect(|bars| feed.published = Some((*bars, now)))
-    };
+    let now = Instant::now();
+    let publish = feed.borrow_mut().analyze(samples, now);
 
     if let Some(bars) = publish {
-        let now = Instant::now();
         let mut spectrum = Spectrum::write();
         spectrum.from = spectrum.at(now).map(|(current, _)| (current, now));
         spectrum.bars = Some(bars);
+    }
+}
+
+impl Feed {
+    fn analyze(&mut self, samples: &[u8], now: Instant) -> Option<[u8; BARS]> {
+        let analyzer = self.analyzer.as_mut()?;
+        // Keep short beats even when a large buffer ends with a quieter FFT window.
+        let mut peaks = None;
+        for sample in samples.as_chunks::<4>().0 {
+            if let Some(bars) = analyzer.push_sample(f32::from_le_bytes(*sample)) {
+                peaks = Some(buffer_peaks(peaks, bars));
+            }
+        }
+        let bars = peaks?;
+        self.last = Some(now);
+        if !should_publish(self.published, bars, now) {
+            return None;
+        }
+        self.published = Some((bars, now));
+        Some(bars)
     }
 }
 
@@ -516,13 +516,40 @@ mod tests {
         service::derive();
         assert_eq!(CHANGES.load(Ordering::SeqCst), 1);
 
-        clear_bars();
+        clear_bars(false);
         service::derive();
         assert_eq!(Spectrum::read().bars, None);
         assert_eq!(CHANGES.load(Ordering::SeqCst), 2);
-        clear_bars();
+        clear_bars(false);
         service::derive();
         assert_eq!(CHANGES.load(Ordering::SeqCst), 2);
+        clear_bars(true);
+        service::derive();
+        assert_eq!(CHANGES.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn quiet_interleaved_buffers_publish_a_beat_then_settle() {
+        let mut feed = Feed::default();
+        let now = Instant::now();
+        let bytes: Vec<_> = (0..2048)
+            .flat_map(|i| {
+                let sample = 0.0005 * (std::f32::consts::TAU * i as f32 / 128.0).sin();
+                [sample, sample].into_iter().flat_map(f32::to_le_bytes)
+            })
+            .collect();
+        assert_eq!(feed.analyze(&bytes, now), None);
+        feed.analyzer = Some(Analyzer::new(48000, 2));
+        assert_eq!(feed.analyze(&bytes[..4096], now), None);
+        let beat = feed.analyze(&bytes[4096..], now).unwrap();
+        assert!(beat[1] > 40, "{beat:?}");
+        let silence = vec![0; bytes.len()];
+        for _ in 0..10 {
+            feed.analyze(&silence, now);
+        }
+        assert_eq!(feed.published, Some(([0; BARS], now)));
+        assert_eq!(feed.analyze(&silence, now), None);
+        assert_eq!(feed.analyze(&silence, now + LAPSE / 2), Some([0; BARS]));
     }
 
     #[test]
