@@ -22,7 +22,7 @@
 //! of those is a Service the shell already follows, so nothing here polls, and a paused wallpaper
 //! draws no frame at all.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::f64;
 use std::ffi::OsString;
 use std::fs;
@@ -57,7 +57,26 @@ mod poster;
 pub(crate) use motion::Pause;
 
 #[derive(Default)]
-struct Manual(bool);
+struct Manual {
+    all: bool,
+    displays: HashSet<String>,
+}
+
+impl Manual {
+    fn toggle_display(&mut self, name: &str) {
+        if !self.displays.remove(name) {
+            self.displays.insert(name.to_owned());
+        }
+    }
+}
+
+pub(crate) fn display_paused(name: &str) -> bool {
+    Manual::read().displays.contains(name)
+}
+
+pub(crate) fn toggle_display(name: &str) {
+    Manual::write().toggle_display(name);
+}
 
 impl Service for Manual {
     fn new() -> Self {
@@ -66,7 +85,7 @@ impl Service for Manual {
 }
 
 pub(crate) fn pause_reason() -> Option<Pause> {
-    let manual = Manual::read().0;
+    let manual = Manual::read().all;
     let saver = Profiles::read().active == Some(Profile::PowerSaver);
     // With the battery module off the initial sysfs sample is never refreshed.
     let draining = if crate::modules::on("battery") {
@@ -79,7 +98,7 @@ pub(crate) fn pause_reason() -> Option<Pause> {
 
 pub(crate) fn toggle_pause() {
     let mut manual = Manual::write();
-    manual.0 = !manual.0;
+    manual.all = !manual.all;
 }
 
 // the most a moving wallpaper's file may be
@@ -128,6 +147,13 @@ pub fn still(path: &Path) -> Result<PathBuf, String> {
     poster::make(path)
 }
 
+pub(crate) fn preview_still(path: &Path) -> Result<PathBuf, String> {
+    if !moving(path) {
+        return Ok(path.to_owned());
+    }
+    poster::preview(path)
+}
+
 // the poster of `path` if one is already cached, none for a still or before one is made: for a
 // preview, which must not wait on a decode. The bytes decide, as they do for what draws it, so a
 // video is not missed for an unusual name
@@ -145,7 +171,7 @@ pub fn original(poster: &Path) -> Option<PathBuf> {
 }
 
 // whether a file's first bytes are a video's, by the container it starts with
-fn moving(path: &Path) -> bool {
+pub(crate) fn moving(path: &Path) -> bool {
     let mut head = Vec::with_capacity(16);
 
     fs::File::open(path)
@@ -305,6 +331,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
     let image = effects.render(monitor, Image::bitmap(part.shot));
     let elapsed = clock::now().saturating_duration_since(part.arrived);
     if pause_reason().is_none()
+        && !display_paused(&monitor.name)
         && let Some(opacity) = fade_opacity(elapsed, &crate::config::on(&monitor.name))
     {
         request_frame();
@@ -395,6 +422,7 @@ struct Assignment {
     path: PathBuf,
     outputs: Vec<String>,
     playing: Option<Playing>,
+    attempted: bool,
 }
 
 impl Assignments {
@@ -414,14 +442,14 @@ impl Assignments {
         }
     }
 
-    fn reconcile(&mut self, enabled: &[String], start: impl Fn(PathBuf) -> Option<Playing>) {
+    fn reconcile(&mut self, enabled: &[String]) {
         if let Some(all) = &mut self.all {
             let targets = enabled
                 .iter()
                 .filter(|name| !self.named.contains_key(*name))
                 .cloned()
                 .collect();
-            all.attach(targets, &start);
+            all.attach(targets);
         }
         for (name, assignment) in &mut self.named {
             let targets = enabled
@@ -429,39 +457,45 @@ impl Assignments {
                 .filter(|output| *output == name)
                 .cloned()
                 .collect();
-            assignment.attach(targets, &start);
+            assignment.attach(targets);
         }
     }
 }
 
 impl Assignment {
-    fn attach(&mut self, outputs: Vec<String>, start: impl Fn(PathBuf) -> Option<Playing>) {
+    fn attach(&mut self, outputs: Vec<String>) {
         if outputs.is_empty() {
             self.playing = None;
-        } else if self.outputs.is_empty() {
-            self.playing = start(self.path.clone());
+            self.attempted = false;
         }
         self.outputs = outputs;
+    }
+
+    fn start_if_visible(
+        &mut self,
+        live: &[String],
+        start: impl FnOnce(PathBuf) -> Option<Playing>,
+    ) {
+        if !self.attempted && !live.is_empty() {
+            self.attempted = true;
+            self.playing = start(self.path.clone());
+        }
     }
 }
 
 pub fn run() {
     let mut assignments = Assignments::default();
-    let mut connected = Vec::new();
+    let mut enabled = Vec::new();
     loop {
         let request = {
             let mut asked = ASKED.locked();
             asked.changed = false;
             asked.pending.pop_front()
         };
-        let monitors = named(&Output::All);
-        if request.is_some() || monitors != connected {
-            connected = monitors;
-            let enabled: Vec<_> = connected
-                .iter()
-                .filter(|name| crate::config::on(name).wallpaper_moving)
-                .cloned()
-                .collect();
+        let mut next = named(&Output::All);
+        next.retain(|name| crate::config::on(name).wallpaper_moving);
+        if request.is_some() || next != enabled {
+            enabled = next;
             let stale: Vec<_> = Moving::read()
                 .layers
                 .keys()
@@ -475,7 +509,7 @@ pub fn run() {
                 hide(&named(&output));
                 assignments.set(path, output);
             }
-            assignments.reconcile(&enabled, Playing::start);
+            assignments.reconcile(&enabled);
             continue;
         }
         let mut until = None;
@@ -484,12 +518,10 @@ pub fn run() {
             .iter_mut()
             .chain(assignments.named.values_mut())
         {
+            let live = advancing(&assignment.outputs);
+            assignment.start_if_visible(&live, Playing::start);
             if let Some(stream) = &mut assignment.playing
-                && !stream.advance(
-                    &assignment.outputs,
-                    &advancing(&assignment.outputs),
-                    &mut until,
-                )
+                && !stream.advance(&assignment.outputs, &live, &mut until)
             {
                 assignment.playing = None;
             }
@@ -575,7 +607,7 @@ fn decode_file(ring: Arc<Ring>, path: PathBuf) {
     if ring.stopped() {
         return;
     }
-    let inspection = inspect(&path);
+    let inspection = inspect(&path, &ring);
     if ring.stopped() {
         return;
     }
@@ -641,7 +673,10 @@ fn advancing(outputs: &[String]) -> Vec<String> {
     let locked = lock::holds();
     outputs
         .iter()
-        .filter(|name| advancing_now(locked, resting.overview, resting.covered.contains(name)))
+        .filter(|name| {
+            !display_paused(name)
+                && advancing_now(locked, resting.overview, resting.covered.contains(name))
+        })
         .cloned()
         .collect()
 }
@@ -765,7 +800,7 @@ enum Kind {
     Video,
 }
 
-fn inspect(path: &Path) -> Inspection {
+fn inspect(path: &Path, ring: &Ring) -> Inspection {
     let Ok(meta) = fs::metadata(path) else {
         return Inspection::Refused("it cannot be read");
     };
@@ -783,7 +818,7 @@ fn inspect(path: &Path) -> Inspection {
     }
 
     if container(&head) {
-        return watched(path);
+        return watched(path, ring);
     }
 
     if let Some(why) = size_refused(meta.len()) {
@@ -880,12 +915,12 @@ fn container(bytes: &[u8]) -> bool {
  * a video: its size and rate from ffprobe, decoded later by ffmpeg; the path is the local file it
  * names, resolved once, and nothing else may be read
  */
-fn watched(path: &Path) -> Inspection {
+fn watched(path: &Path, ring: &Ring) -> Inspection {
     let Ok(path) = fs::canonicalize(path) else {
         return Inspection::Refused("it cannot be read");
     };
 
-    let Some((width, height, fps)) = probe(&path) else {
+    let Some((width, height, fps)) = probe(&path, ring) else {
         return Inspection::Refused("it cannot be read as a video");
     };
 
@@ -909,7 +944,7 @@ fn watched(path: &Path) -> Inspection {
 
 // a video's size and frame rate, as ffprobe says; none when it cannot be read, or says nothing in
 // time (the text it writes is a few lines, so waiting before reading it cannot fill the pipe)
-fn probe(path: &Path) -> Option<(u32, u32, f64)> {
+fn probe(path: &Path, ring: &Ring) -> Option<(u32, u32, f64)> {
     let mut child = Command::new(FFPROBE)
         .args([
             "-v",
@@ -930,7 +965,7 @@ fn probe(path: &Path) -> Option<(u32, u32, f64)> {
         .spawn()
         .ok()?;
 
-    let status = within(&mut child, ANSWER)?;
+    let status = within(&mut child, ANSWER, || ring.stopped())?;
 
     if !status.success() {
         return None;
@@ -959,13 +994,19 @@ fn probe(path: &Path) -> Option<(u32, u32, f64)> {
 
 // the status of `child` if it ends within `limit`, none after stopping it: a probe that never
 // answers leaves no process behind
-fn within(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+fn within(
+    child: &mut Child,
+    limit: Duration,
+    cancelled: impl Fn() -> bool,
+) -> Option<std::process::ExitStatus> {
     let until = Instant::now() + limit;
 
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+            Ok(None) if Instant::now() < until && !cancelled() => {
+                thread::sleep(Duration::from_millis(10))
+            }
             _ => {
                 stop(child);
 
@@ -1134,7 +1175,7 @@ fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duratio
         let ended = loop {
             let mut pixels = vec![0; bytes];
 
-            match fed(&mut frames, &mut pixels, ANSWER) {
+            match fed(&mut frames, &mut pixels, ANSWER, &ring) {
                 Fed::Shot => {}
                 Fed::End => break true,
                 Fed::Failed => break false,
@@ -1169,7 +1210,8 @@ fn watch(ring: Arc<Ring>, path: PathBuf, width: u32, height: u32, delay: Duratio
         // the file ended whole: the next pass draws it again; a pass that drew nothing or stopped
         // short cannot be decoded further, so no reason to ask it again. A decoder that holds the
         // pipe open past its end is stopped as a stalled one is
-        let whole = ended && within(&mut child, ANSWER).is_some_and(|status| status.success());
+        let whole = ended
+            && within(&mut child, ANSWER, || ring.stopped()).is_some_and(|status| status.success());
 
         if !whole {
             stop(&mut child);
@@ -1200,7 +1242,7 @@ enum Fed {
 
 // one raw frame of `pixels` from `frames`, the whole of it within `limit`: a decoder that never
 // fills it is let go rather than holding the thread for ever, however slowly its bytes trickle
-fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fed {
+fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration, ring: &Ring) -> Fed {
     let mut filled = 0;
     let started = Instant::now();
 
@@ -1211,6 +1253,10 @@ fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fe
             return Fed::Stalled;
         }
 
+        if ring.stopped() {
+            return Fed::Failed;
+        }
+        let left = left.min(Duration::from_millis(100));
         let timeout = Timespec {
             tv_sec: left.as_secs().try_into().unwrap_or(i64::MAX),
             tv_nsec: left.subsec_nanos().into(),
@@ -1223,14 +1269,15 @@ fn fed<F: Read + AsFd>(frames: &mut F, pixels: &mut [u8], limit: Duration) -> Fe
         };
 
         match ready {
-            Ok(0) => return Fed::Stalled,
+            Ok(0) => continue,
             Ok(_) => {}
             Err(rustix::io::Errno::INTR) => continue,
             Err(_) => return Fed::Failed,
         }
 
         match frames.read(&mut pixels[filled..]) {
-            Ok(0) => return Fed::End,
+            Ok(0) if filled == 0 => return Fed::End,
+            Ok(0) => return Fed::Failed,
             Ok(read) => filled += read,
             Err(error)
                 if matches!(
@@ -1675,6 +1722,46 @@ mod tests {
         assert!(!crate::config::Config::default().wallpaper_moving);
     }
 
+    fn connect(
+        assignments: &mut Assignments,
+        outputs: &[String],
+        start: impl Fn(PathBuf) -> Option<Playing>,
+    ) {
+        assignments.reconcile(outputs);
+        for assignment in assignments
+            .all
+            .iter_mut()
+            .chain(assignments.named.values_mut())
+        {
+            let live = assignment.outputs.clone();
+            assignment.start_if_visible(&live, &start);
+        }
+    }
+
+    #[test]
+    fn pause_one_display_without_changing_the_other_or_global_pause() {
+        let mut manual = Manual::default();
+        manual.toggle_display("a");
+        assert!(manual.displays.contains("a"));
+        assert!(!manual.displays.contains("b"));
+        assert!(!manual.all);
+        manual.toggle_display("a");
+        assert!(manual.displays.is_empty());
+    }
+
+    #[test]
+    fn defer_while_paused_and_do_not_retry_failed_starts_until_reconnected() {
+        let mut assignment = Assignment::default();
+        let outputs = vec![String::from("a")];
+        assignment.attach(outputs.clone());
+        assignment.start_if_visible(&[], |_| panic!("paused"));
+        assert!(!assignment.attempted);
+        assignment.start_if_visible(&outputs, |_| None);
+        assignment.start_if_visible(&outputs, |_| panic!("retry"));
+        assignment.attach(vec![]);
+        assert!(!assignment.attempted);
+    }
+
     #[test]
     fn replacing_one_output_keeps_its_peer_and_releases_the_last_decoder() {
         let ring = Arc::new(Ring::default());
@@ -1687,10 +1774,10 @@ mod tests {
             })
         };
         let connected = ["a".into(), "b".into()];
-        assignments.reconcile(&connected, start);
+        connect(&mut assignments, &connected, start);
         assert!(matches!(ring.next(), Next::Waiting));
         assignments.set("still".into(), Output::Named("b".into()));
-        assignments.reconcile(&connected, start);
+        connect(&mut assignments, &connected, start);
         assert_eq!(assignments.all.as_ref().unwrap().outputs, ["a"]);
         assert!(!ring.stopped());
         let frame = || Shot {
@@ -1701,7 +1788,7 @@ mod tests {
         };
         assert!(ring.push(frame()));
         assignments.set("still".into(), Output::Named("a".into()));
-        assignments.reconcile(&connected, start);
+        connect(&mut assignments, &connected, start);
         assert!(ring.stopped());
         assert!(matches!(ring.next(), Next::Ended));
         assert!(!ring.push(frame()));
@@ -1720,7 +1807,7 @@ mod tests {
             })
         };
         let connected = ["a".into(), "b".into(), "c".into()];
-        assignments.reconcile(&connected[..2], start);
+        connect(&mut assignments, &connected[..2], start);
         let original = assignments
             .all
             .as_ref()
@@ -1730,13 +1817,13 @@ mod tests {
             .unwrap()
             .ring
             .clone();
-        assignments.reconcile(&connected, start);
+        connect(&mut assignments, &connected, start);
         let all = assignments.all.as_ref().unwrap();
         assert_eq!(all.outputs, ["a", "c"]);
         assert!(Arc::ptr_eq(&original, &all.playing.as_ref().unwrap().ring));
-        assignments.reconcile(&[], start);
+        connect(&mut assignments, &[], start);
         assert!(original.stopped());
-        assignments.reconcile(&connected, start);
+        connect(&mut assignments, &connected, start);
         let all = assignments.all.as_ref().unwrap();
         assert_eq!(all.outputs, ["a", "c"]);
         assert!(!all.playing.as_ref().unwrap().ring.stopped());
@@ -1837,6 +1924,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn truncated_and_cancelled_video_frames_never_loop_as_clean_eof() {
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        let (mut writer, mut reader) = UnixStream::pair().unwrap();
+        let ring = Ring::default();
+        writer.write_all(&[1, 2]).unwrap();
+        drop(writer);
+        assert!(matches!(
+            fed(&mut reader, &mut [0; 4], ANSWER, &ring),
+            Fed::Failed
+        ));
+        ring.stop();
+        assert!(matches!(
+            fed(&mut reader, &mut [0; 4], ANSWER, &ring),
+            Fed::Failed
+        ));
+    }
+
     // a frame that stops coming is let go of, and the bytes already read are kept
     #[test]
     fn a_stalled_decoder_is_let_go() {
@@ -1849,7 +1955,12 @@ mod tests {
         writer.write_all(&[1, 2, 3]).expect("three bytes");
 
         assert!(matches!(
-            fed(&mut reader, &mut pixels, Duration::from_millis(50)),
+            fed(
+                &mut reader,
+                &mut pixels,
+                Duration::from_millis(50),
+                &Ring::default()
+            ),
             Fed::Stalled
         ));
         assert_eq!(&pixels[..3], &[1, 2, 3]);
@@ -1857,14 +1968,24 @@ mod tests {
         writer.write_all(&[4, 5, 6, 7, 8]).expect("the rest");
 
         assert!(matches!(
-            fed(&mut reader, &mut pixels[3..], Duration::from_millis(50)),
+            fed(
+                &mut reader,
+                &mut pixels[3..],
+                Duration::from_millis(50),
+                &Ring::default()
+            ),
             Fed::Shot
         ));
 
         drop(writer);
 
         assert!(matches!(
-            fed(&mut reader, &mut [0u8; 4], Duration::from_millis(50)),
+            fed(
+                &mut reader,
+                &mut [0u8; 4],
+                Duration::from_millis(50),
+                &Ring::default()
+            ),
             Fed::End
         ));
     }
@@ -1986,7 +2107,7 @@ mod tests {
         let file = temp(".txt", &gif(2));
 
         assert!(matches!(
-            inspect(&file.path),
+            inspect(&file.path, &Ring::default()),
             Inspection::Moving {
                 kind: Kind::Gif,
                 ..
