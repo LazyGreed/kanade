@@ -103,14 +103,16 @@ fn shape_mark(pixels: &mut [u8], width: u32, height: u32, shape: &Shape, thickne
             thickness * HIGHLIGHT,
             shape.colour,
         ),
-        Tool::Redaction => rectangle(
-            pixels,
-            width,
-            height,
-            (shape.min_x(), shape.min_y()),
-            (shape.max_x(), shape.max_y()),
-            shape.colour,
-        ),
+        Tool::Redaction => {
+            let (left, top, right, bottom, colour) = shape.redaction(width, height);
+            let replacement = [colour.red(), colour.green(), colour.blue(), 255];
+            for y in top..bottom {
+                for x in left..right {
+                    let index = (y as usize * width as usize + x as usize) * 4;
+                    pixels[index..index + 4].copy_from_slice(&replacement);
+                }
+            }
+        }
         Tool::Crop | Tool::Text => {}
     }
 }
@@ -162,40 +164,6 @@ fn triangle(pixels: &mut [u8], width: u32, height: u32, points: [(f32, f32); 3],
 
             if coverage > 0.0 {
                 blend(pixels, width, x as u32, y as u32, colour, coverage);
-            }
-        }
-    }
-}
-
-// an axis-aligned box, its edges half covered so a redaction hides everything under it
-fn rectangle(
-    pixels: &mut [u8],
-    width: u32,
-    height: u32,
-    (left, top): (f32, f32),
-    (right, bottom): (f32, f32),
-    colour: Color,
-) {
-    let first_x = left.floor().max(0.0) as i64;
-    let last_x = right.ceil().min(width as f32) as i64;
-    let first_y = top.floor().max(0.0) as i64;
-    let last_y = bottom.ceil().min(height as f32) as i64;
-
-    for y in first_y..last_y {
-        let vertical = ((y as f32 + 1.0).min(bottom) - (y as f32).max(top)).clamp(0.0, 1.0);
-
-        for x in first_x..last_x {
-            let horizontal = ((x as f32 + 1.0).min(right) - (x as f32).max(left)).clamp(0.0, 1.0);
-
-            if vertical > 0.0 && horizontal > 0.0 {
-                blend(
-                    pixels,
-                    width,
-                    x as u32,
-                    y as u32,
-                    colour,
-                    vertical * horizontal,
-                );
             }
         }
     }
