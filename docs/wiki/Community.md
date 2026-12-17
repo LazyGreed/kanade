@@ -9,6 +9,20 @@ Open **Settings → Marketplace** and type in the page’s search field. Each wo
 - **Apply** uses the copy in the selected section. Themes write preferences to Settings. Widgets need a running shell and space on the Desk. A pack can do both. **Remove** asks for confirmation and deletes only the installed copy. Applied preferences and active widgets remain.
 - **Enabled plugins** lists local manifests. **Inspect** shows the declared output and producer source. **Disable** asks for confirmation before removing the enabled copy. The page never starts a producer or downloads content.
 
+### Add a local screenshot
+
+**Preview** can show your own screenshot above the sample. For the bundled Dusk theme, copy a screenshot from the current directory and reopen the preview.
+
+```sh
+previews="${XDG_STATE_HOME:-$HOME/.local/state}/kanade/marketplace-previews"
+install -d -m 700 "$previews"
+install -m 600 screenshot.png "$previews/bundled-dusk.png"
+```
+
+Use `bundled-<id>.png` or `installed-<id>.png` for a theme or widget pack. For example, an installed copy of Study uses `installed-study.png`. Screenshots stay separate from catalog files. Remove the image yourself when you retire or reuse an ID.
+
+Use a static RGB or RGBA PNG up to 8 MiB, 4096 pixels per side and 8,388,608 pixels total. Keep the directory and file private and avoid symbolic links. If the screenshot is missing or rejected, Preview still shows the sample.
+
 ## Browse the offline catalog
 
 The catalog ships with Kanade. Listing, searching and inspecting work without a network connection or a running shell.
