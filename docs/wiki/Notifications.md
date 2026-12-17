@@ -71,6 +71,10 @@ Use the app name shown on the card. Matching ignores case. The first matching [r
 
 Expand a stack to see each card's controls. A card shows up to three action buttons supplied by the app. Activating the card body runs its default action or dismisses the card if there is no default.
 
+When an app supplies a `value` hint, the card shows a progress bar and percentage. Updates replace the reading, including at 100%. A replacement without a value removes the bar.
+
+Play, Pause, Previous and Next buttons send the app’s own action, even when another player is active.
+
 If the app supports inline replies, click the reply field or focus it and press Enter. Type your reply and press Enter to send it to the app. Blank replies are ignored.
 
 If an app replaces a card, Kanade clears its reply draft and ignores actions, replies and dismissals aimed at the old version. If the selected card or group changes, the first activation key can reveal the updated selection. Check the focus ring before pressing again.
