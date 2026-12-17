@@ -7,6 +7,7 @@ use smithay_client_toolkit::reexports::protocols::wp::{
 use smithay_client_toolkit::shell::{
     WaylandSurface, wlr_layer::LayerSurface, xdg::window::Window as XdgWindow,
 };
+use smithay_client_toolkit::shm::Shm;
 use wayland_client::{
     Connection, QueueHandle,
     protocol::{
@@ -75,6 +76,10 @@ pub struct OpenWindow {
     // the gpu draws into the surface, so it has to go first when both are dropped
     pub gpu: Option<Gpu>,
 
+    // CPU wl_shm backend for resting UI frames; dropped before role/wl_surface
+    pub(crate) cpu: Option<crate::graphics::cpu::CpuBackend>,
+    pub(crate) shm: Shm,
+
     // per-window 1x1 transparent buffer used while hidden or empty without a gpu; destroyed before role
     pub hidden_buffer: Option<WlBuffer>,
     pub hidden_size: Option<(i32, i32)>,
@@ -102,6 +107,7 @@ pub struct OpenWindow {
 impl Drop for OpenWindow {
     fn drop(&mut self) {
         self.gpu = None;
+        self.cpu = None;
 
         if let Some(buffer) = self.hidden_buffer.take() {
             buffer.destroy();

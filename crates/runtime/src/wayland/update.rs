@@ -128,10 +128,16 @@ impl OpenWindow {
             if matches!(self.clear_to_hidden(), Clear::Skipped) {
                 self.role.commit();
             }
+            self.cpu = None;
             crate::memory::release_visit();
             crate::allocator::trim_heap();
-        } else if matches!(self.clear_to_hidden(), Clear::Skipped) {
-            self.role.commit();
+        } else {
+            if matches!(self.clear_to_hidden(), Clear::Skipped) {
+                self.role.commit();
+            }
+            if self.cpu.take().is_some() {
+                crate::allocator::trim_heap();
+            }
         }
 
         // 0 dimensions while hidden gate drawing until configured again

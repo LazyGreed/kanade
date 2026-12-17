@@ -20,9 +20,11 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
                     gpu.release_spares();
                 }
                 crate::memory::trim_caches();
-                crate::memory::defer_pool_release(|deadline| {
-                    pool_timer(&state.loop_handle, deadline)
-                });
+                if state.has_live_gpu() || crate::graphics::is_gpu_active() {
+                    crate::memory::defer_pool_release(|deadline| {
+                        pool_timer(&state.loop_handle, deadline)
+                    });
+                }
             }
 
             let scale_changed = state.follow_ui_scale();
@@ -57,10 +59,14 @@ fn pool_timer(
                 return TimeoutAction::ToInstant(deadline);
             }
             // Closing redraws can refill the caches after the visit wake.
-            for gpu in state.window_gpus() {
-                gpu.release_idle_resources();
+            if !state.has_live_gpu() {
+                crate::graphics::teardown_gpu_if_unused();
+            } else {
+                for gpu in state.window_gpus() {
+                    gpu.release_idle_resources();
+                }
+                crate::graphics::release_pool();
             }
-            crate::graphics::release_pool();
             crate::allocator::trim_heap();
             TimeoutAction::Drop
         })

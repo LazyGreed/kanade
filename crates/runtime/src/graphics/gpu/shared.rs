@@ -60,17 +60,21 @@ impl Shared {
 // every window draws on the main thread, so thread locals are enough
 thread_local! {
     // vulkan only: probing opengl too loaded EGL, mesa's llvm and the nvidia gl libraries, about 17 MiB
-    static INSTANCE: Instance = Instance::new(InstanceDescriptor {
-        backends: Backends::VULKAN,
-        ..InstanceDescriptor::new_without_display_handle_from_env()
-    });
+    static INSTANCE: RefCell<Option<Instance>> = const { RefCell::new(None) };
 
     static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
 }
 
-// the surfaces of every window come from the same instance
+fn new_instance() -> Instance {
+    Instance::new(InstanceDescriptor {
+        backends: Backends::VULKAN,
+        ..InstanceDescriptor::new_without_display_handle_from_env()
+    })
+}
+
+// the surfaces of every window come from the same instance; lazily initialized and torn down when idle
 pub fn instance() -> Instance {
-    INSTANCE.with(Instance::clone)
+    INSTANCE.with_borrow_mut(|instance| instance.get_or_insert_with(new_instance).clone())
 }
 
 // opened by the first window, with a gpu that can draw to its surface; later windows reuse it
@@ -81,6 +85,30 @@ pub fn get(surface: &Surface) -> Shared {
 // the device every window draws on, none before the first one has opened
 pub(super) fn current() -> Option<Shared> {
     SHARED.with_borrow(Clone::clone)
+}
+
+pub(crate) fn is_active() -> bool {
+    SHARED.with_borrow(Option::is_some) || INSTANCE.with_borrow(Option::is_some)
+}
+
+// Full Vulkan teardown when 0 open windows hold a live `Gpu`: drains in-flight work,
+// drops Vello renderers/pools, drops `SHARED`, and drops `INSTANCE` (closing `/dev/dri/renderD128`
+// and releasing the i915 GEM pool). Re-initializes cleanly on the next GPU frame.
+pub(crate) fn teardown_device() -> bool {
+    if !is_active() {
+        crate::memory::pool_released();
+        return false;
+    }
+
+    super::drain::drain();
+    release_pool();
+    super::drain::reset();
+
+    // Drop `SHARED` (`VkDevice`/`VkQueue`/`VkAdapter`) before `INSTANCE` (`VkInstance`).
+    SHARED.with_borrow_mut(Option::take);
+    INSTANCE.with_borrow_mut(Option::take);
+
+    true
 }
 
 impl super::Gpu {
@@ -185,5 +213,40 @@ fn open(surface: &Surface) -> Shared {
         present: Rc::new(RefCell::new(HashMap::new())),
         quads,
         shaders: Rc::new(RefCell::new(HashMap::new())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instance_starts_uninitialized_tears_down_and_reinitializes_cleanly() {
+        // Ensure a clean starting state on this test thread.
+        let _ = teardown_device();
+        assert!(!is_active());
+        assert!(current().is_none());
+        assert!(!teardown_device(), "second teardown with no state is a no-op");
+
+        // Lazily creating the instance activates GPU state without requiring a live surface.
+        let _first = instance();
+        assert!(is_active());
+        assert!(INSTANCE.with_borrow(Option::is_some));
+        assert!(current().is_none());
+
+        // Teardown drops INSTANCE (and SHARED if present) cleanly.
+        assert!(teardown_device());
+        assert!(!is_active());
+        assert!(INSTANCE.with_borrow(Option::is_none));
+        assert!(SHARED.with_borrow(Option::is_none));
+
+        // Subsequent GPU use re-initializes INSTANCE cleanly.
+        let _second = instance();
+        assert!(is_active());
+        assert!(INSTANCE.with_borrow(Option::is_some));
+
+        // Leave thread state clean.
+        assert!(teardown_device());
+        assert!(!is_active());
     }
 }
