@@ -573,6 +573,32 @@ fn island_sample(name: &str, config: &crate::config::Config, roles: &Palette) ->
     )
 }
 
+fn output_switch(settings: &Settings, path: &[String], effective: bool) -> bool {
+    use crate::settings::file::at;
+    use toml::Value;
+
+    at(&settings.file, path)
+        .and_then(Value::as_bool)
+        .or_else(|| at(&settings.config, path).and_then(Value::as_bool))
+        .unwrap_or(effective)
+}
+
+#[test]
+fn forced_motion_keeps_the_saved_switch_editable() {
+    let path = ["output", "DP.1", "reduced_motion"].map(String::from);
+    let mut settings = Settings {
+        file: "[output.'DP.1']\nreduced_motion = false".parse().unwrap(),
+        config: "[output.'DP.1']\nreduced_motion = true".parse().unwrap(),
+        ..Default::default()
+    };
+    assert!(!output_switch(&settings, &path, true));
+    settings.file.clear();
+    assert!(output_switch(&settings, &path, false));
+    settings.config.clear();
+    assert!(output_switch(&settings, &path, true));
+    assert!(!output_switch(&settings, &path, false));
+}
+
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     use crate::config::Kind;
     use toml::Value;
@@ -625,15 +651,17 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
         let id = format!("output {name} {}", key.replace('.', " "));
         let from_config = settings.set_in_config(&path);
         let target = target.clone();
+        let write_path = path.clone();
         let write = move |value| {
             if target
                 .as_ref()
                 .is_some_and(|target| connected(&Settings::read(), target))
             {
-                change(path.clone(), value);
+                change(write_path.clone(), value);
             }
         };
         let inherit = write.clone();
+        let mut policy = None;
         let control = match &setting.kind {
             Kind::Choice(options, value) => segmented(
                 id.clone(),
@@ -645,7 +673,15 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                 move |choice| write(Some(Value::String(choice.into()))),
             ),
             Kind::Switch(field) => {
-                let on = (field.get)(&read);
+                let effective = (field.get)(&read);
+                let on = output_switch(settings, &path, effective);
+                if on != effective {
+                    policy = Some(if effective {
+                        "Forced on by policy"
+                    } else {
+                        "Forced off by policy"
+                    });
+                }
                 switch(id.clone(), on, settings, roles, move || {
                     write(Some(Value::Boolean(!on)))
                 })
@@ -708,6 +744,9 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                 )
         ];
         items.push(control);
+        if let Some(label) = policy {
+            items.push(readonly(label.into(), roles));
+        }
         if saved {
             items.push(link(
                 format!("inherit {id}"),
