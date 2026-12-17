@@ -64,16 +64,21 @@ pub(crate) fn tray_layer(pane: Pane) -> Rectangle {
 fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
     let roles = theme::island();
     let a = &theme::current().appearance;
+    let translucent = blur::translucent(a);
     let mut values = shader_values_for(
         &pane,
         roles,
-        blur::translucent(a),
+        translucent,
         theme::pane_edge(),
         theme::pane_rim(),
         theme::pane_outer_border(),
     );
     let balance = roles.edge_balance();
     values[BODY_ROW + 2][3] = balance;
+    if translucent {
+        (values[EDGE_ROW], values[DEPTH_ROW]) =
+            glass::adapt(values[EDGE_ROW], values[DEPTH_ROW], balance);
+    }
     if tray {
         values[BODY_ROW + 2][2] = 1.0;
     }
