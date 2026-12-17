@@ -91,8 +91,13 @@ impl Check {
 
 // fails when any check does
 pub fn run() -> ExitCode {
-    let (shell, pid) = shell();
-    let checks = gather(shell, pid);
+    let reply = cli::call(&[String::from("status")]);
+    let (shell, pid) = shell(&reply);
+    let status = match &reply {
+        Ok(Reply::Done(status)) if pid.is_some() => status.as_str(),
+        _ => "",
+    };
+    let checks = gather(shell, pid, status);
 
     let report: String = checks
         .iter()
@@ -121,11 +126,13 @@ pub fn in_shell() -> Vec<Check> {
         cli::PROTOCOL
     ));
 
-    gather(shell, Some(pid))
+    let mut lines = crate::supervise::status();
+    lines.extend(crate::recovery::status());
+    gather(shell, Some(pid), &lines.join("\n"))
 }
 
 // every check, with `shell` the check of the shell and `pid` its pid when it runs and is talked to
-fn gather(shell: Check, pid: Option<u32>) -> Vec<Check> {
+fn gather(shell: Check, pid: Option<u32>, status: &str) -> Vec<Check> {
     let (config, problems) = config::read();
     let running = pid.is_some();
 
@@ -136,8 +143,9 @@ fn gather(shell: Check, pid: Option<u32>) -> Vec<Check> {
             cli::PROTOCOL
         )),
         shell,
-        unit(pid),
+        unit(pid, status),
     ];
+    checks.extend(status.lines().filter_map(source_check));
 
     let blur = uses_blur(&config);
     checks.extend(compositor(blur));
@@ -163,8 +171,8 @@ fn gather(shell: Check, pid: Option<u32>) -> Vec<Check> {
  * a shell that is not running is no fault of doctor's to fix; one that cannot be talked to is.
  * With the pid of one that runs and is talked to
  */
-fn shell() -> (Check, Option<u32>) {
-    match cli::call(&[String::from("status")]) {
+fn shell(reply: &Result<Reply, String>) -> (Check, Option<u32>) {
+    match reply {
         Ok(Reply::Done(status)) => shell_status(status.lines().next().unwrap_or_default()),
         Ok(Reply::Refused(refused)) => (
             Check::fail(format!("shell: refused status: {refused}")),
@@ -179,6 +187,35 @@ fn shell() -> (Check, Option<u32>) {
         }
         Err(problem) => (Check::fail(format!("shell: {problem}")), None),
     }
+}
+
+// A past panic can belong to a worker that has since recovered. Only stops need attention.
+fn source_check(line: &str) -> Option<Check> {
+    let source = line.strip_prefix("source ")?;
+    let (heading, _) = source.split_once(':')?;
+    if heading.ends_with(" stopped") {
+        Some(Check::warn(line.to_owned()))
+    } else if heading.ends_with(" panicked once")
+        || heading.ends_with(" times, last") && heading.contains(" panicked ")
+    {
+        Some(Check::info(line.to_owned()))
+    } else {
+        None
+    }
+}
+
+#[test]
+fn source_checks_distinguish_a_stop_from_panic_history_and_notes() {
+    let stopped = "source bluetooth scan stopped: exhausted 3 restarts after repeated panics";
+    assert_eq!(source_check(stopped), Some(Check::warn(stopped.to_owned())));
+    for line in [
+        "source media panicked once: stopped: bad sample",
+        "source media panicked 2 times, last: bad sample",
+    ] {
+        assert_eq!(source_check(line), Some(Check::info(line.to_owned())));
+    }
+    assert_eq!(source_check("source battery: no hardware"), None);
+    assert_eq!(source_check("module media stopped: disabled"), None);
 }
 
 // from the first line of its status, like "kanade 0.1.0, protocol 4, pid 1234"
@@ -219,9 +256,9 @@ struct Unit {
  * the user unit that restarts a crashed shell, which a locked session needs, with
  * `shell` the pid of the shell doctor talked to
  */
-fn unit(shell: Option<u32>) -> Check {
+fn unit(shell: Option<u32>, status: &str) -> Check {
     if compositor::active() == compositor::Compositor::Umbriel {
-        return recovery(shell);
+        return recovery(shell, status);
     }
     let bus = Bus::session();
 
@@ -271,20 +308,13 @@ fn unit(shell: Option<u32>) -> Check {
 
 // Umbriel owns startup. Report the recovery parent of the shell we actually talked to, rather
 // than recommending a systemd ownership change because an unrelated niri unit is inactive.
-fn recovery(shell: Option<u32>) -> Check {
+fn recovery(shell: Option<u32>, status: &str) -> Check {
     let Some(shell) = shell else {
         return Check::warn(String::from("recovery: no running Umbriel shell observed"));
     };
-    let status = crate::recovery::status().or_else(|| match cli::call(&[String::from("status")]) {
-        Ok(Reply::Done(status)) => status
-            .lines()
-            .find(|line| line.starts_with("recovery: Umbriel parent pid "))
-            .map(str::to_owned),
-        _ => None,
-    });
     let parent = status
-        .as_deref()
-        .and_then(|line| line.strip_prefix("recovery: Umbriel parent pid "))
+        .lines()
+        .find_map(|line| line.strip_prefix("recovery: Umbriel parent pid "))
         .and_then(|pid| pid.parse::<u32>().ok());
     if let Some(parent) = parent {
         let child = std::fs::read_to_string(format!("/proc/{shell}/status")).unwrap_or_default();

@@ -114,6 +114,7 @@ fn supervise(socket: &Path, owner: &Path, mut command: impl FnMut() -> Command) 
     clock::name_recovery_parent()?;
     let mut locked = false;
     let mut backoff = Duration::from_millis(250);
+    let mut restarts = 0u32;
 
     loop {
         // Includes the first launch and every backoff boundary: a stop never launches a new shell.
@@ -148,11 +149,17 @@ fn supervise(socket: &Path, owner: &Path, mut command: impl FnMut() -> Command) 
         if result? {
             return Ok(());
         }
-        if began.elapsed() >= Duration::from_secs(30) {
+        let uptime = began.elapsed();
+        if uptime >= Duration::from_secs(30) {
             backoff = Duration::from_millis(250);
+            restarts = 0;
         }
         let status = child.wait()?;
-        eprintln!("kanade: shell exited with {status}; restarting in {backoff:?}");
+        restarts = restarts.saturating_add(1);
+        eprintln!(
+            "kanade: shell pid {} exited with {status} after {uptime:?}; restarting in {backoff:?} (attempt {restarts})",
+            child.id()
+        );
         if stopping(&termination, &compositor, backoff)? {
             return Ok(());
         }
@@ -486,6 +493,9 @@ mod tests {
         assert_eq!(children.len(), 2);
         assert_ne!(children[0].0, children[1].0);
         assert!(!Path::new(&format!("/proc/{}", children[0].0)).exists());
+        let log = fs::read_to_string(world.dir.join("parent-log")).unwrap();
+        assert!(log.contains(&format!("shell pid {} exited", children[0].0)));
+        assert!(log.contains("restarting in 250ms (attempt 1)"));
         let result = fixture_command("parent", &world.dir).output().unwrap();
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("owner already running"));
