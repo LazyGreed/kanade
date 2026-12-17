@@ -43,6 +43,13 @@ thread_local! {
 
 // none for a letter the font holds no png of, like any letter of a plain font
 pub fn picture(face: &Face, id: GlyphId) -> Option<Arc<Picture>> {
+    // Plain outline fonts have no color bitmap tables; return before touching PICTURES so they
+    // never thrash the 96-entry emoji cache.
+    let tables = face.tables();
+    if tables.cbdt.is_none() && tables.sbix.is_none() {
+        return None;
+    }
+
     let key: Key = (std::ptr::from_ref(face) as usize, id.0);
 
     if let Some(cached) = PICTURES.with_borrow(|pictures| pictures.get(&key).cloned()) {
@@ -81,4 +88,31 @@ fn read(face: &Face, id: GlyphId) -> Option<Picture> {
         bottom: f32::from(raster.y),
         pixels_per_em: f32::from(raster.pixels_per_em),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Weight;
+    use crate::graphics::font;
+
+    #[test]
+    fn outline_font_glyphs_bypass_emoji_cache() {
+        forget_cold();
+        let face = font::load_weighted(None, Weight::Regular);
+        assert!(face.tables().cbdt.is_none() && face.tables().sbix.is_none());
+
+        for ch in 'a'..='z' {
+            if let Some(id) = face.glyph_index(ch) {
+                assert!(picture(face, id).is_none());
+            }
+        }
+
+        PICTURES.with_borrow(|pictures| {
+            assert!(
+                pictures.is_empty(),
+                "outline-font glyphs must not pollute the emoji picture cache"
+            );
+        });
+    }
 }

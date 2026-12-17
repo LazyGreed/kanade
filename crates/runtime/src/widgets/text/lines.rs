@@ -45,6 +45,10 @@ pub fn arrange(
     width: f32,
     rules: Rules,
 ) -> Vec<String> {
+    if rules.max_lines == Some(0) {
+        return Vec::new();
+    }
+
     let mut lines = match rules.wrap {
         true => wrap(content, font, size, width),
         false => vec![String::from(content)],

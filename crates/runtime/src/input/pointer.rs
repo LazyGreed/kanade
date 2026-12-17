@@ -33,6 +33,9 @@ pub struct Pointer {
     targets: Vec<Target>,
     ids: Vec<Id>,
 
+    // scratch map reused across set_targets() calls to avoid per-frame HashMap allocs
+    seen: HashMap<u64, u32>,
+
     x: f32,
     y: f32,
 
@@ -54,19 +57,15 @@ pub struct Pointer {
 impl Pointer {
     // the hit areas of a new frame replace the last frame's
     pub fn set_targets(&mut self, targets: Vec<Target>) {
-        let mut seen: HashMap<u64, u32> = HashMap::new();
+        self.seen.clear();
+        self.ids.clear();
+        self.ids.reserve(targets.len());
 
-        self.ids = targets
-            .iter()
-            .map(|target| {
-                let order = seen.entry(target.key).or_default();
-                let id = (target.key, *order);
-
-                *order += 1;
-
-                id
-            })
-            .collect();
+        for target in &targets {
+            let order = self.seen.entry(target.key).or_default();
+            self.ids.push((target.key, *order));
+            *order += 1;
+        }
         self.targets = targets;
 
         if self.pressed.is_some_and(|id| {

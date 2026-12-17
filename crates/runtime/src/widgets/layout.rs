@@ -1,5 +1,7 @@
 pub mod measure;
 
+use std::cell::RefCell;
+
 use crate::graphics::{Area, Renderer};
 use crate::input::{Target, nest};
 use crate::{Align, Justify, Size};
@@ -28,6 +30,9 @@ pub struct Layout {
 
     // the empty space between each pair of children
     gap: f32,
+
+    // cached child placements so draw() and collect_targets() share one layout pass
+    placement: RefCell<Option<(Area, Justify, Align, Vec<Area>)>>,
 }
 
 impl Layout {
@@ -46,6 +51,7 @@ impl Layout {
             justify: Justify::default(),
             align: Align::default(),
             gap: 0.0,
+            placement: RefCell::new(None),
         }
     }
 
@@ -55,6 +61,7 @@ impl Layout {
 
         self.measured_width = measure::width(self.direction, &self.children, gap);
         self.measured_height = measure::height(self.direction, &self.children, gap);
+        *self.placement.get_mut() = None;
     }
 
     // the size of a child along the direction the layout grows in
@@ -81,43 +88,30 @@ impl Layout {
         }
     }
 
-    // the space each Parent-sized child gets: what the fixed children leave, split evenly
-    fn share(&self, area: Area) -> f32 {
-        let mut used = measure::gaps(&self.children, self.gap);
-        let mut filling = 0;
+    // the space each Parent-sized child gets, and total used length along the direction
+    fn share_and_used(&self, available: f32) -> (f32, f32) {
+        let mut fixed_used = measure::gaps(&self.children, self.gap);
+        let mut filling = 0usize;
 
         for child in &self.children {
             match self.along(child.as_ref()) {
-                Size::Fixed(pixels) => used += pixels,
+                Size::Fixed(pixels) => fixed_used += pixels,
                 Size::Parent => filling += 1,
             }
         }
 
         if filling == 0 {
-            return 0.0;
+            return (0.0, fixed_used);
         }
 
-        let (available, _) = self.span(area);
-
-        f32::max(available - used, 0.0) / filling as f32
+        let share = f32::max(available - fixed_used, 0.0) / filling as f32;
+        (share, fixed_used + share * filling as f32)
     }
 
-    // where each child goes, one after another along the direction
-    fn place(&self, area: Area) -> Vec<Area> {
-        let share = self.share(area);
+    // where each child goes, one after another along the direction, reusing `child_areas`
+    fn place_into(&self, area: Area, child_areas: &mut Vec<Area>) {
         let (available, room) = self.span(area);
-
-        let mut sizes = Vec::new();
-        let mut used = measure::gaps(&self.children, self.gap);
-
-        for child in &self.children {
-            let length = self.along(child.as_ref()).resolve(share);
-            let thickness = self.across(child.as_ref()).resolve(room);
-
-            used += length;
-
-            sizes.push((length, thickness));
-        }
+        let (share, used) = self.share_and_used(available);
 
         /*
          * Parent-sized children already took the free space, so this is 0 when there are any;
@@ -130,9 +124,12 @@ impl Layout {
         let gap = spread + self.gap;
 
         let mut current = lead;
-        let mut child_areas = Vec::new();
+        child_areas.clear();
+        child_areas.reserve(self.children.len());
 
-        for (length, thickness) in sizes {
+        for child in &self.children {
+            let length = self.along(child.as_ref()).resolve(share);
+            let thickness = self.across(child.as_ref()).resolve(room);
             let offset = self.align.offset(room - thickness);
 
             let (x, y, width, height) = match self.direction {
@@ -144,8 +141,21 @@ impl Layout {
 
             current += length + gap;
         }
+    }
 
-        child_areas
+    fn ensure_placement(&self, area: Area) {
+        let mut cached = self.placement.borrow_mut();
+        if let Some((cached_area, cached_justify, cached_align, _)) = cached.as_ref()
+            && *cached_area == area
+            && *cached_justify == self.justify
+            && *cached_align == self.align
+        {
+            return;
+        }
+
+        let mut areas = cached.take().map_or_else(Vec::new, |(_, _, _, areas)| areas);
+        self.place_into(area, &mut areas);
+        *cached = Some((area, self.justify, self.align, areas));
     }
 }
 
@@ -159,17 +169,22 @@ impl Widget for Layout {
     }
 
     fn draw(&self, renderer: &mut Renderer, area: Area) {
-        let child_areas = self.place(area);
+        self.ensure_placement(area);
+        let cached = self.placement.borrow();
+        let (_, _, _, child_areas) = cached.as_ref().expect("placement cached");
 
-        for (child, child_area) in self.children.iter().zip(child_areas) {
+        for (child, &child_area) in self.children.iter().zip(child_areas.iter()) {
             child.draw(renderer, child_area);
         }
     }
 
     fn collect_targets(&self, area: Area, targets: &mut Vec<Target>) {
-        let child_areas = self.place(area);
+        self.ensure_placement(area);
+        let cached = self.placement.borrow();
+        let (_, _, _, child_areas) = cached.as_ref().expect("placement cached");
 
-        for (place, (child, child_area)) in self.children.iter().zip(child_areas).enumerate() {
+        for (place, (child, &child_area)) in self.children.iter().zip(child_areas.iter()).enumerate()
+        {
             let first = targets.len();
 
             child.collect_targets(child_area, targets);

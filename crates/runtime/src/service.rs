@@ -317,6 +317,11 @@ type Store = HashMap<TypeId, &'static (dyn Any + Send + Sync)>;
 
 static SERVICES: LazyLock<Mutex<Store>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
+thread_local! {
+    // Services live for `'static`, so each thread caches its looked-up pointers without locking SERVICES.
+    static LOCAL_SERVICES: RefCell<Store> = RefCell::new(HashMap::new());
+}
+
 // how long a Service that panicked waits before it listens again
 pub const RESTART_DELAY: Duration = Duration::from_secs(5);
 
@@ -333,12 +338,24 @@ pub fn on_panic(report: Report) {
 fn find<S: Service>() -> &'static RwLock<S> {
     let id = TypeId::of::<S>();
 
+    if let Some(service) = LOCAL_SERVICES.with_borrow(|local| {
+        local
+            .get(&id)
+            .copied()
+            .and_then(|service| service.downcast_ref::<RwLock<S>>())
+    }) {
+        return service;
+    }
+
     let existing = SERVICES
         .locked()
         .get(&id)
         .copied()
         .and_then(|service| service.downcast_ref::<RwLock<S>>());
     if let Some(service) = existing {
+        LOCAL_SERVICES.with_borrow_mut(|local| {
+            local.insert(id, service);
+        });
         return service;
     }
 
@@ -353,6 +370,10 @@ fn find<S: Service>() -> &'static RwLock<S> {
         .copied()
         .and_then(|service| service.downcast_ref::<RwLock<S>>())
     {
+        drop(services);
+        LOCAL_SERVICES.with_borrow_mut(|local| {
+            local.insert(id, service);
+        });
         return service;
     }
 
@@ -362,6 +383,10 @@ fn find<S: Service>() -> &'static RwLock<S> {
     services.insert(id, service);
 
     drop(services);
+
+    LOCAL_SERVICES.with_borrow_mut(|local| {
+        local.insert(id, service);
+    });
 
     // stored first, so the thread's own reads and writes find this same Service
     if S::LISTENS

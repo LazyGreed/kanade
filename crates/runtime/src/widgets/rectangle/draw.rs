@@ -46,6 +46,13 @@ fn draw_in_place(rectangle: &Rectangle, renderer: &mut Renderer, area: Area) {
         renderer.cut(area, radius, rectangle.opacity);
     }
 
+    // An opaque rectangle with no unclipped child can never emit a top-level Command::Cut into
+    // this group, so draw directly into `renderer` without allocating a temporary Vec<Command>.
+    if rectangle.opacity == 1.0 && (rectangle.child.is_none() || rectangle.clip) {
+        paint(rectangle, renderer, area, radius);
+        return;
+    }
+
     // collected apart, so a mask inside this rectangle cuts no further than its edge
     let mut group = renderer.group();
 
