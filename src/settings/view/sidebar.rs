@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, Padding, Parent, Rectangle, Reveal, Row, ScrollArea, Start, Text,
@@ -9,9 +10,9 @@ use kanade_runtime::{
 };
 
 use crate::icon::Icon;
-use crate::settings::layout::{Page, visible_pages};
+use crate::settings::layout::{Page, pages_for, visible_pages};
 use crate::settings::ring::{self, Stop};
-use crate::settings::{SEARCH, Settings, hover, search, turn_to};
+use crate::settings::{SEARCH, Settings, hover, search, turn_to, turn_to_setting};
 use crate::theme::{self, Palette};
 
 use super::{FIELD, fixed, left, outlined, scroll_id, sides};
@@ -73,25 +74,31 @@ fn expanded_width(measure: impl Fn(&str, u16) -> f32) -> f32 {
     (2.0 * (SIDE_INSET + NAV_INSET) + GLYPH + GAP + widest.ceil()).clamp(MIN_SIDEBAR, MAX_SIDEBAR)
 }
 
+// Key repeats can arrive before the next draw registers a fresh focus ring.
+fn navigate(direction: i32) {
+    let visible = visible_pages(crate::sources::compositor::active());
+    let (current, searching) = {
+        let settings = Settings::read();
+        (settings.page, settings.searching())
+    };
+    let at = visible
+        .iter()
+        .position(|page| page.name == current)
+        .unwrap_or(0);
+    let next = (at as i32 + direction).clamp(0, visible.len() as i32 - 1);
+    let name = visible[next as usize].name;
+    if direction == 0 || name != current || searching {
+        turn_to(name);
+    }
+}
+
 // the brand, the search field, then the pages under their groups' headings, scrolled in a short window
 pub(crate) fn sidebar(settings: &Settings, roles: &Palette) -> Rectangle {
     let search = search_field(settings, roles);
 
     // the pages are one stop: Up and Down turn to the one before or after
-    let visible = visible_pages(crate::sources::compositor::active());
-    let at = visible
-        .iter()
-        .position(|page| page.name == settings.page)
-        .unwrap_or(0);
-    let current = visible[at].name;
-    let adjacent = visible.clone();
-    let pages = ring::register(Stop::new("pages").press(move || turn_to(current)).step(
-        move |direction| {
-            let next = (at as i32 + direction).clamp(0, adjacent.len() as i32 - 1);
-
-            turn_to(adjacent[next as usize].name);
-        },
-    ));
+    let visible = pages_for(crate::sources::compositor::active());
+    let pages = ring::register(Stop::new("pages").press(|| navigate(0)).step(navigate));
 
     let mut items: Vec<Box<dyn Widget>> = Vec::new();
     let mut group = "";
@@ -332,10 +339,11 @@ fn nav(
             Semantics::new(Role::Tab, name)
                 .label(page.title)
                 .selected(here)
+                .focused(shown && ring.is_some())
         })
         .on_click(left(move || {
             leave_search();
-            turn_to(name)
+            turn_to_setting(name, "pages")
         }))
         .child(Row::new(children).width(Parent).align(Center));
     Box::new(match ring.filter(|_| shown) {
@@ -380,6 +388,30 @@ fn reveal_token(visit: u64, focus: Option<u64>, size: (f32, f32)) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_arrows_use_the_latest_page_and_stop_at_the_edge() {
+        use kanade_runtime::Key;
+        let original = Settings::read().page;
+        Settings::write().page = "automation";
+        ring::begin();
+        ring::set_at("pages");
+        sidebar(
+            &Settings::read(),
+            &Palette::for_tone(crate::look::Tone::Dark),
+        );
+        ring::key(Key::Down);
+        ring::key(Key::Down);
+        assert_eq!(Settings::read().page, "shell");
+        assert!(ring::is_at("pages"));
+        Settings::write().page = "appearance";
+        let visit = Settings::read().page_visit;
+        ring::key(Key::Up);
+        assert_eq!(Settings::read().page_visit, visit);
+        assert_eq!(Settings::read().page, "appearance");
+        Settings::write().page = original;
+        ring::reset();
+    }
 
     #[test]
     fn switching_pages_reuses_wrap_height_until_width_or_weight_changes() {

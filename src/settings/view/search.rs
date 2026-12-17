@@ -1,3 +1,7 @@
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
     Center, Column, Cursor, Rectangle, Row, ScrollArea, Start, Text, Widget, children,
@@ -6,9 +10,9 @@ use kanade_runtime::{
 use crate::config::Kind;
 use crate::icon::Icon;
 use crate::modules::{self, Module};
-use crate::settings::layout::{MODULE_GROUPS, MODULES, Page, Row as Line, visible_pages};
+use crate::settings::layout::{MODULE_GROUPS, MODULES, PAGES, Page, Row as Line, pages_for};
 use crate::settings::ring::{self, Stop};
-use crate::settings::{Settings, hover, niri, turn_to, umbriel};
+use crate::settings::{Settings, hover, niri, turn_to_setting, umbriel};
 use crate::sources::compositor::Compositor;
 use crate::theme::{self, Palette};
 
@@ -37,21 +41,45 @@ pub(crate) const SCORE_ALIAS: u32 = 40;
 pub(crate) const SCORE_DESCRIPTION: u32 = 20;
 pub(crate) const SCORE_CONFIG_KEY: u32 = 10;
 
-pub(crate) fn is_word_start(text: &str, query: &str) -> bool {
-    let text = text.to_lowercase();
-    let query = query.to_lowercase();
-    if text.starts_with(&query) {
-        return true;
+fn lowercase(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() && !text.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.to_lowercase())
     }
-    for part in text.split(|c: char| !c.is_alphanumeric()) {
-        if !part.is_empty() && part.starts_with(&query) {
-            return true;
-        }
-    }
-    false
 }
 
-fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'static str>) {
+pub(crate) fn is_word_start(text: &str, query: &str) -> bool {
+    let text = lowercase(text);
+    let query = lowercase(query);
+    text.starts_with(query.as_ref())
+        || text
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|part| part.starts_with(query.as_ref()))
+}
+
+struct RowMetadata {
+    labels: Vec<String>,
+    descriptions: Vec<String>,
+    config_keys: Vec<String>,
+    aliases: Vec<&'static str>,
+}
+
+// Index only immutable schema text. Monitor names, bindings and editor
+// availability are evaluated from the current snapshot in ranked().
+fn index() -> &'static HashMap<&'static Line, RowMetadata> {
+    static INDEX: OnceLock<HashMap<&'static Line, RowMetadata>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        PAGES
+            .iter()
+            .flat_map(|page| page.sections)
+            .flat_map(|section| section.rows)
+            .map(|row| (row, row_metadata(row)))
+            .collect()
+    })
+}
+
+fn row_metadata(row: &Line) -> RowMetadata {
     let mut labels = Vec::new();
     let mut descriptions = Vec::new();
     let mut keys = Vec::new();
@@ -214,7 +242,15 @@ fn row_metadata(row: &Line) -> (Vec<String>, Vec<String>, Vec<String>, Vec<&'sta
         }
     }
 
-    (labels, descriptions, keys, aliases)
+    for field in labels.iter_mut().chain(&mut descriptions) {
+        *field = field.to_lowercase();
+    }
+    RowMetadata {
+        labels,
+        descriptions,
+        config_keys: keys,
+        aliases,
+    }
 }
 
 pub(crate) fn score_row(
@@ -233,7 +269,8 @@ pub(crate) fn score_row(
         };
     }
 
-    let query = query.trim().to_lowercase();
+    let normalized = lowercase(query.trim());
+    let query = normalized.as_ref();
     if query.is_empty() {
         return MatchScore {
             score: 0,
@@ -241,11 +278,23 @@ pub(crate) fn score_row(
         };
     }
 
-    let (labels, descriptions, config_keys, aliases) = row_metadata(row);
+    let fallback;
+    let RowMetadata {
+        labels,
+        descriptions,
+        config_keys,
+        aliases,
+    } = match index().get(row) {
+        Some(metadata) => metadata,
+        None => {
+            fallback = row_metadata(row);
+            &fallback
+        }
+    };
 
     if let Some(key) = config_keys
         .iter()
-        .find(|key| key.eq_ignore_ascii_case(&query))
+        .find(|key| key.eq_ignore_ascii_case(query))
     {
         return MatchScore {
             score: SCORE_EXACT_LABEL,
@@ -254,8 +303,8 @@ pub(crate) fn score_row(
     }
 
     // 1. Exact label match (100)
-    for label in &labels {
-        if label.to_lowercase() == query {
+    for label in labels {
+        if label == query {
             return MatchScore {
                 score: SCORE_EXACT_LABEL,
                 reason: None,
@@ -264,8 +313,8 @@ pub(crate) fn score_row(
     }
 
     // 2. Prefix / word start match in label (80)
-    for label in &labels {
-        if is_word_start(label, &query) {
+    for label in labels {
+        if is_word_start(label, query) {
             return MatchScore {
                 score: SCORE_PREFIX_LABEL,
                 reason: None,
@@ -274,8 +323,8 @@ pub(crate) fn score_row(
     }
 
     // 3. Substring in label / module name (60)
-    for label in &labels {
-        if label.to_lowercase().contains(&query) {
+    for label in labels {
+        if label.contains(query) {
             return MatchScore {
                 score: SCORE_SUBSTRING_LABEL,
                 reason: None,
@@ -284,23 +333,13 @@ pub(crate) fn score_row(
     }
 
     // Check secondary match dimensions
-    let section_or_page_match = (!section_title.is_empty()
-        && section_title.to_lowercase().contains(&query))
-        || (!page_title.is_empty() && page_title.to_lowercase().contains(&query));
-
-    let alias_match = aliases.iter().copied().find(|alias| {
-        let a = alias.to_lowercase();
-        a.contains(&query)
-    });
-
-    let desc_match = descriptions
+    let section_title = lowercase(section_title);
+    let page_title = lowercase(page_title);
+    let section_or_page_match = section_title.contains(query) || page_title.contains(query);
+    let alias_match = aliases.iter().copied().find(|alias| alias.contains(query));
+    let key_match = config_keys
         .iter()
-        .any(|desc| desc.to_lowercase().contains(&query));
-
-    let key_match = config_keys.iter().find(|key| {
-        let k = key.to_lowercase();
-        k.contains(&query)
-    });
+        .find(|key| lowercase(key).contains(query));
 
     // 4. Section / page title match (50)
     if section_or_page_match {
@@ -322,7 +361,7 @@ pub(crate) fn score_row(
     }
 
     // 6. Description / help text match (20)
-    if desc_match {
+    if descriptions.iter().any(|desc| desc.contains(query)) {
         return MatchScore {
             score: SCORE_DESCRIPTION,
             reason: key_match.map(|k| MatchReason::Key(k.to_string())),
@@ -343,20 +382,18 @@ pub(crate) fn score_row(
         let matches = if matches!(row, Line::Key(MODULES)) {
             modules::ALL
                 .iter()
-                .any(|module| module_matches(module, &query))
+                .any(|module| module_matches(module, query))
         } else {
             let fields = labels
                 .iter()
-                .chain(&config_keys)
-                .chain(&descriptions)
+                .chain(descriptions)
                 .map(String::as_str)
-                .chain(aliases)
-                .chain([section_title, page_title])
-                .map(str::to_lowercase)
-                .collect::<Vec<_>>();
-            query
-                .split_whitespace()
-                .all(|word| fields.iter().any(|field| field.contains(word)))
+                .chain(aliases.iter().copied())
+                .chain([section_title.as_ref(), page_title.as_ref()]);
+            query.split_whitespace().all(|word| {
+                fields.clone().any(|field| field.contains(word))
+                    || config_keys.iter().any(|key| lowercase(key).contains(word))
+            })
         };
         if matches {
             return MatchScore {
@@ -367,25 +404,25 @@ pub(crate) fn score_row(
     }
 
     match row {
-        Line::Niri(path) if niri_page::mentions(path, &query) => {
+        Line::Niri(path) if niri_page::mentions(path, query) => {
             return MatchScore {
                 score: SCORE_DESCRIPTION,
                 reason: Some(MatchReason::Key(path.to_string())),
             };
         }
-        Line::NiriRule(id) if niri_page::mentions_rule(id, &query) => {
+        Line::NiriRule(id) if niri_page::mentions_rule(id, query) => {
             return MatchScore {
                 score: SCORE_ALIAS,
                 reason: Some(MatchReason::Alias("niri rule".to_string())),
             };
         }
-        Line::Umbriel(path) if umbriel_page::mentions(path, &query) => {
+        Line::Umbriel(path) if umbriel_page::mentions(path, query) => {
             return MatchScore {
                 score: SCORE_DESCRIPTION,
                 reason: Some(MatchReason::Key(path.to_string())),
             };
         }
-        Line::UmbrielRule(id) if umbriel_page::mentions_rule(id, &query) => {
+        Line::UmbrielRule(id) if umbriel_page::mentions_rule(id, query) => {
             return MatchScore {
                 score: SCORE_ALIAS,
                 reason: Some(MatchReason::Alias("umbriel rule".to_string())),
@@ -482,13 +519,12 @@ pub(crate) fn quick_link(
     let id = format!("empty destination {target}");
     let hovered = settings.is_hovered(&id);
     let hover_id = id.clone();
+    let focused = ring::is_at(&id);
     let press = move || {
         super::sidebar::leave_search();
         match target {
-            "network" | "audio" => {
-                crate::settings::turn_to_setting("modules", &format!("switch modules.{target}"))
-            }
-            _ => turn_to(target),
+            "network" | "audio" => turn_to_setting("modules", &format!("switch modules.{target}")),
+            _ => turn_to_setting(target, "pages"),
         }
     };
 
@@ -511,7 +547,7 @@ pub(crate) fn quick_link(
         .align_child(Start, Center)
         .cursor(Cursor::Pointer)
         .on_hover(move |inside| hover(hover_id.clone(), inside))
-        .semantics(move || Semantics::new(Role::Button, label))
+        .semantics(move || Semantics::new(Role::Button, label).focused(focused))
         .on_click(left(press))
         .child(row);
 
@@ -554,7 +590,7 @@ fn suggested_page(query: &str, comp: Compositor) -> Option<&'static Page> {
         return None;
     }
     let query = query.to_ascii_lowercase();
-    visible_pages(comp).into_iter().find(|page| {
+    pages_for(comp).find(|page| {
         std::iter::once(page.title)
             .chain(page.sections.iter().map(|section| section.title))
             .flat_map(str::split_whitespace)
@@ -770,7 +806,7 @@ fn editor_match(page: &'static Page, settings: &Settings, query: &str) -> Option
 // every row matching the search, ranked by match relevance
 fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSection> {
     let mut matched_sections = Vec::new();
-    for page in visible_pages(comp) {
+    for page in pages_for(comp) {
         if page.sections.is_empty() && page.title.to_lowercase().contains(query) {
             matched_sections.push(MatchedSection {
                 page,
@@ -785,15 +821,16 @@ fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSect
         matched_sections.extend(binding_match(page, settings, query));
         // Keep the former page names searchable, including in multi-word queries.
         let title = match page.name {
-            "shell" | "data" => format!("{} {}", page.title, page.name),
-            _ => page.title.to_owned(),
+            "shell" | "data" => format!("{} {}", page.title, page.name).to_lowercase(),
+            _ => page.title.to_lowercase(),
         };
         for section in page.sections {
+            let section_title = section.title.to_lowercase();
             let mut matched_rows: Vec<(&'static Line, MatchScore)> = Vec::new();
             let mut max_score = 0;
 
             for row in section.rows {
-                let mut match_score = score_row(row, section.title, &title, query, comp);
+                let mut match_score = score_row(row, &section_title, &title, query, comp);
                 if matches!(row, Line::Outputs) {
                     let names = settings
                         .outputs
@@ -941,6 +978,30 @@ fn module_word(module: &Module, query: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn repeated_search_tracks_monitor_changes_and_compositor_visibility() {
+        let mut settings = Settings::default();
+        let query = "test-output-927";
+        assert!(ranked(&settings, query, Compositor::None).is_empty());
+        settings
+            .outputs
+            .disconnected
+            .push(crate::settings::outputs::Disconnected {
+                name: query.to_uppercase(),
+                config: Default::default(),
+            });
+        let matched = ranked(&settings, query, Compositor::None);
+        assert_eq!(matched[0].page.name, "displays");
+        assert_eq!(matched[0].max_score, SCORE_EXACT_LABEL);
+        settings.outputs.disconnected.clear();
+        assert!(ranked(&settings, query, Compositor::None).is_empty());
+        let row = Line::Niri("layout.gaps");
+        assert!(index().contains_key(&row));
+        assert!(matches_for(&row, "  GAP  ", Compositor::Niri));
+        assert!(!matches_for(&row, "  GAP  ", Compositor::Umbriel));
+        assert!(!matches_for(&row, "  ", Compositor::Niri));
+    }
+
+    #[test]
     fn typo_suggestions_only_navigate_to_available_pages() {
         use kanade_runtime::Key;
 
@@ -989,7 +1050,7 @@ mod tests {
     fn ranked_results_follow_visible_layout_and_virtual_rows() {
         let settings = Settings::default();
         for comp in [Compositor::Niri, Compositor::Umbriel, Compositor::None] {
-            for page in visible_pages(comp) {
+            for page in pages_for(comp) {
                 assert!(
                     ranked(&settings, &page.title.to_lowercase(), comp)
                         .iter()

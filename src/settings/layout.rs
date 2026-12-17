@@ -6,14 +6,15 @@ use crate::icon::Icon;
 use crate::sources::compositor::Compositor;
 
 pub fn visible_pages(comp: Compositor) -> Vec<&'static Page> {
-    PAGES
-        .iter()
-        .filter(|page| match page.name {
-            "niri" => comp == Compositor::Niri,
-            "umbriel" => comp == Compositor::Umbriel,
-            _ => true,
-        })
-        .collect()
+    pages_for(comp).collect()
+}
+
+pub(super) fn pages_for(comp: Compositor) -> impl Iterator<Item = &'static Page> {
+    PAGES.iter().filter(move |page| match page.name {
+        "niri" => comp == Compositor::Niri,
+        "umbriel" => comp == Compositor::Umbriel,
+        _ => true,
+    })
 }
 
 pub fn route_page(page: &'static str, comp: Compositor) -> &'static str {
@@ -52,6 +53,7 @@ pub struct Section {
 }
 
 // a row of a page
+#[derive(PartialEq, Eq, Hash)]
 pub enum Row {
     // a key, drawn by its Kind
     Key(&'static str),
