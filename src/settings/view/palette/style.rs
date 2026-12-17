@@ -206,6 +206,22 @@ pub(super) fn controls(
                 .align(Center),
             ));
         }
+        if key == "appearance.gradient_angle" {
+            // Noise is part of the portable theme, but has no input in theme_pack::begin.
+            const ID: &str = "Theme noise";
+            let noise = settings
+                .theme_pack
+                .as_ref()
+                .and_then(|draft| draft.appearance.get("noise"))
+                .and_then(Value::as_integer)
+                .unwrap_or(i64::from(a.noise));
+            if !TextInput::is_focused(ID) && noise >= 0 && TextInput::text(ID) != noise.to_string()
+            {
+                TextInput::set_text(ID, &noise.to_string());
+            }
+            items.push(number("appearance.noise", ID, preview, settings, roles));
+            items.push(readonly("Noise adds grain. Ambient light uses wallpaper colors when available. Higher contrast disables both effects.".into(), roles));
+        }
         items.push(number(key, id, preview, settings, roles));
         if matches!(
             key,
