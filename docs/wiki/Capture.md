@@ -20,7 +20,9 @@ Run `kanade capture color` and click a pixel to print and copy its `#rrggbb` val
 
 Set `annotate = true` under `[capture]` in your [configuration](Configuration.md). The editor opens after Kanade saves a screenshot. Files over 64 MiB or too large to decode stay on disk without opening.
 
-Choose Redact for an opaque block over private text. Mark is translucent. To add text, click where it should go, type in the toolbar and press Enter. Ctrl+Z undoes the last change, including a crop. Escape leaves the text tool first, then closes the editor. Locking closes it too.
+Choose **Crop** and drag around the area to keep. Drag with **Rect** or **Arrow** to point something out. **Mark** adds a translucent highlight. To add text, choose **Text**, click where it should go, type in the toolbar and press Enter.
+
+For private text, drag **Redact** over the entire area. Save permanently replaces every pixel the block touches in the edited PNG. Before saving, use **Undo** or Ctrl+Z repeatedly to reverse marks and crops in order. Escape leaves the text tool first, then closes the editor. Locking closes it too.
 
 Save writes a separate `-annotated.png` beside the original. **Share the edited copy.** The original file and any clipboard copy still contain the private text.
 
