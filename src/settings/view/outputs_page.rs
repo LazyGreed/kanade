@@ -573,14 +573,24 @@ fn island_sample(name: &str, config: &crate::config::Config, roles: &Palette) ->
     )
 }
 
-fn output_switch(settings: &Settings, path: &[String], effective: bool) -> bool {
+fn output_switch(
+    settings: &Settings,
+    path: &[String],
+    effective: bool,
+) -> (bool, Option<&'static str>) {
     use crate::settings::file::at;
     use toml::Value;
 
-    at(&settings.file, path)
+    let on = at(&settings.file, path)
         .and_then(Value::as_bool)
         .or_else(|| at(&settings.config, path).and_then(Value::as_bool))
-        .unwrap_or(effective)
+        .unwrap_or(effective);
+    let policy = match (on, effective) {
+        (false, true) => Some("Forced on by policy"),
+        (true, false) => Some("Forced off by policy"),
+        _ => None,
+    };
+    (on, policy)
 }
 
 #[test]
@@ -591,12 +601,24 @@ fn forced_motion_keeps_the_saved_switch_editable() {
         config: "[output.'DP.1']\nreduced_motion = true".parse().unwrap(),
         ..Default::default()
     };
-    assert!(!output_switch(&settings, &path, true));
+    assert_eq!(
+        output_switch(&settings, &path, true),
+        (false, Some("Forced on by policy"))
+    );
+    settings.file = "[output.'DP.1']\nreduced_motion = true".parse().unwrap();
+    assert_eq!(
+        output_switch(&settings, &path, false),
+        (true, Some("Forced off by policy"))
+    );
+    assert_eq!(output_switch(&settings, &path, true), (true, None));
     settings.file.clear();
-    assert!(output_switch(&settings, &path, false));
+    assert_eq!(
+        output_switch(&settings, &path, false),
+        (true, Some("Forced off by policy"))
+    );
     settings.config.clear();
-    assert!(output_switch(&settings, &path, true));
-    assert!(!output_switch(&settings, &path, false));
+    assert_eq!(output_switch(&settings, &path, true), (true, None));
+    assert_eq!(output_switch(&settings, &path, false), (false, None));
 }
 
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
@@ -604,6 +626,8 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
     use toml::Value;
 
     let read = settings.read.on(name);
+    // Only the running config includes desktop and environment motion policy.
+    let runtime = crate::config::on(name);
     let style = &read.appearance;
     let sample = previews::finish_preview(style.finish.name(), style);
     let label = preview_label(style);
@@ -673,15 +697,8 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                 move |choice| write(Some(Value::String(choice.into()))),
             ),
             Kind::Switch(field) => {
-                let effective = (field.get)(&read);
-                let on = output_switch(settings, &path, effective);
-                if on != effective {
-                    policy = Some(if effective {
-                        "Forced on by policy"
-                    } else {
-                        "Forced off by policy"
-                    });
-                }
+                let (on, forced) = output_switch(settings, &path, (field.get)(&runtime));
+                policy = forced;
                 switch(id.clone(), on, settings, roles, move || {
                     write(Some(Value::Boolean(!on)))
                 })
@@ -770,13 +787,16 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
         }
         rows.push(Box::new(flow(items, content(), 10.0)));
         if key == "island.layout" {
-            let motion = if read.island.motion == crate::island::motion::Mode::Reduced {
+            let motion = if runtime.island.motion == crate::island::motion::Mode::Reduced {
                 "Reduced motion".to_string()
             } else {
-                format!("Animation speed · {}%", read.animation_speed)
+                format!("Animation speed · {}%", runtime.animation_speed)
             };
             rows.push(Box::new(flow(
-                vec![island_sample(name, &read, roles), readonly(motion, roles)],
+                vec![
+                    island_sample(name, &runtime, roles),
+                    readonly(motion, roles),
+                ],
                 content(),
                 10.0,
             )));
