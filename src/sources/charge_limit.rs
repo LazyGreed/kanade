@@ -518,7 +518,7 @@ fn follow_sysfs_on_reactor(path: PathBuf) {
     let mut last: Option<ChargeLimit> = None;
     let mut settling = Instant::now() + SYSFS_SETTLE;
 
-    let wake = reactor::schedule("charge-limit", Next::At(Instant::now()), move || {
+    let wake = reactor::schedule("charge-limit", Next::Wait, move || {
         let Some(reading) = read_sysfs(&path) else {
             *SYSFS_WAKE.locked() = None;
             supervise::spawn("charge-limit", follow);
@@ -539,7 +539,8 @@ fn follow_sysfs_on_reactor(path: PathBuf) {
         }
     });
 
-    *SYSFS_WAKE.locked() = Some(wake);
+    *SYSFS_WAKE.locked() = Some(wake.clone());
+    wake.wake();
 }
 
 fn retry_discovery_on_reactor(mut backoff: Backoff) {
@@ -550,7 +551,7 @@ fn retry_discovery_on_reactor(mut backoff: Backoff) {
 
     let handle_for_task = Arc::clone(&handle_slot);
     let done_for_task = Arc::clone(&done);
-    let wake = reactor::schedule("charge-limit", Next::After(first), move || {
+    let wake = reactor::schedule("charge-limit", Next::Wait, move || {
         if done_for_task.load(Ordering::Acquire) {
             return Next::Stop;
         }
@@ -565,8 +566,15 @@ fn retry_discovery_on_reactor(mut backoff: Backoff) {
         let done_flag = Arc::clone(&done_for_task);
         let cancel_slot = Arc::clone(&handle_for_task);
         reactor::spawn_blocking(move || {
+            struct ResetOnDrop(Arc<AtomicBool>);
+            impl Drop for ResetOnDrop {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _reset = ResetOnDrop(flag);
+
             let found = battery(Bus::system()).is_some() || find_sysfs().is_some();
-            flag.store(false, Ordering::Release);
             if found {
                 done_flag.store(true, Ordering::Release);
                 if let Some(handle) = cancel_slot.locked().take() {
@@ -579,7 +587,8 @@ fn retry_discovery_on_reactor(mut backoff: Backoff) {
         Next::After(backoff.failed())
     });
 
-    *handle_slot.locked() = Some(wake);
+    *handle_slot.locked() = Some(wake.clone());
+    wake.wake_at(Instant::now() + first);
 }
 
 /*

@@ -448,7 +448,7 @@ pub fn follow() {
     let mut initial_due = worker.location.is_some();
     let mut in_flight = false;
 
-    let wake = reactor::schedule("weather", Next::At(Instant::now()), move || {
+    let wake = reactor::schedule("weather", Next::Wait, move || {
         let (reread, refresh, opened, fetched) = {
             let mut inbox = INBOX.locked();
             (
@@ -505,7 +505,8 @@ pub fn follow() {
         worker.next.map_or(Next::Wait, Next::At)
     });
 
-    INBOX.locked().wake = Some(wake);
+    INBOX.locked().wake = Some(wake.clone());
+    wake.wake();
     supervise::handoff();
 }
 
