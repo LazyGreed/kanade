@@ -72,6 +72,10 @@ impl WaylandState {
                     window.frame_requested,
                     (window.width, window.height),
                 );
+                if !request && (dragged || moved) {
+                    // No visibility probe, but keep pacing the next motion batch.
+                    window.queue_input();
+                }
                 self.show_cursor(cursor);
 
                 request
