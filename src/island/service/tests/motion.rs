@@ -231,6 +231,45 @@ fn level_peek_uses_the_selected_segment_and_returns_to_the_interrupted_form() {
     assert_eq!(island.heading(MONITOR, start), Some(geometry::PEEK));
 }
 
+#[test]
+fn display_motion_is_independent_before_input_and_after_override_removal() {
+    let now = Instant::now();
+    let mut island = IslandService::new();
+    let holds = island.sizes.holds("");
+    island.sizes.fits.insert(MONITOR.into(), holds);
+    island.sizes.fits.insert("DP-1".into(), holds);
+    let reduced = Timings {
+        motion: Mode::Reduced,
+        reduced_fade: ms(40),
+        ..Timings::default()
+    };
+    let fast = Timings {
+        expand: ms(75),
+        damping: 1.0,
+        ..Timings::default()
+    };
+    let overrides = HashMap::from([(MONITOR.to_owned(), reduced), ("DP-1".into(), fast)]);
+    assert!(island.set_output_timings(overrides.clone(), now));
+    assert!(!island.set_output_timings(overrides, now));
+    island.post(media(), now);
+    assert_eq!(island.shape(MONITOR, now), geometry::COMPACT);
+    assert_ne!(island.shape("DP-1", now), geometry::COMPACT);
+    assert!(island.settled(MONITOR, now + ms(40)));
+    assert!(!island.settled("DP-1", now + ms(40)));
+    assert_ne!(
+        island.shape("DP-1", now + ms(40)),
+        island.shape("DP-2", now + ms(40))
+    );
+    island.set_pressed(MONITOR, true, now);
+    assert_eq!(island.press_scale(MONITOR, now + ms(40)), 1.0);
+
+    let later = now + ms(1000);
+    assert!(island.set_output_timings(HashMap::new(), later));
+    island.open(MONITOR, Surface::Controls, later);
+    assert_ne!(island.shape(MONITOR, later), geometry::CONTROLS);
+    assert_eq!(island.timings_on("DP-1"), island.timings());
+}
+
 // geometry is there at once, the content crossfades for the configured reduced-motion duration
 #[test]
 fn reduced_motion_snaps_the_shape_and_fades_the_content() {
