@@ -9,7 +9,8 @@ use kanade_runtime::{
 };
 
 use super::{
-    Mode, Resting, advancing_now, compositor, lock, motion::Phase, niri, pause_reason, umbriel,
+    Mode, Resting, advancing_now, compositor, display_paused, lock, motion::Phase, niri,
+    pause_reason, umbriel,
 };
 use crate::{config, island::motion::Spring, sources::wallpaper::Shown, theme};
 
@@ -136,7 +137,7 @@ impl Effects {
             resting.overview,
             resting.covered.contains(&monitor.name),
         ) {
-            if pause_reason().is_some() {
+            if pause_reason().is_some() || display_paused(&monitor.name) {
                 Self {
                     gradient: effects.gradient,
                     ..Self::default()
@@ -180,9 +181,19 @@ impl Effects {
         };
         let mut layers: Vec<Box<dyn Widget>> = vec![Box::new(base.fill(image))];
         if self.gradient {
-            static PHASE: LazyLock<Mutex<Phase>> = LazyLock::new(Mutex::default);
-            let paused = pause_reason().is_some();
-            let (angle, midpoint) = PHASE.locked().sample(clock::now(), paused);
+            static PHASES: LazyLock<Mutex<HashMap<String, Phase>>> = LazyLock::new(Mutex::default);
+            let paused = pause_reason().is_some() || display_paused(&monitor.name);
+            let (angle, midpoint) = {
+                let mut phases = PHASES.locked();
+                if !phases.contains_key(&monitor.name) {
+                    let monitors = Monitors::read();
+                    phases.retain(|name, _| monitors.has(name));
+                }
+                phases
+                    .entry(monitor.name.clone())
+                    .or_default()
+                    .sample(clock::now(), paused)
+            };
             let palette = theme::roles();
             layers.push(Box::new(full().fill(Gradient::linear(
                 angle,
