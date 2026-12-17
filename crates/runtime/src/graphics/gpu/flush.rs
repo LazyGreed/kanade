@@ -103,11 +103,9 @@ pub(super) fn after_present(device: &Device) {
                     .inspect_err(|error| eprintln!("kanade: background vello init failed: {error}"))
                     .ok()
             }
-        }) {
-            crate::memory::pool_used();
-            if let Some(schedule) = ON_PREWARM.take() {
-                schedule();
-            }
+        }) && let Some(schedule) = ON_PREWARM.take()
+        {
+            schedule();
         }
     });
 }
@@ -189,7 +187,6 @@ impl Gpu {
                 .expect("failed to draw scene");
         }
 
-        crate::memory::pool_used();
         super::drain::intermediate_submission(&self.device, None);
     }
 
