@@ -460,6 +460,119 @@ fn display_profile_only_changes_three_local_choices() {
     assert_eq!(config.on("other").appearance.finish.name(), "paper");
 }
 
+fn connected(settings: &Settings, target: &crate::niri_config::OutputId) -> bool {
+    settings
+        .outputs
+        .monitor(&target.connector)
+        .is_some_and(|m| m.output.id() == *target)
+}
+
+fn output_setting(name: &str, key: &str) -> Option<(&'static crate::config::Setting, Vec<String>)> {
+    let setting = crate::config::setting(key).ok()?;
+    if !setting.tail.per_output {
+        return None;
+    }
+    let mut path = vec!["output".into(), name.into()];
+    path.extend(key.split('.').map(String::from));
+    Some((setting, path))
+}
+
+#[test]
+fn output_controls_keep_connector_literal_and_skip_unsupported_keys() {
+    assert_eq!(
+        output_setting("DP.1", "island.layout").unwrap().1,
+        ["output", "DP.1", "island", "layout"]
+    );
+    assert_eq!(
+        output_setting("DP.1", "appearance.radius").unwrap().1,
+        appearance_path("DP.1", "radius")
+    );
+    assert!(output_setting("DP.1", "unknown").is_none());
+    assert!(output_setting("DP.1", "island.priorities").is_none());
+    for key in ["appearance.motion", "animation.speed", "reduced_motion"] {
+        assert_eq!(
+            output_setting("DP.1", key).is_some(),
+            crate::config::setting(key).unwrap().tail.per_output
+        );
+    }
+}
+
+#[test]
+fn old_display_actions_expire_on_disconnect_or_replacement() {
+    let mut settings = Settings::default();
+    let output = outputs::Output {
+        name: "DP-1".into(),
+        make: None,
+        model: None,
+        serial: Some("123".into()),
+        modes: Vec::new(),
+        current: None,
+        vrr_supported: false,
+        vrr_enabled: false,
+        logical: None,
+    };
+    let target = output.id();
+    settings.outputs.monitors.push(Monitor {
+        output,
+        config: Default::default(),
+    });
+    assert!(connected(&settings, &target));
+    settings.outputs.monitors[0].output.serial = Some("456".into());
+    assert!(!connected(&settings, &target));
+    settings.outputs.monitors.clear();
+    assert!(!connected(&settings, &target));
+}
+
+fn island_sample(name: &str, config: &crate::config::Config, roles: &Palette) -> Box<dyn Widget> {
+    use crate::icon::Icon;
+    let expansion = transitions::display_expansion(name, config);
+    let style = &config.appearance;
+    let height = 26.0 + expansion * 18.0;
+    let radius = theme::corner(style, style.finish, 14.0).min(height / 2.0);
+    let icon = match config.island_layout {
+        "media" => Icon::Music,
+        "timers" => Icon::Stopwatch,
+        _ => Icon::Island,
+    };
+    let body = Rectangle::new()
+        .width(76.0 + 32.0 * expansion)
+        .height(height)
+        .radius(radius)
+        .fill(roles.ink)
+        .align_child(Center, Center)
+        .child(
+            Row::new(children![
+                icon.on(16.0 + 4.0 * expansion, roles.paper),
+                Rectangle::new()
+                    .width(32.0)
+                    .height(3.0)
+                    .radius(1.5)
+                    .fill(roles.paper)
+            ])
+            .align(Center)
+            .gap(8.0),
+        );
+    let mut parts = children![body];
+    if config.island_layout == "auto" {
+        parts.push(Box::new(
+            Rectangle::new()
+                .width(26.0)
+                .height(26.0)
+                .radius(13.0)
+                .fill(roles.ink)
+                .align_child(Center, Center)
+                .child(Icon::Music.on(14.0, roles.paper)),
+        ));
+    }
+    Box::new(
+        Rectangle::new()
+            .width(144.0)
+            .height(48.0)
+            .align_child(Center, Center)
+            .child(Row::new(parts).align(Center).gap(5.0)),
+    )
+}
+
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     use crate::config::Kind;
     use toml::Value;
@@ -492,19 +605,35 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
         content(),
     )));
     rows.push(Box::new(profile_actions(name, style, settings, roles)));
-    for (section, field) in [
-        ("appearance", "finish"),
-        ("appearance", "tone"),
-        ("appearance", "shape"),
-        ("appearance", "accent"),
-        ("appearance", "custom_accent"),
-        ("island", "layout"),
+    let target = settings.outputs.monitor(name).map(|m| m.output.id());
+    for key in [
+        "appearance.finish",
+        "appearance.tone",
+        "appearance.shape",
+        "appearance.radius",
+        "appearance.accent",
+        "appearance.custom_accent",
+        "island.layout",
+        "appearance.motion",
+        "animation.speed",
+        "reduced_motion",
     ] {
-        let path = vec!["output".into(), name.into(), section.into(), field.into()];
+        let Some((setting, path)) = output_setting(name, key) else {
+            continue;
+        };
         let saved = settings.set_here(&path);
-        let setting = crate::config::setting(&format!("{section}.{field}")).unwrap();
-        let id = format!("output {name} {section} {field}");
-        let write = path.clone();
+        let id = format!("output {name} {}", key.replace('.', " "));
+        let from_config = settings.set_in_config(&path);
+        let target = target.clone();
+        let write = move |value| {
+            if target
+                .as_ref()
+                .is_some_and(|target| connected(&Settings::read(), target))
+            {
+                change(path.clone(), value);
+            }
+        };
+        let inherit = write.clone();
         let control = match &setting.kind {
             Kind::Choice(options, value) => segmented(
                 id.clone(),
@@ -513,8 +642,42 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                 settings,
                 roles,
                 true,
-                move |choice| change(write.clone(), Some(Value::String(choice.into()))),
+                move |choice| write(Some(Value::String(choice.into()))),
             ),
+            Kind::Switch(field) => {
+                let on = (field.get)(&read);
+                switch(id.clone(), on, settings, roles, move || {
+                    write(Some(Value::Boolean(!on)))
+                })
+            }
+            Kind::Pixels(range, field) | Kind::Percent(range, field) => {
+                let (axis, unit) = if key == "appearance.radius" {
+                    ('r', "px")
+                } else {
+                    ('v', "%")
+                };
+                let input = outputs::input(name, axis);
+                let value = (field.get)(&read);
+                let hint = format!("{value} {unit}");
+                text_field(input, 96.0, &hint, roles, move |text| {
+                    let Some(value) = text
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|value| (range.least..=range.most).contains(value))
+                    else {
+                        Settings::write().refused = Some(format!(
+                            "Not saved: expected a whole number from {} to {}",
+                            range.least, range.most
+                        ));
+                        return;
+                    };
+                    write(Some(Value::Integer(value.into())));
+                    if Settings::read().refused.is_none() {
+                        TextInput::set_text(input, "");
+                    }
+                })
+            }
             Kind::Text(_) if saved || read.appearance.accent == crate::look::Accent::Custom => {
                 let input = outputs::input(name, 'c');
                 let color = read
@@ -524,10 +687,7 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                     .unwrap_or("#RRGGBB");
                 text_field(input, 116.0, color, roles, move |text| {
                     let color = text.trim();
-                    change(
-                        write.clone(),
-                        (!color.is_empty()).then(|| Value::String(color.into())),
-                    );
+                    write((!color.is_empty()).then(|| Value::String(color.into())));
                     if Settings::read().refused.is_none() {
                         TextInput::set_text(input, "");
                     }
@@ -555,10 +715,10 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
                 "Inherit",
                 settings,
                 roles,
-                move || change(path.clone(), None),
+                move || inherit(None),
             ));
         } else {
-            let origin = if settings.set_in_config(&path) {
+            let origin = if from_config {
                 "From config"
             } else {
                 "Inherited"
@@ -570,6 +730,18 @@ fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widge
             ));
         }
         rows.push(Box::new(flow(items, content(), 10.0)));
+        if key == "island.layout" {
+            let motion = if read.island.motion == crate::island::motion::Mode::Reduced {
+                "Reduced motion".to_string()
+            } else {
+                format!("Animation speed · {}%", read.animation_speed)
+            };
+            rows.push(Box::new(flow(
+                vec![island_sample(name, &read, roles), readonly(motion, roles)],
+                content(),
+                10.0,
+            )));
+        }
     }
     Box::new(Column::new(rows).width(content()).gap(8.0))
 }

@@ -18,6 +18,7 @@ struct Motion {
     slide: Leg,
     selection: HashMap<&'static str, Leg>,
     heights: HashMap<usize, Leg>,
+    displays: HashMap<String, Leg>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -152,6 +153,7 @@ impl Motion {
             slide: Leg::new(0.0),
             selection: HashMap::new(),
             heights: HashMap::new(),
+            displays: HashMap::new(),
         }
     }
 
@@ -190,12 +192,41 @@ pub(super) fn begin(settings: &Settings) -> f32 {
     MOTION.with_borrow_mut(|state| {
         let motion = state.get_or_insert_with(|| Motion::new(page, width, now));
         motion.navigate(page, width, now);
+        motion.displays.retain(|name, _| {
+            settings.page == super::outputs_page::PAGE && settings.outputs.monitor(name).is_some()
+        });
         if settings.theme_pack.is_some() {
             motion.heights.clear();
         }
         motion.duration = config.animation_timings().surface_change;
         motion.easing = studio::easing(config.island.damping);
         animate(&mut motion.slide, 0.0, now, motion.duration, motion.easing)
+    })
+}
+
+pub(super) fn display_expansion(name: &str, config: &crate::config::Config) -> f32 {
+    let target = match config.island_layout {
+        "expanded" | "media" | "timers" => 1.0,
+        _ => 0.0,
+    };
+    MOTION.with_borrow_mut(|state| {
+        let Some(motion) = state else { return target };
+        if config.island.motion == Mode::Reduced {
+            motion.displays.remove(name);
+            return target;
+        }
+        let leg = motion
+            .displays
+            .entry(name.into())
+            .or_insert_with(|| Leg::new(target));
+        animate(
+            leg,
+            target,
+            motion.now,
+            config.animation_timings().surface_change,
+            Easing::Spring(config.island.damping),
+        )
+        .clamp(0.0, 1.0)
     })
 }
 
@@ -225,6 +256,20 @@ pub(super) fn height(index: usize, target: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_preview_snaps_when_motion_is_reduced() {
+        let mut config = crate::config::Config::default();
+        config.island_layout = "media";
+        config.island.motion = Mode::Reduced;
+        let mut motion = Motion::new(1, 500.0, Instant::now());
+        motion.displays.insert("DP-1".into(), Leg::new(0.0));
+        MOTION.replace(Some(motion));
+        assert_eq!(display_expansion("DP-1", &config), 1.0);
+        assert!(MOTION.take().unwrap().displays.is_empty());
+        config.island_layout = "compact";
+        assert_eq!(display_expansion("DP-1", &config), 0.0);
+    }
 
     #[test]
     fn navigation_follows_order_and_discards_old_section_sizes() {

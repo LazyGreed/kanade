@@ -50,6 +50,93 @@ fn size_changes(from: config::Largest, to: config::Largest) -> Vec<(Vec<String>,
     .collect()
 }
 
+thread_local! {
+    static RESIZE: std::cell::Cell<Option<(config::Largest, config::Largest)>> = const { std::cell::Cell::new(None) };
+}
+
+fn resized(x: f32, y: f32, scale: f32) -> config::Largest {
+    let pixels = |position: f32, range: config::Range| {
+        ((position / scale).round() as u32).clamp(range.least, range.most)
+    };
+    config::Largest {
+        width: pixels(x, config::Largest::WIDTH),
+        height: pixels(y, config::Largest::HEIGHT),
+    }
+}
+
+fn finish_resize(current: config::Largest, released: bool) -> Vec<(Vec<String>, Option<Value>)> {
+    match RESIZE.take() {
+        Some((start, end)) if released && start == current => size_changes(start, end),
+        _ => Vec::new(),
+    }
+}
+
+fn designer(
+    size: config::Largest,
+    appearance: &config::Appearance,
+    roles: &Palette,
+) -> Box<dyn Widget> {
+    const PAD: f32 = 16.0;
+    let scale = ((content() - 2.0 * PAD) / config::Largest::WIDTH.most as f32).min(0.32);
+    let width = config::Largest::WIDTH.most as f32 * scale + 2.0 * PAD;
+    let height = config::Largest::HEIGHT.most as f32 * scale + 2.0 * PAD;
+    let shape = size.shape();
+    let w = shape.width * scale;
+    let h = shape.height * scale;
+    let radius = theme::corner(appearance, appearance.finish, shape.radius);
+    let label = format!("{} × {} px", size.width, size.height);
+    let body = Rectangle::new()
+        .width(w)
+        .height(h)
+        .radius(radius * scale)
+        .fill(roles.ink)
+        .translate(PAD, PAD)
+        .align_child(Center, Center)
+        .child(
+            Text::new(label.clone())
+                .size(theme::text::LABEL)
+                .color(roles.paper),
+        );
+    let handle = Rectangle::new()
+        .width(18.0)
+        .height(18.0)
+        .radius(9.0)
+        .fill(roles.cobalt)
+        .translate(PAD + w - 9.0, PAD + h - 9.0);
+    let canvas = Rectangle::new()
+        .width(width)
+        .height(height)
+        .fill(roles.inset)
+        .identity("island list designer")
+        .cursor(Cursor::Grab)
+        .semantics(|| Semantics::new(Role::Item, "Resize list").content(label.clone()))
+        .on_drag(move |point| {
+            let next = resized(point.x - PAD, point.y - PAD, scale);
+            let start = RESIZE.get().map_or(size, |(start, _)| start);
+            RESIZE.set(Some((start, next)));
+            kanade_runtime::request_frame();
+        })
+        .on_drag_end(|released| {
+            let changes = finish_resize(Settings::read().read.largest, released);
+            if !changes.is_empty() {
+                change_all(changes);
+            }
+            kanade_runtime::request_frame();
+        })
+        .child(
+            Stack::new(children![body, handle])
+                .width(width)
+                .height(height),
+        );
+    Box::new(
+        Rectangle::new()
+            .width(content())
+            .height(height)
+            .align_child(Center, Center)
+            .child(canvas),
+    )
+}
+
 fn layout_choice(choice: &'static str, current: &'static str) -> &'static str {
     match choice {
         "expand" if EXPANSION.names.contains(&current) => current,
@@ -93,7 +180,11 @@ pub(super) fn layout(
     } else {
         rows.push(preview(chosen, roles));
     }
-    let size = settings.read.largest;
+    let saved = settings.read.largest;
+    let size = RESIZE
+        .get()
+        .filter(|(start, _)| *start == saved)
+        .map_or(saved, |(_, end)| end);
     let selected = SIZES
         .names
         .iter()
@@ -110,6 +201,36 @@ pub(super) fn layout(
         roles,
     ));
     let appearance = &settings.read.appearance;
+    rows.push(readonly(
+        "Drag the lower-right corner, or enter exact dimensions under Size.".into(),
+        roles,
+    ));
+    rows.push(designer(size, appearance, roles));
+    let radius = config::setting("appearance.radius").unwrap();
+    if !settings.searching()
+        && let Kind::Pixels(range, _) = &radius.kind
+    {
+        rows.push(Box::new(flow(
+            vec![
+                readonly("Shared corner radius · 0 follows style".into(), roles),
+                stepper(
+                    radius,
+                    appearance.radius.into(),
+                    Steps {
+                        least: range.least.into(),
+                        most: range.most.into(),
+                        step: 1,
+                        unit: "px",
+                        expected: "whole pixels",
+                    },
+                    settings,
+                    roles,
+                ),
+            ],
+            content(),
+            8.0,
+        )));
+    }
     rows.push(cards(
         "island list size".into(),
         &SIZES,
@@ -118,7 +239,7 @@ pub(super) fn layout(
         roles,
         |name| {
             let shape = preset(name).shape();
-            let radius = appearance.shape.radius(appearance.finish, shape.radius);
+            let radius = theme::corner(appearance, appearance.finish, shape.radius);
             Box::new(
                 Rectangle::new()
                     .width(84.0)
@@ -134,7 +255,7 @@ pub(super) fn layout(
             )
         },
         move |name| {
-            let changes = size_changes(size, preset(name));
+            let changes = size_changes(saved, preset(name));
             if !changes.is_empty() {
                 change_all(changes);
             }
@@ -316,6 +437,22 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
         ));
     }
     Column::new(rows).width(content())
+}
+
+#[test]
+fn resizing_clamps_and_commits_once_unless_cancelled_or_stale() {
+    let start = preset("standard");
+    assert_eq!(resized(-50.0, 0.0, 0.25), preset("compact"));
+    let end = resized(999.0, 110.0, 0.25);
+    assert_eq!(end.width, config::Largest::WIDTH.most);
+    assert_eq!(end.height, 440);
+    RESIZE.set(Some((start, end)));
+    assert!(finish_resize(start, false).is_empty());
+    RESIZE.set(Some((start, end)));
+    assert!(finish_resize(preset("wide"), true).is_empty());
+    RESIZE.set(Some((start, end)));
+    assert_eq!(finish_resize(start, true), size_changes(start, end));
+    assert!(finish_resize(start, true).is_empty());
 }
 
 #[test]
