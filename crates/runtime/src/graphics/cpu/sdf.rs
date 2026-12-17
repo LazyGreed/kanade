@@ -523,18 +523,25 @@ pub(crate) fn render(
     let Some(inv) = transform.invert() else {
         return;
     };
-    let direct_mask = scoped_mask.and_then(|(mx0, my0, m)| {
-        if mx0 == 0 && my0 == 0 && m.width() == pixmap.width() && m.height() == pixmap.height() {
-            Some(m)
-        } else {
-            None
-        }
-    });
     match kind {
-        BuiltinShader::Pane => render_pane(pixmap, &v, area, inv, clamped, direct_mask),
-        BuiltinShader::Blob => render_blob(pixmap, &v, area, inv, clamped, direct_mask),
-        BuiltinShader::Shadow => render_shadow(pixmap, &v, area, inv, clamped, direct_mask),
+        BuiltinShader::Pane => render_pane(pixmap, &v, area, inv, clamped, scoped_mask),
+        BuiltinShader::Blob => render_blob(pixmap, &v, area, inv, clamped, scoped_mask),
+        BuiltinShader::Shadow => render_shadow(pixmap, &v, area, inv, clamped, scoped_mask),
     }
+}
+
+#[inline]
+fn sample_scoped_mask(scoped_mask: Option<(i32, i32, &Mask)>, px: i32, py: i32) -> f32 {
+    let Some((mx0, my0, mask)) = scoped_mask else {
+        return 1.0;
+    };
+    let lx = px - mx0;
+    let ly = py - my0;
+    if lx < 0 || ly < 0 || lx >= mask.width() as i32 || ly >= mask.height() as i32 {
+        return 0.0;
+    }
+    let m = mask.data()[ly as usize * mask.width() as usize + lx as usize];
+    f32::from(m) / 255.0
 }
 
 fn render_pane(
@@ -543,7 +550,7 @@ fn render_pane(
     area: Area,
     inv: Transform,
     bounds: DeviceBounds,
-    mask: Option<&Mask>,
+    mask: Option<(i32, i32, &Mask)>,
 ) {
     let size_x = area.width;
     let size_y = area.height;
@@ -618,7 +625,6 @@ fn render_pane(
 
     let reach = (min_dim * 0.14).clamp(2.0, 6.0);
     let pix_width = pixmap.width() as usize;
-    let mask_data = mask.map(Mask::data);
     let data = pixmap.data_mut();
 
     for ly_idx in 0..bh {
@@ -628,16 +634,10 @@ fn render_pane(
         for lx_idx in 0..bw {
             let px_i = bounds.x0 as usize + lx_idx;
             let pixel_idx = py_i * pix_width + px_i;
-            let mask_cov = match mask_data {
-                Some(md) => {
-                    let m = md[pixel_idx];
-                    if m == 0 {
-                        continue;
-                    }
-                    f32::from(m) / 255.0
-                }
-                None => 1.0,
-            };
+            let mask_cov = sample_scoped_mask(mask, px_i as i32, py_i as i32);
+            if mask_cov <= 0.0 {
+                continue;
+            }
 
             let px = px_i as f32 + 0.5;
             let (lx, ly) = inv.map(px, py);
@@ -791,7 +791,7 @@ fn render_blob(
     area: Area,
     inv: Transform,
     bounds: DeviceBounds,
-    mask: Option<&Mask>,
+    mask: Option<(i32, i32, &Mask)>,
 ) {
     const MOST: usize = 6;
 
@@ -859,7 +859,6 @@ fn render_blob(
     let reach_denom = neck_reach.max(1e-4);
 
     let pix_width = pixmap.width() as usize;
-    let mask_data = mask.map(Mask::data);
     let data = pixmap.data_mut();
 
     for ly_idx in 0..bh {
@@ -869,16 +868,10 @@ fn render_blob(
         for lx_idx in 0..bw {
             let px_i = bounds.x0 as usize + lx_idx;
             let pixel_idx = py_i * pix_width + px_i;
-            let mask_cov = match mask_data {
-                Some(md) => {
-                    let m = md[pixel_idx];
-                    if m == 0 {
-                        continue;
-                    }
-                    f32::from(m) / 255.0
-                }
-                None => 1.0,
-            };
+            let mask_cov = sample_scoped_mask(mask, px_i as i32, py_i as i32);
+            if mask_cov <= 0.0 {
+                continue;
+            }
 
             let px = px_i as f32 + 0.5;
             let (lx, ly) = inv.map(px, py);
@@ -992,7 +985,7 @@ fn render_shadow(
     area: Area,
     inv: Transform,
     bounds: DeviceBounds,
-    mask: Option<&Mask>,
+    mask: Option<(i32, i32, &Mask)>,
 ) {
     let size_x = area.width;
     let size_y = area.height;
@@ -1028,7 +1021,6 @@ fn render_shadow(
     }
 
     let pix_width = pixmap.width() as usize;
-    let mask_data = mask.map(Mask::data);
     let data = pixmap.data_mut();
 
     for ly_idx in 0..bh {
@@ -1038,16 +1030,10 @@ fn render_shadow(
         for lx_idx in 0..bw {
             let px_i = bounds.x0 as usize + lx_idx;
             let pixel_idx = py_i * pix_width + px_i;
-            let mask_cov = match mask_data {
-                Some(md) => {
-                    let m = md[pixel_idx];
-                    if m == 0 {
-                        continue;
-                    }
-                    f32::from(m) / 255.0
-                }
-                None => 1.0,
-            };
+            let mask_cov = sample_scoped_mask(mask, px_i as i32, py_i as i32);
+            if mask_cov <= 0.0 {
+                continue;
+            }
 
             let px = px_i as f32 + 0.5;
             let (lx, ly) = inv.map(px, py);
