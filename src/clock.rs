@@ -475,6 +475,15 @@ pub fn time(at: NaiveTime, hours: Hours) -> String {
     read(at.hour() as c_int, at.minute() as c_int, hours)
 }
 
+// serializes tzset() and localtime_r() across threads (tzset mutates global tz state)
+static TZ_LOCK: Mutex<()> = Mutex::new(());
+
+fn refresh_timezone() {
+    let _guard = TZ_LOCK.locked();
+    // SAFETY: serialized by TZ_LOCK so concurrent callers cannot race inside glibc tzset()
+    unsafe { tzset() };
+}
+
 // the local time now, the timer armed for the next minute and a redraw asked for then
 fn minute() -> Option<libc::tm> {
     drop(WallClock::read());
@@ -485,8 +494,7 @@ fn minute() -> Option<libc::tm> {
 
     // a new minute reads the time zone again, so a change to it shows by the next one
     if armed.is_none_or(|minute| minute <= seconds) {
-        // SAFETY: plain call
-        unsafe { tzset() };
+        refresh_timezone();
     }
 
     let local = local(seconds)?;
@@ -514,8 +522,7 @@ fn date(local: &libc::tm) -> Option<NaiveDate> {
 pub fn stamp() -> String {
     let seconds = unix_seconds();
 
-    // SAFETY: plain call
-    unsafe { tzset() };
+    refresh_timezone();
 
     match local(seconds) {
         Some(local) => format!(
@@ -1130,10 +1137,11 @@ extern "C" fn converse(
 }
 
 fn local(seconds: i64) -> Option<libc::tm> {
+    let _guard = TZ_LOCK.locked();
     // SAFETY: `tm` is plain integers and a zone pointer, which zero makes null
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
 
-    // SAFETY: both pointers are to live locals; tm_zone is never read
+    // SAFETY: both pointers are to live locals; serialized with tzset() via TZ_LOCK; tm_zone is never read
     let done = unsafe { libc::localtime_r(&raw const seconds, &raw mut tm) };
 
     (!done.is_null()).then_some(tm)

@@ -420,7 +420,7 @@ impl Runner for Process {
 
         let mut command = Command::new(wake::SETPRIV);
         command
-            .args(["--pdeathsig", "KILL"])
+            .args(["--pdeathsig", "KILL", "--"])
             .args(argv)
             .stdin(Stdio::null())
             // only what the allow-list names, so a secret Kanade was started with stays here

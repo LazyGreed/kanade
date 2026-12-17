@@ -87,6 +87,10 @@ pub fn answer(arguments: &[String], reply: IpcReply) {
         Ok(Call::Bluetooth(switch)) => bluetooth::request(switch, Later::new(reply)),
         Ok(Call::PowerProfile(request)) => power::request(request, Later::new(reply)),
         Ok(Call::Wallpaper(request)) => wallpaper::request(request, Later::new(reply)),
+        // client JSON read and loopback bind run on the sign-in worker, never on the draw thread
+        Ok(Call::Google(google::Request::SignIn(path))) => {
+            google::sign_in_async(path, Later::new(reply))
+        }
         Ok(Call::Lock) => lock::request(Later::new(reply)),
         // answered from the windows as they were last drawn, at once
         Ok(Call::Ui(request)) => ui::request(request, reply),

@@ -59,6 +59,12 @@ impl WindowBridge {
         self.id_to_hex.get(&id).cloned()
     }
 
+    /// Prunes entries not in `live` without resetting `next_id`, preventing unbounded growth.
+    pub fn retain_ids(&mut self, live: &std::collections::HashSet<u64>) {
+        self.hex_to_id.retain(|_, id| live.contains(id));
+        self.id_to_hex.retain(|id, _| live.contains(id));
+    }
+
     #[cfg(test)]
     fn id(&self, hex: &str) -> Option<u64> {
         self.hex_to_id.get(hex).copied()
@@ -134,6 +140,13 @@ impl WorkspaceBridge {
 
     fn str_id(&self, id: u64) -> Option<String> {
         self.id_to_str.get(&id).cloned()
+    }
+
+    /// Prunes entries not in `live` without resetting `next_id`, preventing unbounded growth.
+    pub fn retain_ids(&mut self, live: &std::collections::HashSet<u64>) {
+        self.str_to_id.retain(|_, id| live.contains(id));
+        self.id_to_str.retain(|id, _| live.contains(id));
+        self.targets.retain(|id, _| live.contains(id));
     }
 
     #[cfg(test)]
@@ -1369,6 +1382,9 @@ fn update_windows_from_raw(state: &mut Umbriel) {
     }
 
     strip_windows.sort_by_key(|w| (w.workspace_id, w.col, w.row, w.id));
+    let live_windows: std::collections::HashSet<u64> =
+        strip_windows.iter().map(|w| w.id).collect();
+    state.window_bridge.retain_ids(&live_windows);
     state.seen.windows = strip_windows;
     state.seen.windows_count = parsed_windows.len();
 }
@@ -1502,6 +1518,19 @@ fn update_workspaces(state: &mut Umbriel, workspaces: &[Json]) {
     state.seen.workspaces = parsed_workspaces;
 
     update_windows_from_raw(state);
+
+    let mut live_workspaces: std::collections::HashSet<u64> =
+        state.seen.workspaces.iter().map(|ws| ws.id).collect();
+    live_workspaces.extend(state.seen.windows.iter().filter_map(|w| w.workspace_id));
+    if let Some(ws_id) = state
+        .seen
+        .focused_window
+        .as_ref()
+        .and_then(|w| w.workspace_id)
+    {
+        live_workspaces.insert(ws_id);
+    }
+    state.workspace_bridge.retain_ids(&live_workspaces);
 }
 
 // Glass only depends on output HDR state. Reading Umbriel in each pane would also
@@ -2053,6 +2082,30 @@ mod tests {
         assert_eq!(target2.output, "HDMI-A-1");
         assert_eq!(target2.index, 2);
         assert_eq!(target2.name.as_deref(), Some("dev"));
+    }
+
+    #[test]
+    fn bridges_prune_absent_entries_without_reusing_ids() {
+        let mut windows = WindowBridge::new();
+        let w1 = windows.get_or_assign("win-1");
+        let w2 = windows.get_or_assign("win-2");
+        windows.retain_ids(&std::collections::HashSet::from([w2]));
+        assert_eq!(windows.hex(w1), None);
+        assert_eq!(windows.id("win-1"), None);
+        assert_eq!(windows.hex(w2).as_deref(), Some("win-2"));
+        let w3 = windows.get_or_assign("win-1");
+        assert!(w3 > w2);
+
+        let mut workspaces = WorkspaceBridge::new();
+        let ws1 = workspaces.get_or_assign("DP-1:1", "DP-1".into(), 1, None);
+        let ws2 = workspaces.get_or_assign("DP-1:2", "DP-1".into(), 2, None);
+        workspaces.retain_ids(&std::collections::HashSet::from([ws2]));
+        assert_eq!(workspaces.str_id(ws1), None);
+        assert_eq!(workspaces.id("DP-1:1"), None);
+        assert!(workspaces.target(ws1).is_none());
+        assert_eq!(workspaces.str_id(ws2).as_deref(), Some("DP-1:2"));
+        let ws3 = workspaces.get_or_assign("DP-1:1", "DP-1".into(), 1, None);
+        assert!(ws3 > ws2);
     }
 
     #[test]

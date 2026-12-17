@@ -315,6 +315,36 @@ fn home() -> Option<String> {
     std::env::var("HOME").ok()
 }
 
+// starts a sign-in off the draw thread, answering the address the browser opens via `reply`
+pub fn sign_in_async(path: PathBuf, reply: crate::later::Later) {
+    ensure_started();
+
+    let worker_reply = reply.clone();
+    if let Err(error) = thread::Builder::new()
+        .name(String::from("google-sign-in"))
+        .spawn(move || {
+            let pending = match Client::read(&path).and_then(Pending::start) {
+                Ok(pending) => pending,
+                Err(why) => {
+                    worker_reply.refused(why);
+                    return;
+                }
+            };
+            let address = pending.address.clone();
+            let sign_in = SIGN_IN.fetch_add(1, Ordering::Relaxed) + 1;
+
+            // before waiting on the browser, so how the sign-in went always comes after
+            QUEUE.send(Message::Signing);
+            worker_reply.done(format!(
+                "sign in to Google in the browser; if none opened, open\n{address}"
+            ));
+            signing_in(&pending, sign_in);
+        })
+    {
+        reply.refused(format!("cannot start a thread: {error}"));
+    }
+}
+
 // starts a sign-in, answering the address the browser opens
 fn sign_in(path: &Path) -> Result<String, String> {
     let pending = Pending::start(Client::read(path)?)?;
