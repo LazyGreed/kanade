@@ -13,9 +13,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-
-use std::sync::Mutex;
 
 use kanade_runtime::{MutexExt, service::Service};
 
@@ -23,7 +23,6 @@ use super::charge_limit::ChargeLimit;
 use super::notifications;
 use super::osd::UPOWER;
 use super::session;
-use super::wake::{Pace, Wakes};
 use crate::backoff::Backoff;
 use crate::bus::{Argument, Bus, Value};
 use crate::config::{self, CriticalAction};
@@ -32,18 +31,15 @@ use crate::island::activity::{
     Activity, Charge, Detail, Ending, Id, Interrupt, Kind, Lifetime, Priority, Scope,
 };
 use crate::island::service::IslandService;
+use crate::reactor::{self, Next};
 use crate::{modules, supervise};
 
-const PACE: Pace = Pace {
-    // a charger that goes in shows within this of the kernel's status
-    poll: Duration::from_secs(1),
-
-    // longer than a supply's status takes to settle after it is announced
-    settle: Duration::from_secs(6),
-
-    // a draining battery announces nothing on some laptops, so its percent is read this often
-    idle: Some(Duration::from_secs(5)),
-};
+// Poll every 1 s while a change settles, every 2 s with a battery present so charger changes
+// show promptly without a dedicated thread, and every 5 s on machines with no battery.
+const POLL_SETTLE: Duration = Duration::from_secs(1);
+const SETTLE_WINDOW: Duration = Duration::from_secs(6);
+const POLL_BATTERY: Duration = Duration::from_secs(2);
+const POLL_NO_BATTERY: Duration = Duration::from_secs(5);
 
 const POWER_SUPPLIES: &str = "/sys/class/power_supply";
 
@@ -412,28 +408,26 @@ impl Reminder {
         };
 
         // A slow notification daemon must not delay the critical countdown.
-        let _ = std::thread::Builder::new()
-            .name("battery reminder".into())
-            .spawn(move || {
-                Bus::session().call(
-                    notifications::NAME,
-                    "/org/freedesktop/Notifications",
-                    notifications::NAME,
-                    "Notify",
-                    &[
-                        Argument::from("Kanade"),
-                        Argument::Unsigned(0),
-                        Argument::from(""),
-                        Argument::from(summary),
-                        Argument::from(body),
-                        Argument::TextList(Vec::new()),
-                        Argument::Map(
-                            [("category".into(), Argument::from("device.battery"))].into(),
-                        ),
-                        Argument::Int(-1),
-                    ],
-                );
-            });
+        reactor::spawn_blocking(move || {
+            Bus::session().call(
+                notifications::NAME,
+                "/org/freedesktop/Notifications",
+                notifications::NAME,
+                "Notify",
+                &[
+                    Argument::from("Kanade"),
+                    Argument::Unsigned(0),
+                    Argument::from(""),
+                    Argument::from(summary),
+                    Argument::from(body),
+                    Argument::TextList(Vec::new()),
+                    Argument::Map(
+                        [("category".into(), Argument::from("device.battery"))].into(),
+                    ),
+                    Argument::Int(-1),
+                ],
+            );
+        });
     }
 }
 
@@ -589,50 +583,58 @@ fn id() -> Id {
     Id::new(Kind::Battery, "battery")
 }
 
-// runs on its own thread for good
+// Runs on the shared timer reactor; UPower D-Bus estimates are dispatched to the blocking pool.
 pub fn follow() {
-    let mut wakes = Wakes::watch(PACE, Vec::new(), &["power_supply"]);
     let mut shown = None;
     let mut last = None;
     let mut estimated: Option<Instant> = None;
+    let mut settling = Instant::now() + SETTLE_WINDOW;
     let mut guard = Guard::new();
     let mut reminders = Reminders::default();
+    let estimating = Arc::new(AtomicBool::new(false));
 
-    supervise::run("battery", || {
-        loop {
-            let reading = Reading::read();
-            let thresholds = Thresholds::configured();
-            let next = charge(shown, reading, thresholds);
-            let target = charge_target(&ChargeLimit::read());
-            if let Some(reminder) = reminders.next(reading, thresholds.low, target)
-                && modules::on("notifications")
-            {
-                reminder.notify();
+    let _handle = reactor::schedule("battery", Next::At(Instant::now()), move || {
+        let reading = Reading::read();
+        let thresholds = Thresholds::configured();
+        let next = charge(shown, reading, thresholds);
+        let target = charge_target(&ChargeLimit::read());
+        if let Some(reminder) = reminders.next(reading, thresholds.low, target)
+            && modules::on("notifications")
+        {
+            reminder.notify();
+        }
+
+        if next != shown {
+            let now = Instant::now();
+            let mut island = IslandService::write();
+
+            match next {
+                Some(charge) => island.post(activity(charge), now),
+                None => island.withdraw(&id(), now),
             }
+        }
 
-            if next != shown {
-                let now = Instant::now();
-                let mut island = IslandService::write();
+        let critical = next.filter(|charge| charge.critical);
+        let end = ending(config::get().battery.critical_action);
 
-                match next {
-                    Some(charge) => island.post(activity(charge), now),
-                    None => island.withdraw(&id(), now),
-                }
-            }
+        if let Some(next) = guard.next(reading.draining, critical, end, Instant::now()) {
+            ask(&mut guard, next);
+        }
 
-            let critical = next.filter(|charge| charge.critical);
-            let end = ending(config::get().battery.critical_action);
+        let busy = last != Some(reading);
+        if busy {
+            *BatteryLevel::write() = reading.into();
+            settling = Instant::now() + SETTLE_WINDOW;
+        }
 
-            if let Some(next) = guard.next(reading.draining, critical, end, Instant::now()) {
-                ask(&mut guard, next);
-            }
-
-            let busy = last != Some(reading);
-            if busy {
-                *BatteryLevel::write() = reading.into();
-            }
-
-            if busy || estimated.is_none_or(|at| at.elapsed() >= ESTIMATE) {
+        if (busy || estimated.is_none_or(|at| at.elapsed() >= ESTIMATE))
+            && estimating
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            estimated = Some(Instant::now());
+            let flag = Arc::clone(&estimating);
+            reactor::spawn_blocking(move || {
                 let estimate = Remaining::estimate(reading);
                 let mut remaining = Remaining::write();
 
@@ -641,14 +643,26 @@ pub fn follow() {
                 } else {
                     *remaining = estimate;
                 }
-                estimated = Some(Instant::now());
-            }
-
-            shown = next;
-            last = Some(reading);
-            wakes.wait(busy);
+                drop(remaining);
+                flag.store(false, Ordering::Release);
+            });
         }
+
+        shown = next;
+        last = Some(reading);
+
+        let now = Instant::now();
+        let delay = if now < settling {
+            POLL_SETTLE
+        } else if reading.present {
+            POLL_BATTERY
+        } else {
+            POLL_NO_BATTERY
+        };
+        Next::After(delay)
     });
+
+    supervise::handoff();
 }
 
 #[cfg(test)]

@@ -14,12 +14,11 @@
 //! at once (`opened`). Forecasts are kept in memory only: a restart fetches again.
 
 use std::fmt;
-use std::sync::LazyLock;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, NaiveDate};
-use kanade_runtime::{queue::Queue, service::Service};
+use kanade_runtime::{MutexExt, service::Service};
 use serde_json::Value;
 use ureq::Agent;
 
@@ -27,6 +26,8 @@ use super::body;
 use crate::backoff::Backoff;
 use crate::clock;
 use crate::config::{self, Location};
+use crate::reactor::{self, Next, WakeHandle};
+use crate::supervise;
 
 // how often the forecast is fetched again; Open-Meteo's models run hourly at most
 const INTERVAL: Duration = Duration::from_secs(30 * 60);
@@ -366,8 +367,33 @@ enum Message {
     Due,
 }
 
-// the fetch thread's queue, which outlives a restart of it
-static QUEUE: LazyLock<Queue<Message>> = LazyLock::new(Queue::new);
+#[derive(Default)]
+struct Inbox {
+    reread: bool,
+    refresh: bool,
+    opened: bool,
+    fetched: Option<(Location, Result<Forecast, Problem>)>,
+    wake: Option<WakeHandle>,
+}
+
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
+    reread: false,
+    refresh: false,
+    opened: false,
+    fetched: None,
+    wake: None,
+});
+
+fn nudge(update: impl FnOnce(&mut Inbox)) {
+    let wake = {
+        let mut inbox = INBOX.locked();
+        update(&mut inbox);
+        inbox.wake.clone()
+    };
+    if let Some(wake) = wake {
+        wake.wake();
+    }
+}
 
 // what `kanade weather` gets, on the draw thread, so nothing here waits on Open-Meteo
 pub fn request(request: Request) -> Result<String, String> {
@@ -377,7 +403,7 @@ pub fn request(request: Request) -> Result<String, String> {
                 "no location; set weather.location to [latitude, longitude]",
             )),
             _ => {
-                QUEUE.send(Message::Refresh);
+                nudge(|inbox| inbox.refresh = true);
                 Ok(String::from("refreshing"))
             }
         },
@@ -387,12 +413,12 @@ pub fn request(request: Request) -> Result<String, String> {
 
 // the config was read again; a new location is fetched at once
 pub fn reread() {
-    QUEUE.send(Message::Reread);
+    nudge(|inbox| inbox.reread = true);
 }
 
 // the Weather Surface was asked to open; an old forecast is fetched again
 pub fn opened() {
-    QUEUE.send(Message::Opened);
+    nudge(|inbox| inbox.opened = true);
 }
 
 // the weather's line for `status`
@@ -406,40 +432,97 @@ pub fn status() -> String {
     })
 }
 
-// fetches the forecast on its own thread for as long as Kanade runs
+// Schedules periodic weather fetches on the shared reactor; blocking HTTP runs on the worker pool.
 pub fn follow() {
-    let queue = QUEUE.receiver();
-    let agent: Agent = Agent::config_builder()
-        .https_only(true)
-        .timeout_global(Some(PATIENCE))
-        .http_status_as_error(false)
-        .build()
-        .into();
+    let agent: Arc<Agent> = Arc::new(
+        Agent::config_builder()
+            .https_only(true)
+            .timeout_global(Some(PATIENCE))
+            .http_status_as_error(false)
+            .build()
+            .into(),
+    );
 
-    Worker::new(OpenMeteo { agent }).run(&queue);
+    let mut worker = Worker::new(OpenMeteo);
+    worker.outside.publish(&worker.weather);
+    let mut initial_due = worker.location.is_some();
+    let mut in_flight = false;
+
+    let wake = reactor::schedule("weather", Next::At(Instant::now()), move || {
+        let (reread, refresh, opened, fetched) = {
+            let mut inbox = INBOX.locked();
+            (
+                std::mem::take(&mut inbox.reread),
+                std::mem::take(&mut inbox.refresh),
+                std::mem::take(&mut inbox.opened),
+                inbox.fetched.take(),
+            )
+        };
+
+        let mut due = std::mem::take(&mut initial_due);
+
+        if let Some((fetched_loc, result)) = fetched {
+            in_flight = false;
+            if worker.location == Some(fetched_loc) {
+                worker.apply_result(result);
+            }
+            // Only a new location supersedes a just-completed fetch.
+            if reread {
+                due |= worker.handle(Message::Reread);
+            }
+        } else if in_flight {
+            // Keep pending reread until the in-flight fetch returns.
+            if reread {
+                INBOX.locked().reread = true;
+            }
+            return Next::Wait;
+        } else {
+            if reread {
+                due |= worker.handle(Message::Reread);
+            }
+            if refresh {
+                due |= worker.handle(Message::Refresh);
+            }
+            if opened {
+                due |= worker.handle(Message::Opened);
+            }
+            if worker.next.is_some_and(|at| Instant::now() >= at) {
+                due |= worker.handle(Message::Due);
+            }
+        }
+
+        if due && let Some(location) = worker.location {
+            in_flight = true;
+            worker.tried = Some(worker.outside.now());
+            let agent = Arc::clone(&agent);
+            reactor::spawn_blocking(move || {
+                let result = fetch(&agent, location);
+                nudge(|inbox| inbox.fetched = Some((location, result)));
+            });
+            return Next::Wait;
+        }
+
+        worker.next.map_or(Next::Wait, Next::At)
+    });
+
+    INBOX.locked().wake = Some(wake);
+    supervise::handoff();
 }
 
-// what the fetch thread works with outside itself, so a test stands in for Open-Meteo and time
+// what the fetch worker works with outside itself, so a test stands in for Open-Meteo and time
 trait Outside {
     fn location(&self) -> Option<Location>;
-    fn fetch(&self, location: Location) -> Result<Forecast, Problem>;
     fn now(&self) -> i64;
 
     // the weather as the Weather Surface and `status` read it
     fn publish(&self, weather: &Weather);
 }
 
-struct OpenMeteo {
-    agent: Agent,
-}
+struct OpenMeteo;
 
 impl Outside for OpenMeteo {
     fn location(&self) -> Option<Location> {
         config::get().location
-    }
-
-    fn fetch(&self, location: Location) -> Result<Forecast, Problem> {
-        fetch(&self.agent, location)
     }
 
     fn now(&self) -> i64 {
@@ -491,42 +574,6 @@ impl<O: Outside> Worker<O> {
             backoff: Backoff::new(FIRST_RETRY, INTERVAL),
             tried: None,
             next: None,
-        }
-    }
-
-    // until the queue closes
-    fn run(&mut self, queue: &Receiver<Message>) {
-        self.outside.publish(&self.weather);
-        let mut due = self.location.is_some();
-
-        loop {
-            while due {
-                self.fetch();
-
-                // what was asked while it fetched is answered by it, but for a new location
-                due = false;
-                while let Ok(message) = queue.try_recv() {
-                    if message == Message::Reread {
-                        due |= self.handle(message);
-                    }
-                }
-            }
-
-            let message = match self.next {
-                Some(next) => {
-                    match queue.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                        Ok(message) => message,
-                        Err(RecvTimeoutError::Timeout) => Message::Due,
-                        Err(RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-                None => match queue.recv() {
-                    Ok(message) => message,
-                    Err(_) => return,
-                },
-            };
-
-            due = self.handle(message);
         }
     }
 
@@ -586,14 +633,8 @@ impl<O: Outside> Worker<O> {
         }
     }
 
-    fn fetch(&mut self) {
-        let Some(location) = self.location else {
-            return;
-        };
-
-        self.tried = Some(self.outside.now());
-
-        match self.outside.fetch(location) {
+    fn apply_result(&mut self, result: Result<Forecast, Problem>) {
+        match result {
             Ok(forecast) => {
                 self.backoff.reset();
                 self.weather = Weather {

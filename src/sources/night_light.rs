@@ -13,13 +13,11 @@
 use std::collections::VecDeque;
 use std::io;
 use std::process::{Child, ExitStatus};
-use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{LazyLock, Mutex};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kanade_runtime::MutexExt;
-use kanade_runtime::queue::Queue;
 use kanade_runtime::service::Service;
 use toml::Value;
 
@@ -30,7 +28,8 @@ use crate::backoff::Backoff;
 use crate::config::{self, Location, NightLight, NightMode};
 use crate::island::activity::{Activity, Detail, Id, Interrupt, Kind, Lifetime, Priority, Scope};
 use crate::island::service::IslandService;
-use crate::{reload, settings};
+use crate::reactor::{self, Next, WakeHandle};
+use crate::{reload, settings, supervise};
 
 pub const WLSUNSET: &str = "wlsunset";
 
@@ -45,7 +44,26 @@ const HEALTHY: Duration = Duration::from_secs(60);
 // wlsunset's own daytime temperature, which a schedule turns back to
 const NEUTRAL: u32 = 6500;
 
-static QUEUE: LazyLock<Queue<Message>> = LazyLock::new(Queue::new);
+struct Inbox {
+    messages: Vec<Message>,
+    wake: Option<WakeHandle>,
+}
+
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
+    messages: Vec::new(),
+    wake: None,
+});
+
+fn send(message: Message) {
+    let wake = {
+        let mut inbox = INBOX.locked();
+        inbox.messages.push(message);
+        inbox.wake.clone()
+    };
+    if let Some(wake) = wake {
+        wake.wake();
+    }
+}
 
 enum Message {
     // the config was read again
@@ -214,7 +232,7 @@ pub fn reread() {
 
     drop(seen);
 
-    QUEUE.send(Message::Reread);
+    send(Message::Reread);
 }
 
 /*
@@ -307,31 +325,44 @@ struct Holder {
 }
 
 /*
- * runs on its own thread for good, which `supervise::spawn` runs again after a panic: wlsunset dies
- * with the thread that started it, as setpriv says, and a panic drops the one running
+ * Runs on the shared reactor thread ("kanade-reactor"), which lives as long as Kanade so
+ * `setpriv --pdeathsig KILL` keeps wlsunset tied to Kanade's lifetime without a dedicated idle
+ * night-light thread.
  */
 pub fn follow() {
     let mut holder = Holder::new();
-    holder.reread();
+    let mut started = false;
 
-    let queue = QUEUE.receiver();
+    let wake = reactor::schedule("night-light", Next::At(Instant::now()), move || {
+        if !started {
+            started = true;
+            holder.reread();
+        }
 
-    loop {
-        let message = match holder.retry {
-            Some(at) => queue.recv_timeout(at.saturating_duration_since(Instant::now())),
-            None => queue.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        let messages = {
+            let mut inbox = INBOX.locked();
+            std::mem::take(&mut inbox.messages)
         };
 
-        match message {
-            Ok(Message::Reread) => holder.reread(),
-            Ok(Message::Ended { serial, said }) => holder.ended(serial, said),
-            Err(RecvTimeoutError::Timeout) => {
-                holder.retry = None;
-                holder.start();
+        for message in messages {
+            match message {
+                Message::Reread => holder.reread(),
+                Message::Ended { serial, said } => holder.ended(serial, said),
             }
-            Err(RecvTimeoutError::Disconnected) => return,
         }
-    }
+
+        if let Some(at) = holder.retry
+            && Instant::now() >= at
+        {
+            holder.retry = None;
+            holder.start();
+        }
+
+        holder.retry.map_or(Next::Wait, Next::At)
+    });
+
+    INBOX.locked().wake = Some(wake);
+    supervise::handoff();
 }
 
 impl Holder {
@@ -414,9 +445,10 @@ impl Holder {
 
         let followed = thread::Builder::new()
             .name(String::from("night-light wait"))
+            .stack_size(reactor::WORKER_STACK_SIZE)
             .spawn(move || {
                 let said = caffeine::last_lines(said);
-                QUEUE.send(Message::Ended { serial, said });
+                send(Message::Ended { serial, said });
             });
 
         let running = Running {

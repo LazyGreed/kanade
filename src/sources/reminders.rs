@@ -19,9 +19,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{self, Stdio};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::{Days, NaiveDateTime};
@@ -37,6 +35,7 @@ use crate::island::activity::{
 use crate::island::command::Command;
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
+use crate::reactor::{self, Next, WakeHandle};
 use crate::{config, supervise};
 
 const MINUTE: i64 = 60;
@@ -383,10 +382,18 @@ enum Event {
     Join(String),
 }
 
-// where the rest of the shell reaches the thread, set before IPC can take a command
-static EVENTS: OnceLock<Sender<Event>> = OnceLock::new();
+struct Inbox {
+    events: Vec<Event>,
+    wake: Option<WakeHandle>,
+}
 
-// what `status` says, as the thread last left it
+// where the rest of the shell reaches the reminder monitor, set before IPC can take a command
+static INBOX: Mutex<Inbox> = Mutex::new(Inbox {
+    events: Vec::new(),
+    wake: None,
+});
+
+// what `status` says, as the monitor last left it
 static STATUS: Mutex<Status> = Mutex::new(Status {
     shown: 0,
     next: None,
@@ -402,8 +409,13 @@ struct Status {
 }
 
 fn send(event: Event) {
-    if let Some(events) = EVENTS.get() {
-        let _ = events.send(event);
+    let wake = {
+        let mut inbox = INBOX.locked();
+        inbox.events.push(event);
+        inbox.wake.clone()
+    };
+    if let Some(wake) = wake {
+        wake.wake();
     }
 }
 
@@ -464,11 +476,8 @@ pub fn act(action: &str, key: &str) {
     }
 }
 
-// called before IPC runs, so no command finds the thread missing
+// called before IPC runs, so no command finds the monitor missing
 pub fn spawn() {
-    let (sender, events) = mpsc::channel();
-    let _ = EVENTS.set(sender.clone());
-
     let timer = match WallTimer::new() {
         Ok(timer) => Arc::new(timer),
         Err(error) => {
@@ -480,13 +489,52 @@ pub fn spawn() {
         }
     };
 
-    let waited = timer.clone();
-    supervise::spawn("reminder-timer", move || wait(&waited, &sender));
-    supervise::spawn("calendar-reminders", move || follow(&events, &timer));
+    let file = config::base(
+        "XDG_STATE_HOME",
+        ".local/state",
+        std::env::var("HOME").ok().as_deref(),
+    )
+    .map(|dir| dir.join(FILE));
+    let mut monitor = Monitor {
+        fired: file.as_deref().map(load).unwrap_or_default(),
+        dirty: false,
+        file,
+        candidates: Vec::new(),
+        expanded: None,
+        shown: Vec::new(),
+        problem: None,
+    };
+
+    let monitor_timer = Arc::clone(&timer);
+    let wake = reactor::schedule("calendar-reminders", Next::At(Instant::now()), move || {
+        let events = {
+            let mut inbox = INBOX.locked();
+            std::mem::take(&mut inbox.events)
+        };
+        for event in events {
+            monitor.hear(event);
+        }
+
+        let now = clock::unix_seconds();
+        let next = monitor.step(now).unwrap_or(now + REEXPAND);
+
+        if let Err(error) = monitor_timer.set(next) {
+            eprintln!("kanade: reminders: cannot arm the timer ({error})");
+        }
+
+        Next::Wait
+    });
+    INBOX.locked().wake = Some(wake);
+
+    supervise::spawn_with_stack(
+        "reminder-timer",
+        reactor::WORKER_STACK_SIZE,
+        move || wait(&timer),
+    );
 }
 
-// the timer's own thread, which only passes its wakes on
-fn wait(timer: &WallTimer, events: &Sender<Event>) {
+// the wall-clock timer thread, which wakes the shared reactor on deadline or clock step
+fn wait(timer: &WallTimer) {
     loop {
         if let Err(error) = timer.wait() {
             let why = format!("lost the reminders' timer ({error})");
@@ -495,9 +543,7 @@ fn wait(timer: &WallTimer, events: &Sender<Event>) {
             supervise::stopped("calendar-reminders", why);
             return;
         }
-        if events.send(Event::Timer).is_err() {
-            return;
-        }
+        send(Event::Timer);
     }
 }
 
@@ -560,45 +606,6 @@ struct Monitor {
 
     // why what went off could not be kept, if it could not
     problem: Option<String>,
-}
-
-fn follow(events: &Receiver<Event>, timer: &WallTimer) {
-    let file = config::base(
-        "XDG_STATE_HOME",
-        ".local/state",
-        std::env::var("HOME").ok().as_deref(),
-    )
-    .map(|dir| dir.join(FILE));
-    let mut monitor = Monitor {
-        fired: file.as_deref().map(load).unwrap_or_default(),
-        dirty: false,
-        file,
-        candidates: Vec::new(),
-        expanded: None,
-        shown: Vec::new(),
-        problem: None,
-    };
-
-    supervise::run("calendar-reminders", || {
-        loop {
-            let now = clock::unix_seconds();
-            let next = monitor.step(now).unwrap_or(now + REEXPAND);
-
-            if let Err(error) = timer.set(next) {
-                eprintln!("kanade: reminders: cannot arm the timer ({error})");
-            }
-
-            match events.recv() {
-                Ok(event) => monitor.hear(event),
-                Err(_) => return,
-            }
-
-            // whatever came meanwhile is folded into the next step
-            while let Ok(event) = events.try_recv() {
-                monitor.hear(event);
-            }
-        }
-    });
 }
 
 impl Monitor {
@@ -848,32 +855,26 @@ fn candidate(reminded: Reminded) -> Candidate {
     }
 }
 
-// opens `link` in the user's browser or meeting app on a thread of its own, which only reaps it;
+// opens `link` in the user's browser or meeting app on the blocking worker pool;
 // argv, no shell, and the link is never logged
 fn join(link: String) {
-    let spawned = thread::Builder::new()
-        .name(String::from("reminder-join"))
-        .spawn(move || {
-            let opened = process::Command::new(OPENER)
-                .arg(link)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .and_then(|mut child| child.wait());
+    reactor::spawn_blocking(move || {
+        let opened = process::Command::new(OPENER)
+            .arg(link)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .and_then(|mut child| child.wait());
 
-            match opened {
-                Ok(status) if !status.success() => {
-                    eprintln!("kanade: reminders: {OPENER} failed ({status})")
-                }
-                Ok(_) => {}
-                Err(error) => eprintln!("kanade: reminders: {OPENER}: {error}"),
+        match opened {
+            Ok(status) if !status.success() => {
+                eprintln!("kanade: reminders: {OPENER} failed ({status})")
             }
-        });
-
-    if let Err(error) = spawned {
-        eprintln!("kanade: reminders: cannot join ({error})");
-    }
+            Ok(_) => {}
+            Err(error) => eprintln!("kanade: reminders: {OPENER}: {error}"),
+        }
+    });
 }
 
 // the next moment a countdown to `to` reads otherwise, none once it reads now

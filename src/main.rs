@@ -31,6 +31,7 @@ mod motion_inspect;
 mod niri_config;
 mod pane;
 mod raster;
+mod reactor;
 mod recovery;
 mod reload;
 mod scene;
