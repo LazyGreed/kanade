@@ -686,7 +686,8 @@ pub(super) struct StudioPreview {
     pub shell: theme::ThemeRoles,
     pub end: Color,
     opacity: f32,
-    angle: f32,
+    axis: [f32; 2],
+    grain: f32,
     radius: f32,
     gap: f32,
     subtitle: String,
@@ -700,15 +701,19 @@ impl StudioPreview {
         let shell = crate::appearance::active_roles(a, a.tone);
         let opacity = crate::pane::fill_opacity(a, shell);
         let effects = theme::pane_effects(a, shell, opacity);
-        let (end, angle) = effects.map_or((shell.surface, 0.0), |effect| {
-            let [x, y] = effect.axis;
-            (effect.end, x.atan2(-y).to_degrees())
+        let (end, axis, grain) = effects.map_or((shell.surface, [0.0; 2], 0.0), |effect| {
+            (
+                effect.end,
+                effect.axis,
+                effect.grain * (1.0 - 0.25 * shell.edge_balance().abs()),
+            )
         });
         Self {
             shell,
             end,
             opacity,
-            angle,
+            axis,
+            grain,
             radius: theme::corner(a, a.finish, 48.0).min(48.0),
             gap: theme::space::scaled_for(16.0, a),
             font: a.font.clone().unwrap_or_else(|| theme::FONT.into()),
@@ -723,19 +728,34 @@ impl StudioPreview {
         }
     }
 
-    // pane::layer reads the live output. Keep the draft entirely local to these widgets.
+    // pane::layer reads live settings. Use pane.wgsl's flat path with draft colors
+    // and resolved alpha, without requesting compositor blur inside Settings.
+    fn pane_values(&self, width: f32, height: f32) -> Vec<[f32; 4]> {
+        let rgba = |color, alpha| {
+            let [r, g, b] = theme::channels(color);
+            [r, g, b, alpha]
+        };
+        let [x, y] = self.axis;
+        let span = (x.abs() * width + y.abs() * height).max(f32::EPSILON);
+        let mut values = vec![[0.0; 4]; 13];
+        values[0][0] = self.radius.min(height / 2.0);
+        values[4] = rgba(self.shell.surface, self.opacity);
+        if !self.shadow {
+            let rule = self.shell.outline;
+            values[7] = rgba(rule, f32::from(rule.alpha()) / 255.0);
+        }
+        values[10] = rgba(self.end, 1.0);
+        values[11] = [x / span, y / span, self.grain, 1.0];
+        values
+    }
+
     pub fn pane(&self, width: f32, height: f32) -> Rectangle {
         Rectangle::new()
             .width(width)
             .height(height)
             .radius(self.radius.min(height / 2.0))
-            .fill(kanade_runtime::Gradient::linear(
-                self.angle,
-                [
-                    (0.0, theme::faded(self.shell.surface, self.opacity)),
-                    (1.0, theme::faded(self.end, self.opacity)),
-                ],
-            ))
+            .shader(crate::pane::shader().clone())
+            .shader_values(self.pane_values(width, height))
     }
 
     pub fn island(&self, name: &str) -> Box<dyn Widget> {
@@ -839,9 +859,10 @@ fn studio_gradient_matches_cardinal_pane_directions() {
         (270, 0.0, -1.0),
     ] {
         a.gradient_angle = angle;
-        let (sin, cos) = StudioPreview::new(&a).angle.to_radians().sin_cos();
+        let values = StudioPreview::new(&a).pane_values(320.0, 96.0);
+        let [dx, dy, _, _] = values[11];
         assert!(
-            (sin - x).abs() < 1e-6 && (-cos - y).abs() < 1e-6,
+            (dx * 320.0 - x).abs() < 1e-6 && (dy * 96.0 - y).abs() < 1e-6,
             "{angle}°"
         );
     }
@@ -868,11 +889,33 @@ fn studio_resolves_unsafe_gradient_and_respects_high_contrast() {
     assert_eq!(fixed(high.island(&"x".repeat(80)).width()), content());
 }
 
+#[test]
+fn studio_grain_uses_resolved_strength_and_stops_in_high_contrast() {
+    let mut a = Appearance::default();
+    a.surface = Some("#000000".into());
+    a.foreground = Some("#ffffff".into());
+    a.noise = 100;
+    let scene = StudioPreview::new(&a);
+    let values = scene.pane_values(320.0, 96.0);
+    let effects = theme::pane_effects(&a, scene.shell, scene.opacity).unwrap();
+    assert!(values[11][2] > 0.0);
+    assert!(values[11][2] <= effects.grain);
+    a.high_contrast = true;
+    let high = StudioPreview::new(&a).pane_values(320.0, 96.0);
+    assert_eq!(high[11][2], 0.0);
+    assert_eq!(high[4][3], 1.0);
+}
+
+fn finish_scene(finish: Finish, a: &Appearance) -> StudioPreview {
+    let mut candidate = a.clone();
+    candidate.finish = finish;
+    StudioPreview::new(&candidate)
+}
+
+#[cfg(test)]
 fn finish_sample(finish: Finish, a: &Appearance) -> (theme::ThemeRoles, f32) {
-    let mut preview = a.clone();
-    preview.finish = finish;
-    let roles = crate::appearance::active_roles(&preview, preview.tone);
-    (roles, crate::pane::fill_opacity(&preview, roles))
+    let scene = finish_scene(finish, a);
+    (scene.shell, scene.opacity)
 }
 
 #[test]
@@ -900,8 +943,9 @@ fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
     }
 }
 
+#[cfg(test)]
 fn finish_preview_radius(finish: Finish, a: &Appearance) -> f32 {
-    theme::corner(a, finish, 15.0).min(15.0)
+    finish_scene(finish, a).pane_values(98.0, 30.0)[0][0]
 }
 
 #[test]
@@ -964,19 +1008,15 @@ fn finish_cards_use_the_candidate_finish_and_shared_opacity() {
 
 pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
     let finish = Finish::named(option);
-    let (shell, opacity) = finish_sample(finish, a);
-    let radius = finish_preview_radius(finish, a);
-    let surface = theme::faded(shell.surface, opacity);
-    let border = if finish == Finish::Mono { 0.0 } else { 1.0 };
+    let scene = finish_scene(finish, a);
+    let shell = scene.shell;
     let desktop = crate::appearance::roles(a.tone);
     let mut layers = children![
         block(0.0, 0.0, 116.0, 54.0, desktop.surface),
         block(18.0, 0.0, 38.0, 54.0, desktop.ring()),
         block(56.0, 0.0, 60.0, 54.0, desktop.card()),
         block(86.0, 0.0, 30.0, 54.0, desktop.edge()),
-        block(9.0, 12.0, 98.0, 30.0, surface)
-            .radius(radius)
-            .border(border, shell.outline),
+        scene.pane(98.0, 30.0).translate(9.0, 12.0),
         block(18.0, 20.0, 14.0, 14.0, shell.primary).radius(7.0),
         block(22.0, 24.0, 2.0, 6.0, shell.on_primary),
         block(26.0, 24.0, 2.0, 6.0, shell.on_primary),
