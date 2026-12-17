@@ -166,15 +166,22 @@ pub struct RenderConfig {
 
 impl RenderConfig {
     pub fn new(layout: &Layout, width: u32, height: u32, base_color: &peniko::Color) -> Self {
-        let new_width = width.next_multiple_of(TILE_WIDTH);
-        let new_height = height.next_multiple_of(TILE_HEIGHT);
+        let new_width = width
+            .checked_next_multiple_of(TILE_WIDTH)
+            .unwrap_or(u32::MAX & !(TILE_WIDTH - 1));
+        let new_height = height
+            .checked_next_multiple_of(TILE_HEIGHT)
+            .unwrap_or(u32::MAX & !(TILE_HEIGHT - 1));
         let width_in_tiles = new_width / TILE_WIDTH;
         let height_in_tiles = new_height / TILE_HEIGHT;
         let n_path_tags = layout.path_tags_size();
         let workgroup_counts =
             WorkgroupCounts::new(layout, width_in_tiles, height_in_tiles, n_path_tags);
-        let buffer_sizes =
-            BufferSizes::new(layout, &workgroup_counts, width_in_tiles * height_in_tiles);
+        let buffer_sizes = BufferSizes::new(
+            layout,
+            &workgroup_counts,
+            width_in_tiles.saturating_mul(height_in_tiles),
+        );
         Self {
             gpu: ConfigUniform {
                 width_in_tiles,
@@ -311,7 +318,7 @@ impl<T: Sized> BufferSize<T> {
 
     /// Returns the size in bytes.
     pub const fn size_in_bytes(self) -> u32 {
-        size_of::<T>() as u32 * self.len
+        self.len.saturating_mul(size_of::<T>() as u32)
     }
 
     /// Returns the size in bytes aligned up to the given value.
@@ -395,23 +402,29 @@ impl BufferSizes {
         let paths = BufferSize::new(n_paths_aligned);
         let width_in_bins = workgroups.coarse.0;
         let height_in_bins = workgroups.coarse.1;
-        let n_bins = width_in_bins * height_in_bins;
+        let n_bins = width_in_bins.saturating_mul(height_in_bins);
         let aligned_n_bins = align_up(n_bins, 256);
-        let bin_headers = BufferSize::new(binning_wgs * aligned_n_bins);
+        let bin_headers = BufferSize::new(binning_wgs.saturating_mul(aligned_n_bins));
 
         // KANADE: upstream fixes these at 166 MiB for any target, hand picked for paris-30k. Kanade
         // draws a few dozen paths a frame (measured peaks: 134 segments, 28 lines, one tile per
         // tile of the target), so they follow the target's size, with at least 400 times the
         // measured peaks. A scene past them loses drawing; the shaders check these sizes
-        let bin_data = BufferSize::new(layout.bin_data_start.saturating_add(1 << 18));
-        let tiles = BufferSize::new((screen_tiles * 16).max(1 << 16));
+        const MAX_BIN_DATA_LEN: u32 = u32::MAX / size_of::<u32>() as u32;
+        let bin_data = BufferSize::new(
+            layout
+                .bin_data_start
+                .saturating_add(1 << 18)
+                .min(MAX_BIN_DATA_LEN),
+        );
+        let tiles = BufferSize::new(screen_tiles.saturating_mul(16).max(1 << 16));
         let lines = BufferSize::new(1 << 16);
         let seg_counts = BufferSize::new(1 << 16);
         let segments = BufferSize::new(1 << 16);
-        // 16 * 16 (1 << 8) is one blend spill, so this allows for 256 spills.
-        let blend_spill = BufferSize::new(1 << 16);
+        // 16 * 16 (1 << 8) is one blend spill; scale with target tiles (floor 256 spills, cap 8192 spills = 8 MiB).
+        let blend_spill = BufferSize::new(screen_tiles.saturating_mul(256).clamp(1 << 16, 1 << 21));
         // every tile starts with 64, and a command list grows from there
-        let ptcl = BufferSize::new((screen_tiles * 256).max(1 << 17));
+        let ptcl = BufferSize::new(screen_tiles.saturating_mul(256).max(1 << 17));
         Self {
             path_reduced,
             path_reduced2,
@@ -442,7 +455,7 @@ impl BufferSizes {
 }
 
 const fn align_up(len: u32, alignment: u32) -> u32 {
-    len + (len.wrapping_neg() & (alignment - 1))
+    len.saturating_add(len.wrapping_neg() & (alignment - 1))
 }
 
 #[cfg(test)]
@@ -450,7 +463,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bin_data_never_underflows_when_bin_data_start_exceeds_headroom() {
+    fn bin_data_never_underflows_or_overflows_byte_size() {
         let mut layout = Layout::new();
         layout.bin_data_start = (1 << 18) + 1024;
         let workgroups = WorkgroupCounts::new(&layout, 1, 1, 0);
@@ -461,9 +474,49 @@ mod tests {
         let config = RenderConfig::new(&layout, 16, 16, &peniko::Color::BLACK);
         assert_eq!(config.gpu.binning_size, 1 << 18);
 
-        layout.bin_data_start = u32::MAX - 16;
+        let max_len = u32::MAX / size_of::<u32>() as u32;
+        layout.bin_data_start = max_len - 16;
         let saturated = RenderConfig::new(&layout, 16, 16, &peniko::Color::BLACK);
-        assert_eq!(saturated.buffer_sizes.bin_data.len(), u32::MAX);
+        assert_eq!(saturated.buffer_sizes.bin_data.len(), max_len);
         assert_eq!(saturated.gpu.binning_size, 16);
+        assert_eq!(
+            saturated.buffer_sizes.bin_data.size_in_bytes(),
+            max_len * size_of::<u32>() as u32
+        );
+
+        layout.bin_data_start = u32::MAX - 16;
+        let clamped = RenderConfig::new(&layout, 16, 16, &peniko::Color::BLACK);
+        assert_eq!(clamped.buffer_sizes.bin_data.len(), max_len);
+        assert_eq!(clamped.gpu.binning_size, 0);
+        assert_eq!(
+            clamped.buffer_sizes.bin_data.size_in_bytes(),
+            max_len * size_of::<u32>() as u32
+        );
+    }
+
+    #[test]
+    fn blend_spill_scales_with_target_and_caps_safely() {
+        let layout = Layout::new();
+
+        // Small bar (1920x32 -> 240 tiles): floor at 1 << 16 (256 spills)
+        let bar = RenderConfig::new(&layout, 1920, 32, &peniko::Color::BLACK);
+        assert_eq!(bar.buffer_sizes.blend_spill.len(), 1 << 16);
+
+        // Medium window (512x512 -> 1024 tiles): scales to 1024 * 256 = 262144
+        let popup = RenderConfig::new(&layout, 512, 512, &peniko::Color::BLACK);
+        assert_eq!(popup.buffer_sizes.blend_spill.len(), 1024 * 256);
+
+        // Large 4K display (3840x2160 -> 32400 tiles): caps at 1 << 21 (8192 spills = 8 MiB)
+        let uhd = RenderConfig::new(&layout, 3840, 2160, &peniko::Color::BLACK);
+        assert_eq!(uhd.buffer_sizes.blend_spill.len(), 1 << 21);
+    }
+
+    #[test]
+    fn pathological_target_dimensions_do_not_overflow() {
+        let layout = Layout::new();
+        let huge = RenderConfig::new(&layout, u32::MAX, u32::MAX, &peniko::Color::BLACK);
+        assert_eq!(huge.buffer_sizes.blend_spill.len(), 1 << 21);
+        assert!(huge.buffer_sizes.tiles.size_in_bytes() > 0);
+        assert!(huge.buffer_sizes.ptcl.size_in_bytes() > 0);
     }
 }

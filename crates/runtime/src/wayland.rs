@@ -57,7 +57,7 @@ use wayland_client::{
     Connection, QueueHandle,
     backend::ObjectId,
     globals::registry_queue_init,
-    protocol::{wl_keyboard::WlKeyboard, wl_surface::WlSurface},
+    protocol::{wl_keyboard::WlKeyboard, wl_seat::WlSeat, wl_surface::WlSurface},
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
@@ -109,7 +109,7 @@ struct WaylandState {
     data_control_manager: Option<data_control::DataControlManager>,
     data_control_device: Option<data_control::DataControlDevice>,
     data_control_active_offer: Option<data_control::ActiveOffer>,
-    data_control_offers: HashMap<ObjectId, Vec<String>>,
+    data_control_offers: HashMap<ObjectId, data_control::PendingOffer>,
 
     // both are needed for fractional scales like 1.25, none when the compositor lacks one
     fractional_scale: Option<WpFractionalScaleManagerV1>,
@@ -140,9 +140,9 @@ struct WaylandState {
     connection: Connection,
 
     // kept so they can be released when the mouse or keyboard is unplugged
-    pointer_device: Option<ThemedPointer<()>>,
+    pointer_device: Option<(WlSeat, ThemedPointer<()>)>,
     gestures: gestures::Gestures,
-    keyboard_device: Option<WlKeyboard>,
+    keyboard_device: Option<(WlSeat, WlKeyboard)>,
 
     // what the pointer was last set to on one of the windows, none after it leaves
     cursor_shown: Option<Cursor>,

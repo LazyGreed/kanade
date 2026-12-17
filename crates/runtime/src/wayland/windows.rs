@@ -246,15 +246,22 @@ impl WaylandState {
         // The compositor can close the layer before reporting the output gone.
         let mut normal = false;
         let mut output_bound = false;
+        let mut had_gpu = false;
         let mut open = OPEN.locked();
         for window in &self.windows {
             if window.role.wl_surface() == surface {
                 normal |= matches!(window.role, Role::Normal { .. });
                 output_bound |= window.output.is_some();
+                had_gpu |= window.gpu.is_some();
                 open.retain(|&name| !window.view.shows(name));
             }
         }
         drop(open);
+
+        // Drain in-flight GPU work before dropping any window's Vulkan surface and wl_surface.
+        if had_gpu || normal {
+            crate::graphics::drain();
+        }
 
         self.windows
             .retain(|window| window.role.wl_surface() != surface);
@@ -266,8 +273,6 @@ impl WaylandState {
 
         // the window's gpu is already dropped; the shared pool is what a larger target left behind
         if normal {
-            // its last frames are freed before the pool is built again
-            crate::graphics::drain();
             crate::graphics::release_pool();
             crate::allocator::trim_heap();
         }

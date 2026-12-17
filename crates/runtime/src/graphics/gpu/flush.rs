@@ -163,9 +163,11 @@ impl Gpu {
                 let paths =
                     paths.get(|| renderer(&self.device, "paths").expect("failed to start vello"));
 
-                paths
-                    .render_to_texture(&self.device, &self.queue, scene, &target, &params)
-                    .expect("failed to draw scene");
+                if let Err(error) =
+                    paths.render_to_texture(&self.device, &self.queue, scene, &target, &params)
+                {
+                    eprintln!("kanade: vello paths render failed: {error}");
+                }
             });
         } else {
             // ensure the shared renderer exists before `keep_atlas` marks images/glyphs dirty on it
@@ -182,9 +184,11 @@ impl Gpu {
             let mut vello = self.vello.borrow_mut();
             let vello = vello.as_mut().expect("vello renderer initialized above");
 
-            vello
-                .render_to_texture(&self.device, &self.queue, scene, &target, &params)
-                .expect("failed to draw scene");
+            if let Err(error) =
+                vello.render_to_texture(&self.device, &self.queue, scene, &target, &params)
+            {
+                eprintln!("kanade: vello render failed: {error}");
+            }
         }
 
         super::drain::intermediate_submission(&self.device, None);
