@@ -2052,7 +2052,7 @@ fn broken_links_and_disappearing_layers_report_reload_errors() {
     let (config, applied) = layers_at(&paths, None, &mut problems);
     assert!(problems.is_empty());
     assert_eq!(config.clock, Hours::Twelve);
-    assert_eq!(applied, [link.clone()]);
+    assert_eq!(applied.as_slice(), std::slice::from_ref(&link));
 
     fs::remove_file(&link).unwrap();
     let (_, applied) = layers_at(&paths, None, &mut problems);
