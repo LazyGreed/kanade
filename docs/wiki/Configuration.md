@@ -31,7 +31,9 @@ Later layers win. Kanade merges tables by key and replaces lists in full.
 2. It reads nonhidden `*.toml` files in the config directory in alphabetical order. For example, `config.toml` overrides `10-theme.toml`.
 3. It applies `$XDG_STATE_HOME/kanade/settings.toml` (normally `~/.local/state/kanade/settings.toml`). Settings, shell controls and commands such as `kanade config set` and `kanade module enable` write overrides here. They leave your Kanade config files alone.
 
-If Kanade starts with a broken file, it skips unreadable or malformed files and ignores invalid keys. Earlier values still apply. Once Kanade is running, a reload error leaves **all** current settings in place.
+Set `schema_version` at the top of a file, before any table headers. Kanade assumes version 1 when you omit it. It migrates older settings in memory, including per-output overrides. For example, version 5 maps `finish = "liquid-glass"` to `"mono"` and drops `refraction`. An invalid or unsupported version rejects the whole file.
+
+At startup Kanade skips unreadable or malformed files and ignores invalid keys. Earlier values still apply. Once Kanade is running, a reload error leaves **all** current settings in place. This includes a broken symlink or a file that disappears between discovery and reading. Fix the link or remove it, then save again.
 
 Use `kanade status` for the last successful load, errors and pending restarts. `kanade config validate` checks all layers without applying them. For editor completion, `kanade config schema` prints JSON Schema.
 
@@ -144,7 +146,7 @@ See [App sync](Appearance.md#app-sync) for setup and removal. With sync enabled,
 One generated comment under `[lock]` is outdated. The [lock screen](Keyboard.md#idle-and-locking) accepts up to four hidden PAM prompts, including your password. A prompt that echoes input still fails.
 
 ```toml
-# the island snaps to its new shape and fades its content; the fade is 80 ms at 100% animation speed; KANADE_REDUCED_MOTION=1 or 0 overrides it
+# the island snaps to its new shape and fades its content; the fade is 80 ms at 100% animation speed; KANADE_REDUCED_MOTION=1 or 0 overrides it, per output
 reduced_motion = false
 
 # the time an idle island shows: "24h" (14:05) or "12h" (2:05 PM), per output
@@ -229,7 +231,7 @@ ambient = 0
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
 accessibility = true
-# how the Island and Dock settle: "bouncy" like macOS, "smooth" with no overshoot, "snappy", "playful", or "custom" using animation.damping
+# how the Island and Dock settle: "bouncy" like macOS, "smooth" with no overshoot, "snappy", "playful", or "custom" using animation.damping, per output
 motion = "bouncy"
 # installed family for shell labels; unset uses Open Sauce One. A family without a static SemiBold face renders regular weights, takes a restart
 # font = "Open Sauce One"
@@ -243,7 +245,7 @@ scale = 100
 [animation]
 # spring damping ratio for appearance.motion = "custom". Lower values bounce more. At 100% the spring settles without overshoot, % 20-100
 damping = 69
-# 100% is unchanged; higher values are faster. Interaction delays and countdowns do not change, % 25-400
+# 100% is unchanged; higher values are faster. Interaction delays and countdowns do not change, % 25-400, per output
 speed = 100
 
 [island]
@@ -607,6 +609,7 @@ timeout = 10
 
 [output."eDP-1"]
 # for the output of this name only, over the keys above from any file
+# reduced_motion = false
 # clock = "24h"
 # appearance.tone = "dark"
 # appearance.finish = "mono"
@@ -619,6 +622,8 @@ timeout = 10
 # appearance.gradient_angle = 0
 # appearance.noise = 0
 # appearance.ambient = 0
+# animation.speed = 100
+# appearance.motion = "bouncy"
 # appearance.scale = 100
 # island.layout = "auto"
 # bar.width = 100
