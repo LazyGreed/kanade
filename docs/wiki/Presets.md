@@ -64,6 +64,22 @@ kanade scene organize work --apply
 
 Organize restores saved windows and includes additional windows whose exact app ID has one destination in the scene. If you saved terminals on two workspaces, extra terminals stay put. Each invocation checks the scene again and uses the windows open at that moment. Nothing launches or runs in the background.
 
+### Reusable workspace templates
+
+Open one window of each app and arrange them on the workspaces you want. List only the apps Kanade may launch. For example, if the compositor reports `foot` and `org.gnome.Calculator`, use their installed desktop IDs.
+
+```sh
+kanade scene template-save work foot.desktop org.gnome.Calculator.desktop
+kanade scene template work
+kanade scene template work --apply
+```
+
+`template-save` replaces `$XDG_STATE_HOME/kanade/scenes/work.template.json` and leaves the ordinary `work` scene alone. The template stores desktop IDs, output names and workspace numbers. You can reuse it after signing in again. Each destination must already exist on the same output. Preview shows `launch`, `move` or `keep` with the current workspace ID.
+
+Only `--apply` starts missing apps and moves windows. Kanade checks installed, visible launcher entries and matches each window's exact, case-sensitive app ID to the desktop ID without `.desktop`. Paths and commands are rejected. Multiple matching windows stop the operation. Other apps stay put.
+
+Kanade waits up to ten seconds after requesting launches for matching windows to appear. A failure leaves apps open and earlier moves in place. Preview again before retrying.
+
 ## Temporary profiles
 
 Create `$XDG_CONFIG_HOME/kanade/automation/contexts.toml` (normally `~/.config/kanade/automation/contexts.toml`). Include only the sections you want. Replace the example app IDs with the exact, case-sensitive IDs your compositor reports.
