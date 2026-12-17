@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { parse } from "parse5";
 
-const wiki = readdirSync("../docs/wiki").filter((f) => f.endsWith(".md"));
+const wiki = readdirSync("../docs/wiki").filter((f) => f.endsWith(".md") && !f.startsWith("_"));
 const paths = [
   "/",
   ...wiki.map((f) => (f === "Home.md" ? "/docs/" : "/docs/" + f.slice(0, -3).toLowerCase() + "/")),
