@@ -21,7 +21,9 @@ While unlocked, restart the service with `systemctl --user restart kanade.servic
 
 ## Check what the reader can reach
 
-Run `kanade ui describe` to inspect the same controls as JSON. Each window appears as a frame. Controls expose names, roles, states and window-relative bounds. Clickable controls offer a `click` action. A tap cannot complete a hold, such as removing a calendar event.
+Run `kanade ui describe` to inspect the same controls as JSON. Each window appears as a frame. Controls expose names, roles, states and window-relative bounds.
+
+Use `GrabFocus` on an enabled text field to request keyboard focus. Other controls can report keyboard focus, but `GrabFocus` won’t activate them. Use the `click` action on an enabled control to tap it. Panels, lists, menus and authentication controls offer no click action. A tap cannot complete a hold, such as removing a calendar event.
 
 Clients must reread the tree to notice changes. Kanade caches it for up to a second and sends no object events. Controls missing from the tree are unavailable to the reader. AT-SPI text editing, text reading and slider value interfaces are unavailable.
 
