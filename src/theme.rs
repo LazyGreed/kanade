@@ -12,7 +12,7 @@ use fontconfig::{FC_FAMILY, FC_STYLE, Fontconfig, Pattern};
 use kanade_runtime::{App, Color};
 
 use crate::config::{Appearance, Config};
-use crate::look::{Accent, Finish, Tone, ToneMode};
+use crate::look::{Accent, Corners, Finish, Profile, Tone, ToneMode};
 
 const BLACK: Color = Color::BLACK;
 const WHITE: Color = Color::WHITE;
@@ -254,9 +254,15 @@ pub(crate) fn panel_radius(radius: f32) -> f32 {
     corner(a, a.finish, radius)
 }
 
-// The legacy small forms remain pills even on Paper.
 pub(crate) fn body_radius(radius: f32) -> f32 {
-    corner(&current().appearance, Finish::Mono, radius)
+    let a = &current().appearance;
+    // Notebook's square panel is already the spring target. Keep the animated
+    // radius from the pill through to that target, including intermediate frames.
+    if a.profile == Profile::Notebook && a.shape == Corners::Square {
+        numeric_radius(a).unwrap_or(radius)
+    } else {
+        corner(a, Finish::Mono, radius)
+    }
 }
 
 fn numeric_radius(a: &Appearance) -> Option<f32> {
