@@ -21,9 +21,9 @@ Kanade saves these choices in `$XDG_STATE_HOME/kanade/dock-design.json` (usually
 
 ## Window feedback
 
-Launching an app from its icon makes it bounce and shrink slightly at the top of each hop. The running mark waits for a window report. When the compositor reports a new window, its icon grows into place. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
+Launching an app from its icon makes it bounce and shrink slightly at the top of each hop. The running mark waits for a window report. When the compositor reports the first window, the icon and adaptive running mark expand together. Closing a window briefly shrinks its icon. An unpinned app’s last window leaves a fading icon that accepts no clicks. Focus changes alone trigger neither effect.
 
-Thumbnails fade in when the preview opens. On Umbriel, each thumbnail dims when its window reports that it is minimized and brightens on restore. The app icon dims when all its windows report that they are minimized. Reduced motion applies these changes immediately. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
+Thumbnails unfold from the Dock edge when the preview opens. On Umbriel, a minimized window’s thumbnail narrows, draws toward that edge and dims. Restoring the window reverses the motion. The app icon contracts briefly and stays smaller and dimmer when all its windows report that they are minimized. These effects appear in the Dock. The compositor controls how the windows themselves move. Reduced motion applies these changes immediately. Missing reports leave the state unknown, and disconnecting clears it. The niri feed has no minimize reports.
 
 Kanade adjusts [glass highlights](HDR.md) separately for each display. When Umbriel reports HDR active on one display, its highlights soften while SDR displays keep the usual highlight.
 
