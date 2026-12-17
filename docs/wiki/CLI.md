@@ -69,6 +69,8 @@ Run `kanade strip open` or `kanade minimap open` on niri, Umbriel, [Sway or Hypr
 
 On niri and Umbriel, use `kanade scene save work`, `kanade scene preview work` and `kanade scene restore work` to [save and restore window placements](Presets.md#local-workspace-scenes) in the same session.
 
+To reuse placements after signing in again, open one window per app and save a [workspace template](Presets.md#reusable-workspace-templates) with `kanade scene template-save work foot.desktop org.gnome.Calculator.desktop`. Run `kanade scene template work` to preview. Add `--apply` to launch missing apps and move windows to existing workspaces.
+
 ### Choose a line from stdin
 
 ```sh
@@ -210,6 +212,12 @@ When import or restore replaces an existing `settings.toml`, it saves the previo
 If you have `settings.toml.bak.0`, preview it offline with `kanade config restore 0 --dry-run`. The comparison shows counts without keys or values. If current settings cannot be parsed, the preview warns that it cannot compare them.
 
 Run `kanade config restore 0` only if you trust that snapshot. It replaces the **entire Settings file**, removing newer overrides absent from the backup and potentially restoring local hooks. Your config directory stays untouched. The backup must be a private regular file you own, with no group or other permissions. Symlinks are refused. Keep backups private and restart Kanade for changes that require it.
+
+### Desktop snapshots
+
+To [transfer a saved snapshot](Snapshots.md#move-a-profile-to-another-machine), run `kanade snapshot export work "$HOME/work.json"`. Copy the file privately to the other machine and keep its permissions at `0600`.
+
+Run `kanade snapshot import "$HOME/work.json" travel` to save it under a new name. Check `kanade snapshot preview travel` for changes and removals before applying it with `kanade snapshot restore travel`. Restart Kanade after restoring.
 
 ### Presets and modules
 
