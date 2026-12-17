@@ -107,6 +107,7 @@ impl Shape {
     // a click or a nudge too small to be a mark, which a release then drops
     fn tiny(&self) -> bool {
         match self.tool {
+            Tool::Redaction => self.min_x() == self.max_x() || self.min_y() == self.max_y(),
             Tool::Arrow => {
                 let (dx, dy) = (self.end.0 - self.start.0, self.end.1 - self.start.1);
 
@@ -114,6 +115,21 @@ impl Shape {
             }
             _ => self.max_x() - self.min_x() < 3.0 && self.max_y() - self.min_y() < 3.0,
         }
+    }
+
+    // Every touched pixel is replaced, including fractional edges and translucent swatches.
+    fn redaction(&self, width: u32, height: u32) -> (u32, u32, u32, u32, Color) {
+        let colour = Color::rgb(self.colour.red(), self.colour.green(), self.colour.blue());
+        if self.tiny() {
+            return (0, 0, 0, 0, colour);
+        }
+        (
+            (self.min_x().floor() as u32).min(width),
+            (self.min_y().floor() as u32).min(height),
+            (self.max_x().ceil() as u32).min(width),
+            (self.max_y().ceil() as u32).min(height),
+            colour,
+        )
     }
 
     fn shift(&mut self, dx: f32, dy: f32) {
@@ -310,6 +326,14 @@ struct Shot {
     monitor: String,
 }
 
+// Share the original bitmap across crops. Rebuild earlier views only on undo.
+struct CropUndo {
+    original: Base,
+    bounds: (u32, u32, u32, u32),
+    before: Vec<Mark>,
+    retained: usize,
+}
+
 pub struct Editor {
     shot: Option<Shot>,
     tool: Tool,
@@ -319,8 +343,7 @@ pub struct Editor {
     // where a text mark will be placed, while the text tool is chosen
     text_at: Option<(f32, f32)>,
 
-    // the picture and marks a crop replaced, so one undo takes it back
-    crop_undo: Option<(Base, Vec<Mark>)>,
+    crop_undo: Vec<CropUndo>,
 
     saving: bool,
 
@@ -339,7 +362,7 @@ impl Service for Editor {
             drawing: Drawing::default(),
             colour: PALETTE[0],
             text_at: None,
-            crop_undo: None,
+            crop_undo: Vec::new(),
             saving: false,
             why: None,
             serial: 0,
@@ -355,10 +378,34 @@ impl Editor {
         self.drawing = Drawing::default();
         self.colour = PALETTE[0];
         self.text_at = None;
-        self.crop_undo = None;
+        self.crop_undo.clear();
         self.saving = false;
         self.why = None;
         self.serial = self.serial.wrapping_add(1);
+    }
+
+    fn undo(&mut self) {
+        self.why = None;
+        if self.drawing.drag.is_some()
+            || self
+                .crop_undo
+                .last()
+                .is_none_or(|crop| self.drawing.marks.len() > crop.retained)
+        {
+            self.drawing.undo();
+            return;
+        }
+        if let (Some(shot), Some(crop)) = (&mut self.shot, self.crop_undo.pop()) {
+            shot.base = match self.crop_undo.last() {
+                Some(previous) => {
+                    let (left, top, right, bottom) = previous.bounds;
+                    crop.original.cropped(left, top, right, bottom)
+                }
+                None => crop.original,
+            };
+            self.drawing.marks = crop.before;
+            self.text_at = None;
+        }
     }
 
     // the picture the editor shows, for the output it opened on
@@ -498,7 +545,7 @@ fn commit_open(path: PathBuf, base: Base, monitor: String) {
         editor.drawing = Drawing::default();
         editor.colour = PALETTE[0];
         editor.text_at = None;
-        editor.crop_undo = None;
+        editor.crop_undo.clear();
         editor.saving = false;
         editor.why = None;
 
@@ -710,7 +757,6 @@ fn commit_text(text: String) {
     }));
 
     editor.text_at = None;
-    editor.crop_undo = None;
     TextInput::set_text(TEXT, "");
 }
 
@@ -723,18 +769,7 @@ fn undo() {
         return;
     }
 
-    // a crop is undone whole, taking back the picture it cut and the marks it moved
-    if let Some((base, marks)) = editor.crop_undo.take() {
-        if let Some(shot) = &mut editor.shot {
-            shot.base = base;
-        }
-
-        editor.drawing = Drawing { marks, drag: None };
-
-        return;
-    }
-
-    editor.drawing.undo();
+    editor.undo();
 }
 
 // Escape: closes without writing, and the screenshot's saved notice shows then, not before
@@ -820,7 +855,6 @@ fn drag(monitor: &str, size: (f32, f32), point: Point) {
     }
 
     let (tool, colour) = (editor.tool, editor.colour);
-    editor.crop_undo = None;
 
     if editor.drawing.drag.is_some() {
         editor.drawing.extend(at);
@@ -853,8 +887,6 @@ fn finished(monitor: &str) {
 
     if shape.tool == Tool::Crop {
         crop(&mut editor, shape);
-    } else {
-        editor.crop_undo = None;
     }
 }
 
@@ -876,22 +908,18 @@ fn crop(editor: &mut Editor, shape: Shape) {
     }
 
     let before = editor.drawing.marks.clone();
-    let old = editor.shot.as_ref().map(|shot| shot.base.clone());
-    let Some(old) = old else {
-        return;
+    let Some(shot) = &mut editor.shot else { return };
+    let (original, x, y) = match editor.crop_undo.last() {
+        Some(previous) => (
+            previous.original.clone(),
+            previous.bounds.0,
+            previous.bounds.1,
+        ),
+        None => (shot.base.clone(), 0, 0),
     };
-    let new = old.cropped(left, top, right, bottom);
-
-    if let Some(shot) = &mut editor.shot {
-        shot.base = new;
-    }
-
+    shot.base = shot.base.cropped(left, top, right, bottom);
+    let (width, height) = shot.base.size();
     let (dx, dy) = (-(left as f32), -(top as f32));
-    let (width, height) = editor
-        .shot
-        .as_ref()
-        .map(|shot| shot.base.size())
-        .unwrap_or((0, 0));
 
     for mark in &mut editor.drawing.marks {
         mark.shift(dx, dy);
@@ -906,7 +934,12 @@ fn crop(editor: &mut Editor, shape: Shape) {
         .text_at
         .map(|(x, y)| (x + dx, y + dy))
         .filter(|(x, y)| *x >= 0.0 && *y >= 0.0 && *x <= width as f32 && *y <= height as f32);
-    editor.crop_undo = Some((old, before));
+    editor.crop_undo.push(CropUndo {
+        original,
+        bounds: (x + left, y + top, x + right, y + bottom),
+        before,
+        retained: editor.drawing.marks.len(),
+    });
     editor.why = None;
 }
 
@@ -1028,12 +1061,16 @@ fn drawn(
                     ));
                 }
                 Tool::Redaction => {
-                    let left = frame.x + shape.min_x() * frame.scale;
-                    let top = frame.y + shape.min_y() * frame.scale;
-                    let right = frame.x + shape.max_x() * frame.scale;
-                    let bottom = frame.y + shape.max_y() * frame.scale;
-
-                    shapes.push(boxed((left, top), (right, bottom), shape.colour, None));
+                    let (left, top, right, bottom, colour) =
+                        shape.redaction(frame.image.0 as u32, frame.image.1 as u32);
+                    if left < right && top < bottom {
+                        shapes.push(boxed(
+                            frame.to_window((left as f32, top as f32)),
+                            frame.to_window((right as f32, bottom as f32)),
+                            colour,
+                            None,
+                        ));
+                    }
                 }
                 Tool::Crop | Tool::Text => {}
             }
@@ -1383,6 +1420,93 @@ mod tests {
         drawing.finish();
 
         assert!(drawing.marks.is_empty());
+    }
+
+    fn test_editor() -> Editor {
+        let mut editor = Editor::new();
+        let pixels = (0..144).flat_map(|n| [n, 12, 34, 255]).collect();
+        editor.shot = Some(Shot {
+            base: Base::new(12, 12, pixels),
+            path: PathBuf::from("shot.png"),
+            monitor: String::from("test"),
+        });
+        editor
+    }
+
+    #[test]
+    fn undo_walks_back_drawings_and_nested_crops_in_order() {
+        let mut editor = test_editor();
+        let original = Mark::Shape(shape(Tool::Redaction, (0.0, 0.0), (1.0, 1.0)));
+        editor.drawing.marks.push(original.clone());
+        crop(&mut editor, shape(Tool::Crop, (10.0, 11.0), (2.0, 3.0)));
+        assert!(editor.drawing.marks.is_empty());
+        let first = editor.shot.as_ref().unwrap().base.clone();
+        assert_eq!(first.size(), (8, 8));
+        editor.drawing.begin(Tool::Arrow, (0.0, 0.0), Color::WHITE);
+        editor.drawing.extend((7.0, 7.0));
+        editor.drawing.finish();
+        let drawing = editor.drawing.clone();
+        crop(&mut editor, shape(Tool::Crop, (1.0, 2.0), (6.0, 7.0)));
+        assert_eq!(editor.shot.as_ref().unwrap().base.pixels[0], 63);
+        editor
+            .drawing
+            .begin(Tool::Rectangle, (0.0, 0.0), Color::WHITE);
+        editor.undo();
+        assert_eq!(editor.shot.as_ref().unwrap().base.size(), (5, 5));
+        editor.undo();
+        assert_eq!(editor.shot.as_ref().unwrap().base.pixels, first.pixels);
+        assert_eq!(editor.drawing, drawing);
+        editor.undo();
+        assert!(editor.drawing.marks.is_empty());
+        assert_eq!(editor.shot.as_ref().unwrap().base.size(), (8, 8));
+        editor.undo();
+        assert_eq!(editor.shot.as_ref().unwrap().base.size(), (12, 12));
+        assert_eq!(editor.drawing.marks, [original]);
+    }
+
+    #[test]
+    fn failed_crop_and_empty_redaction_preserve_undo() {
+        let mut editor = test_editor();
+        crop(&mut editor, shape(Tool::Crop, (1.0, 1.0), (9.0, 9.0)));
+        crop(&mut editor, shape(Tool::Crop, (1.0, 1.0), (2.0, 8.0)));
+        assert!(editor.why.is_some());
+        editor
+            .drawing
+            .begin(Tool::Redaction, (1.5, 0.0), Color::WHITE);
+        editor.drawing.extend((1.5, 8.0));
+        assert!(editor.drawing.finish().is_none());
+        editor.undo();
+        assert_eq!(editor.shot.as_ref().unwrap().base.size(), (12, 12));
+        assert!(editor.why.is_none());
+    }
+
+    #[test]
+    fn saved_crop_replaces_every_touched_pixel_even_with_a_translucent_swatch() {
+        let mut editor = test_editor();
+        editor
+            .drawing
+            .begin(Tool::Redaction, (6.1, 7.9), Color::rgba(7, 8, 9, 20));
+        editor.drawing.extend((1.9, 4.8));
+        editor.drawing.finish();
+        crop(&mut editor, shape(Tool::Crop, (3.0, 3.0), (10.0, 10.0)));
+        let base = &editor.shot.as_ref().unwrap().base;
+        let dir = std::env::temp_dir().join(format!("kanade-redact-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("shot.png");
+        std::fs::write(&original, b"original").unwrap();
+        let saved = compose(&original, base, &editor.drawing.marks).unwrap();
+        let copy = read(&saved).unwrap();
+        assert_eq!(std::fs::read(original).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(copy.size(), (7, 7));
+        for (index, pixel) in copy.pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (index % 7, index / 7);
+            if x < 4 && (1..5).contains(&y) {
+                assert_eq!(pixel, &[7, 8, 9, 255]);
+            } else {
+                assert_eq!(pixel, &base.pixels[index * 4..index * 4 + 4]);
+            }
+        }
     }
 
     #[test]
