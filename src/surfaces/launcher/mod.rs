@@ -151,6 +151,7 @@ pub fn start() {
     follow_radios();
     service::watch::<Radios>(fit);
     service::watch::<Apps>(fit);
+    intent::model::start();
     service::watch::<Search>(fit);
     service::watch::<Choosing>(fit);
     service::watch::<windows::Held>(fit);
