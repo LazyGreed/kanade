@@ -12,9 +12,16 @@
 //! it. Pins, and only pins, are kept in a private file across restarts (`pins`); the rest
 //! of the history stays in memory. The pictures' previews are files on tmpfs only, `preview`.
 
+use std::borrow::Cow;
+use std::env;
+use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, Write};
-use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::fs;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::PathBuf;
+use std::process::{self, Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -25,6 +32,7 @@ use kanade_runtime::{
     service::{self, Service},
 };
 
+use crate::atomic::{self, Mode};
 use crate::config;
 use crate::sources::wake;
 use crate::supervise;
@@ -55,8 +63,231 @@ const TEXT: &str = "text/plain;charset=utf-8";
 // bytes an image has at an offset
 type Signature = (usize, &'static [u8]);
 
+// images larger than this spill to private tmpfs files under `$XDG_RUNTIME_DIR/kanade/clipboard/`
+pub const SPILL_THRESHOLD: usize = 64 * 1024;
+
 // the longest type kept
 pub(crate) const MIME_BYTES: usize = 255;
+
+static SPILL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug)]
+struct SpillDir {
+    own: PathBuf,
+    root: PathBuf,
+}
+
+impl SpillDir {
+    fn under(runtime: Option<OsString>) -> Option<Self> {
+        let runtime = PathBuf::from(runtime?);
+        (runtime.is_absolute() && runtime.is_dir())
+            .then(|| Self::of(runtime.join("kanade").join("clipboard"), process::id()))
+    }
+
+    fn of(root: PathBuf, pid: u32) -> Self {
+        Self {
+            own: root.join(pid.to_string()),
+            root,
+        }
+    }
+
+    fn write(&self, bytes: &[u8]) -> io::Result<SpilledFile> {
+        let seq = SPILL_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = self.own.join(format!("{seq}.bin"));
+        atomic::write(&path, bytes, Mode::Private)?;
+        let digest = sha256_bytes(bytes);
+        Ok(SpilledFile {
+            path,
+            len: bytes.len(),
+            digest,
+        })
+    }
+
+    fn sweep(&self) {
+        let Ok(entries) = fs::read_dir(&self.root) else {
+            return;
+        };
+        let ours = process::id();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let name = entry.file_name();
+                let pid = name.to_str().and_then(|s| s.parse::<u32>().ok());
+                if pid.is_some_and(|pid| pid == ours || !atomic::alive(pid)) {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
+        }
+    }
+}
+
+fn spill_dir() -> Option<&'static SpillDir> {
+    static DIR: OnceLock<Option<SpillDir>> = OnceLock::new();
+    DIR.get_or_init(|| SpillDir::under(env::var_os("XDG_RUNTIME_DIR")))
+        .as_ref()
+}
+
+fn sweep_spills() {
+    if let Some(dir) = spill_dir() {
+        dir.sweep();
+    }
+}
+
+struct SpilledFile {
+    path: PathBuf,
+    len: usize,
+    digest: [u8; 32],
+}
+
+impl SpilledFile {
+    fn read(&self) -> io::Result<Vec<u8>> {
+        let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags.bits() as i32)
+            .open(&self.path)?;
+        if !file.metadata()?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "spilled clipboard payload is not a regular file",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(self.len);
+        file.take(ENTRY_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        if bytes.len() != self.len || sha256_bytes(&bytes) != self.digest {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "spilled clipboard payload changed or truncated",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+impl Drop for SpilledFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+#[derive(Clone)]
+enum ImageBacking {
+    Inline(Arc<[u8]>),
+    Spilled(Arc<SpilledFile>),
+}
+
+/// Image payload bytes: kept inline up to `SPILL_THRESHOLD` (64 KiB) and spilled to a
+/// private `0o600` tmpfs file under `$XDG_RUNTIME_DIR/kanade/clipboard/` when larger.
+#[derive(Clone)]
+pub struct ImageBytes {
+    backing: ImageBacking,
+}
+
+impl ImageBytes {
+    fn from_slice_in(bytes: &[u8], dir: Option<&SpillDir>) -> Self {
+        if bytes.len() > SPILL_THRESHOLD
+            && bytes.len() <= ENTRY_BYTES
+            && let Some(dir) = dir
+            && let Ok(spilled) = dir.write(bytes)
+        {
+            return Self {
+                backing: ImageBacking::Spilled(Arc::new(spilled)),
+            };
+        }
+        Self {
+            backing: ImageBacking::Inline(Arc::from(bytes)),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.backing {
+            ImageBacking::Inline(bytes) => bytes.len(),
+            ImageBacking::Spilled(file) => file.len,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_spilled(&self) -> bool {
+        matches!(self.backing, ImageBacking::Spilled(_))
+    }
+
+    pub fn load(&self) -> io::Result<Arc<[u8]>> {
+        match &self.backing {
+            ImageBacking::Inline(bytes) => Ok(Arc::clone(bytes)),
+            ImageBacking::Spilled(file) => file.read().map(Arc::from),
+        }
+    }
+}
+
+impl PartialEq for ImageBytes {
+    fn eq(&self, other: &Self) -> bool {
+        if self.len() != other.len() {
+            return false;
+        }
+        match (&self.backing, &other.backing) {
+            (ImageBacking::Inline(a), ImageBacking::Inline(b)) => a == b,
+            (ImageBacking::Spilled(a), ImageBacking::Spilled(b)) => a.digest == b.digest,
+            (ImageBacking::Inline(bytes), ImageBacking::Spilled(file))
+            | (ImageBacking::Spilled(file), ImageBacking::Inline(bytes)) => {
+                sha256_bytes(bytes) == file.digest
+            }
+        }
+    }
+}
+
+impl Eq for ImageBytes {}
+
+impl fmt::Debug for ImageBytes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "ImageBytes({} bytes)", self.len())
+    }
+}
+
+impl From<Vec<u8>> for ImageBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        if bytes.len() > SPILL_THRESHOLD
+            && bytes.len() <= ENTRY_BYTES
+            && let Some(dir) = spill_dir()
+            && let Ok(spilled) = dir.write(&bytes)
+        {
+            return Self {
+                backing: ImageBacking::Spilled(Arc::new(spilled)),
+            };
+        }
+        Self {
+            backing: ImageBacking::Inline(bytes.into()),
+        }
+    }
+}
+
+impl From<&[u8]> for ImageBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::from_slice_in(bytes, spill_dir())
+    }
+}
+
+impl From<Arc<[u8]>> for ImageBytes {
+    fn from(bytes: Arc<[u8]>) -> Self {
+        if bytes.len() > SPILL_THRESHOLD
+            && bytes.len() <= ENTRY_BYTES
+            && let Some(dir) = spill_dir()
+            && let Ok(spilled) = dir.write(&bytes)
+        {
+            return Self {
+                backing: ImageBacking::Spilled(Arc::new(spilled)),
+            };
+        }
+        Self {
+            backing: ImageBacking::Inline(bytes),
+        }
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for ImageBytes {
+    fn from(bytes: &[u8; N]) -> Self {
+        Self::from(bytes.as_slice())
+    }
+}
 
 /*
  * the images known by how they start, as (type, [(offset, signature)]), for a wl-paste that does
@@ -74,7 +305,7 @@ const IMAGES: [(&str, &[Signature]); 5] = [
 #[derive(Clone, PartialEq, Eq)]
 pub enum Content {
     Text(Arc<str>),
-    Image { mime: String, bytes: Arc<[u8]> },
+    Image { mime: String, bytes: ImageBytes },
 }
 
 impl Content {
@@ -143,10 +374,13 @@ impl Content {
         }
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn load_bytes(&self) -> io::Result<Cow<'_, [u8]>> {
         match self {
-            Content::Text(text) => text.as_bytes(),
-            Content::Image { bytes, .. } => bytes,
+            Content::Text(text) => Ok(Cow::Borrowed(text.as_bytes())),
+            Content::Image { bytes, .. } => match &bytes.backing {
+                ImageBacking::Inline(data) => Ok(Cow::Borrowed(data)),
+                ImageBacking::Spilled(file) => file.read().map(Cow::Owned),
+            },
         }
     }
 }
@@ -535,8 +769,9 @@ pub fn follow() {
         return;
     }
 
-    // the previews of a Kanade that ended without cleaning up
+    // the previews and spilled image payloads of a Kanade that ended without cleaning up
     preview::sweep();
+    sweep_spills();
 
     // the stored pins, before the watcher records anything
     pins::load();
@@ -605,6 +840,13 @@ static SENSITIVE_SELF: Mutex<Option<(ring::digest::Digest, Instant)>> = Mutex::n
 
 fn sha256(bytes: &[u8]) -> ring::digest::Digest {
     ring::digest::digest(&ring::digest::SHA256, bytes)
+}
+
+fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
+    let digest = sha256(bytes);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
 }
 
 fn should_suppress_sensitive(bytes: &[u8], now: Instant) -> bool {
@@ -815,7 +1057,10 @@ fn feed(mut stdin: ChildStdin, content: Content, deadline: Instant) -> io::Resul
         .name("clipboard-feed".into())
         .spawn(move || {
             // dropping `stdin` after ends the input; the restore gave up waiting
-            let _ = fed.send(stdin.write_all(content.bytes()));
+            let result = content
+                .load_bytes()
+                .and_then(|bytes| stdin.write_all(&bytes));
+            let _ = fed.send(result);
         })?;
 
     written
@@ -1355,5 +1600,95 @@ mod tests {
         assert!(SENSITIVE_SELF.locked().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn large_images_spill_to_private_files_and_clean_up_on_eviction_and_clear() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let runtime =
+            env::temp_dir().join(format!("kanade-clipboard-spill-{}", process::id()));
+        let _ = fs::remove_dir_all(&runtime);
+        fs::create_dir_all(&runtime).unwrap();
+        let dir = SpillDir::under(Some(runtime.clone().into_os_string())).unwrap();
+
+        // <= SPILL_THRESHOLD stays inline.
+        let small = ImageBytes::from_slice_in(&vec![1u8; SPILL_THRESHOLD], Some(&dir));
+        assert!(!small.is_spilled());
+        assert_eq!(small.len(), SPILL_THRESHOLD);
+        assert!(!dir.own.exists());
+
+        // > SPILL_THRESHOLD spills to a private 0o600 file inside a 0o700 dir.
+        let payload = vec![0x5Au8; SPILL_THRESHOLD + 128];
+        let large = ImageBytes::from_slice_in(&payload, Some(&dir));
+        assert!(large.is_spilled());
+        assert_eq!(large.len(), payload.len());
+        assert_eq!(large.load().unwrap().as_ref(), payload.as_slice());
+
+        let spilled_path = match &large.backing {
+            ImageBacking::Spilled(file) => file.path.clone(),
+            ImageBacking::Inline(_) => panic!("expected spilled file"),
+        };
+        assert_eq!(
+            fs::metadata(&spilled_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&dir.own).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // Equality works between spilled and inline without disk I/O.
+        let inline_same = ImageBytes::from_slice_in(&payload, None);
+        assert!(!inline_same.is_spilled());
+        assert_eq!(large, inline_same);
+
+        // Symlink replacement is rejected via O_NOFOLLOW.
+        let decoy = runtime.join("decoy.bin");
+        fs::write(&decoy, &payload).unwrap();
+        fs::remove_file(&spilled_path).unwrap();
+        symlink(&decoy, &spilled_path).unwrap();
+        assert!(large.load().is_err());
+
+        // Restore a real spilled entry and verify clear() removes its backing file.
+        drop(large);
+        let entry_bytes = ImageBytes::from_slice_in(&payload, Some(&dir));
+        let path_to_clear = match &entry_bytes.backing {
+            ImageBacking::Spilled(file) => file.path.clone(),
+            ImageBacking::Inline(_) => panic!("expected spilled file"),
+        };
+        let mut clipboard = Clipboard::default();
+        clipboard.record(Content::Image {
+            mime: "image/png".into(),
+            bytes: entry_bytes,
+        });
+        assert!(path_to_clear.exists());
+        assert!(clipboard.clear());
+        assert!(!path_to_clear.exists());
+
+        // Startup sweep removes dead PID dirs and own stale dir, keeping live sibling PIDs.
+        let mut live_proc = Command::new("sleep").arg("30").spawn().unwrap();
+        let live_dir = SpillDir::of(dir.root.clone(), live_proc.id());
+        let mut dead_proc = Command::new("true").spawn().unwrap();
+        let dead_pid = dead_proc.id();
+        dead_proc.wait().unwrap();
+        let dead_dir = SpillDir::of(dir.root.clone(), dead_pid);
+
+        let _live_file = live_dir.write(&payload).unwrap();
+        let _dead_file = dead_dir.write(&payload).unwrap();
+        let _own_stale = dir.write(&payload).unwrap();
+        // Prevent Drop from deleting before sweep checks them.
+        std::mem::forget(_live_file);
+        std::mem::forget(_dead_file);
+        std::mem::forget(_own_stale);
+
+        dir.sweep();
+        assert!(live_dir.own.exists(), "live sibling kanade kept");
+        assert!(!dead_dir.own.exists(), "dead kanade swept");
+        assert!(!dir.own.exists(), "own stale dir swept");
+
+        drop(live_proc.kill());
+        drop(live_proc.wait());
+        let _ = fs::remove_dir_all(&runtime);
     }
 }

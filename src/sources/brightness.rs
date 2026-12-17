@@ -150,6 +150,11 @@ impl Service for Brightness {
     }
 }
 
+// Returns the next DDC rescan deadline, or `None` when uevent is healthy and not settling.
+fn ddc_wait_deadline(up: bool, settling: bool, due: Instant) -> Option<Instant> {
+    (!up || settling).then_some(due)
+}
+
 impl Brightness {
     fn refresh() {
         let mut service = Self::write();
@@ -214,9 +219,14 @@ impl Brightness {
         let mut settling = false;
         Self::refresh();
         loop {
-            let scan = match recv.recv_timeout(due.saturating_duration_since(Instant::now())) {
+            let received = match ddc_wait_deadline(up, settling, due) {
+                Some(deadline) => recv.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                None => recv.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let scan = match received {
                 Ok(message) => {
                     let mut scan = Scan::Refresh;
+                    let was_up = up;
                     for event in std::iter::once(message).chain(recv.try_iter()) {
                         match event {
                             Message::Up => up = true,
@@ -228,6 +238,8 @@ impl Brightness {
                     if scan == Scan::Invalidate {
                         settling = true;
                         due = Instant::now() + Duration::from_secs(1);
+                    } else if was_up && !up {
+                        due = Instant::now() + RESCAN;
                     }
                     scan
                 }
@@ -628,5 +640,14 @@ mod tests {
         assert!(brightness.learn(wake, 7, reading(72)));
         brightness.choose(None, |_, _| panic!("already read"));
         assert_eq!(brightness.percent(), 72);
+    }
+
+    #[test]
+    fn ddc_rescan_parks_when_uevent_is_up_and_not_settling() {
+        let due = Instant::now() + RESCAN;
+        assert_eq!(ddc_wait_deadline(true, false, due), None);
+        assert_eq!(ddc_wait_deadline(true, true, due), Some(due));
+        assert_eq!(ddc_wait_deadline(false, false, due), Some(due));
+        assert_eq!(ddc_wait_deadline(false, true, due), Some(due));
     }
 }

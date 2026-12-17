@@ -1,14 +1,68 @@
 //! One sampler for all outputs. Read procfs only while a resource face is enabled.
 use std::{
     collections::BTreeMap,
-    fs, thread,
+    fs,
+    sync::{Condvar, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
-use kanade_runtime::{Monitors, service::Service};
+use kanade_runtime::{
+    Monitors, MutexExt,
+    service::{self, Service},
+};
 
 use crate::config;
 use crate::sources::windows::{App, Windows};
+
+static WAKE_STATE: Mutex<u64> = Mutex::new(0);
+static WAKE_SIGNAL: Condvar = Condvar::new();
+static WATCHING: OnceLock<()> = OnceLock::new();
+
+fn notify() {
+    let mut generation = WAKE_STATE.locked();
+    *generation = generation.wrapping_add(1);
+    WAKE_SIGNAL.notify_all();
+}
+
+fn watch_changes() {
+    WATCHING.get_or_init(|| {
+        service::watch::<config::Reloads>(notify);
+        service::watch::<Monitors>(notify);
+    });
+}
+
+fn enabled() -> bool {
+    Monitors::read()
+        .all()
+        .iter()
+        .any(|m| config::on(&m.name).desk_resources)
+}
+
+fn park_until_change(generation: u64) {
+    let mut guard = WAKE_STATE.locked();
+    while *guard == generation {
+        guard = WAKE_SIGNAL
+            .wait(guard)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+}
+
+fn wait_poll_interval(generation: u64, interval: Duration) {
+    let deadline = Instant::now() + interval;
+    let mut guard = WAKE_STATE.locked();
+    while *guard == generation {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        let (next, result) = WAKE_SIGNAL
+            .wait_timeout(guard, remaining)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard = next;
+        if result.timed_out() {
+            break;
+        }
+    }
+}
 
 #[derive(Default, PartialEq)]
 struct Resources {
@@ -25,15 +79,13 @@ impl Service for Resources {
     }
 
     fn listen() {
+        watch_changes();
         let mut previous = None;
         let mut sample: Option<(Instant, Counters)> = None;
         let mut app = None;
         loop {
-            if Monitors::read()
-                .all()
-                .iter()
-                .any(|m| config::on(&m.name).desk_resources)
-            {
+            let generation = *WAKE_STATE.locked();
+            if enabled() {
                 let current = fs::read_to_string("/proc/stat")
                     .ok()
                     .and_then(|s| ticks(&s));
@@ -59,15 +111,16 @@ impl Service for Resources {
                 if *Self::read() != next {
                     *Self::write() = next;
                 }
+                wait_poll_interval(generation, Duration::from_secs(2));
             } else {
                 previous = None;
                 sample = None;
                 app = None;
-                if Self::read().app.is_some() {
+                if *Self::read() != Self::default() {
                     *Self::write() = Self::default();
                 }
+                park_until_change(generation);
             }
-            thread::sleep(Duration::from_secs(2));
         }
     }
 }
@@ -246,5 +299,18 @@ mod tests {
         );
         assert_eq!(memory("MemTotal: 100 kB"), None);
         assert_eq!(memory("MemTotal: 1 kB\nMemAvailable: 2 kB"), None);
+    }
+
+    #[test]
+    fn parked_sampler_wakes_immediately_on_notify() {
+        let generation = *WAKE_STATE.locked();
+        let handle = std::thread::spawn(move || {
+            park_until_change(generation);
+        });
+        std::thread::sleep(Duration::from_millis(15));
+        let start = Instant::now();
+        notify();
+        handle.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

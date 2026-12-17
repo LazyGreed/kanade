@@ -1939,7 +1939,7 @@ mod tests {
             pinned: true,
             content: Content::Image {
                 mime: "image/png".into(),
-                bytes: Arc::from(&b"png"[..]),
+                bytes: b"png".into(),
             },
         };
         let search = Search {
@@ -1965,7 +1965,7 @@ mod tests {
         assert_eq!(search.panel, Panel::List);
         image.content = Content::Image {
             mime: "image/jpeg".into(),
-            bytes: Arc::from(&b"jpg"[..]),
+            bytes: b"jpg".into(),
         };
         assert_eq!(
             Search::default()
@@ -2029,7 +2029,7 @@ mod tests {
             pinned: false,
             content: Content::Image {
                 mime: "image/png".into(),
-                bytes: Arc::from(&b"pic"[..]),
+                bytes: b"pic".into(),
             },
         };
         assert_eq!(
@@ -2056,7 +2056,7 @@ mod tests {
         assert!(!matches(&text, "one three"));
         let image = Content::Image {
             mime: "image/png".into(),
-            bytes: Arc::from(&b"hidden"[..]),
+            bytes: b"hidden".into(),
         };
         assert!(matches(&image, "PNG image"));
         assert!(!matches(&image, "hidden"));

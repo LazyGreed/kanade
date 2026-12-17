@@ -3,6 +3,7 @@
 //! (`appearance.font`, else the vendored Open Sauce One), read through fontconfig when it is set.
 
 use std::ffi::CString;
+use std::path::Path;
 use std::sync::OnceLock;
 
 use fontconfig::{FC_FAMILY, FC_WEIGHT, Fontconfig, Pattern};
@@ -51,9 +52,8 @@ fn font() -> Option<(&'static [u8], u32)> {
         pattern.add_integer(FC_WEIGHT, 80).ok()?;
 
         let found = pattern.font_match().ok()?;
-        let index = u32::try_from(found.face_index().ok()?).ok()?;
-        let bytes = std::fs::read(found.filename().ok()?).ok()?;
-        let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+        let index = u32::try_from(found.face_index().ok()?).ok()? & 0xffff;
+        let bytes = kanade_runtime::font_file_bytes(Path::new(found.filename().ok()?)).ok()?;
 
         Some((bytes, index))
     })

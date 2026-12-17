@@ -8,7 +8,7 @@ pub fn upcoming(today: NaiveDate) -> Arc<[Occurrence]> {
             .name("calendar-day".into())
             .spawn(move || {
                 let calendars = Calendars::read().clone();
-                let turned = Upcoming::of(&calendars.calendars, today);
+                let turned = Upcoming::of(&calendars, today);
 
                 // a read since expanded its own day
                 let mut service = Calendars::write();
@@ -138,18 +138,126 @@ pub(super) fn reread_with(watch: &mut Option<Watch>, places: Vec<PathBuf>) {
         arm(watch, &found.targets);
     }
 
-    let (mut own, mut calendars) = (Vec::new(), Vec::new());
-    for file in &found.files {
+    let today = clock::today();
+    let events_dir = add::directory();
+    let (window, sources) = project_window(
+        &found.files,
+        today,
+        events_dir.as_deref(),
+        clock::local_time,
+    );
+
+    store(found.files.len(), window, sources, today);
+    *LAST_PLACES.locked() = Some(places);
+}
+
+pub(super) fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+pub(super) fn sources_unchanged(sources: &[SourceFile]) -> bool {
+    sources
+        .iter()
+        .all(|source| file_stamp(&source.path) == source.stamp)
+}
+
+pub(super) fn project_window(
+    files: &[PathBuf],
+    anchor: NaiveDate,
+    events_dir: Option<&Path>,
+    local: impl Fn(i64) -> Option<NaiveDateTime>,
+) -> (Window, Vec<SourceFile>) {
+    let from = anchor - Days::new(HORIZON_BEFORE_DAYS);
+    let to = anchor + Days::new(HORIZON_AFTER_DAYS);
+    let (start_dt, end_dt) = bounds(from, to);
+    let span = (
+        instant(start_dt, &local).unwrap_or(i64::MIN),
+        instant(end_dt, &local).unwrap_or(i64::MAX),
+    );
+
+    let mut all_occurrences = Vec::new();
+    let mut all_reminded = Vec::new();
+    let mut partial = false;
+    let mut sources = Vec::with_capacity(files.len());
+
+    for file in files {
+        let stamp = file_stamp(file);
         match read(file) {
-            Ok(read) if kept_here(file, &read, add::directory().as_deref()) => own.extend(read),
-            Ok(read) => calendars.extend(read),
+            Ok(parsed) => {
+                let own = kept_here(file, &parsed, events_dir);
+                let mut events = occurrences(&parsed, from, to, &local);
+                if !own {
+                    for occurrence in &mut events.occurrences {
+                        occurrence.added = None;
+                    }
+                }
+                partial |= events.partial;
+                all_occurrences.append(&mut events.occurrences);
+                all_reminded.extend(reminded(&parsed, span, &local));
+                sources.push(SourceFile {
+                    path: file.clone(),
+                    stamp,
+                    own,
+                });
+            }
             // only where and why: a calendar's contents are the user's own
             Err(why) => eprintln!("kanade: calendar {}: {why}", file.display()),
         }
     }
 
-    store(found.files.len(), own, calendars);
-    *LAST_PLACES.locked() = Some(places);
+    sort(&mut all_occurrences);
+
+    (
+        Window {
+            from,
+            to,
+            span,
+            occurrences: all_occurrences.into(),
+            partial,
+            reminded: all_reminded.into(),
+        },
+        sources,
+    )
+}
+
+pub(super) fn read_occurrences_from_sources(
+    sources: &[SourceFile],
+    from: NaiveDate,
+    to: NaiveDate,
+    local: impl Fn(i64) -> Option<NaiveDateTime>,
+) -> Events {
+    let mut found = Events::default();
+    for source in sources {
+        let Ok(parsed) = read(&source.path) else {
+            continue;
+        };
+        let mut events = occurrences(&parsed, from, to, &local);
+        if !source.own {
+            for occurrence in &mut events.occurrences {
+                occurrence.added = None;
+            }
+        }
+        found.partial |= events.partial;
+        found.occurrences.append(&mut events.occurrences);
+    }
+    sort(&mut found.occurrences);
+    found
+}
+
+pub(super) fn read_reminded_from_sources(
+    sources: &[SourceFile],
+    range: (i64, i64),
+    local: impl Fn(i64) -> Option<NaiveDateTime>,
+) -> Vec<Reminded> {
+    let mut found = Vec::new();
+    for source in sources {
+        let Ok(parsed) = read(&source.path) else {
+            continue;
+        };
+        found.extend(reminded(&parsed, range, &local));
+    }
+    found
 }
 
 /*
@@ -170,11 +278,15 @@ pub(super) fn kept_here(file: &Path, calendars: &[ICalendar], events: Option<&Pa
     uids.peek().is_some() && uids.all(|found| found == uid)
 }
 
-// the calendars read from `files` files, as a new generation; `own` are the ones Kanade wrote
-pub(super) fn store(files: usize, own: Vec<ICalendar>, others: Vec<ICalendar>) {
-    let own_count = own.len();
-    let calendars: Vec<ICalendar> = own.into_iter().chain(others).collect();
-    let upcoming = Upcoming::of(&calendars, clock::today());
+// the compact projected calendars read from `files` files, as a new generation
+pub(super) fn store(files: usize, window: Window, sources: Vec<SourceFile>, today: NaiveDate) {
+    let sources: Arc<[SourceFile]> = sources.into();
+    let preview = Calendars {
+        window: Some(window.clone()),
+        sources: Arc::clone(&sources),
+        ..Calendars::default()
+    };
+    let upcoming = Upcoming::of(&preview, today);
     let mut service = Calendars::write();
 
     service.upcoming = upcoming;
@@ -183,8 +295,8 @@ pub(super) fn store(files: usize, own: Vec<ICalendar>, others: Vec<ICalendar>) {
         service.found += 1;
     }
     service.files = files;
-    service.calendars = calendars.into();
-    service.own = own_count;
+    service.window = Some(window);
+    service.sources = sources;
 }
 
 pub(super) fn watch() -> io::Result<()> {
