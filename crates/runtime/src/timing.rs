@@ -13,6 +13,8 @@ pub fn enabled() -> bool {
 pub(crate) enum Pacing {
     Callback(&'static str, Duration),
     Retire(&'static str, Duration),
+    Presented(&'static str, u32, Option<Duration>, u32),
+    Discarded(&'static str, u32),
 }
 
 impl fmt::Display for Pacing {
@@ -23,6 +25,17 @@ impl fmt::Display for Pacing {
                 "callback {name} request_to_dispatch_ns {}",
                 elapsed.as_nanos()
             ),
+            Self::Presented(name, surface, gap, refresh) => {
+                write!(f, "presentation {name} surface {surface} presented gap_ns ")?;
+                match gap {
+                    Some(gap) => write!(f, "{}", gap.as_nanos())?,
+                    None => f.write_str("unknown")?,
+                }
+                write!(f, " refresh_ns {refresh}")
+            }
+            Self::Discarded(name, surface) => {
+                write!(f, "presentation {name} surface {surface} discarded")
+            }
             Self::Retire(kind, elapsed) => {
                 write!(f, "retire {kind} wait_ns {}", elapsed.as_nanos())
             }

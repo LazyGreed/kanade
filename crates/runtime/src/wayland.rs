@@ -13,6 +13,7 @@ mod layer;
 mod normal;
 mod output;
 mod pointer;
+mod presentation;
 mod ready;
 mod redraw;
 mod scale;
@@ -113,6 +114,7 @@ struct WaylandState {
     // both are needed for fractional scales like 1.25, none when the compositor lacks one
     fractional_scale: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
+    presentation: Option<presentation::WpPresentation>,
 
     // shared 1x1 transparent buffer factory for hidden or empty windows without a gpu
     hidden_buffers: HiddenBuffers,
@@ -267,6 +269,7 @@ impl WaylandApp {
 
             fractional_scale,
             viewporter,
+            presentation: presentation::bind(&globals, &qh),
 
             hidden_buffers,
 
