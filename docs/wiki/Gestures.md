@@ -11,7 +11,7 @@ swipe-right = "launcher open"
 edge-top = "calendar open"
 ```
 
-- With the pointer over a Kanade surface, swipe with three fingers and lift. Use `swipe-left`, `swipe-right`, `swipe-up` or `swipe-down`. Kanade ignores cancelled swipes, near-diagonals and movement under 60 logical pixels along the main axis. The compositor must forward Wayland pointer gestures.
+- With the pointer over a Kanade surface, swipe with three fingers and lift. Use `swipe-left`, `swipe-right`, `swipe-up` or `swipe-down`. A slow swipe needs 60 logical pixels along the main axis. A quick flick can trigger the action from 36 pixels. Reversing direction before lifting makes the action harder to trigger. Kanade ignores cancelled swipes and near-diagonals. The compositor must forward Wayland pointer gestures.
 - Move the pointer into the outer three logical pixels of a Kanade surface and stay there for half a second. Use `edge-top`, `edge-bottom`, `edge-left` or `edge-right`. Corners and drags do nothing. Move away and back to repeat.
 
 ## Switch workspaces
@@ -23,7 +23,7 @@ swipe-up = "workspace next"
 swipe-down = "workspace previous"
 ```
 
-Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. While you swipe, a preview of the destination workspace follows your fingers; release to switch and cancel to revert. To cancel, slide back below 60 logical pixels before lifting. After the compositor accepts the switch, a brief label shows the workspace number. Umbriel uses `umbriel msg workspace-switch` with the focused output and an index from 1 to 64. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
+Kanade follows workspace index order, skips gaps and stops at either end. It needs a connected compositor and a single focused workspace with a known display. While you swipe, the destination label follows your fingers. When the compositor reports windows there, the label shows an app ID and the number of other windows, or just a window count. It never shows window titles. Lift to switch or slide back within 36 logical pixels of your starting point to cancel. The label settles after a successful switch and fades away on cancellation. Reduced motion keeps the label still and skips the fade. Umbriel uses `umbriel msg workspace-switch` with the focused output and an index from 1 to 64. These actions work only as gesture mappings. To try the first one, run `kanade gesture trigger swipe-up`.
 
 ## Desktop-wide and keyboard bindings
 
