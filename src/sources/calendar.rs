@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use calcard::common::PartialDateTime;
 use calcard::common::timezone::Tz;
@@ -82,6 +82,35 @@ const LARGEST: u64 = 32 * 1024 * 1024;
 // the occurrences one file may expand to for a range, so one runaway rule costs a bounded time
 const LIMIT: usize = 100_000;
 
+// compact projected horizon retained in RAM at rest (zero `ICalendar` ASTs retained)
+const HORIZON_BEFORE_DAYS: u64 = 45;
+const HORIZON_AFTER_DAYS: u64 = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SourceFile {
+    pub(super) path: PathBuf,
+    pub(super) stamp: Option<(SystemTime, u64)>,
+    pub(super) own: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct Window {
+    pub(super) from: NaiveDate,
+    pub(super) to: NaiveDate,
+    pub(super) span: (i64, i64),
+    pub(super) occurrences: Arc<[Occurrence]>,
+    pub(super) partial: bool,
+    pub(super) reminded: Arc<[Reminded]>,
+}
+
+fn overlap((starts, ends): (i64, i64), (start, end): (i64, i64)) -> bool {
+    if starts == ends {
+        starts >= start && starts < end
+    } else {
+        starts < end && ends > start
+    }
+}
+
 // the calendars as last read
 #[derive(Clone, Default)]
 pub struct Calendars {
@@ -100,9 +129,9 @@ pub struct Calendars {
     // today's events, for the time's Peek
     pub upcoming: Upcoming,
 
-    // the events Kanade keeps in files of its own first, `own` of them, then the rest
-    calendars: Arc<[ICalendar]>,
-    own: usize,
+    // compact projected window around today; full `ICalendar` ASTs are never retained at rest
+    pub(super) window: Option<Window>,
+    pub(super) sources: Arc<[SourceFile]>,
 }
 
 /*
@@ -116,8 +145,8 @@ pub struct Upcoming {
 }
 
 impl Upcoming {
-    fn of(calendars: &[ICalendar], day: NaiveDate) -> Self {
-        let events = occurrences(calendars, day, day + Days::new(1), clock::local_time);
+    fn of(calendars: &Calendars, day: NaiveDate) -> Self {
+        let events = calendars.occurrences(day, day + Days::new(1));
 
         Upcoming {
             day: Some(day),
@@ -137,24 +166,50 @@ impl Service for Calendars {
 impl Calendars {
     // the events that fall on the days from `from` until `to`, in local time
     pub fn occurrences(&self, from: NaiveDate, to: NaiveDate) -> Events {
-        let (own, others) = self.calendars.split_at(self.own);
-        let mut events = occurrences(own, from, to, clock::local_time);
-        let mut others = occurrences(others, from, to, clock::local_time);
-
-        // a UID alone does not make an event Kanade's: a copy of its file elsewhere carries it too
-        for occurrence in &mut others.occurrences {
-            occurrence.added = None;
+        if let Some(window) = &self.window
+            && !window.partial
+            && from >= window.from
+            && to <= window.to
+            && sources_unchanged(&self.sources)
+        {
+            let (start, end) = bounds(from, to);
+            let (Some(start), Some(end)) =
+                (instant(start, &clock::local_time), instant(end, &clock::local_time))
+            else {
+                return Events::default();
+            };
+            let occurrences = window
+                .occurrences
+                .iter()
+                .filter(|occurrence| overlap(occurrence.span, (start, end)))
+                .cloned()
+                .collect();
+            return Events {
+                occurrences,
+                partial: false,
+            };
         }
 
-        events.partial |= others.partial;
-        events.occurrences.append(&mut others.occurrences);
-        sort(&mut events.occurrences);
-        events
+        read_occurrences_from_sources(&self.sources, from, to, clock::local_time)
     }
 
     // the events from `range.0` until `range.1`, in seconds since the epoch, with their alarms
     pub fn reminded(&self, range: (i64, i64)) -> Vec<Reminded> {
-        reminded(&self.calendars, range, clock::local_time)
+        if let Some(window) = &self.window
+            && !window.partial
+            && range.0 >= window.span.0
+            && range.1 <= window.span.1
+            && sources_unchanged(&self.sources)
+        {
+            return window
+                .reminded
+                .iter()
+                .filter(|item| overlap(item.occurrence.span, range))
+                .cloned()
+                .collect();
+        }
+
+        read_reminded_from_sources(&self.sources, range, clock::local_time)
     }
 }
 
@@ -1533,5 +1588,60 @@ mod tests {
             reminded(&split, span, plus_two),
             reminded(&raw, span, plus_two)
         );
+    }
+
+    #[test]
+    fn compact_window_serves_in_horizon_and_rereads_on_mtime_or_horizon_shift() {
+        let root = env::temp_dir().join(format!("kanade-cal-window-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("work.ics");
+        let write_ics = |summary: &str, dt: &str| {
+            fs::write(
+                &path,
+                format!(
+                    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\nSUMMARY:{summary}\r\nDTSTART:{dt}\r\nDURATION:PT1H\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+                ),
+            )
+            .unwrap();
+        };
+
+        let anchor = day(2026, 10, 10);
+        write_ics("InWindow", "20261012T100000");
+
+        let (window, sources) = project_window(&[path.clone()], anchor, None, clock::local_time);
+        let service = Calendars {
+            generation: 1,
+            found: 1,
+            files: 1,
+            upcoming: Upcoming::default(),
+            window: Some(window),
+            sources: sources.into(),
+        };
+
+        // In-window query succeeds from the compact projection without retaining ICalendar ASTs.
+        let found = service
+            .occurrences(day(2026, 10, 12), day(2026, 10, 13))
+            .occurrences;
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "InWindow");
+
+        // Changing file contents/size invalidates the cached stamp and triggers on-demand re-read.
+        write_ics("UpdatedTitleAfterMtimeChange", "20261012T100000");
+        let refreshed = service
+            .occurrences(day(2026, 10, 12), day(2026, 10, 13))
+            .occurrences;
+        assert_eq!(refreshed.len(), 1);
+        assert_eq!(refreshed[0].title, "UpdatedTitleAfterMtimeChange");
+
+        // Horizon shift outside [anchor - 45d, anchor + 120d) re-reads from disk on demand.
+        write_ics("FarFuture", "20280501T100000");
+        let far = service
+            .occurrences(day(2028, 5, 1), day(2028, 5, 2))
+            .occurrences;
+        assert_eq!(far.len(), 1);
+        assert_eq!(far[0].title, "FarFuture");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

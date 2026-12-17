@@ -259,13 +259,16 @@ fn encode(pins: &[Stored]) -> Vec<u8> {
             Content::Image { .. } => continue,
         };
 
-        bytes.extend_from_slice(format!("{header} {}", pin.len()).as_bytes());
+        let Ok(payload) = pin.load_bytes() else {
+            continue;
+        };
+        bytes.extend_from_slice(format!("{header} {}", payload.len()).as_bytes());
         if named {
             bytes.push(b'\t');
             bytes.extend_from_slice(name.as_bytes());
         }
         bytes.push(b'\n');
-        bytes.extend_from_slice(pin.bytes());
+        bytes.extend_from_slice(&payload);
         bytes.push(b'\n');
     }
 

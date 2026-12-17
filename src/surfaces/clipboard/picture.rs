@@ -120,7 +120,7 @@ fn render(bytes: &[u8], mode: Edit, limit: usize) -> Result {
 // Keep only the latest selection. The worker never queues or writes image data to disk.
 struct Selection {
     key: (u64, Edit),
-    input: Arc<[u8]>,
+    input: clipboard::ImageBytes,
     result: Option<Result>,
     shown: bool,
 }
@@ -145,7 +145,10 @@ static WAKE: LazyLock<Option<mpsc::SyncSender<()>>> = LazyLock::new(|| {
                 else {
                     continue;
                 };
-                let result = render(&bytes, key.1, clipboard::ENTRY_BYTES);
+                let result = match bytes.load() {
+                    Ok(raw) => render(&raw, key.1, clipboard::ENTRY_BYTES),
+                    Err(_) => Err(FAILED),
+                };
                 if let Some(selection) = CURRENT.locked().as_mut().filter(|s| s.key == key) {
                     selection.result = Some(result);
                 }
@@ -231,7 +234,8 @@ mod tests {
                 panic!()
             };
             assert_eq!(mime, "image/png");
-            let mut reader = png::Decoder::new(Cursor::new(bytes.as_ref()))
+            let raw = bytes.load().unwrap();
+            let mut reader = png::Decoder::new(Cursor::new(raw.as_ref()))
                 .read_info()
                 .unwrap();
             let mut pixels = [0; 8];

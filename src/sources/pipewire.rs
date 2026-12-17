@@ -70,6 +70,132 @@ pub fn prints(lines: impl BufRead, mut print: impl FnMut(&[Json])) -> io::Error 
     io::ErrorKind::UnexpectedEof.into()
 }
 
+const NODE_PROPS: &[&str] = &[
+    "object.serial",
+    "media.class",
+    "node.virtual",
+    "stream.capture.sink",
+    "stream.monitor",
+    "node.name",
+    "node.description",
+    "application.name",
+    "media.name",
+];
+
+// Prunes a PipeWire object to the subset of fields read by `audio` and `privacy`,
+// avoiding retaining full `pw-dump` JSON trees (Format/EnumFormat/Route/alsa.* etc.) in RAM.
+fn compact(object: &Json) -> Json {
+    let parsed = Object(object);
+    let mut out = serde_json::Map::new();
+
+    if let Some(id) = object.get("id") {
+        out.insert("id".into(), id.clone());
+    }
+
+    if parsed.removed() {
+        out.insert("info".into(), Json::Null);
+        return Json::Object(out);
+    }
+
+    let Some(kind) = parsed.kind() else {
+        return Json::Object(out);
+    };
+    out.insert("type".into(), Json::String(kind.into()));
+
+    match kind {
+        NODE => {
+            if let Some(info) = parsed.info() {
+                let mut compact_info = serde_json::Map::new();
+
+                if let Some(props) = info.get("props").and_then(Json::as_object) {
+                    let mut compact_props = serde_json::Map::new();
+                    for &key in NODE_PROPS {
+                        if let Some(value) = props.get(key) {
+                            compact_props.insert(key.into(), value.clone());
+                        }
+                    }
+                    if !compact_props.is_empty() {
+                        compact_info.insert("props".into(), Json::Object(compact_props));
+                    }
+                }
+
+                if let Some(prop_entry) = info
+                    .get("params")
+                    .and_then(|params| params.get("Props"))
+                    .and_then(json::array)
+                    .and_then(|entries| {
+                        entries
+                            .iter()
+                            .find(|entry| entry.get("channelVolumes").is_some())
+                    })
+                {
+                    let mut compact_entry = serde_json::Map::new();
+                    if let Some(volumes) = prop_entry.get("channelVolumes") {
+                        compact_entry.insert("channelVolumes".into(), volumes.clone());
+                    }
+                    if let Some(mute) = prop_entry.get("mute") {
+                        compact_entry.insert("mute".into(), mute.clone());
+                    }
+                    let mut compact_params = serde_json::Map::new();
+                    compact_params
+                        .insert("Props".into(), Json::Array(vec![Json::Object(compact_entry)]));
+                    compact_info.insert("params".into(), Json::Object(compact_params));
+                }
+
+                out.insert("info".into(), Json::Object(compact_info));
+            }
+        }
+        LINK => {
+            if let Some(info) = parsed.info() {
+                let mut compact_info = serde_json::Map::new();
+                for key in ["state", "output-node-id", "input-node-id"] {
+                    if let Some(value) = info.get(key) {
+                        compact_info.insert(key.into(), value.clone());
+                    }
+                }
+                out.insert("info".into(), Json::Object(compact_info));
+            }
+        }
+        METADATA => {
+            if let Some(name) = object
+                .get("props")
+                .and_then(|props| props.get("metadata.name"))
+            {
+                let mut compact_props = serde_json::Map::new();
+                compact_props.insert("metadata.name".into(), name.clone());
+                out.insert("props".into(), Json::Object(compact_props));
+            }
+
+            if let Some(entries) = object.get("metadata").and_then(json::array) {
+                let compact_entries: Vec<Json> = entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let subject = entry.get("subject")?.as_u64()?;
+                        let key = entry.get("key")?.as_str()?;
+                        let keep = (subject == 0
+                            && matches!(key, "default.audio.sink" | "default.audio.source"))
+                            || (subject != 0 && key == "target.object");
+                        if !keep {
+                            return None;
+                        }
+                        let mut item = serde_json::Map::new();
+                        item.insert("subject".into(), Json::from(subject));
+                        item.insert("key".into(), Json::String(key.into()));
+                        if let Some(value) = entry.get("value") {
+                            item.insert("value".into(), value.clone());
+                        }
+                        Some(Json::Object(item))
+                    })
+                    .collect();
+                out.insert("metadata".into(), Json::Array(compact_entries));
+            }
+        }
+        _ => {}
+    }
+
+    Json::Object(out)
+}
+
 // keeps only Node, Link, Metadata, and removal (`info: null` or missing) objects used by `audio` and `privacy`
 pub fn relevant(object: &Json) -> bool {
     let parsed = Object(object);
@@ -192,7 +318,7 @@ fn run() {
             let filtered: Vec<Json> = objects
                 .iter()
                 .filter(|object| relevant(object))
-                .cloned()
+                .map(compact)
                 .collect();
 
             if filtered.is_empty() {
@@ -259,7 +385,7 @@ fn update_snapshot(
             if parsed.kind() == Some(METADATA) && snapshot.contains_key(&id) {
                 partial_metadata.insert(id);
             }
-            snapshot.insert(id, object.clone());
+            snapshot.insert(id, compact(object));
         }
     }
 }
@@ -449,5 +575,132 @@ mod tests {
         update_snapshot(&mut snapshot, &mut partial_metadata, &[removed_metadata]);
         assert!(!partial_metadata.contains(&3));
         assert!(initial_batch(&snapshot, Some(&partial_metadata)).is_empty());
+    }
+
+    #[test]
+    fn snapshot_prunes_unused_node_link_and_metadata_fields() {
+        let raw_node = json::parse(
+            r#"{
+                "id": 10,
+                "type": "PipeWire:Interface:Node",
+                "version": 3,
+                "permissions": ["r", "w", "x"],
+                "info": {
+                    "max-input-ports": 2,
+                    "state": "running",
+                    "props": {
+                        "object.serial": 1010,
+                        "media.class": "Audio/Sink",
+                        "node.name": "alsa_output.pci",
+                        "node.description": "Speakers",
+                        "application.name": "Firefox",
+                        "media.name": "Music",
+                        "stream.monitor": false,
+                        "alsa.card_name": "Huge Unused Vendor String",
+                        "api.alsa.pcm.stream": "playback"
+                    },
+                    "params": {
+                        "EnumFormat": [{"mediaType": "audio", "rates": [44100, 48000, 96000]}],
+                        "Props": [
+                            {"volume": 1.0},
+                            {"channelVolumes": [0.5, 0.5], "mute": true, "softMute": false}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let raw_link = json::parse(
+            r#"{
+                "id": 20,
+                "type": "PipeWire:Interface:Link",
+                "info": {
+                    "state": "active",
+                    "output-node-id": 5,
+                    "input-node-id": 6,
+                    "output-port-id": 50,
+                    "input-port-id": 60,
+                    "format": {"mediaType": "audio"}
+                }
+            }"#,
+        )
+        .unwrap();
+        let raw_meta = json::parse(
+            r#"{
+                "id": 30,
+                "type": "PipeWire:Interface:Metadata",
+                "props": {"metadata.name": "default", "module.id": 4},
+                "metadata": [
+                    {"subject": 0, "key": "default.audio.sink", "type": "Spa:String:JSON", "value": {"name": "sink1"}},
+                    {"subject": 0, "key": "unrelated.key", "value": "drop-me"},
+                    {"subject": 42, "key": "target.object", "value": "1010"},
+                    {"subject": 42, "key": "other.prop", "value": "drop-me-too"}
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let mut snapshot = HashMap::new();
+        let mut partial_metadata = HashSet::new();
+        update_snapshot(
+            &mut snapshot,
+            &mut partial_metadata,
+            &[raw_node, raw_link, raw_meta],
+        );
+
+        let node = snapshot.get(&10).unwrap();
+        let parsed = Object(node);
+        assert_eq!(parsed.id(), Some(10));
+        assert_eq!(parsed.serial(), Some(1010));
+        assert_eq!(parsed.prop("media.class"), Some("Audio/Sink"));
+        assert_eq!(parsed.prop("node.description"), Some("Speakers"));
+        assert!(parsed.prop("alsa.card_name").is_none());
+        let info = parsed.info().unwrap();
+        assert!(info.get("max-input-ports").is_none());
+        assert!(info.get("params").unwrap().get("EnumFormat").is_none());
+        let props_param = info
+            .get("params")
+            .unwrap()
+            .get("Props")
+            .and_then(json::array)
+            .unwrap();
+        assert_eq!(props_param.len(), 1);
+        assert!(props_param[0].get("channelVolumes").is_some());
+        assert_eq!(props_param[0].get("mute").and_then(Json::as_bool), Some(true));
+        assert!(props_param[0].get("softMute").is_none());
+
+        let link = snapshot.get(&20).unwrap();
+        let parsed_link = Object(link);
+        let link_info = parsed_link.info().unwrap();
+        assert_eq!(link_info.get("state").and_then(Json::as_str), Some("active"));
+        assert_eq!(
+            link_info.get("output-node-id").and_then(Json::as_u64),
+            Some(5)
+        );
+        assert_eq!(
+            link_info.get("input-node-id").and_then(Json::as_u64),
+            Some(6)
+        );
+        assert!(link_info.get("output-port-id").is_none());
+        assert!(link_info.get("format").is_none());
+
+        let meta = snapshot.get(&30).unwrap();
+        assert_eq!(
+            meta.get("props")
+                .and_then(|p| p.get("metadata.name"))
+                .and_then(Json::as_str),
+            Some("default")
+        );
+        assert!(meta.get("props").unwrap().get("module.id").is_none());
+        let entries = meta.get("metadata").and_then(json::array).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0].get("key").and_then(Json::as_str),
+            Some("default.audio.sink")
+        );
+        assert_eq!(
+            entries[1].get("key").and_then(Json::as_str),
+            Some("target.object")
+        );
     }
 }

@@ -14,12 +14,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kanade_runtime::{MutexExt, service::Service};
 
-use super::{Clipboard, Content, Entry};
+use super::{Clipboard, Content, Entry, ImageBytes};
 use crate::atomic::{self, Mode, Staged};
 use crate::supervise;
 
@@ -194,7 +194,7 @@ pub fn path(id: u64) -> Option<PathBuf> {
 struct Job {
     id: u64,
     mime: String,
-    bytes: Arc<[u8]>,
+    bytes: ImageBytes,
 }
 
 #[derive(Default)]
@@ -277,7 +277,7 @@ pub fn request(entry: &Entry) {
     let sent = jobs.send(Job {
         id: entry.id,
         mime: mime.clone(),
-        bytes: Arc::clone(bytes),
+        bytes: bytes.clone(),
     });
 
     if sent.is_err() {
@@ -326,7 +326,17 @@ fn make(Job { id, mime, bytes }: Job) {
         return;
     };
 
-    let staged = match dir.stage(&path, &bytes) {
+    let raw = match bytes.load() {
+        Ok(raw) => raw,
+        Err(error) => {
+            failed(id, error);
+            WORK.locked().pending.remove(&id);
+
+            return;
+        }
+    };
+
+    let staged = match dir.stage(&path, &raw) {
         Ok(staged) => staged,
         Err(error) => {
             failed(id, error);
@@ -527,7 +537,7 @@ mod tests {
         let write_all = |clipboard: &Clipboard| {
             for entry in clipboard.entries() {
                 if let Content::Image { mime, bytes } = &entry.content {
-                    write(&dir, entry.id, mime, bytes);
+                    write(&dir, entry.id, mime, &bytes.load().unwrap());
                 }
             }
         };
