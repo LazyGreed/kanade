@@ -471,6 +471,39 @@ fn removed_finish_and_refraction_are_migrated() {
 }
 
 #[test]
+fn output_migration_uses_the_file_version_and_preserves_validation_lines() {
+    let text = "schema_version = 5
+appearance.finish = 'paper'
+[output.'DP.1'.appearance]
+finish = 'liquid-glass'
+refraction = true";
+    let (config, problems) = one(text);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(config.appearance.finish, Finish::Paper);
+    assert_eq!(config.on("DP.1").appearance.finish, Finish::Mono);
+
+    let (version, table) = versioned_table(text).unwrap();
+    assert_eq!(version, 5);
+    let appearance = &table["output"]["DP.1"]["appearance"];
+    assert_eq!(appearance["finish"].as_str(), Some("mono"));
+    assert!(appearance.get("refraction").is_none());
+
+    let current = text.replace(
+        "schema_version = 5",
+        &format!("schema_version = {SCHEMA_VERSION}"),
+    );
+    let (config, problems) = one(&current);
+    assert_eq!(config.on("DP.1").appearance.finish, Finish::Paper);
+    assert_eq!(problems.iter().map(|p| p.0).collect::<Vec<_>>(), [4, 5]);
+    let alias = current.replace("liquid-glass", "tinted-solid");
+    let table = settings_table(&alias).unwrap();
+    assert_eq!(
+        table["output"]["DP.1"]["appearance"]["finish"].as_str(),
+        Some("mono")
+    );
+}
+
+#[test]
 fn custom_spring_is_order_independent_and_preserves_preset_timing() {
     for text in [
         "appearance.motion = 'custom'\nanimation.damping = 86",
@@ -1996,6 +2029,41 @@ fn the_registry_names_each_setting_once() {
                 && !key.starts_with("output.")
         );
     }
+}
+
+#[test]
+fn broken_links_and_disappearing_layers_report_reload_errors() {
+    use std::os::unix::fs::symlink;
+
+    let dir = env::temp_dir().join(format!("kanade-config-links-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let link = dir.join("theme.toml");
+    let target = dir.join("theme");
+    symlink(&target, &link).unwrap();
+    let mut problems = Vec::new();
+    assert!(!absent(&link));
+    assert!(tomls(&dir, &mut problems).is_empty());
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("theme.toml"));
+
+    problems.clear();
+    fs::write(&target, "clock = '12h'").unwrap();
+    let paths = tomls(&dir, &mut problems);
+    let (config, applied) = layers_at(&paths, None, &mut problems);
+    assert!(problems.is_empty());
+    assert_eq!(config.clock, Hours::Twelve);
+    assert_eq!(applied, [link.clone()]);
+
+    fs::remove_file(&link).unwrap();
+    let (_, applied) = layers_at(&paths, None, &mut problems);
+    assert!(applied.is_empty());
+    assert_eq!(problems.len(), 1);
+    assert!(problems[0].contains("theme.toml"));
+    problems.clear();
+    assert!(absent(&link));
+    assert!(tomls(&dir, &mut problems).is_empty());
+    assert!(problems.is_empty());
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
