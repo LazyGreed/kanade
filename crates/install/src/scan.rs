@@ -22,11 +22,11 @@ pub fn scan() -> Scan {
     let mut lines = Vec::new();
     let mut refusal = Vec::new();
 
-    if command_exists("pacman") {
+    let has_pacman = command_exists("pacman");
+    if has_pacman {
         lines.push("pacman: found".to_string());
     } else {
         lines.push("pacman: missing".to_string());
-        refusal.push(NO_PACMAN.to_string());
     }
 
     let helper = if command_exists("paru") {
@@ -46,11 +46,7 @@ pub fn scan() -> Scan {
 
     let machine = uname_m();
     lines.push(format!("machine: {machine}"));
-    if machine != "x86_64" {
-        refusal.push(format!(
-            "failed: this machine is {machine}, Kanade's install binary is x86_64 only"
-        ));
-    }
+    refusal.extend(scan_refusals(has_pacman, &machine));
 
     if command_exists("niri") {
         lines.push("niri: on PATH".to_string());
@@ -204,4 +200,29 @@ pub fn quit_code(scan: &Scan) -> i32 {
 
 pub fn stdio_is_tty() -> bool {
     io::IsTerminal::is_terminal(&io::stdin())
+}
+
+fn scan_refusals(has_pacman: bool, _machine: &str) -> Vec<String> {
+    let mut refusal = Vec::new();
+    if !has_pacman {
+        refusal.push(NO_PACMAN.to_string());
+    }
+    refusal
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NO_PACMAN, scan_refusals};
+
+    #[test]
+    fn allows_non_x86_64_linux_hosts_when_pacman_is_present() {
+        assert!(scan_refusals(true, "x86_64").is_empty());
+        assert!(scan_refusals(true, "aarch64").is_empty());
+        assert!(scan_refusals(true, "riscv64").is_empty());
+    }
+
+    #[test]
+    fn refuses_when_pacman_is_missing() {
+        assert_eq!(scan_refusals(false, "aarch64"), vec![NO_PACMAN.to_string()]);
+    }
 }

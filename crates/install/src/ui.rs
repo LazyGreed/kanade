@@ -351,7 +351,7 @@ fn plan_lines(ui: &Ui<'_>, width: u16) -> Vec<Line<'static>> {
     if ui.scan.helper == "none" {
         lines.extend(
             wrap_text(
-                "No helper found; pacman installs paru first, then paru installs packages.",
+                "No AUR helper (paru or yay) found; install paru or yay before running the script.",
                 width,
             )
             .into_iter()
