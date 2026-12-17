@@ -86,6 +86,12 @@ pub(crate) fn drain() {
     }
 }
 
+// Clear submission tracking state after full device teardown so a future device starts clean.
+pub(super) fn reset() {
+    LATEST.with_borrow_mut(Option::take);
+    PENDING.set(0);
+}
+
 impl super::Gpu {
     // a frame was sent, and presenting it committed it; this window's previous frame becomes eligible to retire
     pub(super) fn note_submitted(&mut self, submission: SubmissionIndex) {

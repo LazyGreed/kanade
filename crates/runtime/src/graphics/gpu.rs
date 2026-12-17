@@ -45,7 +45,7 @@ use shader::Shader;
 use shared::Shared;
 
 pub(crate) use drain::{after_frame, drain};
-pub(crate) use shared::release_pool;
+pub(crate) use shared::{is_active, release_pool, teardown_device};
 
 /*
  * the only part of the runtime that knows how drawing is done,

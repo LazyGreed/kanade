@@ -1,5 +1,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::FrameCallbackData;
@@ -7,7 +9,8 @@ use wayland_client::{Proxy, backend::ObjectId};
 
 use crate::clock;
 use crate::frame;
-use crate::graphics::{Gpu, Renderer};
+use crate::graphics::cpu::{self, CpuBackend};
+use crate::graphics::{Command, Gpu, Renderer};
 use crate::timing::{self, Timing};
 
 use super::surface::{Content, OpenWindow, View};
@@ -36,6 +39,22 @@ fn needs_callback(input: bool, moving: bool, pending: bool) -> bool {
 
 fn needs_commit(presented: bool, request: bool, changed: bool) -> bool {
     !presented && (request || changed)
+}
+
+fn force_gpu_from_env(value: Option<&OsStr>) -> bool {
+    matches!(
+        value.and_then(OsStr::to_str),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+fn force_gpu() -> bool {
+    static FORCE_GPU: OnceLock<bool> = OnceLock::new();
+    *FORCE_GPU.get_or_init(|| force_gpu_from_env(std::env::var_os("KANADE_FORCE_GPU").as_deref()))
+}
+
+fn should_use_cpu(commands: &[Command], force_gpu: bool) -> bool {
+    !force_gpu && cpu::can_render(commands)
 }
 
 pub(super) enum Clear {
@@ -360,7 +379,7 @@ impl OpenWindow {
         if commands.is_empty() && (self.viewport.is_some() || (self.width == 1 && self.height == 1))
         {
             let size = (self.width as i32, self.height as i32);
-            if self.gpu.is_none() && self.hidden_size == Some(size) {
+            if self.gpu.is_none() && self.cpu.is_none() && self.hidden_size == Some(size) {
                 return (false, None);
             }
 
@@ -375,6 +394,7 @@ impl OpenWindow {
                     // The coalesced visit wake releases its pool and trims the heap once.
                     crate::memory::release_visit();
                 }
+                self.cpu = None;
 
                 if self.attach_hidden_buffer(size.0, size.1) {
                     return (true, hidden_wait);
@@ -382,9 +402,45 @@ impl OpenWindow {
             }
         }
 
-        self.hidden_size = None;
+        let was_hidden = self.hidden_size.take().is_some();
+
+        if should_use_cpu(&commands, force_gpu()) {
+            // Flicker-free Gpu -> Cpu handoff: retire Vulkan WSI (VkSwapchainKHR + VkSurfaceKHR)
+            // without committing an intermediate 1x1 buffer, then atomically commit the new wl_shm buffer.
+            let retired_gpu = if let Some(gpu) = self.gpu.take() {
+                hidden_wait = gpu.retire_for_hidden_buffer();
+                crate::memory::release_visit();
+                true
+            } else {
+                false
+            };
+
+            let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
+            let cpu = self.cpu.get_or_insert_with(CpuBackend::new);
+            if was_hidden || retired_gpu {
+                cpu.invalidate();
+            }
+
+            match cpu.present(
+                &self.shm,
+                self.role.wl_surface(),
+                buffer_width,
+                buffer_height,
+                self.scale * self.ui_scale,
+                &commands,
+            ) {
+                Ok(presented) => return (presented, hidden_wait),
+                Err(error) => {
+                    eprintln!("kanade: cpu present failed ({name}): {error}, falling back to gpu");
+                    self.cpu = None;
+                }
+            }
+        }
+
         let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
 
+        // Flicker-free Cpu -> Gpu handoff: keep the last wl_shm buffer displayed while Gpu
+        // initializes and presents the first dmabuf, then drop the CPU shm pool immediately.
         let display = self.connection.backend().display_ptr().cast();
         let surface = self.role.wl_surface().id().as_ptr().cast();
         let gpu = self.gpu.get_or_insert_with(|| Gpu::new(display, surface));
@@ -401,6 +457,7 @@ impl OpenWindow {
         if submitted {
             gpu.finish_spares();
         }
+        self.cpu = None;
         (submitted, hidden_wait)
     }
 
@@ -413,6 +470,7 @@ impl OpenWindow {
 
         if self.gpu.is_none() {
             return if self.attach_hidden_buffer(1, 1) {
+                self.cpu = None;
                 Clear::Buffer
             } else {
                 Clear::Skipped
@@ -501,7 +559,84 @@ pub(super) fn to_real_pixels(size: u32, scale: f32) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{ObjectId, needs_callback, needs_commit, queue_input, take_input};
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use crate::graphics::cpu::CpuBackend;
+    use crate::graphics::image::Bitmap;
+    use crate::graphics::{Area, Color, Command, Corners, Transform};
+
+    use super::{
+        ObjectId, force_gpu_from_env, needs_callback, needs_commit, queue_input, should_use_cpu,
+        take_input,
+    };
+
+    #[test]
+    fn force_gpu_env_parsing_respects_truthy_values_only() {
+        assert!(!force_gpu_from_env(None));
+        assert!(!force_gpu_from_env(Some(OsStr::new(""))));
+        assert!(!force_gpu_from_env(Some(OsStr::new("0"))));
+        assert!(!force_gpu_from_env(Some(OsStr::new("false"))));
+        assert!(force_gpu_from_env(Some(OsStr::new("1"))));
+        assert!(force_gpu_from_env(Some(OsStr::new("true"))));
+        assert!(force_gpu_from_env(Some(OsStr::new("TRUE"))));
+        assert!(force_gpu_from_env(Some(OsStr::new("yes"))));
+        assert!(force_gpu_from_env(Some(OsStr::new("YES"))));
+    }
+
+    #[test]
+    fn cpu_routing_respects_can_render_and_force_gpu_override() {
+        let ui_commands = vec![Command::Rectangle {
+            area: Area::new(0.0, 0.0, 120.0, 40.0),
+            radius: Corners::from(12.0),
+            transform: Transform::IDENTITY,
+            color: Color::WHITE,
+        }];
+        assert!(should_use_cpu(&ui_commands, false));
+        assert!(!should_use_cpu(&ui_commands, true));
+
+        let img = Arc::new(Bitmap::empty());
+        let transition_img =
+            crate::Image::transition(img.clone(), img, "ripple", 0.5, (0.5, 0.5));
+        let Some(crate::style::Picture::Transition(frame)) = transition_img.picture else {
+            panic!("expected transition");
+        };
+        let transition_commands = vec![Command::Transition {
+            frame,
+            area: Area::new(0.0, 0.0, 1920.0, 1080.0),
+            radius: Corners::default(),
+            transform: Transform::IDENTITY,
+        }];
+        assert!(!should_use_cpu(&transition_commands, false));
+        assert!(!should_use_cpu(&transition_commands, true));
+
+        let custom_shader = vec![Command::Shader {
+            shader: PathBuf::from("/nonexistent/custom_user_shader.wgsl"),
+            values: vec![],
+            area: Area::new(0.0, 0.0, 64.0, 64.0),
+            path: None,
+            transform: Transform::IDENTITY,
+        }];
+        assert!(!should_use_cpu(&custom_shader, false));
+    }
+
+    #[test]
+    fn cpu_backend_slot_drops_and_recreates_cleanly() {
+        let mut slot: Option<CpuBackend> = None;
+        let cpu = slot.get_or_insert_with(CpuBackend::new);
+        cpu.invalidate();
+        assert!(slot.is_some());
+
+        // Simulates hide() / Cpu -> Gpu handoff freeing wl_shm pool memory.
+        assert!(slot.take().is_some());
+        assert!(slot.is_none());
+
+        // Simulates later Gpu -> Cpu handoff recreating CpuBackend fresh.
+        let cpu = slot.get_or_insert_with(CpuBackend::new);
+        cpu.invalidate();
+        assert!(slot.is_some());
+    }
 
     #[test]
     fn skipped_input_frame_still_commits_its_callback() {

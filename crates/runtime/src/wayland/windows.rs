@@ -1,3 +1,4 @@
+use smithay_client_toolkit::shm::Shm;
 use wayland_client::Proxy;
 use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 
@@ -93,6 +94,8 @@ impl WaylandState {
             on_lost: None,
 
             gpu: None,
+            cpu: None,
+            shm: Shm::from(self.shm.wl_shm().clone()),
             hidden_buffer: None,
             hidden_size: None,
 
@@ -238,6 +241,10 @@ impl WaylandState {
             .filter_map(|window| window.gpu.as_mut())
     }
 
+    pub(super) fn has_live_gpu(&self) -> bool {
+        self.windows.iter().any(|window| window.gpu.is_some())
+    }
+
     pub fn close(&mut self, surface: &WlSurface) {
         // a window that is gone takes the keyboard with it, whether or not the compositor says so
         self.forget_focus(surface);
@@ -271,12 +278,16 @@ impl WaylandState {
             self.running = false;
         }
 
-        // the window's gpu is already dropped; the shared pool is what a larger target left behind
-        if normal {
+        // the window's gpu is already dropped; tear down Vulkan if no live GPU windows remain,
+        // otherwise release the shared pool for normal windows that left a larger target behind
+        if had_gpu && !self.has_live_gpu() {
+            crate::graphics::teardown_gpu_if_unused();
+            crate::allocator::trim_heap();
+        } else if normal {
             crate::graphics::release_pool();
             crate::allocator::trim_heap();
         }
-        if normal || output_bound {
+        if normal || output_bound || had_gpu {
             crate::memory::release_visit();
         }
     }
