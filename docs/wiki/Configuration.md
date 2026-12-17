@@ -31,7 +31,9 @@ Later layers win. Kanade merges tables by key and replaces lists in full.
 2. It reads nonhidden `*.toml` files in the config directory in alphabetical order. For example, `config.toml` overrides `10-theme.toml`.
 3. It applies `$XDG_STATE_HOME/kanade/settings.toml` (normally `~/.local/state/kanade/settings.toml`). Settings, shell controls and commands such as `kanade config set` and `kanade module enable` write overrides here. They leave your Kanade config files alone.
 
-If Kanade starts with a broken file, it skips unreadable or malformed files and ignores invalid keys. Earlier values still apply. Once Kanade is running, a reload error leaves **all** current settings in place.
+Set `schema_version` at the top of a file, before any table headers. Kanade assumes version 1 when you omit it. It migrates older settings in memory, including per-output overrides. For example, version 5 maps `finish = "liquid-glass"` to `"mono"` and drops `refraction`. An invalid or unsupported version rejects the whole file.
+
+At startup Kanade skips unreadable or malformed files and ignores invalid keys. Earlier values still apply. Once Kanade is running, a reload error leaves **all** current settings in place. This includes a broken symlink or a file that disappears between discovery and reading. Fix the link or remove it, then save again.
 
 Use `kanade status` for the last successful load, errors and pending restarts. `kanade config validate` checks all layers without applying them. For editor completion, `kanade config schema` prints JSON Schema.
 

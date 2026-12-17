@@ -191,7 +191,6 @@ pub(super) fn layers_at(
     for path in files {
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => {
                 problems.push(format!("{} unreadable, skipped: {error}", path.display()));
                 continue;
@@ -259,7 +258,7 @@ pub(super) fn files(
         .unwrap_or_default();
 
     if settings {
-        files.extend(settings_path(home));
+        files.extend(settings_path(home).filter(|path| !absent(path)));
     }
 
     files
@@ -273,22 +272,44 @@ pub fn base(variable: &str, default: &str, home: Option<&str>) -> Option<PathBuf
         .or_else(|| home.map(|home| Path::new(home).join(default)))
 }
 
+// A dangling symlink is a configured layer whose target failed to load.
+pub(super) fn absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(error) if error.kind() == io::ErrorKind::NotFound)
+}
+
 // the `*.toml` files in a directory by name, leaving out hidden ones; no directory is no files
 pub(super) fn tomls(dir: &Path, problems: &mut Vec<String>) -> Vec<PathBuf> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && absent(dir) => return Vec::new(),
         Err(error) => {
             problems.push(format!("{} unreadable, skipped: {error}", dir.display()));
             return Vec::new();
         }
     };
 
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.file_name().is_some_and(layer_name) && path.is_file())
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                problems.push(format!(
+                    "{} unreadable entry, skipped: {error}",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
+        if !layer_name(&entry.file_name()) {
+            continue;
+        }
+        let path = entry.path();
+        match path.metadata() {
+            Ok(metadata) if metadata.is_file() => files.push(path),
+            Ok(_) => (),
+            Err(error) => problems.push(format!("{} unreadable, skipped: {error}", path.display())),
+        }
+    }
 
     files.sort();
     files
