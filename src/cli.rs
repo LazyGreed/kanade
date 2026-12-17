@@ -314,24 +314,32 @@ preset import <file>
     ),
     (
         "scene",
-        "Save and restore window placements in this compositor session",
+        "Save window placements for this session or create reusable app templates",
         "scene save <name>
 scene preview <name>
 scene restore <name>
 scene organize <name> [--apply]
+scene template-save <name> <id.desktop>...
+scene template <name> [--apply]
   preview: show which windows would move without moving them
   organize: preview the scene and include new windows of apps saved on a single workspace
-  --apply: move the windows shown by organize",
+  template-save: save or replace a template using one open window per desktop ID
+  template: preview which apps would launch and which windows would move
+  --apply: move windows for organize or template, launching missing apps for template",
     ),
     (
         "snapshot",
         "Save and restore local desktop settings, layouts and rules",
         "snapshot save <name>
 snapshot create <name>
+snapshot export <name> <file>
+snapshot import <file> <name>
 snapshot preview <name>
 snapshot restore <name> [--dry-run]
 snapshot rollback <name> [--dry-run]
   save, create: save a new snapshot under an unused name
+  export: write a saved snapshot to a new private JSON file
+  import: save a private JSON file as a new snapshot without applying it
   preview, --dry-run: list files to create, replace or remove without changing them
   restore, rollback: save an undo snapshot before applying changes, then restart Kanade manually",
     ),
@@ -1708,6 +1716,10 @@ mod tests {
         let commands = commands();
         for (name, form) in [
             ("scene", "organize <name> [--apply]"),
+            ("scene", "template-save <name> <id.desktop>..."),
+            ("scene", "template <name> [--apply]"),
+            ("snapshot", "export <name> <file>"),
+            ("snapshot", "import <file> <name>"),
             ("snapshot", "save <name>"),
             ("snapshot", "create <name>"),
             ("snapshot", "preview <name>"),
