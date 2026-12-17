@@ -232,13 +232,10 @@ impl WaylandState {
         }
     }
 
-    // drop retained spare textures across open windows before polling the GPU pool
-    pub(crate) fn release_gpu_spares(&mut self) {
-        for window in &mut self.windows {
-            if let Some(gpu) = &mut window.gpu {
-                gpu.release_spares();
-            }
-        }
+    pub(super) fn window_gpus(&mut self) -> impl Iterator<Item = &mut crate::graphics::Gpu> {
+        self.windows
+            .iter_mut()
+            .filter_map(|window| window.gpu.as_mut())
     }
 
     pub fn close(&mut self, surface: &WlSurface) {
