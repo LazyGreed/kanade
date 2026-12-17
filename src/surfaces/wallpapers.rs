@@ -579,7 +579,7 @@ fn request_poster(path: Option<PathBuf>) {
                     };
                     path
                 };
-                let failed = wallpaper_moving::still(&path).is_err();
+                let failed = wallpaper_moving::preview_still(&path).is_err();
                 let mut poster = Poster::write();
                 if poster.finish(&path, failed) {
                     return;

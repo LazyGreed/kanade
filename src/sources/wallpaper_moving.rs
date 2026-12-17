@@ -147,6 +147,13 @@ pub fn still(path: &Path) -> Result<PathBuf, String> {
     poster::make(path)
 }
 
+pub(crate) fn preview_still(path: &Path) -> Result<PathBuf, String> {
+    if !moving(path) {
+        return Ok(path.to_owned());
+    }
+    poster::preview(path)
+}
+
 // the poster of `path` if one is already cached, none for a still or before one is made: for a
 // preview, which must not wait on a decode. The bytes decide, as they do for what draws it, so a
 // video is not missed for an unusual name
