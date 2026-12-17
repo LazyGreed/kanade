@@ -331,7 +331,20 @@ pub fn fit(query: &str, name: &str) -> Option<Fit> {
         return Some(Fit::Prefix);
     }
 
-    match_score(&query, name)?;
+    if match_score(&query, name).is_none() {
+        // A file provider passes the full basename. An explicit extension must match.
+        let (stem, extension) = name_lowered.rsplit_once('.')?;
+        if stem.is_empty() || extension.is_empty() || !extension.chars().all(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let term = match query.rsplit_once('.') {
+            Some((term, suffix)) if suffix == extension => term,
+            Some(_) => return None,
+            None => &query,
+        };
+        return typo(term, stem);
+    }
 
     if name_lowered.starts_with(&classified) {
         return Some(Fit::Prefix);
@@ -373,19 +386,31 @@ fn compared(text: &str) -> Vec<char> {
  * literal: only the same digit answers one.
  */
 pub fn typo(query: &str, name: &str) -> Option<Fit> {
+    let single_word = query.chars().all(char::is_alphanumeric);
     let query = compared(query);
-    let name = compared(name);
     let budget = typo_budget(query.len())?;
-
-    let (Some(first), Some(named)) = (query.first(), name.first()) else {
-        return None;
+    let close = |candidate: &[char]| {
+        query.first() == candidate.first()
+            && query.len().abs_diff(candidate.len()) <= budget
+            && alignment(&query, candidate, budget).is_some_and(|distance| distance > 0)
     };
-    if first != named {
+    let folded = folded(name);
+    let full: Vec<_> = folded.chars().filter(|ch| ch.is_alphanumeric()).collect();
+    if close(&full) {
+        return Some(Fit::Typo);
+    }
+    // Match a complete word in longer labels such as “New Private Window”.
+    if !single_word || full.len() <= query.len() {
         return None;
     }
-
-    let distance = alignment(&query, &name, budget)?;
-    (distance > 0).then_some(Fit::Typo)
+    folded
+        .split(|ch: char| !ch.is_alphanumeric())
+        .any(|word| {
+            word.len() < folded.len()
+                && word.starts_with(query[0])
+                && close(&word.chars().collect::<Vec<_>>())
+        })
+        .then_some(Fit::Typo)
 }
 
 // `fit`, then a typo of the name alone, for a provider whose only haystack is the name
@@ -514,6 +539,21 @@ mod tests {
         // a character the name does not have still ends the match
         assert_eq!(match_score("f b", "Firefox"), None);
         assert_eq!(fit("f b", "Firefox"), None);
+    }
+
+    #[test]
+    fn corrections_match_words_and_preserve_explicit_extensions() {
+        assert_eq!(fit_or_typo("fierfox", "Mozilla Firefox"), Some(Fit::Typo));
+        assert_eq!(
+            fit_or_typo("appearnace", "Appearance settings"),
+            Some(Fit::Typo)
+        );
+        assert_eq!(fit("repotr", "Quarterly Report.pdf"), Some(Fit::Typo));
+        assert_eq!(fit("repotr.PDF", "Report.pdf"), Some(Fit::Typo));
+        assert_eq!(fit("repotr.txt", "Report.pdf"), None);
+        assert_eq!(fit("repotr2", "Report3.pdf"), None);
+        assert_eq!(fit("rpt", "Rat.pdf"), None);
+        assert_eq!(fit("report", "Report.pdf"), Some(Fit::Prefix));
     }
 
     // a typo is one edit from four to seven alphanumeric characters, two from eight, and never a
