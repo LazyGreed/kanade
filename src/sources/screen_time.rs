@@ -3,7 +3,7 @@
 //! writes the private state file and posts the limit Transient. The draw thread only reads the
 //! Service.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,6 +24,7 @@ use crate::supervise;
 // kept days, and apps in one day; past that the oldest day and the smallest app go
 const DAYS: usize = 7;
 const APPS: usize = 48;
+pub(crate) const MAX_EXCLUDED: usize = 48;
 
 // an app id and a title, cut so a window cannot grow the file
 const ID: usize = 128;
@@ -80,6 +81,7 @@ pub struct Row {
 pub struct ScreenTime {
     pub paused: bool,
     pub unsaved: bool,
+    pub excluded: BTreeSet<String>,
     pub history: Vec<(NaiveDate, Vec<Row>)>,
     pub total: u64,
     pub rows: Vec<Row>,
@@ -101,6 +103,7 @@ impl Service for ScreenTime {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct Ledger {
     days: Vec<Day>,
+    excluded: BTreeSet<String>,
     windows: BTreeMap<u64, Win>,
     open: Option<Open>,
 
@@ -120,6 +123,11 @@ pub enum Control {
 enum Note {
     Apps(AppHeard),
     Control(Control),
+    Exclude(String, bool),
+}
+
+pub(crate) fn exclude(id: String, excluded: bool) {
+    enqueue(Note::Exclude(id, excluded));
 }
 
 pub fn control(action: Control) {
@@ -286,7 +294,11 @@ fn read_file(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn save(path: &Path, ledger: &Ledger, titles: bool) -> bool {
-    if let Err(error) = atomic::write(path, ledger.encode(titles).as_bytes(), Mode::Private) {
+    let encoded = ledger.encode(titles);
+    if encoded.len() > FILE_MOST {
+        return false;
+    }
+    if let Err(error) = atomic::write(path, encoded.as_bytes(), Mode::Private) {
         eprintln!("kanade: screen time: not written ({error})");
         return false;
     }
@@ -351,11 +363,15 @@ fn title_of(raw: Option<&str>, titles: bool) -> Option<String> {
     (!title.is_empty()).then(|| title.to_owned())
 }
 
-fn win_of(window: &AppWindow, titles: bool) -> Win {
+fn win_of(window: &AppWindow, titles: bool, excluded: &BTreeSet<String>) -> Win {
+    let app_id = app_id(window.app_id.as_deref());
     Win {
         id: window.id,
-        app_id: app_id(window.app_id.as_deref()),
-        title: title_of(window.title.as_deref(), titles),
+        title: title_of(
+            window.title.as_deref(),
+            titles && !excluded.contains(&app_id),
+        ),
+        app_id,
     }
 }
 
@@ -375,6 +391,26 @@ impl Ledger {
         for note in notes {
             match note {
                 Note::Apps(event) => fire |= self.note(event, now, titles, limit, &date_of),
+                Note::Exclude(id, excluded) => {
+                    if excluded {
+                        if self.excluded.len() >= MAX_EXCLUDED || !self.excluded.insert(id.clone())
+                        {
+                            continue;
+                        }
+                        self.purge_excluded();
+                        for win in self.windows.values_mut().filter(|win| win.app_id == id) {
+                            win.title = None;
+                        }
+                        if self.seconds(date_of(now)) < limit && fire {
+                            self.fired = None;
+                            fire = false;
+                        }
+                    } else if !self.excluded.remove(&id) {
+                        continue;
+                    }
+                    self.focus(self.focused, now, &date_of);
+                    self.dirty = true;
+                }
                 Note::Control(action) => {
                     if matches!(action, Control::Clear) {
                         fire = false;
@@ -384,6 +420,13 @@ impl Ledger {
             }
         }
         fire
+    }
+
+    fn purge_excluded(&mut self) {
+        for day in &mut self.days {
+            day.apps.retain(|app| !self.excluded.contains(&app.id));
+        }
+        self.days.retain(|day| !day.apps.is_empty());
     }
 
     fn control(
@@ -435,7 +478,7 @@ impl Ledger {
 
                 self.windows = windows
                     .iter()
-                    .map(|window| (window.id, win_of(window, collect_titles)))
+                    .map(|window| (window.id, win_of(window, collect_titles, &self.excluded)))
                     .collect();
                 self.focused = focused;
                 self.focus(focused, now, &date_of);
@@ -446,7 +489,8 @@ impl Ledger {
                 if window.focused {
                     self.focused = Some(id);
                 }
-                self.windows.insert(id, win_of(&window, collect_titles));
+                self.windows
+                    .insert(id, win_of(&window, collect_titles, &self.excluded));
                 if window.focused || self.focused == Some(id) {
                     self.focus(self.focused, now, &date_of);
                 }
@@ -482,7 +526,10 @@ impl Ledger {
         if self.paused {
             return;
         }
-        let next = id.and_then(|id| self.windows.get(&id)).cloned();
+        let next = id
+            .and_then(|id| self.windows.get(&id))
+            .filter(|win| !self.excluded.contains(&win.app_id))
+            .cloned();
 
         match next {
             Some(win) if self.open.as_ref().is_some_and(|open| open.id == win.app_id) => {
@@ -689,6 +736,7 @@ impl Ledger {
         ScreenTime {
             paused: self.paused,
             unsaved: self.dirty,
+            excluded: self.excluded.clone(),
             history: self
                 .days
                 .iter()
@@ -723,6 +771,10 @@ impl Ledger {
         let mut out = String::from("1\n");
         if self.paused {
             out.push_str("P 1\n");
+        }
+
+        for id in &self.excluded {
+            out.push_str(&format!("X {id}\n"));
         }
 
         for day in &self.days {
@@ -763,6 +815,11 @@ impl Ledger {
             let mut parts = line.splitn(2, ' ');
             match (parts.next(), parts.next()) {
                 (Some("P"), Some("1")) => ledger.paused = true,
+                (Some("X"), Some(id))
+                    if ledger.excluded.len() < MAX_EXCLUDED && app_id(Some(id)) == id =>
+                {
+                    ledger.excluded.insert(id.to_owned());
+                }
                 (Some("D"), Some(date)) => {
                     day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok();
                     if let Some(date) = day {
@@ -807,6 +864,7 @@ impl Ledger {
             }
         }
 
+        ledger.purge_excluded();
         ledger.days.sort_by_key(|day| day.date);
         while ledger.days.len() > DAYS {
             ledger.days.remove(0);
@@ -1123,6 +1181,75 @@ mod tests {
         ledger.control(Control::Pause(true), 63, 0, utc);
         ledger.control(Control::Clear, 64, 0, utc);
         assert_eq!(ledger.encode(true), "1\nP 1\n");
+    }
+
+    #[test]
+    fn exclusion_purges_history_and_stops_focus_until_restored() {
+        let mut ledger = Ledger::default();
+        ledger.add(utc(-1), "term", Some("private"), 40);
+        ledger.note(
+            AppHeard::All(vec![
+                window(1, "term", Some("private"), true),
+                window(2, "web", None, false),
+            ]),
+            0,
+            true,
+            10,
+            utc,
+        );
+        assert!(!ledger.batch(
+            vec![
+                Note::Apps(AppHeard::Focused(Some(1))),
+                Note::Exclude("term".into(), true)
+            ],
+            10,
+            true,
+            10,
+            utc
+        ));
+        assert!(ledger.open.is_none());
+        assert!(ledger.days.is_empty());
+        assert!(ledger.windows[&1].title.is_none());
+        assert_eq!(ledger.encode(true), "1\nX term\n");
+        let mut ledger = Ledger::decode(ledger.encode(true).as_bytes());
+        ledger.note(
+            AppHeard::Opened(window(1, "term", Some("private"), true)),
+            20,
+            true,
+            10,
+            utc,
+        );
+        assert!(ledger.windows[&1].title.is_none());
+        assert!(!ledger.account(60, 10, utc));
+        ledger.note(
+            AppHeard::Opened(window(2, "web", None, true)),
+            60,
+            true,
+            10,
+            utc,
+        );
+        ledger.note(AppHeard::Focused(Some(1)), 65, true, 10, utc);
+        assert_eq!(ledger.seconds(utc(0)), 5);
+        ledger.control(Control::Clear, 70, 10, utc);
+        assert!(ledger.snapshot(utc(0), true).excluded.contains("term"));
+        ledger.batch(vec![Note::Exclude("term".into(), false)], 90, true, 10, utc);
+        ledger.account(92, 10, utc);
+        assert_eq!(ledger.seconds(utc(0)), 2);
+        assert!(!ledger.encode(true).contains("private"));
+    }
+
+    #[test]
+    fn excluded_ids_are_bounded_and_override_stale_records() {
+        let mut data =
+            String::from("1\nD 2026-08-14\nA 4 app 0\nT app 0\tprivate\nX \nX bad\tid\n");
+        for i in 0..=MAX_EXCLUDED {
+            data.push_str(&format!("X app {i}\n"));
+        }
+        let ledger = Ledger::decode(data.as_bytes());
+        assert_eq!(ledger.excluded.len(), MAX_EXCLUDED);
+        assert!(ledger.excluded.contains("app 0"));
+        assert!(!ledger.excluded.contains(&format!("app {MAX_EXCLUDED}")));
+        assert!(ledger.days.is_empty());
     }
 
     #[test]
