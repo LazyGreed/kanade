@@ -859,6 +859,7 @@ fn every_key_is_in_the_registry() {
             .map(|setting| setting.key)
             .collect::<Vec<_>>(),
         [
+            "reduced_motion",
             "clock",
             "appearance.tone",
             "appearance.finish",
@@ -875,6 +876,8 @@ fn every_key_is_in_the_registry() {
             "appearance.gradient_angle",
             "appearance.noise",
             "appearance.ambient",
+            "animation.speed",
+            "appearance.motion",
             "appearance.scale",
             "island.layout",
             "bar.width",
@@ -1251,6 +1254,29 @@ fn the_interface_scale_routes_each_output_over_the_global_one() {
     );
 }
 
+#[test]
+fn motion_settings_parse_as_output_overrides() {
+    let (config, problems) = one(r#"
+        reduced_motion = false
+        animation.speed = 125
+        appearance.motion = "bouncy"
+        [output.eDP-1]
+        reduced_motion = true
+        animation.speed = 200
+        appearance.motion = "smooth"
+    "#);
+    assert!(problems.is_empty(), "{problems:?}");
+    // The runtime may override reduced motion from the environment.
+    assert_eq!(config.outputs["eDP-1"].values.island.motion, Mode::Reduced);
+    let local = config.on("eDP-1");
+    assert_eq!(local.animation_speed, 200);
+    assert_eq!(local.island.damping, Bounce::named("smooth").damping());
+    let other = config.on("DP-1");
+    assert_eq!(other.island.motion, Mode::Spring);
+    assert_eq!(other.animation_speed, 125);
+    assert_eq!(other.island.damping, Bounce::named("bouncy").damping());
+}
+
 // an override on every connected output hides the global Rest, and one on an absent output shows nowhere
 #[test]
 fn rests_follow_the_outputs_there_are() {
@@ -1275,7 +1301,7 @@ fn a_bad_output_key_keeps_what_is_below_and_says_where() {
     let second = r#"
 [output.eDP-1]
 clock = "13h"
-reduced_motion = true
+animation.damping = 86
 timings.hover = 90
 teleport = 1
 modules.media = false
@@ -1303,7 +1329,10 @@ HDMI-A-1 = "12h"
                 3,
                 "output.eDP-1.clock: expected \"24h\" or \"12h\", found \"13h\""
             ),
-            (4, "output.eDP-1.reduced_motion: cannot be set per output"),
+            (
+                4,
+                "output.eDP-1.animation.damping: cannot be set per output"
+            ),
             (5, "output.eDP-1.timings.hover: cannot be set per output"),
             (6, "unknown key output.eDP-1.teleport"),
             (7, "output.eDP-1.modules: cannot be set per output"),
