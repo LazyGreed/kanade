@@ -44,7 +44,22 @@ pub(super) enum Clear {
     Skipped,
 }
 
+pub(super) struct PrebuiltView {
+    pub started: Instant,
+    pub target: Instant,
+    pub viewed: Option<Instant>,
+    pub content: Content,
+    pub reads: crate::changes::Reads,
+}
+
 impl OpenWindow {
+    pub(super) fn after_frame(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.after_frame();
+        } else {
+            crate::graphics::after_frame();
+        }
+    }
     // whether the view drawn says the window is to be shown; a normal window always is
     pub(super) fn shown(&self, content: &Content) -> bool {
         let Content::Layer(window) = content else {
@@ -65,7 +80,10 @@ impl OpenWindow {
 
     // one frame: run the view, send its settings, draw it and show it
     pub fn redraw(&mut self) {
-        let started = Instant::now();
+        self.redraw_with(None);
+    }
+
+    pub(super) fn redraw_with(&mut self, prebuilt: Option<PrebuiltView>) {
         let input = take_input(self.role.wl_surface().id());
 
         // views and drawing work in the virtual space, the compositor's pixels over the UI scale
@@ -79,28 +97,42 @@ impl OpenWindow {
         };
         let (width, height) = (w as f32 / ui, h as f32 / ui);
 
-        /*
-         * one instant for the whole frame, moved to where this frame is likely to present:
-         * the views sample it rather than the frame callback's own arrival. A window that is
-         * hidden or unconfigured resets the clock, so no gap across that period teaches it
-         */
-        let unconfigured = self.width == 0 || self.height == 0;
-        let target = timing::sample(
-            &mut self.frame_clock,
-            started,
-            unconfigured,
-            self.frame_requested,
-        );
+        let trace = timing::enabled();
+        let (started, target, content, reads, viewed) = match prebuilt {
+            Some(prebuilt) => (
+                prebuilt.started,
+                prebuilt.target,
+                prebuilt.content,
+                prebuilt.reads,
+                prebuilt.viewed,
+            ),
+            None => {
+                let started = Instant::now();
 
-        clock::set(target);
+                /*
+                 * one instant for the whole frame, moved to where this frame is likely to present:
+                 * the views sample it rather than the frame callback's own arrival. A window that is
+                 * hidden or unconfigured resets the clock, so no gap across that period teaches it
+                 */
+                let unconfigured = self.width == 0 || self.height == 0;
+                let target = timing::sample(
+                    &mut self.frame_clock,
+                    started,
+                    unconfigured,
+                    self.frame_requested,
+                );
 
-        let (content, reads) = frame::run_view(|| self.view.run(), width, height);
+                clock::set(target);
+
+                let (content, reads) = frame::run_view(|| self.view.run(), width, height);
+                let viewed = trace.then(Instant::now);
+
+                (started, target, content, reads, viewed)
+            }
+        };
 
         // a later change to one of these services draws this window again
         self.reads = reads;
-
-        let trace = timing::enabled();
-        let viewed = trace.then(Instant::now);
 
         let name = content.name();
 
@@ -129,7 +161,7 @@ impl OpenWindow {
 
             if changed {
                 self.role.commit();
-                crate::graphics::after_frame();
+                self.after_frame();
             }
 
             return;
@@ -204,7 +236,7 @@ impl OpenWindow {
          */
         let shown = if presented {
             let shown = Instant::now();
-            crate::graphics::after_frame();
+            self.after_frame();
             crate::diagnostics::record(shown.duration_since(started));
             Some(shown)
         } else {

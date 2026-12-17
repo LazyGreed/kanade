@@ -45,6 +45,7 @@ impl Quads {
                 self.letter(
                     device,
                     queue,
+                    frame.atlas_used(),
                     letter.face,
                     letter.id,
                     letter.size,
@@ -77,13 +78,20 @@ impl Quads {
         y: f32,
         clips: Clips,
     ) {
-        if self.waiting.is_empty() {
-            frame.flush_if_atlas_used(device, queue);
-        }
-
         let put_off = self.deferred.len();
 
-        self.letter(device, queue, face, id, size, color, x, y, clips);
+        self.letter(
+            device,
+            queue,
+            frame.atlas_used(),
+            face,
+            id,
+            size,
+            color,
+            x,
+            y,
+            clips,
+        );
 
         if self.deferred.len() == put_off {
             return;
@@ -95,7 +103,18 @@ impl Quads {
         self.draw(device, queue, canvas, frame);
         frame.flush(device, queue);
 
-        self.letter(device, queue, face, id, size, color, x, y, clips);
+        self.letter(
+            device,
+            queue,
+            frame.atlas_used(),
+            face,
+            id,
+            size,
+            color,
+            x,
+            y,
+            clips,
+        );
     }
 
     fn paint(&mut self, device: &Device, canvas: &Texture, frame: &mut FrameEncoder) {

@@ -69,7 +69,8 @@ impl Gpu {
             [1.0, 0.0, 0.0, 0.0],
         );
 
-        super::note_submitted(self.frame.submit(&self.queue));
+        let submission = self.frame.submit(&self.queue);
+        self.note_submitted(submission);
         self.frame.uploads.end_frame();
 
         self.give_back(canvas);
@@ -83,9 +84,6 @@ impl Gpu {
         self.queue.present(frame);
         // Cached scenes and quad-only frames also reuse textures and upload buffers.
         crate::memory::pool_used();
-        if self.last_frame.is_none() {
-            super::flush::after_present(&self.device);
-        }
 
         self.last_frame = Some(fingerprint);
 

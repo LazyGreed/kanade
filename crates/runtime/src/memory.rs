@@ -58,23 +58,28 @@ pub(crate) fn trim_caches() {
 const POOL_IDLE: Duration = Duration::from_secs(3);
 
 pub(crate) type PoolTimer = Box<dyn FnOnce()>;
+type PoolScheduler = Box<dyn Fn(Instant) -> Option<PoolTimer>>;
 
-// Only visit trims arm full eviction. Draws move the deadline until rendering stops.
+// Both cold-start renders and visit trims arm full idle eviction once a scheduler is registered.
+// Draws move the single deadline forward until rendering stops.
 #[derive(Default)]
 struct PoolIdle {
     deadline: Option<Instant>,
     timer: Option<PoolTimer>,
+    scheduler: Option<PoolScheduler>,
 }
 
 impl PoolIdle {
     fn used(&mut self, now: Instant) {
         self.deadline = Some(now + POOL_IDLE);
+        self.arm_with_scheduler();
     }
 
     fn timeout(&mut self, now: Instant) -> Option<Instant> {
         if let Some(deadline) = self.deadline.filter(|deadline| *deadline > now) {
             return Some(deadline);
         }
+        self.deadline = None;
         self.timer = None;
         None
     }
@@ -85,6 +90,20 @@ impl PoolIdle {
         {
             self.timer = Some(schedule(deadline));
         }
+    }
+
+    fn arm_with_scheduler(&mut self) {
+        if self.timer.is_none()
+            && let Some(deadline) = self.deadline
+            && let Some(scheduler) = &self.scheduler
+        {
+            self.timer = scheduler(deadline);
+        }
+    }
+
+    fn set_scheduler(&mut self, schedule: impl Fn(Instant) -> Option<PoolTimer> + 'static) {
+        self.scheduler = Some(Box::new(schedule));
+        self.arm_with_scheduler();
     }
 
     fn released(&mut self) {
@@ -99,6 +118,10 @@ thread_local! {
     static POOL: RefCell<PoolIdle> = RefCell::default();
 }
 
+pub(crate) fn set_pool_scheduler(schedule: impl Fn(Instant) -> Option<PoolTimer> + 'static) {
+    POOL.with_borrow_mut(|pool| pool.set_scheduler(schedule));
+}
+
 pub(crate) fn pool_used() {
     POOL.with_borrow_mut(|pool| pool.used(Instant::now()));
 }
@@ -111,7 +134,7 @@ pub(crate) fn defer_pool_release(schedule: impl FnOnce(Instant) -> PoolTimer) {
     POOL.with_borrow_mut(|pool| {
         // Normal window close already released Vello and cancelled its deadline.
         // Surviving windows still own uploads, even if none of them redraw.
-        pool.used(Instant::now());
+        pool.deadline = Some(Instant::now() + POOL_IDLE);
         pool.arm(schedule);
     });
 }
@@ -213,6 +236,41 @@ mod pool_tests {
         defer_pool_release(|_| Box::new(|| {}));
         POOL.with_borrow(|pool| assert!(pool.timer.is_some()));
         pool_released();
+    }
+
+    #[test]
+    fn cold_start_render_arms_idle_pool_eviction_and_rearms_after_expiry() {
+        let mut pool = PoolIdle::default();
+        let scheduled = Rc::new(Cell::new(0usize));
+        let scheduled_cb = Rc::clone(&scheduled);
+        pool.set_scheduler(move |_| {
+            scheduled_cb.set(scheduled_cb.get() + 1);
+            Some(Box::new(|| {}))
+        });
+
+        let start = Instant::now();
+        // Cold-start render arms the timer without any release_visit().
+        pool.used(start);
+        assert_eq!(scheduled.get(), 1);
+        assert!(pool.timer.is_some());
+
+        // Subsequent renders move the deadline without registering duplicate timers.
+        let second = start + Duration::from_secs(1);
+        pool.used(second);
+        assert_eq!(scheduled.get(), 1);
+        assert_eq!(pool.timeout(start + POOL_IDLE), Some(second + POOL_IDLE));
+        assert!(pool.timer.is_some());
+
+        // Reaching the moved deadline fires eviction and clears the timer.
+        assert_eq!(pool.timeout(second + POOL_IDLE), None);
+        assert!(pool.timer.is_none());
+
+        // A later render re-arms idle eviction automatically.
+        let later = second + POOL_IDLE + Duration::from_secs(5);
+        pool.used(later);
+        assert_eq!(scheduled.get(), 2);
+        assert!(pool.timer.is_some());
+        pool.released();
     }
 }
 

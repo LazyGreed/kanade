@@ -43,6 +43,7 @@ impl Quads {
         &mut self,
         device: &Device,
         queue: &Queue,
+        atlas_used: bool,
         face: &'static Face<'static>,
         id: u16,
         size: f32,
@@ -52,10 +53,11 @@ impl Quads {
         clips: Clips,
     ) {
         /*
-         * quads already gathered read the atlas, so one that would make it start over is left for
-         * after they are drawn: placing it now would draw over the texels they name
+         * quads already gathered or already recorded in the current encoder read the atlas, so
+         * one that would make it start over is left for after they are drawn and submitted:
+         * placing it now would draw over the texels they name
          */
-        let reads = !self.waiting.is_empty();
+        let reads = !self.waiting.is_empty() || atlas_used;
 
         let letter = match self.atlas.letter(device, queue, face, id, size, reads) {
             Placement::Letter(letter) => letter,

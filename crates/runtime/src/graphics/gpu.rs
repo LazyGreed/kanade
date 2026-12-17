@@ -44,7 +44,7 @@ use pass::Pass;
 use shader::Shader;
 use shared::Shared;
 
-pub(crate) use drain::{after_frame, drain, note_submitted};
+pub(crate) use drain::{after_frame, drain};
 pub(crate) use shared::release_pool;
 
 /*
@@ -96,6 +96,9 @@ pub struct Gpu {
 
     frame: FrameEncoder,
 
+    // per-window double-buffered submission tracking
+    submissions: drain::Submissions,
+
     // fingerprint of the last presented frame, to skip identical consecutive redraws
     last_frame: Option<u64>,
 }
@@ -121,10 +124,8 @@ impl FrameEncoder {
         self.atlas_used = true;
     }
 
-    pub(super) fn flush_if_atlas_used(&mut self, device: &Device, queue: &Queue) {
-        if self.atlas_used {
-            self.flush(device, queue);
-        }
+    pub(super) fn atlas_used(&self) -> bool {
+        self.atlas_used
     }
 
     pub(super) fn flush(&mut self, device: &Device, queue: &Queue) {
@@ -199,6 +200,7 @@ impl Gpu {
             erase,
 
             frame: FrameEncoder::default(),
+            submissions: drain::Submissions::default(),
             last_frame: None,
         }
     }
