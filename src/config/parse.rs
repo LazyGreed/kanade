@@ -124,18 +124,14 @@ pub(super) const MIGRATIONS: &[Migration] = &[
     // 5: the Island, Dock and Banners are solid black, with no `appearance.material` or
     // `appearance.highlight`
     |table| {
-        if let Some(Node::Table(appearance)) =
-            table.get_mut("appearance").map(|entry| &mut entry.node)
-        {
+        for_each_appearance(table, |appearance| {
             appearance.remove("material");
             appearance.remove("highlight");
-        }
+        })
     },
     // 6: map the removed Liquid Glass finish to Mono and drop refraction
     |table| {
-        if let Some(Node::Table(appearance)) =
-            table.get_mut("appearance").map(|entry| &mut entry.node)
-        {
+        for_each_appearance(table, |appearance| {
             if let Some(finish) = appearance.get_mut("finish")
                 && matches!(&finish.node, Node::Value(Value::String(value)) if value == "liquid-glass")
             {
@@ -143,7 +139,7 @@ pub(super) const MIGRATIONS: &[Migration] = &[
             }
 
             appearance.remove("refraction");
-        }
+        })
     },
 ];
 
@@ -281,10 +277,30 @@ pub(super) fn migrate(
     }
 
     // The old spelling is valid even in current-version files. Normalize before Settings rewrites them.
-    if let Some(Node::Table(appearance)) = table.get_mut("appearance").map(|entry| &mut entry.node)
-        && let Some(Node::Value(value)) = appearance.get_mut("finish").map(|entry| &mut entry.node)
-    {
-        canonical_finish(value);
-    }
+    for_each_appearance(table, |appearance| {
+        if let Some(Node::Value(value)) = appearance.get_mut("finish").map(|entry| &mut entry.node)
+        {
+            canonical_finish(value);
+        }
+    });
     Ok(from)
+}
+
+// Output overrides share the file's version. Leave malformed sections for validation.
+fn for_each_appearance(table: &mut Table, change: fn(&mut Table)) {
+    let visit = |scope: &mut Table| {
+        if let Some(Node::Table(appearance)) =
+            scope.get_mut("appearance").map(|entry| &mut entry.node)
+        {
+            change(appearance);
+        }
+    };
+    visit(table);
+    if let Some(Node::Table(outputs)) = table.get_mut("output").map(|entry| &mut entry.node) {
+        for output in outputs.values_mut() {
+            if let Node::Table(keys) = &mut output.node {
+                visit(keys);
+            }
+        }
+    }
 }
