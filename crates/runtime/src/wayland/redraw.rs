@@ -1,7 +1,9 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::FrameCallbackData;
-use wayland_client::Proxy;
+use wayland_client::{Proxy, backend::ObjectId};
 
 use crate::clock;
 use crate::frame;
@@ -9,6 +11,32 @@ use crate::graphics::{Gpu, Renderer};
 use crate::timing::{self, Timing};
 
 use super::surface::{Content, OpenWindow, View};
+
+thread_local! {
+    // Each event loop consumes input on its own thread. A callback clears
+    // frame_requested before redraw, so remember which surfaces got more input.
+    static INPUT: RefCell<HashSet<ObjectId>> = RefCell::new(HashSet::new());
+}
+
+fn queue_input(surface: ObjectId, size: (u32, u32), pending: bool) -> bool {
+    if size.0 == 0 || size.1 == 0 {
+        return false;
+    }
+    INPUT.with_borrow_mut(|queued| queued.insert(surface));
+    !pending
+}
+
+pub(super) fn take_input(surface: ObjectId) -> bool {
+    INPUT.with_borrow_mut(|queued| queued.remove(&surface))
+}
+
+fn needs_callback(input: bool, moving: bool, pending: bool) -> bool {
+    (input || moving) && !pending
+}
+
+fn needs_commit(presented: bool, request: bool, changed: bool) -> bool {
+    !presented && (request || changed)
+}
 
 pub(super) enum Clear {
     Gpu,
@@ -26,9 +54,19 @@ impl OpenWindow {
         window.visible
     }
 
+    // True when the first input can draw without waiting for a callback.
+    pub(super) fn queue_input(&self) -> bool {
+        queue_input(
+            self.role.wl_surface().id(),
+            (self.width, self.height),
+            self.frame_requested,
+        )
+    }
+
     // one frame: run the view, send its settings, draw it and show it
     pub fn redraw(&mut self) {
         let started = Instant::now();
+        let input = take_input(self.role.wl_surface().id());
 
         // views and drawing work in the virtual space, the compositor's pixels over the UI scale
         let ui = self.ui_scale;
@@ -136,12 +174,9 @@ impl OpenWindow {
         self.on_key = parts.on_key;
         self.on_lost = parts.on_lost;
 
-        /*
-         * an animation that has not arrived yet needs the next frame too; asking
-         * in the same commit as this frame gets the answer on the next refresh,
-         * a hidden window never gets here so it waits until it shows again
-         */
-        let request = frame.moving && !self.frame_requested;
+        // Arm the callback with this commit. Without more input or animation
+        // the next callback draws once and stops.
+        let request = needs_callback(input, frame.moving, self.frame_requested);
         if request {
             self.ask_for_frame();
         }
@@ -197,7 +232,7 @@ impl OpenWindow {
         }
 
         // a skipped frame commits nothing, so the request goes out on its own
-        if !presented && (request || changed) {
+        if needs_commit(presented, request, changed) {
             self.role.commit();
         }
     }
@@ -207,7 +242,7 @@ impl OpenWindow {
          * a hidden or unconfigured window gets no frame callbacks,
          * so the view runs right away to see if the window should show
          */
-        if self.width == 0 {
+        if self.width == 0 || self.height == 0 {
             self.redraw();
 
             return;
@@ -422,4 +457,44 @@ pub(super) fn to_real_pixels(size: u32, scale: f32) -> u32 {
     let pixels = size as f32 * scale;
 
     (pixels.round() as u32).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ObjectId, needs_callback, needs_commit, queue_input, take_input};
+
+    #[test]
+    fn skipped_input_frame_still_commits_its_callback() {
+        let request = needs_callback(true, false, false);
+        assert!(needs_commit(false, request, false));
+        assert!(!needs_commit(true, request, false));
+        assert!(!needs_commit(false, false, false));
+        assert!(needs_commit(false, false, true));
+    }
+
+    #[test]
+    fn first_input_draws_now_then_callbacks_pace_the_burst_and_stop() {
+        let surface = ObjectId::null();
+        let size = (800, 600);
+        assert!(queue_input(surface.clone(), size, false));
+        assert!(needs_callback(take_input(surface.clone()), false, false));
+        for _ in 0..3 {
+            for _ in 0..16 {
+                assert!(!queue_input(surface.clone(), size, true));
+            }
+            assert!(needs_callback(take_input(surface.clone()), false, false));
+        }
+        assert!(!needs_callback(take_input(surface), false, false));
+    }
+
+    #[test]
+    fn missing_dimensions_never_arm_input_and_animation_shares_the_callback() {
+        let surface = ObjectId::null();
+        for size in [(0, 0), (0, 600), (800, 0)] {
+            assert!(!queue_input(surface.clone(), size, false));
+            assert!(!take_input(surface.clone()));
+        }
+        assert!(needs_callback(false, true, false));
+        assert!(!needs_callback(true, true, true));
+    }
 }

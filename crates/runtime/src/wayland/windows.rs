@@ -1,3 +1,4 @@
+use wayland_client::Proxy;
 use wayland_client::protocol::{wl_output::WlOutput, wl_surface::WlSurface};
 
 use crate::changes::{self, Reads};
@@ -192,7 +193,13 @@ impl WaylandState {
 
     // input only changes the window it arrived in, besides the services it wrote
     pub fn request_frame_on(&mut self, surface: &WlSurface) {
-        if let Some(window) = self.window(surface) {
+        let Some(window) = self.window(surface) else {
+            return;
+        };
+        if window.queue_input() {
+            self.redraw_on(surface);
+        } else {
+            // Pending layers still need to check for an immediate hide.
             window.request_frame();
         }
     }
@@ -233,6 +240,7 @@ impl WaylandState {
     pub fn close(&mut self, surface: &WlSurface) {
         // a window that is gone takes the keyboard with it, whether or not the compositor says so
         self.forget_focus(surface);
+        super::redraw::take_input(surface.id());
 
         // The compositor can close the layer before reporting the output gone.
         let mut normal = false;
