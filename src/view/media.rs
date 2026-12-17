@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
@@ -70,6 +71,8 @@ pub(super) fn media_compact(change: Change, _now: Instant) -> Rectangle {
 
 const PEEK_BUTTON: f32 = 30.0;
 const PEEK_GAP: f32 = 8.0;
+const PEEK_TIMELINE_HEIGHT: f32 = 9.0;
+const PEEK_TIMELINE_GAP: f32 = 1.0;
 
 // Keep at least 96px for the title and meter beside the controls.
 fn peek_slots(room: f32) -> std::ops::Range<usize> {
@@ -143,6 +146,52 @@ fn peek_volume() -> Rectangle {
         .child(icon.changing(Slot::PeekVolume, 16.0, theme::island().on_surface))
 }
 
+// 4 Hz cap: a ~100px peek progress bar moves <1px/sec on a typical track, so 250ms wakes
+// keep it moving without spinning at the display's refresh rate.
+const PEEK_TIMELINE_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Default)]
+struct PeekTimelineTick;
+
+impl Service for PeekTimelineTick {
+    fn new() -> Self {
+        Self
+    }
+
+    fn listen() {}
+}
+
+static PEEK_TIMELINE_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+static PEEK_TIMELINE_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
+    crate::reactor::schedule("peek-timeline", crate::reactor::Next::Wait, || {
+        drop(PeekTimelineTick::write());
+        crate::reactor::Next::Wait
+    })
+});
+
+fn next_timeline_wake(scheduled: &mut Option<Instant>, now: Instant) -> Option<Instant> {
+    if scheduled.is_some_and(|at| at > now) {
+        return None;
+    }
+    let next = now + PEEK_TIMELINE_INTERVAL;
+    *scheduled = Some(next);
+    Some(next)
+}
+
+fn schedule_peek_timeline(now: Instant) -> bool {
+    drop(PeekTimelineTick::read());
+    let next = {
+        let mut scheduled = PEEK_TIMELINE_NEXT.locked();
+        next_timeline_wake(&mut scheduled, now)
+    };
+    if let Some(at) = next {
+        PEEK_TIMELINE_WAKE.wake_at(at);
+        true
+    } else {
+        false
+    }
+}
+
 fn peek_timeline(peek: &media::PeekControls, width: f32, ink: Color, now: Instant) -> Rectangle {
     let timeline = peek.timeline;
     let fraction = timeline.fraction(now);
@@ -152,12 +201,12 @@ fn peek_timeline(peek: &media::PeekControls, width: f32, ink: Color, now: Instan
         && !timeline.length.is_zero()
         && config::get().island.motion != Mode::Reduced
     {
-        request_frame();
+        schedule_peek_timeline(now);
     }
     let target = peek.target.clone();
     let rail = Rectangle::new()
         .width(width)
-        .height(14.0)
+        .height(PEEK_TIMELINE_HEIGHT)
         .identity(("peek-timeline", &target, timeline.length, enabled))
         .align_child(Start, Center)
         .semantics(|| {
@@ -191,7 +240,9 @@ pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rect
         let width = room - (slots.len() + usize::from(volume)) as f32 * PEEK_BUTTON;
         let timeline = peek_timeline(&peek, width, change.accent(), now);
         row.push(Box::new(
-            Column::new(children![peek_lines(change), timeline]).width(Parent),
+            Column::new(children![peek_lines(change), timeline])
+                .width(Parent)
+                .gap(PEEK_TIMELINE_GAP),
         ));
         let toggle = if change.to.playing {
             (Icon::Pause, "pause")
@@ -236,7 +287,7 @@ pub(super) fn media_peek(change: Change, now: Instant, shared_art: bool) -> Rect
 fn peek_lines(change: Change) -> Column {
     let title = change
         .line(|track| &track.title, theme::island().on_surface)
-        .size(theme::text::BODY)
+        .size(theme::text::LABEL)
         .weight(theme::text::SEMIBOLD)
         .elide();
     Column::new(children![
@@ -248,7 +299,7 @@ fn peek_lines(change: Change) -> Column {
             .elide(),
     ])
     .width(Parent)
-    .gap(2.0)
+    .gap(0.0)
 }
 
 fn peek_title(change: Change, title: Text) -> Row {
@@ -893,5 +944,58 @@ mod tests {
         assert_eq!(bar_opacity(2, 4), 1.0);
         assert!(bar_opacity(3, 4) < 1.0);
         assert_eq!(bar_opacity(0, 2), 1.0);
+    }
+
+    #[test]
+    fn peek_timeline_throttles_wakes_and_fits_compact_height() {
+        let t0 = Instant::now();
+        let mut scheduled = None;
+
+        // First call schedules one wake after PEEK_TIMELINE_INTERVAL.
+        let first = next_timeline_wake(&mut scheduled, t0);
+        assert_eq!(first, Some(t0 + PEEK_TIMELINE_INTERVAL));
+
+        // Repeated calls within the interval (e.g. 144Hz redraws) do not schedule again.
+        assert_eq!(
+            next_timeline_wake(&mut scheduled, t0 + Duration::from_millis(7)),
+            None
+        );
+        assert_eq!(
+            next_timeline_wake(&mut scheduled, t0 + PEEK_TIMELINE_INTERVAL - Duration::from_millis(1)),
+            None
+        );
+
+        // Once the interval elapses, the next wake is scheduled.
+        let t1 = t0 + PEEK_TIMELINE_INTERVAL;
+        assert_eq!(
+            next_timeline_wake(&mut scheduled, t1),
+            Some(t1 + PEEK_TIMELINE_INTERVAL)
+        );
+
+        // The peek timeline container + title/artist stack fits comfortably inside PEEK.height (54px)
+        // with balanced top/bottom breathing room matching the album art.
+        let track = Track {
+            title: "Song Title".into(),
+            artist: "Artist Name".into(),
+            playing: true,
+            ..Track::default()
+        };
+        let change = Change {
+            from: &[],
+            to: &track,
+            rise: 1.0,
+            bars: None,
+        };
+        let lines = peek_lines(change);
+        let Size::Fixed(lines_height) = Widget::height(&lines) else {
+            panic!("fixed peek lines height")
+        };
+        let total = lines_height + PEEK_TIMELINE_GAP + PEEK_TIMELINE_HEIGHT;
+        assert_eq!(PEEK_TIMELINE_HEIGHT, 9.0);
+        assert!(
+            total <= crate::island::geometry::PEEK.height - 9.0,
+            "peek stack height {total} crowds {}px pill",
+            crate::island::geometry::PEEK.height
+        );
     }
 }
