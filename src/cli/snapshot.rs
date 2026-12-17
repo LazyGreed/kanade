@@ -1,4 +1,4 @@
-//! Local desktop snapshots. Only this fixed list can supply a restore destination.
+//! Desktop snapshots and portable profiles. Only this fixed list can supply a restore destination.
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -39,23 +39,13 @@ struct Desktop {
 }
 
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
-    let (action, name) = match args {
-        ["save" | "create", name] => ("save", *name),
-        ["preview", name] | ["restore" | "rollback", name, "--dry-run"] => ("preview", *name),
-        ["restore" | "rollback", name] => ("restore", *name),
-        _ => {
-            return Err(
-                "usage: kanade snapshot save|preview|restore|rollback NAME [--dry-run]".into(),
-            );
-        }
-    };
     let state = config::settings_file().ok_or("missing state directory")?;
     let rules = config::context::path().ok_or("missing config directory")?;
     Desktop {
         state: state.parent().unwrap().into(),
         rules: rules.parent().unwrap().into(),
     }
-    .execute(action, name, true)
+    .run(args)
 }
 
 fn check_dir(path: &Path, private: bool) -> Result<(), String> {
@@ -150,8 +140,71 @@ fn save(path: &Path, files: Contents) -> Result<(), String> {
     transfer::create(path, &text).map_err(|e| format!("cannot create snapshot: {e}"))
 }
 
+fn copy_profile(source: &Path, destination: &Path) -> Result<(), String> {
+    let mut files = load(source)?;
+    // Re-encode settings even on export. A local archive may have been edited by hand.
+    files[0] = transfer::replace_settings(None, files[0].as_deref())?;
+    save(destination, files)
+}
+
 impl Desktop {
-    fn execute(&self, action: &str, name: &str, include_layers: bool) -> Result<String, String> {
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        match args {
+            ["save" | "create", name] => self.execute("save", name, true),
+            ["preview", name] | ["restore" | "rollback", name, "--dry-run"] => {
+                self.execute("preview", name, false)
+            }
+            ["restore" | "rollback", name] => self.execute("restore", name, false),
+            ["export", name, file] => {
+                let source = self.snapshot_path(name)?;
+                let destination = self.profile_path(file)?;
+                copy_profile(&source, &destination)?;
+                Ok(
+                    "Exported private profile. It may contain app IDs, paths and locations.\n"
+                        .into(),
+                )
+            }
+            ["import", file, name] => {
+                let destination = self.snapshot_path(name)?;
+                let source = self.profile_path(file)?;
+                copy_profile(&source, &destination)?;
+                Ok(format!(
+                    "Imported snapshot {name}. Desktop unchanged. Preview with kanade snapshot preview {name}\n"
+                ))
+            }
+            _ => Err(
+                "usage: kanade snapshot save|preview|restore|rollback NAME [--dry-run] | \
+                 export NAME FILE | import FILE NAME"
+                    .into(),
+            ),
+        }
+    }
+
+    fn profile_path(&self, file: &str) -> Result<PathBuf, String> {
+        let path = Path::new(file);
+        if path.file_name().is_none()
+            || file.ends_with('/')
+            || file.ends_with("/.")
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err("expected a profile file path without '..'".into());
+        }
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("missing profile directory")?;
+        let resolved = parent.canonicalize().map_err(|e| e.to_string())?;
+        if parent != resolved || parent.starts_with(&self.state) || parent.starts_with(&self.rules)
+        {
+            return Err(
+                "use a directory outside Kanade state and automation without symlinks".into(),
+            );
+        }
+        check_dir(parent, false)?;
+        Ok(path)
+    }
+
+    fn snapshot_path(&self, name: &str) -> Result<PathBuf, String> {
         if name.is_empty()
             || name.len() > 64
             || !name
@@ -169,6 +222,12 @@ impl Desktop {
         check_dir(self.rules.parent().unwrap(), false)?;
         check_dir(&self.rules, false)?;
         check_dir(&dir, true)?;
+        Ok(path)
+    }
+
+    fn execute(&self, action: &str, name: &str, include_layers: bool) -> Result<String, String> {
+        let path = self.snapshot_path(name)?;
+        let dir = path.parent().unwrap();
         let paths = FILES.map(|file| {
             if file.ends_with(".toml") && file != "settings.toml" {
                 self.rules.join(file)
