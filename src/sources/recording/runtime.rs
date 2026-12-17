@@ -89,7 +89,8 @@ pub(super) struct Take {
     pub(super) elapsed: Duration,
     pub(super) segment_started: Option<Instant>,
     // Segment number and recording time. A lost final segment takes its markers with it.
-    pub(super) markers: Vec<(u32, Duration)>,
+    pub(super) markers: Vec<markers::Marker>,
+    pub(super) marker_count: usize,
 
     // the recording settings as it began: a reload of the config between a pause and the resume does
     // not change the encoder, quality or device of what is one file
@@ -262,7 +263,7 @@ impl Runtime {
                     // The failed resume contributed no media, and its segment number may be reused.
                     take.segment_started = None;
                     if let Phase::Paused { segments } = self.machine.phase() {
-                        take.markers.retain(|(segment, _)| *segment <= segments);
+                        take.markers.retain(|marker| marker.segment <= segments);
                     }
                     if !closed {
                         post(running(take, true));

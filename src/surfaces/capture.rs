@@ -8,7 +8,7 @@
 //! The arrows move a ring between the tiles, Enter or Space presses it.
 
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
@@ -17,7 +17,7 @@ use kanade_runtime::{Center, Key, Rectangle, Text, Widget};
 use super::pad::{self, Focus};
 use super::store;
 use crate::icon::Icon;
-use crate::island::presentation::Surface;
+use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
 use crate::sources::capture::{self, Mode};
 use crate::sources::compositor::{self, CaptureCapabilities, WindowCapture};
@@ -47,6 +47,145 @@ enum At {
     Pause,
     Resume,
     Mark,
+    Markers,
+    Back,
+    Previous,
+    Next,
+    Rename,
+    Remove,
+    Delete,
+    Save,
+    Discard,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Timeline {
+    visit: u64,
+    path: String,
+    index: usize,
+    count: usize,
+    marker: Option<recording::Marker>,
+    draft: Option<String>,
+    removing: bool,
+}
+
+impl Service for Timeline {
+    fn new() -> Self {
+        Self::default()
+    }
+    fn listen() {}
+}
+
+impl Timeline {
+    fn current(visit: u64, standing: &Standing) -> Option<Self> {
+        standing.elapsed_secs?;
+        let timeline = Self::read();
+        (timeline.visit == visit && standing.path.as_deref() == Some(timeline.path.as_str()))
+            .then(|| (*timeline).clone())
+    }
+
+    fn load(&mut self, index: usize, edit: recording::Edit<'_>) -> bool {
+        let Some((marker, count)) = recording::review(&self.path, index, edit) else {
+            return false;
+        };
+        self.index = index.min(count.saturating_sub(1));
+        self.count = count;
+        self.marker = marker;
+        self.draft = None;
+        self.removing = false;
+        true
+    }
+
+    fn targets(&self) -> Vec<(At, f32)> {
+        let mut actions = vec![At::Back];
+        if let Some(draft) = &self.draft {
+            actions = vec![At::Discard];
+            if !draft.trim().is_empty() {
+                actions.push(At::Save);
+            }
+        } else if self.removing {
+            actions = vec![At::Discard, At::Delete];
+        } else if self.marker.is_some() {
+            if self.index > 0 {
+                actions.push(At::Previous);
+            }
+            if self.index + 1 < self.count {
+                actions.push(At::Next);
+            }
+            actions.extend([At::Rename, At::Remove]);
+        }
+        spread(&actions)
+    }
+
+    fn draw(&self, focus: Focus<At>, open: bool) -> Rectangle {
+        let grid = [self.targets()];
+        let ring = open.then(|| focus.ring(&grid)).flatten();
+        let (line, notes) = match &self.marker {
+            None => ("No markers yet".to_owned(), vec![]),
+            Some(marker) => {
+                let line = format!(
+                    "{} / {}    {}",
+                    self.index + 1,
+                    self.count,
+                    marker.timestamp()
+                );
+                let notes = if let Some(draft) = &self.draft {
+                    vec![
+                        format!("{draft}│"),
+                        format!(
+                            "Type a new name   {} / {}",
+                            draft.chars().count(),
+                            recording::LABEL_LIMIT
+                        ),
+                    ]
+                } else {
+                    vec![marker.label.clone()]
+                };
+                (line, notes)
+            }
+        };
+        let title = if self.removing {
+            "Remove marker?"
+        } else if self.draft.is_some() {
+            "Rename marker"
+        } else {
+            "Recording markers"
+        };
+        let reading = pad::noted(Icon::Camera, line.clone(), notes.clone()).semantics(|| {
+            Semantics::new(Role::Region, "marker-position")
+                .label(format!("{line} {}", notes.join(" ")))
+        });
+        pad::frame(
+            title,
+            pad::stacked(reading, pad::pills(pills(&grid[0], ring, None))),
+        )
+    }
+
+    fn type_key(&mut self, key: Key) -> bool {
+        let Some(draft) = &mut self.draft else {
+            return false;
+        };
+        let letter = match key {
+            Key::Backspace => {
+                draft.pop();
+                return true;
+            }
+            Key::Character(c) if !c.is_control() => c,
+            Key::Space => ' ',
+            _ => return false,
+        };
+        if draft.chars().count() < recording::LABEL_LIMIT {
+            draft.push(letter);
+        }
+        true
+    }
+}
+
+fn spread(row: &[At]) -> Vec<(At, f32)> {
+    row.iter()
+        .enumerate()
+        .map(|(i, &at)| (at, (i as f32 + 0.5) / row.len() as f32))
+        .collect()
 }
 
 // the audio the next recording hears, as it was last chosen; never saved, so the microphone is
@@ -95,7 +234,7 @@ fn grid(standing: &Standing, caps: CaptureCapabilities, focus: &Focus<At>) -> Ve
     if !caps.focused_output {
         tiles.retain(|at| *at != At::Record);
     }
-    let pills = match (recording, standing.pausable, standing.paused) {
+    let mut pills = match (recording, standing.pausable, standing.paused) {
         (false, ..) if caps.window == WindowCapture::Unavailable => vec![At::Area, At::Sound],
         (false, ..) if caps.window == WindowCapture::FixedRegion => {
             vec![At::Area, At::Warn, At::Sound]
@@ -108,14 +247,9 @@ fn grid(standing: &Standing, caps: CaptureCapabilities, focus: &Focus<At>) -> Ve
         (true, false, true) => Vec::new(),
     };
 
-    let spread = |row: &[At]| -> Vec<(At, f32)> {
-        let count = row.len() as f32;
-
-        row.iter()
-            .enumerate()
-            .map(|(index, &at)| (at, (index as f32 + 0.5) / count))
-            .collect()
-    };
+    if recording && standing.elapsed_secs.is_some() {
+        pills.push(At::Markers);
+    }
 
     let mut grid = vec![spread(&tiles)];
 
@@ -137,6 +271,9 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
 
     let caps = compositor::active().capture();
     let focus = Focus::<At>::read().of(visit, held);
+    if let Some(timeline) = Timeline::current(visit, &standing) {
+        return timeline.draw(focus, open);
+    }
     let mut grid = grid(&standing, caps, &focus);
     let ring = open.then(|| focus.ring(&grid)).flatten();
 
@@ -184,7 +321,7 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
             0,
             Box::new(
                 Rectangle::new()
-                    .width(pad::tile_width(row.len() + 1))
+                    .width(144.0)
                     .height(pad::PILL)
                     .align_child(Center, Center)
                     .semantics(|| {
@@ -216,22 +353,37 @@ fn status(seconds: u64, paused: bool) -> String {
 fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn Widget>> {
     row.iter()
         .map(|&(at, _)| {
-            let marked = path.filter(|_| at == At::Mark).map(str::to_owned);
-            Box::new(pad::pill(
-                node(at),
-                label(at),
-                ring == Some(at),
-                move || {
+            let marked = path
+                .filter(|_| matches!(at, At::Mark | At::Markers))
+                .map(str::to_owned);
+            let width = if path.is_some() {
+                let available = pad::WIDTH - 144.0 - row.len() as f32 * pad::PILL_GAP;
+                match (row.len(), at) {
+                    (3, At::Pause) => 62.0,
+                    (3, At::Mark) => 94.0,
+                    (3, _) => available - 156.0,
+                    _ => available / row.len() as f32,
+                }
+            } else {
+                pad::tile_width(row.len())
+            };
+            Box::new(
+                pad::pill(node(at), label(at), ring == Some(at), move || {
                     if let Some(path) = &marked {
                         pad::click(Surface::Capture, at, |focus, _| {
+                            if at == At::Markers {
+                                return open_markers(focus, path);
+                            }
                             mark(path);
                             focus
                         });
                     } else {
                         click(at);
                     }
-                },
-            )) as _
+                })
+                .width(width.min(140.0))
+                .padding(0.0),
+            ) as _
         })
         .collect()
 }
@@ -253,6 +405,15 @@ fn node(at: At) -> &'static str {
         At::Pause => "pause",
         At::Resume => "resume",
         At::Mark => "add-marker",
+        At::Markers => "markers",
+        At::Previous => "previous-marker",
+        At::Next => "next-marker",
+        At::Back => "markers-back",
+        At::Rename => "rename-marker",
+        At::Remove => "remove-marker",
+        At::Delete => "confirm-remove-marker",
+        At::Save => "save-marker",
+        At::Discard => "cancel-marker",
     }
 }
 
@@ -281,12 +442,61 @@ fn label(at: At) -> &'static str {
         At::Pause => "Pause",
         At::Resume => "Resume",
         At::Mark => "Add marker",
+        At::Markers => "Markers",
+        At::Previous => "Previous",
+        At::Next => "Next",
+        At::Back => "Back",
+        At::Rename => "Rename",
+        At::Remove | At::Delete => "Remove",
+        At::Save => "Save",
+        At::Discard => "Cancel",
         _ => unreachable!("a tile is not a pill"),
     }
 }
 
 // a key while this island shows the Capture Surface; false for one it does not use, as Escape
 pub fn key(monitor: &str, key: Key) -> bool {
+    let current = {
+        let island = IslandService::read();
+        if island.presentation(monitor) != Presentation::Expanded(Surface::Capture) {
+            return false;
+        }
+        Timeline::current(island.visit(), &recording::standing(&island))
+    };
+    if let Some(mut timeline) = current {
+        if timeline.type_key(key) {
+            let mut focus = Focus::<At>::read().of(timeline.visit, true);
+            focus.ring.shown = true;
+            focus.ring = focus.ring.onto(At::Save);
+            store(focus);
+            store(timeline);
+        } else if key == Key::Enter
+            && timeline
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.trim().is_empty())
+        {
+            return true;
+        } else if key == Key::Escape {
+            let at = if timeline.draft.is_some() || timeline.removing {
+                At::Discard
+            } else {
+                At::Back
+            };
+            let focus = Focus::<At>::read().of(timeline.visit, true);
+            store(press(focus, at));
+        } else {
+            return pad::key(
+                monitor,
+                Surface::Capture,
+                key,
+                || vec![timeline.targets()],
+                press,
+            );
+        }
+        IslandService::write().attend(monitor, Instant::now());
+        return true;
+    }
     pad::key(
         monitor,
         Surface::Capture,
@@ -302,6 +512,80 @@ pub fn key(monitor: &str, key: Key) -> bool {
         },
         press,
     )
+}
+
+fn open_markers(mut focus: Focus<At>, path: &str) -> Focus<At> {
+    let mut timeline = Timeline {
+        visit: IslandService::read().visit(),
+        path: path.to_owned(),
+        ..Timeline::default()
+    };
+    if timeline.load(usize::MAX, recording::Edit::View) {
+        store(timeline);
+        focus.ring = focus.ring.onto(At::Back);
+    }
+    focus
+}
+
+fn edit_marker(mut focus: Focus<At>, at: At) -> Focus<At> {
+    use recording::Edit;
+    let current = {
+        let island = IslandService::read();
+        Timeline::current(island.visit(), &recording::standing(&island))
+    };
+    let Some(mut timeline) = current else {
+        return focus;
+    };
+    if !timeline.targets().iter().any(|target| target.0 == at) {
+        return focus;
+    }
+    let index = timeline.index;
+    let marker = timeline.marker.clone();
+    let next = match at {
+        At::Back => {
+            timeline = Timeline::default();
+            At::Markers
+        }
+        At::Rename => {
+            timeline.draft = Some(String::new());
+            At::Discard
+        }
+        At::Remove => {
+            timeline.removing = true;
+            At::Discard
+        }
+        At::Discard => {
+            timeline.removing = false;
+            timeline.draft = None;
+            At::Back
+        }
+        _ => {
+            let Some(marker) = marker else {
+                return focus;
+            };
+            let draft = timeline.draft.take().unwrap_or_default();
+            let (index, edit) = match at {
+                At::Previous => (index - 1, Edit::View),
+                At::Next => (index + 1, Edit::View),
+                At::Save => (index, Edit::Rename(&marker, &draft)),
+                At::Delete => (index, Edit::Remove(&marker)),
+                _ => return focus,
+            };
+            if !timeline.load(index, edit) {
+                timeline = Timeline::default();
+                At::Markers
+            } else if matches!(at, At::Previous | At::Next)
+                && timeline.targets().iter().any(|target| target.0 == at)
+            {
+                at
+            } else {
+                At::Back
+            }
+        }
+    };
+    store(timeline);
+    focus.ring = focus.ring.onto(next);
+    focus
 }
 
 fn mark(path: &str) {
@@ -367,6 +651,15 @@ fn press(mut focus: Focus<At>, at: At) -> Focus<At> {
 
             store(Chosen(next));
         }
+        At::Markers => return open_markers(focus, &stopping()),
+        At::Back
+        | At::Rename
+        | At::Remove
+        | At::Discard
+        | At::Previous
+        | At::Next
+        | At::Save
+        | At::Delete => return edit_marker(focus, at),
         At::Mark => mark(&stopping()),
         At::Stop => {
             pad::close();
@@ -468,18 +761,41 @@ mod tests {
             elapsed_secs: Some(0),
             ..Standing::default()
         };
-        assert_eq!(controls(&standing), [At::Stop, At::Mark]);
+        assert_eq!(controls(&standing), [At::Stop, At::Mark, At::Markers]);
         assert_eq!(status(0, false), "Recording  00:00");
         standing.pausable = true;
-        assert_eq!(controls(&standing), [At::Stop, At::Pause, At::Mark]);
+        assert_eq!(
+            controls(&standing),
+            [At::Stop, At::Pause, At::Mark, At::Markers]
+        );
         standing.paused = true;
-        assert_eq!(controls(&standing), [At::Stop, At::Resume]);
+        assert_eq!(controls(&standing), [At::Stop, At::Resume, At::Markers]);
         assert_eq!(status(3723, true), "Paused  1:02:03");
         let saving = Standing {
             path: standing.path,
             ..Standing::default()
         };
         assert!(controls(&saving).is_empty());
+    }
+
+    #[test]
+    fn marker_draft_bounds_text_and_only_offers_save_for_a_name() {
+        let mut timeline = Timeline::default();
+        assert_eq!(timeline.targets(), spread(&[At::Back]));
+        assert!(!timeline.type_key(Key::Character('a')));
+        timeline.draft = Some(String::new());
+        assert!(timeline.type_key(Key::Space));
+        assert_eq!(timeline.targets(), spread(&[At::Discard]));
+        assert!(!timeline.type_key(Key::Character('\n')));
+        for _ in 0..recording::LABEL_LIMIT {
+            assert!(timeline.type_key(Key::Character('字')));
+        }
+        assert_eq!(timeline.targets(), spread(&[At::Discard, At::Save]));
+        assert!(timeline.type_key(Key::Backspace));
+        assert_eq!(
+            timeline.draft.unwrap().chars().count(),
+            recording::LABEL_LIMIT - 1
+        );
     }
 
     // a press on the audio pill once read and wrote its service in one statement, which waits forever

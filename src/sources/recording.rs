@@ -39,6 +39,7 @@ mod worker;
 pub use activity::*;
 pub use api::*;
 pub use markers::mark_at;
+pub(crate) use markers::{Edit, LABEL_LIMIT, Marker, review};
 pub use save::*;
 
 use runtime::*;
@@ -767,6 +768,7 @@ mod tests {
             elapsed: Duration::ZERO,
             segment_started: None,
             markers: Vec::new(),
+            marker_count: 0,
             recording: config::get().recording.clone(),
         }
     }
@@ -793,9 +795,69 @@ mod tests {
         take.segment_started = Some(now + Duration::from_secs(60));
         assert!(runtime.mark(&path, now + Duration::from_secs(61)));
         assert_eq!(
-            runtime.take.unwrap().markers,
+            runtime
+                .take
+                .unwrap()
+                .markers
+                .into_iter()
+                .map(|m| (m.segment, m.time))
+                .collect::<Vec<_>>(),
             [(1, Duration::from_secs(1)), (2, Duration::from_secs(3))]
         );
+    }
+
+    #[test]
+    fn marker_edits_are_bound_to_the_take_and_cue() {
+        let (mut runtime, serial) = windowed();
+        let now = Instant::now();
+        let take = runtime.take.as_mut().unwrap();
+        take.segment_started = Some(now);
+        let path = take.path.clone();
+        let at = now + Duration::from_millis(125);
+        assert!(runtime.mark(&path, at));
+        assert!(runtime.mark(&path, at));
+        let first = runtime.review(&path, 0, Edit::View).unwrap().0.unwrap();
+        assert!(
+            runtime
+                .review("other.mp4", 0, Edit::Remove(&first))
+                .is_none()
+        );
+        for invalid in ["  ", "two\nlines", &"x".repeat(LABEL_LIMIT + 1)] {
+            assert!(
+                runtime
+                    .review(&path, 0, Edit::Rename(&first, invalid))
+                    .is_none()
+            );
+        }
+        runtime.machine.step(Event::Pause { framed: true });
+        runtime.machine.step(Event::Ended {
+            serial,
+            segment: Segment::Written,
+        });
+        let (second, count) = runtime.review(&path, 0, Edit::Remove(&first)).unwrap();
+        assert_eq!(count, 1);
+        let second = second.unwrap();
+        let renamed = runtime
+            .review(&path, 0, Edit::Rename(&second, "  A & <B> --> C  "))
+            .unwrap()
+            .0
+            .unwrap();
+        assert!(runtime.review(&path, 0, Edit::Remove(&second)).is_none());
+        assert!(runtime.review(&path, 1, Edit::Remove(&renamed)).is_none());
+        let dir = scratch("edited-markers");
+        let video = dir.join("clip.mp4");
+        markers::export(&video, 1, &runtime.take.as_ref().unwrap().markers).unwrap();
+        assert_eq!(
+            fs::read_to_string(video.with_extension("vtt")).unwrap(),
+            "WEBVTT\n\n00:00:00.125 --> 00:00:02.125\nA &amp; &lt;B&gt; --&gt; C\n\n"
+        );
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            runtime.review(&path, 0, Edit::Remove(&renamed)),
+            Some((None, 0))
+        );
+        runtime.machine.step(Event::Stop);
+        assert!(runtime.review(&path, 0, Edit::View).is_none());
     }
 
     #[test]
@@ -805,8 +867,8 @@ mod tests {
         let video = dir.join("clip.mp4");
         let track = video.with_extension("vtt");
         let marks = [
-            (1, Duration::from_millis(3_659_125)),
-            (2, Duration::from_secs(4000)),
+            Marker::new(1, Duration::from_millis(3_659_125), 1),
+            Marker::new(2, Duration::from_secs(4000), 2),
         ];
         markers::export(&video, 1, &[]).unwrap();
         assert!(!track.exists());
