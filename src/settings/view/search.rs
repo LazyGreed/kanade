@@ -717,8 +717,50 @@ struct MatchedSection {
 
 // Bindings come from the compositor file, outside the static page layout.
 fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Option<MatchedSection> {
+    match page.name {
+        niri::PAGE => rank_bindings(
+            page,
+            query,
+            settings.niri.editable(),
+            settings
+                .niri
+                .bindings()
+                .iter()
+                .map(|bind| (bind.chord.as_str(), bind.action.as_str())),
+        ),
+        umbriel::PAGE => rank_bindings(
+            page,
+            query,
+            settings.umbriel.editable(),
+            settings
+                .umbriel
+                .bindings()
+                .iter()
+                .map(|bind| (bind.chord.as_str(), bind.action.as_str())),
+        ),
+        _ => None,
+    }
+}
+
+fn rank_bindings<'a>(
+    page: &'static Page,
+    query: &str,
+    editable: bool,
+    bindings: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<MatchedSection> {
+    let mut max_score = terms(
+        query,
+        [
+            "key bindings",
+            "keybindings",
+            "keyboard shortcuts",
+            lowercase(page.title).as_ref(),
+        ]
+        .into_iter(),
+        SCORE_SECTION_OR_PAGE,
+    );
     let mut best = None;
-    let mut consider = |chord: &str, action: &str| {
+    for (chord, action) in bindings {
         let score = if chord.eq_ignore_ascii_case(query) || action.eq_ignore_ascii_case(query) {
             SCORE_EXACT_LABEL
         } else {
@@ -728,50 +770,17 @@ fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Optio
                 SCORE_SUBSTRING_LABEL,
             )
         };
-        if score == 0 {
-            return;
+        if score > max_score {
+            max_score = score;
+            best = Some(chord);
         }
-        if best.as_ref().is_none_or(|(_, previous)| score > *previous) {
-            best = Some((chord.to_owned(), score));
-        }
-    };
-    let editable = match page.name {
-        niri::PAGE => {
-            for bind in settings.niri.bindings() {
-                consider(&bind.chord, &bind.action);
-            }
-            settings.niri.editable()
-        }
-        umbriel::PAGE => {
-            for bind in settings.umbriel.bindings() {
-                consider(&bind.chord, &bind.action);
-            }
-            settings.umbriel.editable()
-        }
-        _ => return None,
-    };
-    let (target, max_score) = if let Some((chord, score)) = best {
-        (
-            editable.then(|| format!("field {} rebind {chord}", page.name)),
-            score,
-        )
-    } else {
-        let score = terms(
-            query,
-            [
-                "key bindings",
-                "keybindings",
-                "keyboard shortcuts",
-                lowercase(page.title).as_ref(),
-            ]
-            .into_iter(),
-            SCORE_SECTION_OR_PAGE,
-        );
-        if score == 0 {
-            return None;
-        }
-        (None, score)
-    };
+    }
+    if max_score == 0 {
+        return None;
+    }
+    let target = best
+        .filter(|_| editable)
+        .map(|chord| format!("field {} rebind {chord}", page.name));
     Some(MatchedSection {
         page,
         title: "Key bindings",
@@ -1206,6 +1215,26 @@ mod tests {
         let _ = results(&settings, &Palette::for_tone(crate::look::Tone::Dark));
         assert!(ring::has_stop("choice appearance.tone"));
         assert!(ring::has_stop("jump to appearance appearance.tone"));
+    }
+
+    #[test]
+    fn literal_binding_heading_beats_fuzzy_action_but_not_exact_binding() {
+        let page = pages_for(Compositor::Niri)
+            .find(|page| page.name == niri::PAGE)
+            .unwrap();
+        let query = "keyboard shortcuts";
+        let fuzzy = ("Mod+K", r#"spawn "keyboard-shortcut""#);
+        let action = rank_bindings(page, "spawn keyboard shortcuts", true, [fuzzy]).unwrap();
+        assert_eq!(action.max_score, SCORE_FUZZY);
+        assert_eq!(action.target.as_deref(), Some("field niri rebind Mod+K"));
+
+        let heading = rank_bindings(page, query, true, [fuzzy]).unwrap();
+        assert_eq!(heading.max_score, SCORE_SECTION_OR_PAGE);
+        assert_eq!(heading.target, None);
+
+        let exact = rank_bindings(page, query, true, [fuzzy, ("Mod+S", query)]).unwrap();
+        assert_eq!(exact.max_score, SCORE_EXACT_LABEL);
+        assert_eq!(exact.target.as_deref(), Some("field niri rebind Mod+S"));
     }
 
     #[test]
