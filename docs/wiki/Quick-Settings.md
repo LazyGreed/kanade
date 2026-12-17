@@ -21,6 +21,8 @@ Use Home to reach Back, then Tab to move through Playback, Recording and Apps on
 
 Each app’s streams appear together. Select **Output** or **Mic** below a stream and choose a device to pin that stream to it. Choose **System default** to follow future default changes. Escape closes the picker without changing the route.
 
+To match several playback streams from the same app, set one stream’s volume and output first. Open **Output** again and select **Copy volume and output** at the end of the list. This copies the displayed settings once to the app’s other current playback streams. Each stream keeps its mute setting. The action is unavailable for volume above 100%.
+
 ## Arrange tiles
 
 Select the pencil in the header. Choose **Default**, **Focus**, **Power** or **Studio** to replace the draft with an editable layout. **Focus** groups Focus and Do Not Disturb. **Power** puts the power profile and charge limit first. **Studio** adds shortcuts to [Media](Media.md) and [Capture](Capture.md) when their modules are enabled. **Restore** brings back the layout you opened the editor with.

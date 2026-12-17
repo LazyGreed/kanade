@@ -33,6 +33,7 @@ enum Line<'a> {
     Device(&'a Device, Direction),
     Stream(&'a Stream, usize, usize),
     Choice(&'a Stream, Option<&'a Device>, usize),
+    CopyPlayback(&'a Stream, Option<&'a Device>, usize),
 
     // the app's output or microphone
     Route(&'a Stream, &'a [Device], bool),
@@ -49,6 +50,7 @@ impl Line<'_> {
             Line::Stream(stream, ..) => (4, Some(stream.node), None),
             Line::Route(stream, ..) => (5, Some(stream.node), None),
             Line::Choice(stream, d, _) => (6, Some(stream.node), d.map(|d| d.node)),
+            Line::CopyPlayback(stream, ..) => (7, Some(stream.node), None),
         }
     }
     fn at(self) -> At {
@@ -60,6 +62,9 @@ impl Line<'_> {
             Line::Stream(stream, ..) => At::Stream(stream.node),
             Line::Route(stream, ..) => At::Route(stream.node),
             Line::Choice(stream, d, _) => At::Destination(stream.node, d.map(|d| d.node)),
+            // Streams cannot be devices. The stream itself identifies the picker’s
+            // copy action in the focus grid and never reaches pw-metadata.
+            Line::CopyPlayback(stream, ..) => At::Destination(stream.node, Some(stream.node)),
         }
     }
 }
@@ -148,8 +153,12 @@ pub fn press(mut focus: Focus, at: At, mixer: &Mixer) -> Focus {
             return focus.audio_view(view, target);
         }
         At::Destination(node, device) if view.picker == Some(node) => {
-            if lines(mixer, view).iter().any(|line| line.at() == at) {
-                crate::sources::audio::ask_route(node, device);
+            if let Some(line) = lines(mixer, view).into_iter().find(|line| line.at() == at) {
+                match line {
+                    Line::CopyPlayback(..) => mixer.copy_playback(node),
+                    Line::Choice(..) => crate::sources::audio::ask_route(node, device),
+                    _ => return focus,
+                }
                 let mut closed = focus.out();
                 view.picker = None;
                 let rows = lines(mixer, view);
@@ -197,6 +206,16 @@ fn lines(mixer: &Mixer, view: View) -> Vec<Line<'_>> {
                 lines.push(Line::Choice(stream, None, 0));
                 for (i, device) in devices.iter().enumerate() {
                     lines.push(Line::Choice(stream, Some(device), i + 1));
+                }
+                if stream.plays
+                    && group.len() > 1
+                    && !stream.app.is_empty()
+                    && stream.level.volume <= 100
+                {
+                    let output = devices.iter().find(|d| Some(d.node) == stream.target);
+                    if stream.target.is_none() || output.is_some() {
+                        lines.push(Line::CopyPlayback(stream, output, group.len()));
+                    }
                 }
             }
         }
@@ -564,6 +583,24 @@ fn row(
                 Semantics::new(Role::Button, "destination")
                     .content(format!("{} · {name}", stream_title(stream)))
                     .selected(selected)
+            })
+        }
+        Line::CopyPlayback(stream, output, count) => {
+            let name = output.map_or("System default", |d| d.name.as_str());
+            let title = format!("Copy volume and output to all {count} streams");
+            let detail = format!("{}% · {name} · {}", stream.level.volume, stream.app);
+            list::row(
+                Box::new(list::badge(Icon::Speaker(stream.level.volume), false)),
+                &title,
+                Some((&detail, false)),
+                vec![],
+                ring,
+                Some(at),
+            )
+            .semantics(|| {
+                Semantics::new(Role::Button, "copy-playback")
+                    .label(title)
+                    .content(detail)
             })
         }
         Line::Stream(stream, index, total) => {
@@ -953,6 +990,13 @@ mod tests {
             playback_apps: true,
             ..PLAYBACK
         };
+        let picker = View {
+            picker: Some(Node::of(1)),
+            ..view
+        };
+        let copy = At::Destination(Node::of(1), Some(Node::of(1)));
+        assert!(lines(&mixer, picker).iter().any(|line| line.at() == copy));
+        assert!(!lines(&mixer, view).iter().any(|line| line.at() == copy));
         let focus = Focus::default().of(1, true).enter(Subsurface::Audio(view));
         let grid = focus.grid(rows(&mixer, view), false);
         let (focus, _) = focus.step(Key::Down, &grid).unwrap();
@@ -961,6 +1005,10 @@ mod tests {
         let grid = focus.grid(rows(&mixer, view), false);
         assert_eq!(focus.ring(&grid), Some(At::Stream(Node::of(2))));
         mixer.streams.remove(0);
+        let open = Focus::default()
+            .of(1, true)
+            .enter(Subsurface::Audio(picker));
+        assert_eq!(press(open.clone(), copy, &mixer), open);
         assert_eq!(counts(&mixer), (1, 1));
         let grid = focus.grid(rows(&mixer, view), false);
         let (focus, action) = focus.step(Key::Enter, &grid).unwrap();

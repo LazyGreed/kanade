@@ -223,6 +223,7 @@ impl Graph {
 
         if object.removed() {
             self.nodes.remove(&id);
+            self.targets.remove(&id);
 
             if self.defaults == Some(id) {
                 self.defaults = None;
@@ -236,8 +237,21 @@ impl Graph {
 
         match object.kind() {
             Some(NODE) => match entry(&object) {
-                Some(entry) => drop(self.nodes.insert(id, entry)),
-                None => drop(self.nodes.remove(&id)),
+                Some(entry) => {
+                    // Metadata subjects carry only the reusable global id.
+                    if self
+                        .nodes
+                        .get(&id)
+                        .is_some_and(|old| old.serial != entry.serial)
+                    {
+                        self.targets.remove(&id);
+                    }
+                    self.nodes.insert(id, entry);
+                }
+                None => {
+                    self.nodes.remove(&id);
+                    self.targets.remove(&id);
+                }
             },
             Some(METADATA) if metadata_name(object.0) == Some(DEFAULTS) => {
                 let whole = self.defaults != Some(id);
@@ -664,6 +678,44 @@ enum Ask {
     Route(Node, Option<Node>),
 }
 
+impl Mixer {
+    // Snapshot the settings and recipients on activation. Each queued change still
+    // checks the recipient and any pinned output against PipeWire before writing.
+    fn playback_changes(&self, source: Node) -> Vec<Ask> {
+        let Some(stream) = self.streams.iter().find(|s| s.node == source && s.plays) else {
+            return vec![];
+        };
+        if stream.app.is_empty()
+            || stream.level.volume > 100
+            || stream
+                .target
+                .is_some_and(|node| !self.outputs.iter().any(|d| d.node == node))
+        {
+            return vec![];
+        }
+        let mut changes = Vec::new();
+        for other in self
+            .streams
+            .iter()
+            .filter(|s| s.plays && s.app == stream.app && s.node != source)
+        {
+            if other.level.volume != stream.level.volume {
+                changes.push(Ask::Volume(other.node, stream.level.volume));
+            }
+            if other.target != stream.target {
+                changes.push(Ask::Route(other.node, stream.target));
+            }
+        }
+        changes
+    }
+
+    pub(crate) fn copy_playback(&self, source: Node) {
+        for change in self.playback_changes(source) {
+            ask(change);
+        }
+    }
+}
+
 impl Ask {
     // asks for the same thing of the same device or stream, so only the later one need run
     fn replaces(&self, other: &Ask) -> bool {
@@ -790,16 +842,21 @@ fn perform(
         Ask::Default(device, _) => device.node,
     };
 
-    let role = live_role(&dump(Some(node.id))?, node).ok_or_else(|| gone(ask))?;
-    if let Ask::Route(_, target) = ask {
-        if !matches!(role, Role::Playback | Role::Recording) {
+    // Read both ends of a move together so a slow second query cannot leave
+    // the stream identity stale while checking the output.
+    if let Ask::Route(_, Some(device)) = ask {
+        let [role, destination] = live_roles(&dump(None)?, [node, *device]);
+        let Some(role @ (Role::Playback | Role::Recording)) = role else {
             return Err(gone(ask));
-        }
-        if let Some(device) = target
-            && !live_role(&dump(Some(device.id))?, *device)
-                .is_some_and(|device| role.accepts(device))
-        {
+        };
+        if !destination.is_some_and(|d| role.accepts(d)) {
             return Err(format!("device {} is unavailable", device.id));
+        }
+    } else {
+        let [role] = live_roles(&dump(Some(node.id))?, [node]);
+        let role = role.ok_or_else(|| gone(ask))?;
+        if matches!(ask, Ask::Route(..)) && !matches!(role, Role::Playback | Role::Recording) {
+            return Err(gone(ask));
         }
     }
 
@@ -832,7 +889,7 @@ fn perform(
     }
 
     // gone while it was configured, which leaves only a preference for when it is back
-    match live_role(&graph, node).is_some() {
+    match live_roles(&graph, [node])[0].is_some() {
         true => Ok(()),
         false => Err(gone(ask)),
     }
@@ -848,19 +905,23 @@ fn gone(ask: &Ask) -> String {
 }
 
 // A reused id does not identify the original device or stream.
-fn live_role(dump: &str, node: Node) -> Option<Role> {
-    let mut role = None;
+fn live_roles<const N: usize>(dump: &str, nodes: [Node; N]) -> [Option<Role>; N] {
+    let mut roles = [None; N];
     pipewire::prints(dump.as_bytes(), |objects| {
         for object in objects.iter().map(Object) {
-            if object.id() == Some(node.id)
-                && object.kind() == Some(NODE)
-                && object.serial() == Some(node.serial)
-            {
-                role = Role::of(&object);
+            for (node, role) in nodes.iter().zip(&mut roles) {
+                if object.id() != Some(node.id) {
+                    continue;
+                }
+                *role = if object.kind() == Some(NODE) && object.serial() == Some(node.serial) {
+                    Role::of(&object)
+                } else {
+                    None
+                };
             }
         }
     });
-    role
+    roles
 }
 
 // the device `key` of the defaults' metadata names, as pw-dump prints the graph
@@ -1243,6 +1304,17 @@ mod tests {
             [(90, Some(HEADPHONES)), (91, Some(SPEAKER)), (92, None)]
         );
 
+        let mut initial = machine().to_vec();
+        initial.push(metadata(&moved(90, "1055")));
+        for replacement in [
+            print(&[stream(90, 2090)]),
+            print(&[r#"{ "id": 90, "info": null }"#.into(), stream(90, 2090)]),
+        ] {
+            let updates = posts(&[print(&initial), replacement]);
+            assert_eq!(updates[0].streams[0].target, Some(Node::of(SPEAKER)));
+            assert_eq!(updates.last().unwrap().streams[0].target, None);
+        }
+
         // an app moved to a gone output follows the default
         assert_eq!(
             targets(&[moved(90, "4242")]),
@@ -1336,6 +1408,48 @@ mod tests {
     }
 
     #[test]
+    fn copying_playback_matches_only_the_same_apps_live_playback_streams() {
+        let output = Node::of(SPEAKER);
+        let source = Node::of(90);
+        let sibling = Node::of(91);
+        let stream = |node, app: &str, plays| Stream {
+            node,
+            app: app.into(),
+            plays,
+            title: None,
+            level: level(80, true),
+            target: None,
+        };
+        let mut mixer = Mixer {
+            outputs: vec![device_of(SPEAKER, "Speaker", true, 100)],
+            streams: vec![
+                Stream {
+                    level: level(35, false),
+                    target: Some(output),
+                    ..stream(source, "Browser", true)
+                },
+                stream(sibling, "Browser", true),
+                stream(Node::of(92), "Browser", false),
+                stream(Node::of(93), "Player", true),
+            ],
+            ..Mixer::default()
+        };
+        assert_eq!(
+            mixer.playback_changes(source),
+            [Ask::Volume(sibling, 35), Ask::Route(sibling, Some(output))]
+        );
+        assert!(mixer.playback_changes(source.again()).is_empty());
+        mixer.outputs[0].node = output.again();
+        assert!(mixer.playback_changes(source).is_empty());
+        mixer.streams[0].target = None;
+        mixer.streams[1].target = Some(output.again());
+        mixer.streams[1].level.volume = 35;
+        assert_eq!(mixer.playback_changes(source), [Ask::Route(sibling, None)]);
+        mixer.streams[0].level.volume = 120;
+        assert!(mixer.playback_changes(source).is_empty());
+    }
+
+    #[test]
     fn moving_an_app_runs_pw_metadata_only_while_both_nodes_are_there() {
         let stream = Node::of(90);
         let output = Node::of(SPEAKER);
@@ -1376,8 +1490,22 @@ mod tests {
             [["pw-metadata", "-n", "default", "-d", "90", "target.object"]]
         );
 
+        let replaced = format!("{graph}{}", playing(90, stream.again().serial));
+        let result = perform(
+            &Ask::Route(stream, Some(output)),
+            |_, _| panic!("reused stream id must not receive a route"),
+            |id| {
+                assert_eq!(id, None, "check both ends in the same graph");
+                Ok(replaced.clone())
+            },
+        );
+        assert!(result.is_err());
+
         for ask in [
             Ask::Route(Node::of(91), None),
+            Ask::Route(stream.again(), Some(output)),
+            Ask::Route(stream.again(), None),
+            Ask::Route(output, Some(stream)),
             Ask::Route(stream, Some(output.again())),
         ] {
             let (done, ran) = performed(&ask, &graph);
