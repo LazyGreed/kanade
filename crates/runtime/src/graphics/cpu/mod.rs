@@ -8,11 +8,13 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::graphics::renderer::Command;
 
-pub(crate) use paint::can_render;
+pub(crate) use paint::{DirtyRect, can_render, drawn_physical_pixels};
 
 pub(crate) struct CpuBackend {
     shm: shm::ShmSurface,
     pixmap: Option<Pixmap>,
+    prev_drawn: Option<DirtyRect>,
+    full_damage: bool,
     last_frame: Option<u64>,
     last_size: (u32, u32),
     last_scale: u32,
@@ -23,6 +25,8 @@ impl CpuBackend {
         Self {
             shm: shm::ShmSurface::new(),
             pixmap: None,
+            prev_drawn: None,
+            full_damage: true,
             last_frame: None,
             last_size: (0, 0),
             last_scale: 0,
@@ -31,6 +35,7 @@ impl CpuBackend {
 
     pub(crate) fn invalidate(&mut self) {
         self.last_frame = None;
+        self.full_damage = true;
     }
 
     pub(crate) fn present(
@@ -69,14 +74,28 @@ impl CpuBackend {
                 Pixmap::new(width, height)
                     .ok_or_else(|| format!("failed to allocate {width}x{height} CPU pixmap"))?,
             );
+            self.prev_drawn = None;
+            self.full_damage = true;
         }
 
+        let frame_rect = paint::commands_bounds(commands, width, height, (0.0, 0.0));
+        let damage_rect = if self.full_damage {
+            DirtyRect::full(width, height)
+        } else {
+            DirtyRect::union_opt(self.prev_drawn, frame_rect)
+        };
+
         let pixmap = self.pixmap.as_mut().expect("pixmap allocated above");
-        pixmap.data_mut().fill(0);
-        paint::paint_commands(pixmap, commands, None);
+        if let Some(prev) = self.prev_drawn {
+            paint::clear_rect(pixmap, prev);
+        }
+        paint::paint_commands(pixmap, commands);
 
-        self.shm.present(shm, wl_surface, pixmap)?;
+        self.shm
+            .present(shm, wl_surface, pixmap, frame_rect, damage_rect)?;
 
+        self.prev_drawn = frame_rect;
+        self.full_damage = false;
         self.last_frame = Some(fingerprint);
         self.last_size = (width, height);
         self.last_scale = scale_bits;
@@ -95,7 +114,7 @@ pub(crate) fn render_to_pixmap(
         return None;
     }
     let mut pixmap = Pixmap::new(width, height)?;
-    paint::paint_commands(&mut pixmap, commands, None);
+    paint::paint_commands(&mut pixmap, commands);
     Some(pixmap.take())
 }
 
@@ -623,5 +642,132 @@ mod tests {
         assert_eq!(pixel(&buf, 80, 0, 0)[3], 0);
 
         let _ = fs::remove_file(pane_path);
+    }
+
+    #[test]
+    fn glyph_placement_matches_gpu_quad_baseline_formula() {
+        let face = font::load_weighted(None, Weight::Regular);
+        let size = 24.0;
+        let glyph_id = face.glyph_index('M').expect("glyph M").0;
+        let letter = crate::graphics::letter::rasterize(face, glyph_id, size).expect("rasterize M");
+
+        // GPU places the quad at (x + letter.left, y + letter.top) with size (width, height).
+        let x = 20.0_f32;
+        let y = 36.0_f32;
+        let expected_x0 = (x + letter.left).round() as u32;
+        let expected_y0 = (y + letter.top).round() as u32;
+
+        let cmds = vec![Command::Glyph {
+            face,
+            id: glyph_id,
+            size,
+            color: Color::WHITE,
+            x,
+            y,
+        }];
+        let buf = render_to_pixmap(80, 64, 1.0, &cmds).expect("rendered");
+
+        let mut min_x = u32::MAX;
+        let mut min_y = u32::MAX;
+        let mut max_x = 0u32;
+        let mut max_y = 0u32;
+        for py in 0..64u32 {
+            for px in 0..80u32 {
+                if pixel(&buf, 80, px, py)[3] > 0 {
+                    min_x = min_x.min(px);
+                    min_y = min_y.min(py);
+                    max_x = max_x.max(px);
+                    max_y = max_y.max(py);
+                }
+            }
+        }
+        assert!(min_x >= expected_x0 && max_x < expected_x0 + letter.width);
+        assert!(min_y >= expected_y0 && max_y < expected_y0 + letter.height);
+
+        // Verify pixel-for-pixel coverage matches letter.coverage at the exact GPU offset.
+        for gy in 0..letter.height {
+            for gx in 0..letter.width {
+                let cov = letter.coverage[(gy * letter.width + gx) as usize];
+                let px = pixel(&buf, 80, expected_x0 + gx, expected_y0 + gy);
+                assert_eq!(px, [cov, cov, cov, cov]);
+            }
+        }
+    }
+
+    #[test]
+    fn pane_sdf_premultiplied_output_matches_gpu_alpha_blending_and_caches() {
+        sdf::clear_cache();
+        let pane_path = write_temp_shader(
+            "pane-parity.wgsl",
+            &format!(
+                "{}{}",
+                continuous::WGSL,
+                include_str!("../../../../../src/pane.wgsl")
+            ),
+        );
+
+        // Flat pane: fill=(0.4, 0.6, 0.8, 0.5) with zero rim -> premultiplied RGBA should be
+        // (0.4*0.5, 0.6*0.5, 0.8*0.5, 0.5) * 255 = (51, 77, 102, 128).
+        let mut vals = vec![[0.0; 4]; 13];
+        vals[0] = [10.0, 0.0, 0.0, 0.0]; // radius=10, glass=0, inset=0, united=0
+        vals[4] = [0.4, 0.6, 0.8, 0.5]; // base fill
+
+        let cmds = vec![Command::Shader {
+            shader: pane_path.clone(),
+            values: vals,
+            area: Area::new(0.0, 0.0, 60.0, 30.0),
+            path: None,
+            transform: Transform::from_scale(2.0, 2.0),
+        }];
+
+        let before_hits = sdf::cache_hits();
+        let buf1 = render_to_pixmap(120, 60, 2.0, &cmds).expect("first pane render");
+        assert_eq!(sdf::cache_hits(), before_hits, "first render is a cache miss");
+
+        let center = pixel(&buf1, 120, 60, 30);
+        assert_eq!(center, [51, 77, 102, 128]);
+
+        // Second render with identical parameters must hit the SDF cache and match byte-for-byte.
+        let buf2 = render_to_pixmap(120, 60, 2.0, &cmds).expect("second pane render");
+        assert_eq!(
+            sdf::cache_hits(),
+            before_hits + 1,
+            "second render must hit SDF cache"
+        );
+        assert_eq!(buf1, buf2);
+
+        let _ = fs::remove_file(pane_path);
+    }
+
+    #[test]
+    fn dirty_rect_and_drawn_pixels_bound_collapsed_pill_on_large_canvas() {
+        // 1384x1144 Island canvas (2x scale) with a collapsed 200x40 logical pill centered at top.
+        let cmds = vec![
+            Command::Rectangle {
+                area: Area::new(246.0, 8.0, 200.0, 40.0),
+                radius: Corners::from(20.0),
+                transform: Transform::from_scale(2.0, 2.0),
+                color: Color::WHITE,
+            },
+            Command::Clip {
+                area: Area::new(246.0, 8.0, 200.0, 40.0),
+                radius: Corners::from(20.0),
+                transform: Transform::from_scale(2.0, 2.0),
+                commands: vec![Command::Group {
+                    opacity: 0.82,
+                    commands: vec![Command::Rectangle {
+                        area: Area::new(300.0, 14.0, 10.0, 20.0),
+                        radius: Corners::from(3.0),
+                        transform: Transform::from_scale(2.0, 2.0),
+                        color: Color::RED,
+                    }],
+                }],
+            },
+        ];
+        let bounds = paint::commands_bounds(&cmds, 1384, 1144, (0.0, 0.0)).expect("non-empty");
+        assert_eq!(bounds, DirtyRect { x0: 491, y0: 15, x1: 893, y1: 97 });
+        let drawn = drawn_physical_pixels(&cmds, 1384, 1144);
+        assert_eq!(drawn, 402 * 82);
+        assert!(drawn < 50_000, "collapsed pill should stay far below 524k GPU threshold");
     }
 }

@@ -1,14 +1,19 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use tiny_skia::{Mask, Pixmap};
+use tiny_skia::{
+    BlendMode, FilterQuality, Mask, Pixmap, PixmapPaint, Transform as SkiaTransform,
+};
 
 use crate::graphics::continuous::{self, ContinuousCorner};
 use crate::graphics::{Area, Transform, VALUE_ROWS};
 
 const CACHE_LIMIT: usize = 64;
+const MAX_SDF_CACHE: usize = 16;
+const MAX_CACHED_SDF_PIXELS: u64 = 524_288;
 
 const fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -25,16 +30,90 @@ const PANE_HASH: u64 = fnv1a_64(include_str!("../../../../../src/pane.wgsl").as_
 const BLOB_HASH: u64 = fnv1a_64(include_str!("../../../../../src/blob.wgsl").as_bytes());
 const SHADOW_HASH: u64 = fnv1a_64(include_str!("../../../../../src/shadow.wgsl").as_bytes());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum BuiltinShader {
     Pane,
     Blob,
     Shadow,
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct SdfCacheKey {
+    kind: BuiltinShader,
+    area_w: u32,
+    area_h: u32,
+    sx: u32,
+    ky: u32,
+    kx: u32,
+    sy: u32,
+    rel_x: u32,
+    rel_y: u32,
+    bw: u32,
+    bh: u32,
+    values: [[u32; 4]; VALUE_ROWS],
+}
+
+struct SdfCache {
+    generation: u64,
+    entries: VecDeque<(SdfCacheKey, Arc<Pixmap>)>,
+    hits: u64,
+}
+
+impl SdfCache {
+    fn new() -> Self {
+        Self {
+            generation: 0,
+            entries: VecDeque::new(),
+            hits: 0,
+        }
+    }
+
+    fn sync_generation(&mut self) {
+        let generation = crate::memory::generation();
+        if self.generation != generation {
+            self.generation = generation;
+            self.entries.clear();
+        }
+    }
+
+    fn get(&mut self, key: &SdfCacheKey) -> Option<Arc<Pixmap>> {
+        self.sync_generation();
+        let pos = self.entries.iter().position(|(k, _)| k == key)?;
+        let entry = self.entries.remove(pos)?;
+        let pixmap = Arc::clone(&entry.1);
+        self.entries.push_back(entry);
+        self.hits += 1;
+        Some(pixmap)
+    }
+
+    fn insert(&mut self, key: SdfCacheKey, pixmap: Arc<Pixmap>) {
+        self.sync_generation();
+        if let Some(pos) = self.entries.iter().position(|(k, _)| k == &key) {
+            self.entries.remove(pos);
+        } else if self.entries.len() >= MAX_SDF_CACHE {
+            self.entries.pop_front();
+        }
+        self.entries.push_back((key, pixmap));
+    }
+}
+
 thread_local! {
     static IDENTIFIED: RefCell<HashMap<PathBuf, Option<BuiltinShader>>> =
         RefCell::new(HashMap::new());
+    static SDF_CACHE: RefCell<SdfCache> = RefCell::new(SdfCache::new());
+}
+
+#[cfg(test)]
+pub(crate) fn cache_hits() -> u64 {
+    SDF_CACHE.with_borrow(|cache| cache.hits)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_cache() {
+    SDF_CACHE.with_borrow_mut(|cache| {
+        cache.entries.clear();
+        cache.hits = 0;
+    });
 }
 
 pub(crate) fn identify_source(source: &str) -> Option<BuiltinShader> {
@@ -202,13 +281,8 @@ struct DeviceBounds {
     y1: i32,
 }
 
-fn transformed_bounds(
-    area: Area,
-    transform: Transform,
-    width: u32,
-    height: u32,
-) -> Option<DeviceBounds> {
-    if area.width <= 0.0 || area.height <= 0.0 || width == 0 || height == 0 {
+fn raw_transformed_bounds(area: Area, transform: Transform) -> Option<DeviceBounds> {
+    if area.width <= 0.0 || area.height <= 0.0 {
         return None;
     }
     let corners = [
@@ -231,10 +305,24 @@ fn transformed_bounds(
         max_y = max_y.max(cy);
     }
 
-    let x0 = (min_x.floor() as i32).clamp(0, width as i32);
-    let y0 = (min_y.floor() as i32).clamp(0, height as i32);
-    let x1 = (max_x.ceil() as i32).clamp(0, width as i32);
-    let y1 = (max_y.ceil() as i32).clamp(0, height as i32);
+    let x0 = min_x.floor() as i32;
+    let y0 = min_y.floor() as i32;
+    let x1 = max_x.ceil() as i32;
+    let y1 = max_y.ceil() as i32;
+    if x0 >= x1 || y0 >= y1 {
+        return None;
+    }
+    Some(DeviceBounds { x0, y0, x1, y1 })
+}
+
+fn clamp_bounds(bounds: &DeviceBounds, width: u32, height: u32) -> Option<DeviceBounds> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let x0 = bounds.x0.clamp(0, width as i32);
+    let y0 = bounds.y0.clamp(0, height as i32);
+    let x1 = bounds.x1.clamp(0, width as i32);
+    let y1 = bounds.y1.clamp(0, height as i32);
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
@@ -249,26 +337,203 @@ fn pad_values(values: &[[f32; 4]]) -> [[f32; 4]; VALUE_ROWS] {
     rows
 }
 
+fn values_bits(values: &[[f32; 4]; VALUE_ROWS]) -> [[u32; 4]; VALUE_ROWS] {
+    let mut out = [[0u32; 4]; VALUE_ROWS];
+    for (dst, src) in out.iter_mut().zip(values) {
+        *dst = [
+            src[0].to_bits(),
+            src[1].to_bits(),
+            src[2].to_bits(),
+            src[3].to_bits(),
+        ];
+    }
+    out
+}
+
+fn blend_premul_masked(
+    dst_pixmap: &mut Pixmap,
+    src_pixmap: &Pixmap,
+    src_x0: i32,
+    src_y0: i32,
+    mask: &Mask,
+    mask_x0: i32,
+    mask_y0: i32,
+) {
+    let pw = dst_pixmap.width() as i32;
+    let ph = dst_pixmap.height() as i32;
+    let sw = src_pixmap.width() as i32;
+    let sh = src_pixmap.height() as i32;
+    let mw = mask.width() as i32;
+    let mh = mask.height() as i32;
+
+    let x0 = 0.max(src_x0).max(mask_x0);
+    let y0 = 0.max(src_y0).max(mask_y0);
+    let x1 = pw.min(src_x0 + sw).min(mask_x0 + mw);
+    let y1 = ph.min(src_y0 + sh).min(mask_y0 + mh);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+
+    let pw_u = dst_pixmap.width() as usize;
+    let sw_u = src_pixmap.width() as usize;
+    let mw_u = mask.width() as usize;
+    let src = src_pixmap.data();
+    let mdata = mask.data();
+    let dst = dst_pixmap.data_mut();
+
+    for py in y0..y1 {
+        let dst_row = py as usize * pw_u;
+        let src_row = (py - src_y0) as usize * sw_u;
+        let mask_row = (py - mask_y0) as usize * mw_u;
+        for px in x0..x1 {
+            let m = u32::from(mdata[mask_row + (px - mask_x0) as usize]);
+            if m == 0 {
+                continue;
+            }
+            let soff = (src_row + (px - src_x0) as usize) * 4;
+            let sa_raw = u32::from(src[soff + 3]);
+            if sa_raw == 0 {
+                continue;
+            }
+            let (sr, sg, sb, sa) = if m == 255 {
+                (
+                    u32::from(src[soff]),
+                    u32::from(src[soff + 1]),
+                    u32::from(src[soff + 2]),
+                    sa_raw,
+                )
+            } else {
+                (
+                    (u32::from(src[soff]) * m + 127) / 255,
+                    (u32::from(src[soff + 1]) * m + 127) / 255,
+                    (u32::from(src[soff + 2]) * m + 127) / 255,
+                    (sa_raw * m + 127) / 255,
+                )
+            };
+            if sa == 0 {
+                continue;
+            }
+            let doff = (dst_row + px as usize) * 4;
+            if sa >= 255 {
+                dst[doff] = sr.min(255) as u8;
+                dst[doff + 1] = sg.min(255) as u8;
+                dst[doff + 2] = sb.min(255) as u8;
+                dst[doff + 3] = 255;
+            } else {
+                let inv_a = 255 - sa;
+                dst[doff] = (sr + (u32::from(dst[doff]) * inv_a + 127) / 255).min(255) as u8;
+                dst[doff + 1] =
+                    (sg + (u32::from(dst[doff + 1]) * inv_a + 127) / 255).min(255) as u8;
+                dst[doff + 2] =
+                    (sb + (u32::from(dst[doff + 2]) * inv_a + 127) / 255).min(255) as u8;
+                dst[doff + 3] =
+                    (sa + (u32::from(dst[doff + 3]) * inv_a + 127) / 255).min(255) as u8;
+            }
+        }
+    }
+}
+
 pub(crate) fn render(
     kind: BuiltinShader,
     pixmap: &mut Pixmap,
     values: &[[f32; 4]],
     area: Area,
     transform: Transform,
-    mask: Option<&Mask>,
+    scoped_mask: Option<(i32, i32, &Mask)>,
 ) {
-    let Some(bounds) = transformed_bounds(area, transform, pixmap.width(), pixmap.height()) else {
+    let Some(raw) = raw_transformed_bounds(area, transform) else {
         return;
     };
-    let Some(inv) = transform.invert() else {
+    let Some(clamped) = clamp_bounds(&raw, pixmap.width(), pixmap.height()) else {
         return;
     };
     let v = pad_values(values);
 
+    let raw_w = (raw.x1 - raw.x0) as u32;
+    let raw_h = (raw.y1 - raw.y0) as u32;
+    let raw_pixels = u64::from(raw_w) * u64::from(raw_h);
+
+    if raw_pixels <= MAX_CACHED_SDF_PIXELS {
+        let (ox, oy) = transform.map(area.x, area.y);
+        let key = SdfCacheKey {
+            kind,
+            area_w: area.width.to_bits(),
+            area_h: area.height.to_bits(),
+            sx: transform.sx.to_bits(),
+            ky: transform.ky.to_bits(),
+            kx: transform.kx.to_bits(),
+            sy: transform.sy.to_bits(),
+            rel_x: (raw.x0 as f32 - ox).to_bits(),
+            rel_y: (raw.y0 as f32 - oy).to_bits(),
+            bw: raw_w,
+            bh: raw_h,
+            values: values_bits(&v),
+        };
+
+        let cached = SDF_CACHE
+            .with_borrow_mut(|cache| cache.get(&key))
+            .or_else(|| {
+                let shifted = Transform {
+                    tx: transform.tx - raw.x0 as f32,
+                    ty: transform.ty - raw.y0 as f32,
+                    ..transform
+                };
+                let inv = shifted.invert()?;
+                let mut local = Pixmap::new(raw_w, raw_h)?;
+                let local_bounds = DeviceBounds {
+                    x0: 0,
+                    y0: 0,
+                    x1: raw_w as i32,
+                    y1: raw_h as i32,
+                };
+                match kind {
+                    BuiltinShader::Pane => render_pane(&mut local, &v, area, inv, local_bounds, None),
+                    BuiltinShader::Blob => render_blob(&mut local, &v, area, inv, local_bounds, None),
+                    BuiltinShader::Shadow => {
+                        render_shadow(&mut local, &v, area, inv, local_bounds, None)
+                    }
+                }
+                let arc = Arc::new(local);
+                SDF_CACHE.with_borrow_mut(|cache| cache.insert(key, Arc::clone(&arc)));
+                Some(arc)
+            });
+
+        if let Some(cached) = cached {
+            if let Some((mx0, my0, mask)) = scoped_mask {
+                blend_premul_masked(pixmap, &cached, raw.x0, raw.y0, mask, mx0, my0);
+            } else {
+                let paint = PixmapPaint {
+                    opacity: 1.0,
+                    blend_mode: BlendMode::SourceOver,
+                    quality: FilterQuality::Nearest,
+                };
+                pixmap.draw_pixmap(
+                    raw.x0,
+                    raw.y0,
+                    (*cached).as_ref(),
+                    &paint,
+                    SkiaTransform::identity(),
+                    None,
+                );
+            }
+            return;
+        }
+    }
+
+    let Some(inv) = transform.invert() else {
+        return;
+    };
+    let direct_mask = scoped_mask.and_then(|(mx0, my0, m)| {
+        if mx0 == 0 && my0 == 0 && m.width() == pixmap.width() && m.height() == pixmap.height() {
+            Some(m)
+        } else {
+            None
+        }
+    });
     match kind {
-        BuiltinShader::Pane => render_pane(pixmap, &v, area, inv, bounds, mask),
-        BuiltinShader::Blob => render_blob(pixmap, &v, area, inv, bounds, mask),
-        BuiltinShader::Shadow => render_shadow(pixmap, &v, area, inv, bounds, mask),
+        BuiltinShader::Pane => render_pane(pixmap, &v, area, inv, clamped, direct_mask),
+        BuiltinShader::Blob => render_blob(pixmap, &v, area, inv, clamped, direct_mask),
+        BuiltinShader::Shadow => render_shadow(pixmap, &v, area, inv, clamped, direct_mask),
     }
 }
 

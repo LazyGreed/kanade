@@ -76,13 +76,181 @@ pub(crate) fn can_render(commands: &[Command]) -> bool {
     })
 }
 
-pub(crate) fn paint_commands(pixmap: &mut Pixmap, commands: &[Command], clip_mask: Option<&Mask>) {
-    for command in commands {
-        paint_command(pixmap, command, clip_mask);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DirtyRect {
+    pub x0: i32,
+    pub y0: i32,
+    pub x1: i32,
+    pub y1: i32,
+}
+
+impl DirtyRect {
+    pub(crate) fn from_clamped(
+        min_x: f32,
+        min_y: f32,
+        max_x: f32,
+        max_y: f32,
+        width: u32,
+        height: u32,
+    ) -> Option<Self> {
+        if !min_x.is_finite()
+            || !min_y.is_finite()
+            || !max_x.is_finite()
+            || !max_y.is_finite()
+            || width == 0
+            || height == 0
+        {
+            return None;
+        }
+        let x0 = (min_x.floor() as i32).clamp(0, width as i32);
+        let y0 = (min_y.floor() as i32).clamp(0, height as i32);
+        let x1 = (max_x.ceil() as i32).clamp(0, width as i32);
+        let y1 = (max_y.ceil() as i32).clamp(0, height as i32);
+        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
+    }
+
+    pub(crate) fn full(width: u32, height: u32) -> Option<Self> {
+        (width > 0 && height > 0).then_some(Self {
+            x0: 0,
+            y0: 0,
+            x1: width as i32,
+            y1: height as i32,
+        })
+    }
+
+    #[inline]
+    pub(crate) fn width(self) -> u32 {
+        (self.x1 - self.x0).max(0) as u32
+    }
+
+    #[inline]
+    pub(crate) fn height(self) -> u32 {
+        (self.y1 - self.y0).max(0) as u32
+    }
+
+    #[inline]
+    pub(crate) fn area_pixels(self) -> u64 {
+        u64::from(self.width()) * u64::from(self.height())
+    }
+
+    #[inline]
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn union_opt(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.union(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn intersect(self, other: Self) -> Option<Self> {
+        let x0 = self.x0.max(other.x0);
+        let y0 = self.y0.max(other.y0);
+        let x1 = self.x1.min(other.x1);
+        let y1 = self.y1.min(other.y1);
+        (x0 < x1 && y0 < y1).then_some(Self { x0, y0, x1, y1 })
     }
 }
 
-fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask>) {
+#[inline]
+fn shift_transform(t: Transform, offset: (f32, f32)) -> Transform {
+    Transform {
+        tx: t.tx - offset.0,
+        ty: t.ty - offset.1,
+        ..t
+    }
+}
+
+fn area_bounds(
+    area: Area,
+    transform: Transform,
+    pad: f32,
+    width: u32,
+    height: u32,
+) -> Option<DirtyRect> {
+    if area.width <= 0.0 || area.height <= 0.0 {
+        return None;
+    }
+    let corners = [
+        transform.map(area.x, area.y),
+        transform.map(area.x + area.width, area.y),
+        transform.map(area.x, area.y + area.height),
+        transform.map(area.x + area.width, area.y + area.height),
+    ];
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (cx, cy) in corners {
+        if !cx.is_finite() || !cy.is_finite() {
+            return None;
+        }
+        min_x = min_x.min(cx);
+        min_y = min_y.min(cy);
+        max_x = max_x.max(cx);
+        max_y = max_y.max(cy);
+    }
+    DirtyRect::from_clamped(min_x - pad, min_y - pad, max_x + pad, max_y + pad, width, height)
+}
+
+fn path_bounds(
+    path: &BezierPath,
+    transform: Transform,
+    pad: f32,
+    width: u32,
+    height: u32,
+) -> Option<DirtyRect> {
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    let mut include = |x: f32, y: f32| {
+        let (mx, my) = transform.map(x, y);
+        if mx.is_finite() && my.is_finite() {
+            min_x = min_x.min(mx);
+            min_y = min_y.min(my);
+            max_x = max_x.max(mx);
+            max_y = max_y.max(my);
+        }
+    };
+    for &seg in &path.segments {
+        match seg {
+            Segment::MoveTo(x, y) | Segment::LineTo(x, y) => include(x, y),
+            Segment::QuadTo(x1, y1, x, y) => {
+                include(x1, y1);
+                include(x, y);
+            }
+            Segment::CubicTo(x1, y1, x2, y2, x, y) => {
+                include(x1, y1);
+                include(x2, y2);
+                include(x, y);
+            }
+            Segment::Close => {}
+        }
+    }
+    if !min_x.is_finite() {
+        return None;
+    }
+    DirtyRect::from_clamped(min_x - pad, min_y - pad, max_x + pad, max_y + pad, width, height)
+}
+
+fn command_bounds(
+    command: &Command,
+    width: u32,
+    height: u32,
+    offset: (f32, f32),
+) -> Option<DirtyRect> {
     match command {
         Command::Glyph {
             face,
@@ -91,14 +259,238 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             color,
             x,
             y,
-        } => draw_glyph(pixmap, face, *id, *size, *color, *x, *y, clip_mask),
+        } => {
+            if color.a == 0 || *size <= 0.0 || !size.is_finite() {
+                return None;
+            }
+            let gx = *x - offset.0;
+            let gy = *y - offset.1;
+            if let Some(picture) = emoji::picture(face, GlyphId(*id)) {
+                let scale = *size / picture.pixels_per_em;
+                let w = picture.image.width() as f32 * scale;
+                let h = picture.image.height() as f32 * scale;
+                let left = (gx + picture.left * scale).round();
+                let top = (gy - picture.bottom * scale - h).round();
+                return DirtyRect::from_clamped(
+                    left - 1.0,
+                    top - 1.0,
+                    left + w + 1.0,
+                    top + h + 1.0,
+                    width,
+                    height,
+                );
+            }
+            let letter = GLYPHS.with_borrow_mut(|cache| cache.get(face, *id, *size))?;
+            let x0 = (gx + letter.left).round();
+            let y0 = (gy + letter.top).round();
+            DirtyRect::from_clamped(
+                x0,
+                y0,
+                x0 + letter.width as f32,
+                y0 + letter.height as f32,
+                width,
+                height,
+            )
+        }
+        Command::Rectangle {
+            area,
+            transform,
+            color,
+            ..
+        } => {
+            if color.a == 0 {
+                return None;
+            }
+            area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)
+        }
+        Command::Border {
+            area,
+            thickness,
+            transform,
+            color,
+            ..
+        } => {
+            if *thickness <= 0.0 || color.a == 0 {
+                return None;
+            }
+            area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)
+        }
+        Command::Fill {
+            path,
+            transform,
+            color,
+        } => {
+            if color.a == 0 {
+                return None;
+            }
+            path_bounds(path, shift_transform(*transform, offset), 1.0, width, height)
+        }
+        Command::Gradient {
+            path,
+            transform,
+            ..
+        } => path_bounds(path, shift_transform(*transform, offset), 1.0, width, height),
+        Command::Stroke {
+            path,
+            transform,
+            thickness,
+            color,
+            ..
+        } => {
+            if *thickness <= 0.0 || color.a == 0 {
+                return None;
+            }
+            let t = shift_transform(*transform, offset);
+            let pad = (*thickness * transform_scale(t) * 0.5).ceil() + 2.0;
+            path_bounds(path, t, pad, width, height)
+        }
+        Command::Image {
+            area,
+            clip_transform,
+            ..
+        } => area_bounds(
+            *area,
+            shift_transform(*clip_transform, offset),
+            1.0,
+            width,
+            height,
+        ),
+        Command::Shadow {
+            area,
+            transform,
+            color,
+            blur,
+            ..
+        } => {
+            if color.a == 0 {
+                return None;
+            }
+            let t = shift_transform(*transform, offset);
+            let sigma = (*blur / 2.0) * transform_scale(t);
+            let pad = if sigma > 0.01 && sigma.is_finite() {
+                (sigma * 3.0).ceil().clamp(1.0, 128.0) + 1.0
+            } else {
+                1.0
+            };
+            area_bounds(*area, t, pad, width, height)
+        }
+        Command::InnerShadow {
+            clip,
+            transform,
+            color,
+            ..
+        } => {
+            if color.a == 0 {
+                return None;
+            }
+            path_bounds(clip, shift_transform(*transform, offset), 1.0, width, height)
+        }
+        Command::Shader {
+            area,
+            transform,
+            ..
+        } => area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height),
+        Command::Cut {
+            path,
+            transform,
+            strength,
+        } => {
+            if *strength <= 0.0 {
+                return None;
+            }
+            path_bounds(path, shift_transform(*transform, offset), 1.0, width, height)
+        }
+        Command::Group { commands, opacity } => {
+            if *opacity <= 0.0 {
+                return None;
+            }
+            commands_bounds(commands, width, height, offset)
+        }
+        Command::Clip {
+            area,
+            transform,
+            commands,
+            ..
+        } => {
+            let clip_rect =
+                area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)?;
+            let child_rect = commands_bounds(commands, width, height, offset)?;
+            clip_rect.intersect(child_rect)
+        }
+        Command::Transition {
+            area, transform, ..
+        } => area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height),
+    }
+}
+
+pub(crate) fn commands_bounds(
+    commands: &[Command],
+    width: u32,
+    height: u32,
+    offset: (f32, f32),
+) -> Option<DirtyRect> {
+    let mut acc: Option<DirtyRect> = None;
+    for command in commands {
+        if let Some(rect) = command_bounds(command, width, height, offset) {
+            acc = Some(match acc {
+                Some(prev) => prev.union(rect),
+                None => rect,
+            });
+        }
+    }
+    acc
+}
+
+pub(crate) fn drawn_physical_pixels(commands: &[Command], width: u32, height: u32) -> u64 {
+    commands_bounds(commands, width, height, (0.0, 0.0))
+        .map_or(0, DirtyRect::area_pixels)
+}
+
+pub(crate) fn clear_rect(pixmap: &mut Pixmap, rect: DirtyRect) {
+    let pw = pixmap.width() as usize;
+    let x0 = rect.x0 as usize;
+    let x1 = rect.x1 as usize;
+    let row_bytes = (x1 - x0) * 4;
+    let data = pixmap.data_mut();
+    for y in rect.y0 as usize..rect.y1 as usize {
+        let start = (y * pw + x0) * 4;
+        data[start..start + row_bytes].fill(0);
+    }
+}
+
+pub(crate) fn paint_commands(pixmap: &mut Pixmap, commands: &[Command]) {
+    paint_commands_offset(pixmap, commands, (0.0, 0.0));
+}
+
+fn paint_commands_offset(pixmap: &mut Pixmap, commands: &[Command], offset: (f32, f32)) {
+    for command in commands {
+        paint_command(pixmap, command, offset);
+    }
+}
+
+fn paint_command(pixmap: &mut Pixmap, command: &Command, offset: (f32, f32)) {
+    match command {
+        Command::Glyph {
+            face,
+            id,
+            size,
+            color,
+            x,
+            y,
+        } => draw_glyph(pixmap, face, *id, *size, *color, *x - offset.0, *y - offset.1),
 
         Command::Rectangle {
             area,
             radius,
             transform,
             color,
-        } => draw_rectangle(pixmap, *area, *radius, *transform, *color, clip_mask),
+        } => draw_rectangle(
+            pixmap,
+            *area,
+            *radius,
+            shift_transform(*transform, offset),
+            *color,
+        ),
 
         Command::Border {
             area,
@@ -111,23 +503,28 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             *area,
             *radius,
             *thickness,
-            *transform,
+            shift_transform(*transform, offset),
             *color,
-            clip_mask,
         ),
 
         Command::Fill {
             path,
             transform,
             color,
-        } => draw_fill(pixmap, path, *transform, *color, clip_mask),
+        } => draw_fill(pixmap, path, shift_transform(*transform, offset), *color),
 
         Command::Gradient {
             path,
             area,
             transform,
             gradient,
-        } => draw_gradient(pixmap, path, *area, *transform, gradient, clip_mask),
+        } => draw_gradient(
+            pixmap,
+            path,
+            *area,
+            shift_transform(*transform, offset),
+            gradient,
+        ),
 
         Command::Stroke {
             path,
@@ -135,7 +532,14 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             thickness,
             color,
             cap,
-        } => draw_stroke(pixmap, path, *transform, *thickness, *color, *cap, clip_mask),
+        } => draw_stroke(
+            pixmap,
+            path,
+            shift_transform(*transform, offset),
+            *thickness,
+            *color,
+            *cap,
+        ),
 
         Command::Image {
             image,
@@ -146,11 +550,10 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
         } => draw_image(
             pixmap,
             image,
-            *transform,
+            shift_transform(*transform, offset),
             *area,
             *radius,
-            *clip_transform,
-            clip_mask,
+            shift_transform(*clip_transform, offset),
         ),
 
         Command::Shadow {
@@ -159,7 +562,14 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             transform,
             color,
             blur,
-        } => draw_shadow(pixmap, *area, *radius, *transform, *color, *blur, clip_mask),
+        } => draw_shadow(
+            pixmap,
+            *area,
+            *radius,
+            shift_transform(*transform, offset),
+            *color,
+            *blur,
+        ),
 
         Command::InnerShadow {
             clip,
@@ -173,10 +583,9 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             clip,
             *hole,
             *radius,
-            *transform,
+            shift_transform(*transform, offset),
             *color,
             *blur,
-            clip_mask,
         ),
 
         Command::Shader {
@@ -189,15 +598,16 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             let Some(kind) = sdf::identify(shader) else {
                 return;
             };
+            let shifted = shift_transform(*transform, offset);
             if let Some(outline) = path {
-                let Some(mask) =
-                    build_path_mask(pixmap.width(), pixmap.height(), outline, *transform, clip_mask)
+                let Some((mx0, my0, mask)) =
+                    build_scoped_path_mask(pixmap.width(), pixmap.height(), outline, shifted)
                 else {
                     return;
                 };
-                sdf::render(kind, pixmap, values, *area, *transform, Some(&mask));
+                sdf::render(kind, pixmap, values, *area, shifted, Some((mx0, my0, &mask)));
             } else {
-                sdf::render(kind, pixmap, values, *area, *transform, clip_mask);
+                sdf::render(kind, pixmap, values, *area, shifted, None);
             }
         }
 
@@ -205,10 +615,10 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             path,
             transform,
             strength,
-        } => draw_cut(pixmap, path, *transform, *strength, clip_mask),
+        } => draw_cut(pixmap, path, shift_transform(*transform, offset), *strength),
 
         Command::Group { commands, opacity } => {
-            draw_group(pixmap, commands, *opacity, clip_mask);
+            draw_group(pixmap, commands, *opacity, offset);
         }
 
         Command::Clip {
@@ -216,7 +626,7 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, clip_mask: Option<&Mask
             radius,
             transform,
             commands,
-        } => draw_clip(pixmap, *area, *radius, *transform, commands, clip_mask),
+        } => draw_clip(pixmap, *area, *radius, *transform, commands, offset),
 
         Command::Transition { .. } => {}
     }
@@ -257,43 +667,60 @@ fn solid_paint(color: Color) -> Paint<'static> {
     paint
 }
 
-fn intersect_mask(dst: &mut Mask, outer: &Mask) {
-    let dst_data = dst.data_mut();
-    let outer_data = outer.data();
-    for (d, &o) in dst_data.iter_mut().zip(outer_data) {
-        *d = ((u16::from(*d) * u16::from(o) + 127) / 255) as u8;
-    }
-}
-
-fn build_path_mask(
+fn build_scoped_path_mask(
     width: u32,
     height: u32,
     path: &BezierPath,
     transform: Transform,
-    outer: Option<&Mask>,
-) -> Option<Mask> {
+) -> Option<(i32, i32, Mask)> {
+    let rect = path_bounds(path, transform, 1.0, width, height)?;
     let skia_path = to_skia_path(path)?;
-    let mut mask = Mask::new(width, height)?;
-    mask.fill_path(&skia_path, FillRule::Winding, true, skia_transform(transform));
-    if let Some(outer) = outer {
-        intersect_mask(&mut mask, outer);
-    }
-    Some(mask)
+    let mut mask = Mask::new(rect.width(), rect.height())?;
+    let shifted = skia_transform(shift_transform(
+        transform,
+        (rect.x0 as f32, rect.y0 as f32),
+    ));
+    mask.fill_path(&skia_path, FillRule::Winding, true, shifted);
+    Some((rect.x0, rect.y0, mask))
 }
 
-fn build_area_mask(
-    width: u32,
-    height: u32,
+fn build_scoped_area_mask(
+    rect: DirtyRect,
     area: Area,
     radius: Corners,
     transform: Transform,
-    outer: Option<&Mask>,
 ) -> Option<Mask> {
     if area.width <= 0.0 || area.height <= 0.0 {
         return None;
     }
     let path = area.trace(radius)?;
-    build_path_mask(width, height, &path, transform, outer)
+    let skia_path = to_skia_path(&path)?;
+    let mut mask = Mask::new(rect.width(), rect.height())?;
+    let shifted = skia_transform(shift_transform(
+        transform,
+        (rect.x0 as f32, rect.y0 as f32),
+    ));
+    mask.fill_path(&skia_path, FillRule::Winding, true, shifted);
+    Some(mask)
+}
+
+fn apply_mask_in_place(pixmap: &mut Pixmap, mask: &Mask) {
+    let data = pixmap.data_mut();
+    let mask_data = mask.data();
+    for (px, &m) in data.chunks_exact_mut(4).zip(mask_data) {
+        if m == 255 {
+            continue;
+        }
+        if m == 0 {
+            px.fill(0);
+        } else {
+            let m16 = u16::from(m);
+            px[0] = ((u16::from(px[0]) * m16 + 127) / 255) as u8;
+            px[1] = ((u16::from(px[1]) * m16 + 127) / 255) as u8;
+            px[2] = ((u16::from(px[2]) * m16 + 127) / 255) as u8;
+            px[3] = ((u16::from(px[3]) * m16 + 127) / 255) as u8;
+        }
+    }
 }
 
 fn draw_rectangle(
@@ -302,7 +729,6 @@ fn draw_rectangle(
     radius: Corners,
     transform: Transform,
     color: Color,
-    clip_mask: Option<&Mask>,
 ) {
     if area.width <= 0.0 || area.height <= 0.0 || color.a == 0 {
         return;
@@ -319,7 +745,7 @@ fn draw_rectangle(
         &paint,
         FillRule::Winding,
         skia_transform(transform),
-        clip_mask,
+        None,
     );
 }
 
@@ -330,7 +756,6 @@ fn draw_border(
     thickness: f32,
     transform: Transform,
     color: Color,
-    clip_mask: Option<&Mask>,
 ) {
     if thickness <= 0.0 || area.width <= 0.0 || area.height <= 0.0 || color.a == 0 {
         return;
@@ -365,17 +790,11 @@ fn draw_border(
         &paint,
         fill_rule,
         skia_transform(transform),
-        clip_mask,
+        None,
     );
 }
 
-fn draw_fill(
-    pixmap: &mut Pixmap,
-    path: &BezierPath,
-    transform: Transform,
-    color: Color,
-    clip_mask: Option<&Mask>,
-) {
+fn draw_fill(pixmap: &mut Pixmap, path: &BezierPath, transform: Transform, color: Color) {
     if color.a == 0 {
         return;
     }
@@ -388,7 +807,7 @@ fn draw_fill(
         &paint,
         FillRule::Winding,
         skia_transform(transform),
-        clip_mask,
+        None,
     );
 }
 
@@ -398,7 +817,6 @@ fn draw_gradient(
     area: Area,
     transform: Transform,
     gradient: &Gradient,
-    clip_mask: Option<&Mask>,
 ) {
     let Some(skia_path) = to_skia_path(path) else {
         return;
@@ -417,7 +835,7 @@ fn draw_gradient(
             &paint,
             FillRule::Winding,
             skia_transform(transform),
-            clip_mask,
+            None,
         );
         return;
     }
@@ -478,7 +896,7 @@ fn draw_gradient(
         &paint,
         FillRule::Winding,
         skia_transform(transform),
-        clip_mask,
+        None,
     );
 }
 
@@ -489,7 +907,6 @@ fn draw_stroke(
     thickness: f32,
     color: Color,
     cap: Cap,
-    clip_mask: Option<&Mask>,
 ) {
     if thickness <= 0.0 || color.a == 0 {
         return;
@@ -514,7 +931,7 @@ fn draw_stroke(
         &paint,
         &stroke,
         skia_transform(transform),
-        clip_mask,
+        None,
     );
 }
 
@@ -527,7 +944,6 @@ fn draw_glyph(
     color: Color,
     x: f32,
     y: f32,
-    clip_mask: Option<&Mask>,
 ) {
     if color.a == 0 || size <= 0.0 || !size.is_finite() {
         return;
@@ -547,7 +963,6 @@ fn draw_glyph(
             Area::new(left, top, width, height),
             Corners::default(),
             Transform::IDENTITY,
-            clip_mask,
         );
         return;
     }
@@ -573,7 +988,6 @@ fn draw_glyph(
 
     let pw_usize = pixmap.width() as usize;
     let gw_usize = letter.width as usize;
-    let mask_data = clip_mask.map(Mask::data);
     let data = pixmap.data_mut();
 
     let cr = u32::from(color.r);
@@ -587,19 +1001,10 @@ fn draw_glyph(
         let dst_row = py as usize * pw_usize;
         for px in min_x..max_x {
             let gx = (px - dst_x0) as usize;
-            let mut cov = u32::from(letter.coverage[glyph_row + gx]);
+            let cov = u32::from(letter.coverage[glyph_row + gx]);
             if cov == 0 {
                 continue;
             }
-            let pixel_idx = dst_row + px as usize;
-            if let Some(md) = mask_data {
-                let m = u32::from(md[pixel_idx]);
-                if m == 0 {
-                    continue;
-                }
-                cov = (cov * m + 127) / 255;
-            }
-
             let sa = (ca * cov + 127) / 255;
             if sa == 0 {
                 continue;
@@ -608,7 +1013,7 @@ fn draw_glyph(
             let sg = (cg * sa + 127) / 255;
             let sb = (cb * sa + 127) / 255;
 
-            let off = pixel_idx * 4;
+            let off = (dst_row + px as usize) * 4;
             if sa >= 255 {
                 data[off] = sr as u8;
                 data[off + 1] = sg as u8;
@@ -635,7 +1040,6 @@ fn draw_image(
     area: Area,
     radius: Corners,
     clip_transform: Transform,
-    clip_mask: Option<&Mask>,
 ) {
     let iw = image.width();
     let ih = image.height();
@@ -643,14 +1047,10 @@ fn draw_image(
         return;
     }
 
-    let Some(mask) = build_area_mask(
-        pixmap.width(),
-        pixmap.height(),
-        area,
-        radius,
-        clip_transform,
-        clip_mask,
-    ) else {
+    let Some(rect) = area_bounds(area, clip_transform, 1.0, pixmap.width(), pixmap.height()) else {
+        return;
+    };
+    let Some(mask) = build_scoped_area_mask(rect, area, radius, clip_transform) else {
         return;
     };
 
@@ -691,7 +1091,24 @@ fn draw_image(
                 FilterQuality::Bilinear
             },
         };
-        pixmap.draw_pixmap(0, 0, src.as_ref(), &paint, skia_transform(transform), Some(&mask));
+        let Some(mut layer) = Pixmap::new(rect.width(), rect.height()) else {
+            return;
+        };
+        let shifted = shift_transform(transform, (rect.x0 as f32, rect.y0 as f32));
+        layer.draw_pixmap(0, 0, src.as_ref(), &paint, skia_transform(shifted), Some(&mask));
+        let blit = PixmapPaint {
+            opacity: 1.0,
+            blend_mode: BlendMode::SourceOver,
+            quality: FilterQuality::Nearest,
+        };
+        pixmap.draw_pixmap(
+            rect.x0,
+            rect.y0,
+            layer.as_ref(),
+            &blit,
+            SkiaTransform::identity(),
+            None,
+        );
         return;
     }
 
@@ -699,35 +1116,9 @@ fn draw_image(
     let Some(inv) = transform.invert() else {
         return;
     };
-    let corners = [
-        clip_transform.map(area.x, area.y),
-        clip_transform.map(area.x + area.width, area.y),
-        clip_transform.map(area.x, area.y + area.height),
-        clip_transform.map(area.x + area.width, area.y + area.height),
-    ];
-    let mut min_x = f32::INFINITY;
-    let mut min_y = f32::INFINITY;
-    let mut max_x = f32::NEG_INFINITY;
-    let mut max_y = f32::NEG_INFINITY;
-    for (cx, cy) in corners {
-        if !cx.is_finite() || !cy.is_finite() {
-            return;
-        }
-        min_x = min_x.min(cx);
-        min_y = min_y.min(cy);
-        max_x = max_x.max(cx);
-        max_y = max_y.max(cy);
-    }
-
-    let x0 = (min_x.floor() as i32).clamp(0, pixmap.width() as i32);
-    let y0 = (min_y.floor() as i32).clamp(0, pixmap.height() as i32);
-    let x1 = (max_x.ceil() as i32).clamp(0, pixmap.width() as i32);
-    let y1 = (max_y.ceil() as i32).clamp(0, pixmap.height() as i32);
-    if x0 >= x1 || y0 >= y1 {
-        return;
-    }
 
     let pw = pixmap.width() as usize;
+    let mw = mask.width() as usize;
     let iw_i = iw as i32;
     let ih_i = ih as i32;
     let src = &image.pixels;
@@ -747,12 +1138,12 @@ fn draw_image(
         ]
     };
 
-    for py in y0..y1 {
+    for py in rect.y0..rect.y1 {
         let py_f = py as f32 + 0.5;
         let row = py as usize * pw;
-        for px in x0..x1 {
-            let pixel_idx = row + px as usize;
-            let m = mask_data[pixel_idx];
+        let mrow = (py - rect.y0) as usize * mw;
+        for px in rect.x0..rect.x1 {
+            let m = mask_data[mrow + (px - rect.x0) as usize];
             if m == 0 {
                 continue;
             }
@@ -787,7 +1178,7 @@ fn draw_image(
             if sa == 0 {
                 continue;
             }
-            let off = pixel_idx * 4;
+            let off = (row + px as usize) * 4;
             if sa >= 255 {
                 dst[off] = sr.min(255) as u8;
                 dst[off + 1] = sg.min(255) as u8;
@@ -871,14 +1262,13 @@ fn draw_shadow(
     transform: Transform,
     color: Color,
     blur: f32,
-    clip_mask: Option<&Mask>,
 ) {
     if area.width <= 0.0 || area.height <= 0.0 || color.a == 0 {
         return;
     }
     let sigma = (blur / 2.0) * transform_scale(transform);
     if sigma <= 0.01 || !sigma.is_finite() {
-        draw_rectangle(pixmap, area, radius, transform, color, clip_mask);
+        draw_rectangle(pixmap, area, radius, transform, color);
         return;
     }
 
@@ -934,7 +1324,6 @@ fn draw_shadow(
     let blurred = blur_alpha(mask.data(), buf_w as usize, buf_h as usize, sigma);
     let bw = buf_w as usize;
     let pw_usize = pixmap.width() as usize;
-    let mask_data = clip_mask.map(Mask::data);
     let data = pixmap.data_mut();
 
     let cr = f32::from(color.r) / 255.0;
@@ -951,25 +1340,14 @@ fn draw_shadow(
             if a <= 0.0 {
                 continue;
             }
-            let pixel_idx = dst_row + px as usize;
-            let mc = match mask_data {
-                Some(md) => {
-                    let m = md[pixel_idx];
-                    if m == 0 {
-                        continue;
-                    }
-                    f32::from(m) / 255.0
-                }
-                None => 1.0,
-            };
-            let sa = (a * mc * 255.0 + 0.5) as u32;
+            let sa = (a * 255.0 + 0.5) as u32;
             if sa == 0 {
                 continue;
             }
-            let sr = (cr * a * mc * 255.0 + 0.5) as u32;
-            let sg = (cg * a * mc * 255.0 + 0.5) as u32;
-            let sb = (cb * a * mc * 255.0 + 0.5) as u32;
-            let off = pixel_idx * 4;
+            let sr = (cr * a * 255.0 + 0.5) as u32;
+            let sg = (cg * a * 255.0 + 0.5) as u32;
+            let sb = (cb * a * 255.0 + 0.5) as u32;
+            let off = (dst_row + px as usize) * 4;
             let inv_a = 255 - sa.min(255);
             data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
             data[off + 1] = (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
@@ -988,38 +1366,42 @@ fn draw_inner_shadow(
     transform: Transform,
     color: Color,
     blur: f32,
-    clip_mask: Option<&Mask>,
 ) {
     if color.a == 0 {
         return;
     }
-    let width = pixmap.width();
-    let height = pixmap.height();
-    let Some(clip_region) = build_path_mask(width, height, clip, transform, clip_mask) else {
+    let Some((cx0, cy0, clip_region)) =
+        build_scoped_path_mask(pixmap.width(), pixmap.height(), clip, transform)
+    else {
         return;
     };
+    let cw = clip_region.width();
+    let ch = clip_region.height();
 
     let sigma = (blur / 2.0) * transform_scale(transform);
+    let pad = if sigma > 0.01 && sigma.is_finite() {
+        (sigma * 3.0).ceil().clamp(1.0, 128.0) as i32
+    } else {
+        0
+    };
     let hole_blurred = if hole.width > 0.0 && hole.height > 0.0 {
         if let Some(hole_path) = hole.trace(radius).and_then(|p| to_skia_path(&p)) {
-            if let Some(mut hole_mask) = Mask::new(width, height) {
-                hole_mask.fill_path(&hole_path, FillRule::Winding, true, skia_transform(transform));
-                if sigma > 0.01 && sigma.is_finite() {
-                    Some(blur_alpha(
-                        hole_mask.data(),
-                        width as usize,
-                        height as usize,
-                        sigma,
-                    ))
+            let buf_w = cw + (2 * pad) as u32;
+            let buf_h = ch + (2 * pad) as u32;
+            if let Some(mut hole_mask) = Mask::new(buf_w, buf_h) {
+                let shifted = skia_transform(transform)
+                    .post_translate(-((cx0 - pad) as f32), -((cy0 - pad) as f32));
+                hole_mask.fill_path(&hole_path, FillRule::Winding, true, shifted);
+                let data = if sigma > 0.01 && sigma.is_finite() {
+                    blur_alpha(hole_mask.data(), buf_w as usize, buf_h as usize, sigma)
                 } else {
-                    Some(
-                        hole_mask
-                            .data()
-                            .iter()
-                            .map(|&v| f32::from(v) / 255.0)
-                            .collect(),
-                    )
-                }
+                    hole_mask
+                        .data()
+                        .iter()
+                        .map(|&v| f32::from(v) / 255.0)
+                        .collect()
+                };
+                Some((buf_w as usize, pad as usize, data))
             } else {
                 None
             }
@@ -1030,6 +1412,8 @@ fn draw_inner_shadow(
         None
     };
 
+    let pw = pixmap.width() as usize;
+    let cw_u = cw as usize;
     let clip_data = clip_region.data();
     let data = pixmap.data_mut();
     let cr = f32::from(color.r) / 255.0;
@@ -1037,77 +1421,106 @@ fn draw_inner_shadow(
     let cb = f32::from(color.b) / 255.0;
     let ca = f32::from(color.a) / 255.0;
 
-    for (idx, &cm) in clip_data.iter().enumerate() {
-        if cm == 0 {
-            continue;
+    for ly in 0..ch as usize {
+        let py = cy0 as usize + ly;
+        let dst_row = py * pw;
+        let clip_row = ly * cw_u;
+        for lx in 0..cw_u {
+            let cm = clip_data[clip_row + lx];
+            if cm == 0 {
+                continue;
+            }
+            let hole_cov = hole_blurred
+                .as_ref()
+                .map_or(0.0, |(bw, p, hb)| hb[(ly + p) * bw + (lx + p)]);
+            let a = (f32::from(cm) / 255.0) * (1.0 - hole_cov).clamp(0.0, 1.0) * ca;
+            let sa = (a * 255.0 + 0.5) as u32;
+            if sa == 0 {
+                continue;
+            }
+            let sr = (cr * a * 255.0 + 0.5) as u32;
+            let sg = (cg * a * 255.0 + 0.5) as u32;
+            let sb = (cb * a * 255.0 + 0.5) as u32;
+            let off = (dst_row + cx0 as usize + lx) * 4;
+            let inv_a = 255 - sa.min(255);
+            data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
+            data[off + 1] = (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
+            data[off + 2] = (sb + (u32::from(data[off + 2]) * inv_a + 127) / 255).min(255) as u8;
+            data[off + 3] = (sa + (u32::from(data[off + 3]) * inv_a + 127) / 255).min(255) as u8;
         }
-        let hole_cov = hole_blurred.as_ref().map_or(0.0, |hb| hb[idx]);
-        let a = (f32::from(cm) / 255.0) * (1.0 - hole_cov).clamp(0.0, 1.0) * ca;
-        let sa = (a * 255.0 + 0.5) as u32;
-        if sa == 0 {
-            continue;
-        }
-        let sr = (cr * a * 255.0 + 0.5) as u32;
-        let sg = (cg * a * 255.0 + 0.5) as u32;
-        let sb = (cb * a * 255.0 + 0.5) as u32;
-        let off = idx * 4;
-        let inv_a = 255 - sa.min(255);
-        data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
-        data[off + 1] = (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
-        data[off + 2] = (sb + (u32::from(data[off + 2]) * inv_a + 127) / 255).min(255) as u8;
-        data[off + 3] = (sa + (u32::from(data[off + 3]) * inv_a + 127) / 255).min(255) as u8;
     }
 }
 
-fn draw_cut(
-    pixmap: &mut Pixmap,
-    path: &BezierPath,
-    transform: Transform,
-    strength: f32,
-    clip_mask: Option<&Mask>,
-) {
+fn draw_cut(pixmap: &mut Pixmap, path: &BezierPath, transform: Transform, strength: f32) {
     let strength = strength.clamp(0.0, 1.0);
     if strength <= 0.0 {
         return;
     }
-    let Some(mask) = build_path_mask(pixmap.width(), pixmap.height(), path, transform, clip_mask)
+    let Some((mx0, my0, mask)) =
+        build_scoped_path_mask(pixmap.width(), pixmap.height(), path, transform)
     else {
         return;
     };
+    let pw = pixmap.width() as usize;
+    let mw = mask.width() as usize;
+    let mh = mask.height() as usize;
     let mask_data = mask.data();
     let data = pixmap.data_mut();
-    for (idx, &m) in mask_data.iter().enumerate() {
-        if m == 0 {
-            continue;
-        }
-        let keep = 1.0 - (f32::from(m) / 255.0) * strength;
-        let off = idx * 4;
-        if keep <= 0.0 {
-            data[off..off + 4].fill(0);
-        } else {
-            data[off] = (f32::from(data[off]) * keep + 0.5) as u8;
-            data[off + 1] = (f32::from(data[off + 1]) * keep + 0.5) as u8;
-            data[off + 2] = (f32::from(data[off + 2]) * keep + 0.5) as u8;
-            data[off + 3] = (f32::from(data[off + 3]) * keep + 0.5) as u8;
+    for ly in 0..mh {
+        let dst_row = (my0 as usize + ly) * pw;
+        let mrow = ly * mw;
+        for lx in 0..mw {
+            let m = mask_data[mrow + lx];
+            if m == 0 {
+                continue;
+            }
+            let keep = 1.0 - (f32::from(m) / 255.0) * strength;
+            let off = (dst_row + mx0 as usize + lx) * 4;
+            if keep <= 0.0 {
+                data[off..off + 4].fill(0);
+            } else {
+                data[off] = (f32::from(data[off]) * keep + 0.5) as u8;
+                data[off + 1] = (f32::from(data[off + 1]) * keep + 0.5) as u8;
+                data[off + 2] = (f32::from(data[off + 2]) * keep + 0.5) as u8;
+                data[off + 3] = (f32::from(data[off + 3]) * keep + 0.5) as u8;
+            }
         }
     }
 }
 
-fn draw_group(pixmap: &mut Pixmap, commands: &[Command], opacity: f32, clip_mask: Option<&Mask>) {
+fn draw_group(pixmap: &mut Pixmap, commands: &[Command], opacity: f32, offset: (f32, f32)) {
     let opacity = opacity.clamp(0.0, 1.0);
     if opacity <= 0.0 || commands.is_empty() {
         return;
     }
-    let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) else {
+    if opacity >= 1.0 && !contains_cut(commands) {
+        paint_commands_offset(pixmap, commands, offset);
+        return;
+    }
+    let Some(rect) = commands_bounds(commands, pixmap.width(), pixmap.height(), offset) else {
         return;
     };
-    paint_commands(&mut layer, commands, clip_mask);
+    let Some(mut layer) = Pixmap::new(rect.width(), rect.height()) else {
+        return;
+    };
+    paint_commands_offset(
+        &mut layer,
+        commands,
+        (offset.0 + rect.x0 as f32, offset.1 + rect.y0 as f32),
+    );
     let paint = PixmapPaint {
         opacity,
         blend_mode: BlendMode::SourceOver,
         quality: FilterQuality::Nearest,
     };
-    pixmap.draw_pixmap(0, 0, layer.as_ref(), &paint, SkiaTransform::identity(), None);
+    pixmap.draw_pixmap(
+        rect.x0,
+        rect.y0,
+        layer.as_ref(),
+        &paint,
+        SkiaTransform::identity(),
+        None,
+    );
 }
 
 fn contains_cut(commands: &[Command]) -> bool {
@@ -1124,41 +1537,45 @@ fn draw_clip(
     radius: Corners,
     transform: Transform,
     commands: &[Command],
-    clip_mask: Option<&Mask>,
+    offset: (f32, f32),
 ) {
     if commands.is_empty() || area.width <= 0.0 || area.height <= 0.0 {
         return;
     }
-    let Some(mask) = build_area_mask(
-        pixmap.width(),
-        pixmap.height(),
-        area,
-        radius,
-        transform,
-        clip_mask,
-    ) else {
+    let shifted = shift_transform(transform, offset);
+    let Some(clip_rect) = area_bounds(area, shifted, 1.0, pixmap.width(), pixmap.height()) else {
         return;
     };
-
-    if contains_cut(commands) {
-        let Some(mut layer) = Pixmap::new(pixmap.width(), pixmap.height()) else {
-            return;
-        };
-        paint_commands(&mut layer, commands, None);
-        let paint = PixmapPaint {
-            opacity: 1.0,
-            blend_mode: BlendMode::SourceOver,
-            quality: FilterQuality::Nearest,
-        };
-        pixmap.draw_pixmap(
-            0,
-            0,
-            layer.as_ref(),
-            &paint,
-            SkiaTransform::identity(),
-            Some(&mask),
-        );
-    } else {
-        paint_commands(pixmap, commands, Some(&mask));
-    }
+    let Some(child_rect) = commands_bounds(commands, pixmap.width(), pixmap.height(), offset)
+    else {
+        return;
+    };
+    let Some(rect) = clip_rect.intersect(child_rect) else {
+        return;
+    };
+    let Some(mask) = build_scoped_area_mask(rect, area, radius, shifted) else {
+        return;
+    };
+    let Some(mut layer) = Pixmap::new(rect.width(), rect.height()) else {
+        return;
+    };
+    paint_commands_offset(
+        &mut layer,
+        commands,
+        (offset.0 + rect.x0 as f32, offset.1 + rect.y0 as f32),
+    );
+    apply_mask_in_place(&mut layer, &mask);
+    let paint = PixmapPaint {
+        opacity: 1.0,
+        blend_mode: BlendMode::SourceOver,
+        quality: FilterQuality::Nearest,
+    };
+    pixmap.draw_pixmap(
+        rect.x0,
+        rect.y0,
+        layer.as_ref(),
+        &paint,
+        SkiaTransform::identity(),
+        None,
+    );
 }
