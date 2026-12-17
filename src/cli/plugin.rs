@@ -159,7 +159,12 @@ fn arguments(scope: &str, output: &[u8]) -> Result<Vec<String>, String> {
 
 pub(super) fn run(args: &[&str]) -> Result<String, String> {
     match args {
-        ["inspect", path] => Ok(preview(&source(Path::new(path), None)?)),
+        ["inspect", path] => {
+            let script = source(Path::new(path), None)?;
+            let permission =
+                sdk_permission(&script, None)?.unwrap_or("widget or island (legacy script)");
+            Ok(format!("{}Permission: {permission}\n", preview(&script)))
+        }
         ["run", path] => execute(&source(Path::new(path), None)?, None),
         _ => manifest::run(args),
     }
@@ -185,12 +190,57 @@ fn preview(script: &str) -> String {
     )
 }
 
-fn execute(script: &str, output_kind: Option<&str>) -> Result<String, String> {
-    let output = sandbox::produce(script)?;
-    let request = arguments(&scope(script), &output)?;
-    if output_kind.is_some_and(|kind| kind != request[3]) {
-        return Err("producer output differs from the enabled manifest".into());
+const SDK: &str = include_str!("plugin/sdk.sh");
+
+fn sdk_permission(script: &str, manifest: Option<&str>) -> Result<Option<&'static str>, String> {
+    let mut permission = None;
+    for line in script.lines() {
+        let Some(comment) = line.trim_start().strip_prefix('#') else {
+            continue;
+        };
+        let header = comment.trim_start();
+        if header.split_whitespace().next() != Some("kanade-sdk") {
+            continue;
+        }
+        permission =
+            match (permission, header.trim_end()) {
+                (None, "kanade-sdk v1 widget") => Some("widget"),
+                (None, "kanade-sdk v1 island") => Some("island"),
+                _ => return Err(
+                    "expected one '# kanade-sdk v1 widget' or '# kanade-sdk v1 island' declaration"
+                        .into(),
+                ),
+            };
     }
+    if permission
+        .zip(manifest)
+        .is_some_and(|(kind, output)| kind != output)
+    {
+        return Err("SDK permission must match the manifest output".into());
+    }
+    Ok(permission)
+}
+
+fn produce_request(
+    script: &str,
+    manifest: Option<&str>,
+    produce: impl FnOnce(&str) -> Result<Vec<u8>, String>,
+) -> Result<Vec<String>, String> {
+    let declared = sdk_permission(script, manifest)?;
+    let permission = manifest.or(declared);
+    let output = match declared {
+        Some(_) => produce(&format!("{SDK}\n{script}"))?,
+        None => produce(script)?,
+    };
+    let request = arguments(&scope(script), &output)?;
+    if permission.is_some_and(|kind| kind != request[3]) {
+        return Err("producer output differs from the declared permission".into());
+    }
+    Ok(request)
+}
+
+fn execute(script: &str, output_kind: Option<&str>) -> Result<String, String> {
+    let request = produce_request(script, output_kind, sandbox::produce)?;
     match call(&request)? {
         Reply::Done(_) if request[3] == "island" => Ok(format!("Started {}\n", request[5])),
         Reply::Done(_) => Ok(format!(
@@ -211,6 +261,60 @@ mod tests {
         assert!(preview.starts_with("local.") && preview.contains("printf"));
         assert!(run(&["import", "examples/plugins/focus.sh"]).is_err());
         assert!(run(&["inspect", "examples/plugins"]).is_err());
+    }
+
+    #[test]
+    fn sdk_inspection_and_run_agree_on_one_permission() {
+        let script = include_str!("../../examples/plugins/practice.sh");
+        let preview = run(&["inspect", "examples/plugins/practice.sh"]).unwrap();
+        assert!(preview.ends_with("Permission: widget\n"));
+        let widget = br#"{"version":1,"widget":{"id":"a","seconds":5,"text":"Read"}}"#;
+        let island = br#"{"version":1,"island":{"id":"a","title":"Read"}}"#;
+        let request = produce_request(script, None, |source| {
+            assert!(source.starts_with(SDK) && source.ends_with(script));
+            Ok(widget.to_vec())
+        })
+        .unwrap();
+        assert_eq!(request[5], format!("{}.a", scope(script)));
+        assert!(produce_request(script, None, |_| Ok(island.to_vec())).is_err());
+        let activity = "# kanade-sdk v1 island\nkanade_island a Read";
+        assert!(produce_request(activity, None, |_| Ok(widget.to_vec())).is_err());
+        assert_eq!(
+            produce_request(activity, None, |_| Ok(island.to_vec())).unwrap()[3],
+            "island"
+        );
+        assert!(produce_request("legacy", Some("widget"), |_| Ok(island.to_vec())).is_err());
+        assert!(
+            produce_request("legacy", None, |source| {
+                assert_eq!(source, "legacy");
+                Ok(island.to_vec())
+            })
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn sdk_prefix_in_legacy_comments_is_not_a_declaration() {
+        let legacy = "# kanade-sdk-example\n# kanade-sdk2 v1 island\nexit 0";
+        assert_eq!(sdk_permission(legacy, None).unwrap(), None);
+        let script = format!("# kanade-sdk v1 widget\n{legacy}");
+        assert_eq!(sdk_permission(&script, None).unwrap(), Some("widget"));
+    }
+
+    #[test]
+    fn invalid_sdk_headers_fail_before_sandbox_start() {
+        for header in [
+            "",
+            "v2 widget",
+            "v1 network",
+            "v1 widget island",
+            "v1 widget\n# kanade-sdk v1 widget",
+            "v1 island\n# kanade-sdk v1 widget",
+        ] {
+            let script = format!("#!/bin/sh\n# kanade-sdk {header}\nexit 0");
+            assert!(sdk_permission(&script, None).is_err());
+            assert!(produce_request(&script, None, |_| panic!("started sandbox")).is_err());
+        }
     }
 
     #[test]
