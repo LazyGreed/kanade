@@ -255,6 +255,60 @@ mod tests {
     use crate::look::Merge;
 
     #[test]
+    fn notebook_pills_and_pane_follow_the_morph_to_square_panels() {
+        use crate::look::{Corners, Finish, Profile, Tone};
+        use crate::theme;
+
+        let mut config = crate::config::Config::default();
+        config.appearance.profile = Profile::Notebook;
+        config.appearance.tone = Tone::Light;
+        config.refresh_tone(0);
+        assert_eq!(config.appearance.finish, Finish::Paper);
+        assert_eq!(config.appearance.shape, Corners::Square);
+        let _output = theme::Output::for_test(config.clone());
+        let stand = Stand {
+            canvas: Canvas {
+                width: 600.0,
+                height: 600.0,
+            },
+            hang: Hang::default(),
+            edge_offset: 0.0,
+        };
+        for edge in [geometry::Edge::Top, geometry::Edge::Left] {
+            let stand = Stand {
+                hang: Hang { edge, ..stand.hang },
+                ..stand
+            };
+            for shape in [geometry::compact(stand.hang), geometry::split(stand.hang)] {
+                let pose = stand.pose(shape, 1.0);
+                assert_eq!(pose.shape.radius, 19.0);
+                let pane = stand.pane(pose);
+                assert_eq!(pane.width.min(pane.height), 38.0);
+                assert_eq!(pane.radius, pose.shape.radius);
+            }
+        }
+        let panel = theme::panel_radius(geometry::EXPANDED_RADIUS);
+        assert_eq!(panel, 0.0);
+        for radius in [8.5, panel] {
+            let pose = stand.pose(
+                Shape {
+                    radius,
+                    ..geometry::MEDIA
+                },
+                1.0,
+            );
+            assert_eq!(stand.pane(pose).radius, radius);
+        }
+        config.appearance.radius = 7;
+        let _numeric = theme::Output::for_test(config.clone());
+        assert_eq!(stand.pose(geometry::SPLIT, 1.0).shape.radius, 7.0);
+        config.appearance.radius = 0;
+        config.appearance.profile = Profile::Custom;
+        let _custom = theme::Output::for_test(config);
+        assert_eq!(stand.pose(geometry::COMPACT, 1.0).shape.radius, 0.0);
+    }
+
+    #[test]
     fn merged_hidden_body_clears_the_edge_and_trigger_stays_on_it() {
         let canvas = Canvas {
             width: 500.0,
