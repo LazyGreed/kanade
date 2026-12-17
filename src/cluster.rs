@@ -123,8 +123,7 @@ pub fn read(monitor: &str, covered: bool, now: Instant) -> Option<Cluster> {
         [false; SENSORS]
     };
 
-    let config = config::get();
-    let timings = config.animation_timings();
+    let timings = config::on(monitor).animation_timings();
     let mut fades = FADE.locked();
     let Fade(dots) = fades
         .get_or_insert_with(HashMap::new)
@@ -135,6 +134,10 @@ pub fn read(monitor: &str, covered: bool, now: Instant) -> Option<Cluster> {
     let mut moving = false;
 
     for ((dot, active), (_, mark, ink)) in dots.iter_mut().zip(active).zip(sensors()) {
+        if dot.presence.mode() != timings.motion {
+            dot.presence = Spring::new(dot.presence.target(), timings.motion);
+            dot.faded = f32::from(u8::from(dot.shown));
+        }
         dot.follow(
             active,
             timings.for_motion(timings.expand),

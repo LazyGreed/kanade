@@ -95,9 +95,21 @@ pub(crate) fn resize(island: &mut Write<IslandService>) {
     }
 
     let now = Instant::now();
+    let config = config::get();
+    let shared = config.animation_timings();
+    let timings = config
+        .outputs
+        .keys()
+        .filter(|name| holds.contains_key(*name))
+        .filter_map(|name| {
+            let scoped = config::on(name).animation_timings();
+            (scoped != shared).then(|| (name.clone(), scoped))
+        })
+        .collect();
+    let retimed = island.set_output_timings(timings, now);
     let widths = shape::measure_compact(island);
     let measured = island.measure_compact(widths, now);
-    if !island.resize(wanted, holds, hang(), now) && !measured {
+    if !island.resize(wanted, holds, hang(), now) && !measured && !retimed {
         island.quiet();
     }
 }
@@ -1012,7 +1024,7 @@ fn form_holder(
                 form.translate(shift, 0.0)
             } else if slot.is_none()
                 && !matches!(content.presentation, Presentation::Expanded(_))
-                && config::get().animation_timings().motion == crate::island::motion::Mode::Spring
+                && island.timings_on(&monitor.name).motion == crate::island::motion::Mode::Spring
             {
                 let mut target = shape::shape(content.presentation);
                 if cluster::beside(content.presentation) {
