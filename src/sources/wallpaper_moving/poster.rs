@@ -31,20 +31,39 @@ pub(super) fn make(path: &Path) -> Result<PathBuf, String> {
     make_in(path, &directory, &decode)
 }
 
-// the poster of `path` if it is already cached, none otherwise: no decode, so it never blocks
-pub(super) fn cached(path: &Path) -> Option<PathBuf> {
-    let directory = directory()?;
-    let (path, meta) = read(path)?;
-
-    let poster = directory.join(format!("{:016x}.png", key(&path, &meta)));
-
-    fs::metadata(&poster)
-        .ok()
-        .filter(|meta| meta.is_file() && meta.len() > 0)
-        .map(|_| poster)
+// Browsing must never evict the poster and sidecar awww still uses.
+fn previews(directory: &Path) -> PathBuf {
+    directory.with_file_name("wallpaper-previews")
 }
 
-// the one cache directory, private to the user
+pub(super) fn preview(path: &Path) -> Result<PathBuf, String> {
+    let directory =
+        directory().ok_or_else(|| String::from("there is no cache directory to keep it in"))?;
+    preview_in(path, &directory, &decode)
+}
+
+fn preview_in(
+    path: &Path,
+    directory: &Path,
+    decode: &dyn Fn(&Path) -> Result<Vec<u8>, String>,
+) -> Result<PathBuf, String> {
+    make_in(path, &previews(directory), decode)
+}
+
+// Prefer an applied poster when both caches contain the same video.
+pub(super) fn cached(path: &Path) -> Option<PathBuf> {
+    cached_in(path, &directory()?)
+}
+
+fn cached_in(path: &Path, directory: &Path) -> Option<PathBuf> {
+    let (path, meta) = read(path)?;
+    let name = format!("{:016x}.png", key(&path, &meta));
+    [directory.join(&name), previews(directory).join(&name)]
+        .into_iter()
+        .find(|poster| fs::metadata(poster).is_ok_and(|meta| meta.is_file() && meta.len() > 0))
+}
+
+// the applied wallpaper cache, private to the user
 fn directory() -> Option<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
         .filter(|cache| !cache.is_empty())
@@ -508,6 +527,38 @@ mod tests {
 
         // an empty picture is refused as well
         assert!(make_in(&video.path, &cache.path, &|_| Ok(Vec::new())).is_err());
+    }
+
+    #[test]
+    fn browsing_past_the_preview_limit_preserves_the_active_video_mapping() {
+        let root = Temp::directory();
+        let cache = root.path.join("wallpaper");
+        let active = Temp::file("mp4", b"active");
+        let decode = |_: &Path| Ok(b"png".to_vec());
+        let poster = make_in(&active.path, &cache, &decode).unwrap();
+        for _ in 0..=CACHE_FILES {
+            let video = Temp::file("mp4", b"preview");
+            let preview = preview_in(&video.path, &cache, &decode).unwrap();
+            assert_eq!(cached_in(&video.path, &cache), Some(preview));
+        }
+        let count = fs::read_dir(previews(&cache))
+            .unwrap()
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "png")
+            })
+            .count();
+        assert_eq!(count, CACHE_FILES);
+        assert_eq!(fs::read(&poster).unwrap(), b"png");
+        assert_eq!(
+            original_in(&poster, &cache),
+            Some(fs::canonicalize(&active.path).unwrap())
+        );
+        assert_eq!(cached_in(&active.path, &cache), Some(poster));
     }
 
     // the cache keeps only its newest files, under its count, and never the one just made
