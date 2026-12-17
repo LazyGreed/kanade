@@ -54,13 +54,13 @@ thread_local! {
     static RESIZE: std::cell::Cell<Option<(config::Largest, config::Largest)>> = const { std::cell::Cell::new(None) };
 }
 
-fn resized(x: f32, y: f32, scale: f32) -> config::Largest {
-    let pixels = |position: f32, range: config::Range| {
-        ((position / scale).round() as u32).clamp(range.least, range.most)
+fn resized(start: config::Largest, dx: f32, dy: f32, scale: f32) -> config::Largest {
+    let pixels = |original: u32, delta: f32, range: config::Range| {
+        ((original as f32 + delta / scale).round() as u32).clamp(range.least, range.most)
     };
     config::Largest {
-        width: pixels(x, config::Largest::WIDTH),
-        height: pixels(y, config::Largest::HEIGHT),
+        width: pixels(start.width, dx, config::Largest::WIDTH),
+        height: pixels(start.height, dy, config::Largest::HEIGHT),
     }
 }
 
@@ -102,27 +102,31 @@ fn designer(
         .height(18.0)
         .radius(9.0)
         .fill(roles.cobalt)
-        .translate(PAD + w - 9.0, PAD + h - 9.0);
+        .translate(PAD + w - 9.0, PAD + h - 9.0)
+        .identity("island list designer")
+        .cursor(Cursor::Grab)
+        .semantics(|| Semantics::new(Role::Item, "Resize list").content(label.clone()))
+        // Click-drag needs a click target and reports displacement from the original press.
+        .on_click(|_| {})
+        .on_click_drag(
+            move || RESIZE.set(Some((size, size))),
+            move |dx, dy| {
+                RESIZE.set(Some((size, resized(size, dx, dy, scale))));
+                kanade_runtime::request_frame();
+            },
+            |released| {
+                let changes = finish_resize(Settings::read().read.largest, released);
+                if !changes.is_empty() {
+                    change_all(changes);
+                }
+                kanade_runtime::request_frame();
+                true
+            },
+        );
     let canvas = Rectangle::new()
         .width(width)
         .height(height)
         .fill(roles.inset)
-        .identity("island list designer")
-        .cursor(Cursor::Grab)
-        .semantics(|| Semantics::new(Role::Item, "Resize list").content(label.clone()))
-        .on_drag(move |point| {
-            let next = resized(point.x - PAD, point.y - PAD, scale);
-            let start = RESIZE.get().map_or(size, |(start, _)| start);
-            RESIZE.set(Some((start, next)));
-            kanade_runtime::request_frame();
-        })
-        .on_drag_end(|released| {
-            let changes = finish_resize(Settings::read().read.largest, released);
-            if !changes.is_empty() {
-                change_all(changes);
-            }
-            kanade_runtime::request_frame();
-        })
         .child(
             Stack::new(children![body, handle])
                 .width(width)
@@ -440,10 +444,21 @@ pub(super) fn editor(settings: &Settings, roles: &Palette) -> Column {
 }
 
 #[test]
+fn handle_taps_preserve_wide_size_and_drag_uses_only_displacement() {
+    let wide = preset("wide");
+    RESIZE.set(Some((wide, wide)));
+    assert!(finish_resize(wide, true).is_empty());
+    assert_eq!(resized(wide, 0.0, 0.0, 0.32), wide);
+    let next = resized(wide, -8.0, 0.0, 0.25);
+    assert_eq!(next.width, 688);
+    assert_eq!(next.height, wide.height);
+}
+
+#[test]
 fn resizing_clamps_and_commits_once_unless_cancelled_or_stale() {
     let start = preset("standard");
-    assert_eq!(resized(-50.0, 0.0, 0.25), preset("compact"));
-    let end = resized(999.0, 110.0, 0.25);
+    assert_eq!(resized(start, -50.0, -100.0, 0.25), preset("compact"));
+    let end = resized(start, 999.0, 10.0, 0.25);
     assert_eq!(end.width, config::Largest::WIDTH.most);
     assert_eq!(end.height, 440);
     RESIZE.set(Some((start, end)));
