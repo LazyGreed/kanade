@@ -199,7 +199,7 @@ fn sdk_permission(script: &str, manifest: Option<&str>) -> Result<Option<&'stati
             continue;
         };
         let header = comment.trim_start();
-        if !header.starts_with("kanade-sdk") {
+        if header.split_whitespace().next() != Some("kanade-sdk") {
             continue;
         }
         permission =
@@ -294,8 +294,17 @@ mod tests {
     }
 
     #[test]
+    fn sdk_prefix_in_legacy_comments_is_not_a_declaration() {
+        let legacy = "# kanade-sdk-example\n# kanade-sdk2 v1 island\nexit 0";
+        assert_eq!(sdk_permission(legacy, None).unwrap(), None);
+        let script = format!("# kanade-sdk v1 widget\n{legacy}");
+        assert_eq!(sdk_permission(&script, None).unwrap(), Some("widget"));
+    }
+
+    #[test]
     fn invalid_sdk_headers_fail_before_sandbox_start() {
         for header in [
+            "",
             "v2 widget",
             "v1 network",
             "v1 widget island",
