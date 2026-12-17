@@ -39,10 +39,20 @@ fn room() -> f32 {
     view::largest().height - 2.0 * INSET - HEADER - FOOTER - 2.0 * GAP
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+enum Period {
+    #[default]
+    Today,
+    Day(NaiveDate),
+    All,
+    Excluded,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Lookup {
     query: String,
-    date: Option<NaiveDate>,
+    period: Period,
+    pending: Option<String>,
     button: usize,
     confirm: bool,
     visit: u64,
@@ -73,9 +83,36 @@ impl Visited for Lookup {
 
 impl Lookup {
     fn rows(&self, snap: &ScreenTime, now: i64) -> Vec<App> {
-        let mut rows = match self.date {
-            None => shown(snap, now),
-            Some(date) => snap
+        let mut rows = match self.period {
+            Period::Today => shown(snap, now),
+            Period::Excluded => snap
+                .excluded
+                .iter()
+                .map(|id| App {
+                    id: id.clone(),
+                    seconds: 0,
+                    title: None,
+                })
+                .collect(),
+            Period::All => {
+                let mut totals = std::collections::BTreeMap::<String, u64>::new();
+                for row in shown(snap, now)
+                    .iter()
+                    .chain(snap.history.iter().flat_map(|(_, apps)| apps))
+                {
+                    let total = totals.entry(row.id.clone()).or_default();
+                    *total = total.saturating_add(row.seconds);
+                }
+                totals
+                    .into_iter()
+                    .map(|(id, seconds)| App {
+                        id,
+                        seconds,
+                        title: None,
+                    })
+                    .collect()
+            }
+            Period::Day(date) => snap
                 .history
                 .iter()
                 .find(|(day, _)| *day == date)
@@ -84,7 +121,10 @@ impl Lookup {
         };
         if !self.query.is_empty() {
             let query = self.query.to_lowercase();
-            rows.retain(|row| row.id.to_lowercase().contains(&query));
+            rows.retain(|row| {
+                let id = row.id.to_lowercase();
+                query.split_whitespace().all(|term| id.contains(term))
+            });
             for row in &mut rows {
                 row.title = None;
             }
@@ -96,14 +136,20 @@ impl Lookup {
     fn filter(&mut self, key: Key, snap: &ScreenTime) -> bool {
         match key {
             Key::Left | Key::Right => {
-                let count = snap.history.len() + 1;
-                let current = snap
-                    .history
+                let periods: Vec<_> = std::iter::once(Period::Today)
+                    .chain(snap.history.iter().map(|(day, _)| Period::Day(*day)))
+                    .chain([Period::All, Period::Excluded])
+                    .collect();
+                let current = periods
                     .iter()
-                    .position(|(day, _)| Some(*day) == self.date)
-                    .map_or(0, |i| i + 1);
-                let next = (current + if key == Key::Left { 1 } else { count - 1 }) % count;
-                self.date = next.checked_sub(1).map(|i| snap.history[i].0);
+                    .position(|period| *period == self.period)
+                    .unwrap_or(0);
+                let step = if key == Key::Left {
+                    1
+                } else {
+                    periods.len() - 1
+                };
+                self.period = periods[(current + step) % periods.len()];
             }
             Key::Character(c) if !c.is_control() && self.query.chars().count() < 128 => {
                 self.query.push(c)
@@ -117,12 +163,35 @@ impl Lookup {
         }
         self.button = 0;
         self.confirm = false;
+        self.pending = None;
         self.selected = 0;
         self.offset = 0.0;
         true
     }
 
+    fn select_app(&mut self, id: String, snap: &ScreenTime) {
+        self.button = 0;
+        self.confirm = false;
+        let exclude = self.period != Period::Excluded;
+        if exclude && snap.excluded.len() >= screen_time::MAX_EXCLUDED {
+            self.pending = None;
+        } else if self.pending.as_ref() == Some(&id) {
+            self.pending = None;
+            screen_time::exclude(id, exclude);
+        } else {
+            self.pending = Some(id);
+        }
+    }
+
     fn activate(&mut self, button: usize, snap: &ScreenTime) {
+        if button == 0 {
+            let rows = self.rows(snap, clock::unix_seconds());
+            if let Some(row) = rows.get(self.selected.min(rows.len().saturating_sub(1))) {
+                self.select_app(row.id.clone(), snap);
+            }
+            return;
+        }
+        self.pending = None;
         let confirmed = self.confirm;
         self.confirm = false;
         self.button = button;
@@ -132,7 +201,7 @@ impl Lookup {
             }
             2 => screen_time::control(Control::Pause(!snap.paused)),
             3 if confirmed => {
-                self.date = None;
+                self.period = Period::Today;
                 self.query.clear();
                 screen_time::control(Control::Clear);
             }
@@ -149,6 +218,7 @@ impl Lookup {
     }
 
     fn step(mut self, key: Key, count: usize, content: f32) -> Option<Lookup> {
+        self.pending = None;
         let last = count.saturating_sub(1);
 
         match key {
@@ -172,6 +242,7 @@ impl Lookup {
     fn wheel(mut self, lines: f32, count: usize, content: f32) -> Lookup {
         self.button = 0;
         self.confirm = false;
+        self.pending = None;
         self.offset = (self.offset + lines * WHEEL).clamp(0.0, most(content));
 
         if count > 0 {
@@ -302,14 +373,35 @@ fn shown(snap: &ScreenTime, now: i64) -> Vec<App> {
 }
 
 fn header(total: u64, lookup: &Lookup, snap: &ScreenTime) -> Rectangle {
-    let hint = if snap.unsaved {
-        "Changes not saved"
+    let action;
+    let hint: &str = if let Some(id) = &lookup.pending {
+        action = if lookup.period == Period::Excluded {
+            format!("Resume tracking {id}?")
+        } else {
+            format!("Exclude and erase all days for {id}?")
+        };
+        &action
     } else if lookup.confirm {
         "Clear all days?"
     } else if lookup.query.is_empty() {
-        "Type to filter apps"
+        if lookup.period == Period::Excluded {
+            "Enter to resume tracking"
+        } else if snap.excluded.len() >= screen_time::MAX_EXCLUDED {
+            "Right from Today to manage"
+        } else {
+            "Type to filter · Enter to exclude"
+        }
     } else {
         &lookup.query
+    };
+    let status = if snap.unsaved {
+        String::from("Changes not saved")
+    } else if lookup.period == Period::Excluded {
+        format!("{} excluded", snap.excluded.len())
+    } else if snap.excluded.len() >= screen_time::MAX_EXCLUDED {
+        String::from("Exclusions full")
+    } else {
+        spent(total)
     };
     Rectangle::new()
         .width(width())
@@ -319,7 +411,7 @@ fn header(total: u64, lookup: &Lookup, snap: &ScreenTime) -> Rectangle {
             Row::new(vec![
                 Box::new(Icon::Stopwatch.draw(18.0)) as Box<dyn Widget>,
                 Box::new(
-                    Text::new(format!("{}  ·  {}", spent(total), hint))
+                    Text::new(format!("{status}  ·  {hint}"))
                         .elide()
                         .size(theme::text::TITLE)
                         .color(theme::island().on_surface)
@@ -333,9 +425,12 @@ fn header(total: u64, lookup: &Lookup, snap: &ScreenTime) -> Rectangle {
 }
 
 fn footer(lookup: &Lookup, snap: &ScreenTime) -> Row {
-    let date = lookup
-        .date
-        .map_or_else(|| String::from("Today"), |day| day.to_string());
+    let date = match lookup.period {
+        Period::Today => String::from("Today"),
+        Period::Day(date) => date.to_string(),
+        Period::All => String::from("All days"),
+        Period::Excluded => String::from("Excluded"),
+    };
     let visit = lookup.visit;
     let button = |index: usize, label: &str| {
         let focused = lookup.button == index;
@@ -392,6 +487,8 @@ fn list(rows: &[App], lookup: &Lookup) -> Stack {
                 .child(
                     Text::new(if !lookup.query.is_empty() {
                         "No matching apps"
+                    } else if lookup.period == Period::Excluded {
+                        "No excluded apps"
                     } else {
                         "No focused time"
                     })
@@ -413,7 +510,7 @@ fn list(rows: &[App], lookup: &Lookup) -> Stack {
             let fade = super::edge_fade(top, ROW, lookup.offset, room());
 
             Box::new(
-                line(row, lookup.button == 0 && at == lookup.selected)
+                line(row, lookup, at)
                     .opacity(fade)
                     .translate(0.0, top - lookup.offset),
             ) as Box<dyn Widget>
@@ -450,8 +547,23 @@ fn list(rows: &[App], lookup: &Lookup) -> Stack {
     Stack::new(layers).width(width()).height(room())
 }
 
-fn line(row: &App, ring: bool) -> Rectangle {
-    let name = row.title.as_deref().unwrap_or(row.id.as_str());
+fn line(row: &App, lookup: &Lookup, at: usize) -> Rectangle {
+    let pending = lookup.pending.as_ref() == Some(&row.id);
+    let name = if pending {
+        &row.id
+    } else {
+        row.title.as_deref().unwrap_or(&row.id)
+    };
+    let label = if pending {
+        String::from("Confirm")
+    } else if lookup.period == Period::Excluded {
+        String::from("Resume")
+    } else {
+        spent(row.seconds)
+    };
+    let visit = lookup.visit;
+    let period = lookup.period;
+    let id = row.id.clone();
 
     Rectangle::new()
         .width(width())
@@ -465,7 +577,24 @@ fn line(row: &App, ring: bool) -> Rectangle {
             left: ROW_INSET,
         })
         .align_child(Start, Center)
-        .border_if(ring)
+        .border_if(lookup.button == 0 && at == lookup.selected)
+        .semantics(|| {
+            Semantics::new(Role::Button, "app")
+                .label(&row.id)
+                .focused(lookup.button == 0 && at == lookup.selected)
+        })
+        .cursor(Cursor::Pointer)
+        .on_click(super::on_left(move || {
+            if IslandService::read().visit() != visit {
+                return;
+            }
+            let mut lookup = Lookup::read().of(visit);
+            if lookup.period == period {
+                lookup.selected = at;
+                lookup.select_app(id.clone(), &ScreenTime::read());
+                store(lookup);
+            }
+        }))
         .child(
             Row::new(vec![
                 Box::new(
@@ -475,7 +604,7 @@ fn line(row: &App, ring: bool) -> Rectangle {
                         .elide(),
                 ) as Box<dyn Widget>,
                 Box::new(
-                    Text::new(spent(row.seconds))
+                    Text::new(label)
                         .size(theme::text::LABEL)
                         .color(theme::island().on_surface_variant)
                         .weight(theme::text::MEDIUM),
@@ -505,6 +634,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_days_combines_live_time_and_filters_without_titles() {
+        let app = App {
+            id: "org.Terminal".into(),
+            seconds: 30,
+            title: Some("secret".into()),
+        };
+        let snap = ScreenTime {
+            open_id: Some(app.id.clone()),
+            open_since: Some(10),
+            rows: vec![app.clone()],
+            history: vec![(NaiveDate::default(), vec![app])],
+            excluded: [String::from("private")].into(),
+            ..ScreenTime::default()
+        };
+        let mut lookup = Lookup::begin(1);
+        lookup.filter(Key::Right, &snap);
+        assert_eq!(lookup.rows(&snap, 15)[0].id, "private");
+        lookup.filter(Key::Right, &snap);
+        lookup.query = "TERM  org".into();
+        let rows = lookup.rows(&snap, 15);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seconds, 65);
+        assert_eq!(rows[0].title, None);
+        lookup.query = "secret".into();
+        assert!(lookup.rows(&snap, 15).is_empty());
+    }
+
+    #[test]
+    fn exclusion_confirmation_follows_id_and_cancels_on_filter_change() {
+        let snap = ScreenTime::default();
+        let mut lookup = Lookup::begin(1);
+        lookup.select_app("first".into(), &snap);
+        lookup.select_app("second".into(), &snap);
+        assert_eq!(lookup.pending.as_deref(), Some("second"));
+        lookup.filter(Key::Right, &snap);
+        assert!(lookup.pending.is_none());
+    }
+
+    #[test]
     fn date_and_app_filters_compose_and_wrap() {
         let date = NaiveDate::from_ymd_opt(2026, 8, 14).unwrap();
         let snap = ScreenTime {
@@ -529,7 +697,7 @@ mod tests {
         lookup.filter(Key::Left, &snap);
         assert_eq!(lookup.rows(&snap, 15)[0].seconds, 42);
         lookup.filter(Key::Right, &snap);
-        assert_eq!(lookup.date, None);
+        assert_eq!(lookup.period, Period::Today);
         assert!(lookup.of(2).query.is_empty());
     }
 }
