@@ -64,6 +64,7 @@ fn message(id: u32, critical: bool) -> Card {
             body: "Invoice due".into(),
             image: None,
         },
+        progress: None,
         actions: vec![("pay".into(), "Pay".into())],
         reply: None,
         received: SystemTime::UNIX_EPOCH,
@@ -356,6 +357,74 @@ fn history_matches_displayed_fields_and_groups_only_matches() {
 }
 
 #[test]
+fn progress_reserves_space_without_taking_focus_from_actions_or_reply() {
+    let mut card = message(1, false);
+    card.reply = Some("Reply".into());
+    let plain = card.shape();
+    for percent in [0, 42, 100] {
+        card.progress = Some(percent);
+        let shape = card.shape();
+        assert_eq!(
+            shape.height(),
+            plain.height() + super::PROGRESS_HEIGHT + 8.0
+        );
+        assert_eq!(shape.columns(), plain.columns());
+        for column in 0..plain.columns() {
+            let place = Place { row: 0, column };
+            assert_eq!(
+                At::on(place, std::slice::from_ref(&shape)),
+                At::on(place, std::slice::from_ref(&plain))
+            );
+        }
+    }
+    let rows = rows_of(&[card.clone(), message(2, false)], &[]);
+    let Entry::Stack(group) = &rows[0] else {
+        panic!()
+    };
+    assert_eq!(group.front.toast.body, "Expand 2");
+    card.progress = None;
+    assert_eq!(card.shape(), plain);
+}
+
+#[test]
+fn transport_uses_the_original_version_and_action_key() {
+    use super::card::transport;
+    use crate::icon::Icon;
+    assert_eq!(transport("Previous track"), Some(Icon::Previous));
+    assert_eq!(transport(" PLAY "), Some(Icon::Play));
+    assert_eq!(transport("Pause"), Some(Icon::Pause));
+    assert_eq!(transport("Next"), Some(Icon::Next));
+    assert_eq!(transport("Play later"), None);
+    assert_eq!(transport(""), None);
+
+    let mut card = message(1, false);
+    card.actions = vec![("opaque-42".into(), "Pause".into())];
+    card.progress = Some(35);
+    let rows = rows_of(std::slice::from_ref(&card), &[]);
+    let shapes = [card.shape()];
+    let at = At::on(Place { row: 0, column: 1 }, &shapes);
+    let focus = Focus {
+        ring: Ring::start(1, true).onto(at),
+        ..Focus::default()
+    };
+    let (focus, press) = focus.step(Key::Enter, &rows, &shapes).unwrap();
+    assert_eq!(
+        press,
+        Some(Press::Action {
+            card: card.key(),
+            key: "opaque-42".into()
+        })
+    );
+    card.version += 1;
+    card.actions.clear();
+    let rows = rows_of(&[card], &[]);
+    assert_eq!(
+        focus.step(Key::Enter, &rows, &[rows[0].shape()]).unwrap().1,
+        None
+    );
+}
+
+#[test]
 fn collapsed_summary_snoozes_only_matches_and_keeps_all_original_actions() {
     let cards = [message(3, false), message(2, false), message(1, true)];
     let rows = rows_of(&cards, &[]);
@@ -543,12 +612,14 @@ fn a_live_activity_rings_its_body_and_pills() {
         item: Item::Live(7),
         look: Look::Live,
         heading: false,
+        progress: false,
         actions: 3,
         reply: false,
     };
     let card = Shape {
         item: Item::Card(message(1, false).key()),
         look: Look::Card,
+        progress: false,
         heading: false,
         actions: 1,
         reply: false,
@@ -598,6 +669,7 @@ fn a_live_activity_alone_leaves_clear_all_off_the_footer() {
     let live = Shape {
         item: Item::Live(7),
         look: Look::Live,
+        progress: false,
         heading: false,
         actions: 1,
         reply: false,

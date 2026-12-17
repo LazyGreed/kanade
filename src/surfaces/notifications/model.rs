@@ -115,6 +115,8 @@ pub(super) struct Card {
     pub(super) default: bool,
     pub(super) desktop: String,
 
+    pub(super) progress: Option<u8>,
+
     // key and label, at most `MOST_ACTIONS`
     pub(super) actions: Vec<(String, String)>,
 
@@ -135,6 +137,7 @@ impl Card {
             critical: notification.urgency() == Urgency::Critical,
             default: notification.has_default_action(),
             desktop: notification.desktop_entry().to_owned(),
+            progress: notification.value(),
             actions: notification
                 .actions()
                 .iter()
@@ -159,6 +162,7 @@ impl Card {
             item: Item::Card(self.key()),
             look: Look::Card,
             heading: self.heading.is_some(),
+            progress: self.progress.is_some(),
             actions: self.actions.len(),
             reply: self.reply.is_some(),
         }
@@ -207,6 +211,7 @@ impl Entry {
                 item: Item::Live(live.key),
                 look: Look::Live,
                 heading: false,
+                progress: false,
                 actions: live.shown.actions.len(),
                 reply: false,
             },
@@ -250,6 +255,7 @@ impl Group {
             },
             look,
             heading: false,
+            progress: false,
             actions: 0,
             reply: false,
         }
@@ -343,7 +349,11 @@ pub(super) fn rows_of(cards: &[Card], open: &[u64]) -> Vec<Entry> {
         let mut front = cards[0].clone();
         let repeats = cards
             .iter()
-            .filter(|c| c.toast == front.toast && c.critical == front.critical)
+            .filter(|c| {
+                c.toast == front.toast
+                    && c.critical == front.critical
+                    && c.progress == front.progress
+            })
             .count();
         let critical = cards.iter().filter(|c| c.critical).count();
         let mut summary = vec![format!("Expand {}", cards.len())];

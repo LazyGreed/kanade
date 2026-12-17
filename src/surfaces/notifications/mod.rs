@@ -66,6 +66,7 @@ fn room() -> f32 {
 const STATE: f32 = 120.0;
 
 const CARD: f32 = 74.0;
+const PROGRESS_HEIGHT: f32 = 18.0;
 
 // what a stack shows of the notifications behind its newest, and the head of an open stack
 const STACK: f32 = 10.0;

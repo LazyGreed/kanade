@@ -153,8 +153,13 @@ pub(super) fn card(
 
     let mut parts = children![top];
 
+    let available = width() - 2.0 * CARD_INSET - TILE - TILE_GAP;
+    if let Some(percent) = card.progress {
+        parts.push(Box::new(progress(percent, available)));
+    }
+
     if !card.actions.is_empty() {
-        parts.push(Box::new(actions(monitor, card, ring, words + TARGET)));
+        parts.push(Box::new(actions(monitor, card, ring, available)));
     }
 
     if let Some(placeholder) = &card.reply {
@@ -377,6 +382,38 @@ pub(super) fn head(monitor: &str, group: &Group, ring: Option<usize>, controls: 
     )
 }
 
+fn progress(percent: u8, width: f32) -> Row {
+    let roles = theme::island();
+    let label = Text::new(format!("{percent}%"))
+        .size(theme::text::LABEL_SMALL)
+        .weight(theme::text::SEMIBOLD)
+        .color(roles.on_surface);
+    let label_width = match label.width() {
+        Size::Fixed(px) => px,
+        _ => 42.0,
+    };
+    let track = (width - label_width - TILE_GAP).max(0.0);
+    Row::new(children![
+        Rectangle::new().width(TILE).height(super::PROGRESS_HEIGHT),
+        view::bar(track, f32::from(percent) / 100.0, roles.primary),
+        label,
+    ])
+    .height(super::PROGRESS_HEIGHT)
+    .gap(TILE_GAP)
+    .align(Center)
+}
+
+// Action keys are opaque. Only decorate explicit labels and keep the sender's wording.
+pub(super) fn transport(label: &str) -> Option<Icon> {
+    match label.trim().to_ascii_lowercase().as_str() {
+        "previous" | "previous track" => Some(Icon::Previous),
+        "play" => Some(Icon::Play),
+        "pause" => Some(Icon::Pause),
+        "next" | "next track" => Some(Icon::Next),
+        _ => None,
+    }
+}
+
 // a pill per action, as wide as fits, under the text
 fn actions(monitor: &str, card: &Card, ring: Option<usize>, width: f32) -> Row {
     let count = card.actions.len() as f32;
@@ -388,11 +425,22 @@ fn actions(monitor: &str, card: &Card, ring: Option<usize>, width: f32) -> Row {
         .enumerate()
         .map(|(index, (_, label))| {
             let press = card.press(Part::Action(index));
+            let room = each - 2.0 * PILL_PADDING;
+            let mut content: Vec<Box<dyn Widget>> = Vec::new();
+            let mut remaining = room;
+            if let Some(icon) = transport(label) {
+                content.push(Box::new(icon.on(14.0, theme::island().on_surface)));
+                remaining -= 18.0;
+            }
+            let text = label_in(label, remaining.max(0.0));
+            if content.is_empty() || matches!(text.width(), Size::Fixed(_)) {
+                content.push(Box::new(text));
+            }
 
             Box::new(
                 pill(
                     monitor,
-                    label_in(label, each - 2.0 * PILL_PADDING),
+                    Row::new(content).gap(4.0).align(Center),
                     (each, TARGET),
                     ring == Some(index + 1),
                     Some(press),
