@@ -42,9 +42,15 @@ For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[
 
 ## Animation presets
 
-In **Umbriel → Animations**, choose **Fade** (125 ms, full size), **Quick** (150 ms, 75% scale) or **Smooth** (250 ms, 50% scale). Duration applies across the compositor. Scale affects floating windows during minimize and restore. Presets leave animation switches and custom curves alone.
+In **Umbriel → Animations**, choose **Fade** (125 ms, full size), **Quick** (150 ms, pop in at 75%) or **Smooth** (250 ms, zoom from 50%). The same scale applies when floating windows minimize toward the bottom center of the display. Restore reverses the animation. Opening applies to new windows from any launcher.
 
-Adjust either number before **Save**, or use **Discard** to drop all pending edits. A custom combination leaves all three presets unselected.
+Presets replace the opening, minimize and workspace curves with `easeout` and set each duration separately. They preserve the global duration, switches and workspace style. Reset the corresponding duration before choosing a spring, which sets its own timing. Adjust any field before **Save**, or use **Discard** to drop pending edits. **Reset** on a duration restores inherited timing.
+
+**Slide** works without a shader. **Reveal** requires an included animation shader. For example, include Umbriel’s `effects/animation/workspace_wipe/effect.toml` and enter `workspace_wipe` under **Workspace reveal effect**.
+
+## Native workspace swipes
+
+In **Umbriel → Touchpad**, set both three-finger directions along the display’s workspace axis to **Workspaces**. Use up and down for vertical workspaces or left and right for horizontal ones. Umbriel handles the gesture directly. The other directions and four-finger bindings stay unchanged.
 
 ## Blur behind Kanade
 
