@@ -333,7 +333,7 @@ pub fn follow() {
     let mut holder = Holder::new();
     let mut started = false;
 
-    let wake = reactor::schedule("night-light", Next::At(Instant::now()), move || {
+    let wake = reactor::schedule("night-light", Next::Wait, move || {
         if !started {
             started = true;
             holder.reread();
@@ -361,7 +361,8 @@ pub fn follow() {
         holder.retry.map_or(Next::Wait, Next::At)
     });
 
-    INBOX.locked().wake = Some(wake);
+    INBOX.locked().wake = Some(wake.clone());
+    wake.wake();
     supervise::handoff();
 }
 

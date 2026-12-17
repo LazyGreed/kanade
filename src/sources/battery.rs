@@ -635,6 +635,14 @@ pub fn follow() {
             estimated = Some(Instant::now());
             let flag = Arc::clone(&estimating);
             reactor::spawn_blocking(move || {
+                struct ResetOnDrop(Arc<AtomicBool>);
+                impl Drop for ResetOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _reset = ResetOnDrop(flag);
+
                 let estimate = Remaining::estimate(reading);
                 let mut remaining = Remaining::write();
 
@@ -643,8 +651,6 @@ pub fn follow() {
                 } else {
                     *remaining = estimate;
                 }
-                drop(remaining);
-                flag.store(false, Ordering::Release);
             });
         }
 

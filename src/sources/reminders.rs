@@ -506,7 +506,7 @@ pub fn spawn() {
     };
 
     let monitor_timer = Arc::clone(&timer);
-    let wake = reactor::schedule("calendar-reminders", Next::At(Instant::now()), move || {
+    let wake = reactor::schedule("calendar-reminders", Next::Wait, move || {
         let events = {
             let mut inbox = INBOX.locked();
             std::mem::take(&mut inbox.events)
@@ -524,7 +524,8 @@ pub fn spawn() {
 
         Next::Wait
     });
-    INBOX.locked().wake = Some(wake);
+    INBOX.locked().wake = Some(wake.clone());
+    wake.wake();
 
     supervise::spawn_with_stack(
         "reminder-timer",
