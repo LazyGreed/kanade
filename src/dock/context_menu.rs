@@ -762,6 +762,29 @@ fn window_label(item: &Item, title: &str, number: Option<usize>) -> String {
     }
 }
 
+// Narrow across the Dock first, then contract toward its edge. Keep the
+// thumbnail slot fixed so titles and close buttons stay under the pointer.
+fn folded_frame(edge: Edge, width: f32, height: f32, fold: f32) -> Rect {
+    let across = 0.34 * fold;
+    let depth = 0.42 * fold * fold;
+    let (dw, dh) = match edge {
+        Edge::Top | Edge::Bottom => (width * across, height * depth),
+        Edge::Left | Edge::Right => (width * depth, height * across),
+    };
+    let (x, y) = match edge {
+        Edge::Top => (0.0, -dh / 2.0),
+        Edge::Bottom => (0.0, dh / 2.0),
+        Edge::Left => (-dw / 2.0, 0.0),
+        Edge::Right => (dw / 2.0, 0.0),
+    };
+    Rect {
+        x,
+        y,
+        width: width - dw,
+        height: height - dh,
+    }
+}
+
 fn rows(
     open: &Open,
     start: usize,
@@ -821,9 +844,17 @@ fn rows(
         let thumbnail = match entry {
             Entry::Window(window) if open.windows_only && width >= 160.0 => {
                 let large = row_height == PREVIEW_ROW && width >= WIDTH;
+                let (w, h) = if large {
+                    (PREVIEW_WIDTH, 60.0)
+                } else {
+                    (24.0, 24.0)
+                };
+                let preview = super::feedback::preview(window.id, open.opened);
+                let rect = folded_frame(open.edge, w, h, preview.fold);
                 let mut frame = Rectangle::new()
-                    .width(if large { PREVIEW_WIDTH } else { 24.0 })
-                    .height(if large { 60.0 } else { 24.0 })
+                    .width(rect.width)
+                    .height(rect.height)
+                    .translate(rect.x, rect.y)
                     .radius(ROW_RADIUS)
                     .clip()
                     .align_child(Center, Center);
@@ -834,11 +865,20 @@ fn rows(
                 } else {
                     frame = frame.child(super::mark(
                         &open.item.app,
-                        if large { 36.0 } else { 22.0 },
+                        rect.width
+                            .min(rect.height)
+                            .min(if large { 36.0 } else { 22.0 }),
                         &roles,
                     ));
                 }
-                Some(frame.opacity(super::feedback::preview_opacity(window.id, open.opened)))
+                Some(
+                    Rectangle::new()
+                        .width(w)
+                        .height(h)
+                        .align_child(Center, Center)
+                        .child(frame)
+                        .opacity(preview.opacity),
+                )
             }
             _ => None,
         };
@@ -1237,6 +1277,27 @@ fn close() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folding_keeps_the_dock_facing_edge_fixed_in_both_preview_sizes() {
+        for (w, h) in [(PREVIEW_WIDTH, 60.0), (24.0, 24.0)] {
+            for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+                let full = folded_frame(edge, w, h, 0.0);
+                assert_eq!((full.x, full.y, full.width, full.height), (0.0, 0.0, w, h));
+                for fold in [0.5, 1.0] {
+                    let r = folded_frame(edge, w, h, fold);
+                    assert!(r.width > 0.0 && r.width < w && r.height > 0.0 && r.height < h);
+                    let gap = match edge {
+                        Edge::Top => (h - r.height) / 2.0 + r.y,
+                        Edge::Bottom => (h - r.height) / 2.0 - r.y,
+                        Edge::Left => (w - r.width) / 2.0 + r.x,
+                        Edge::Right => (w - r.width) / 2.0 - r.x,
+                    };
+                    assert!(gap.abs() < 0.001);
+                }
+            }
+        }
+    }
 
     #[test]
     fn previews_scroll_by_whole_thumbnails_and_fit_short_outputs() {
