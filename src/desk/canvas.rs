@@ -43,6 +43,7 @@ impl Service for Canvas {
 enum Action {
     Toggle(&'static str),
     Clear,
+    Undo,
     Grid,
     Front,
     Back,
@@ -149,6 +150,7 @@ impl Editor {
                     set.insert(face);
                 }
             }
+            Action::Undo => place::undo(monitor),
             Action::Clear => {
                 Canvas::write().selection.remove(monitor);
             }
@@ -169,6 +171,7 @@ impl Editor {
                 Action::Toggle(face)
             }
             Key::Character('g') => Action::Grid,
+            Key::Character('z') => Action::Undo,
             Key::PageUp => Action::Front,
             Key::PageDown => Action::Back,
             Key::Escape => Action::Clear,
@@ -200,6 +203,7 @@ impl Editor {
                 ("Front".into(), Action::Front, false),
                 ("Back".into(), Action::Back, false),
                 ("Clear".into(), Action::Clear, false),
+                ("Undo".into(), Action::Undo, false),
                 (
                     if self.grid { "Grid on" } else { "Grid off" }.into(),
                     Action::Grid,
@@ -220,8 +224,11 @@ impl Editor {
                 width: (pitch - 4.0).max(1.0),
                 height: 36.0,
             };
-            let disabled = self.selected.is_empty()
-                && matches!(action, Action::Clear | Action::Front | Action::Back);
+            let disabled = match action {
+                Action::Undo => !place::can_undo(monitor),
+                Action::Clear | Action::Front | Action::Back => self.selected.is_empty(),
+                _ => false,
+            };
             let name = monitor.to_owned();
             let over = name.clone();
             let editor = self.clone();
