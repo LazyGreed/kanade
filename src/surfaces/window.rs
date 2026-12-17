@@ -184,43 +184,49 @@ fn act(at: At) {
             });
         return;
     }
-    let niri = Niri::read();
-    let Some(focused) = niri.seen.focused_window.as_ref() else {
-        return;
+    let (focused_id, tile_count) = {
+        let niri = Niri::read();
+        let Some(focused) = niri.seen.focused_window.as_ref() else {
+            return;
+        };
+        (focused.id, focused.tile_count)
     };
+    if at == At::Expel && tile_count <= 1 {
+        return;
+    }
 
-    match at {
-        At::Consume => {
-            let _ = niri::consume_window_into_column();
-        }
-        At::Expel => {
-            if focused.tile_count > 1 {
+    let _ = std::thread::Builder::new()
+        .name("window-action".into())
+        .spawn(move || match at {
+            At::Consume => {
+                let _ = niri::consume_window_into_column();
+            }
+            At::Expel => {
                 let _ = niri::expel_window_from_column();
             }
-        }
-        At::Maximize => {
-            let _ = niri::maximize_column();
-        }
-        At::Float => {
-            let _ = niri::toggle_window_floating();
-        }
-        At::WidthThird => {
-            let _ = niri::set_column_width(1.0 / 3.0);
-        }
-        At::WidthHalf => {
-            let _ = niri::set_column_width(0.5);
-        }
-        At::WidthTwoThirds => {
-            let _ = niri::set_column_width(2.0 / 3.0);
-        }
-        At::WidthPreset => {
-            let _ = niri::switch_preset_column_width();
-        }
-        At::Overview => {}
-        At::Workspace(id) => {
-            let _ = niri::move_window_to_workspace(focused.id, id);
-        }
-    }
+            At::Maximize => {
+                let _ = niri::maximize_column();
+            }
+            At::Float => {
+                let _ = niri::toggle_window_floating();
+            }
+            At::WidthThird => {
+                let _ = niri::set_column_width(1.0 / 3.0);
+            }
+            At::WidthHalf => {
+                let _ = niri::set_column_width(0.5);
+            }
+            At::WidthTwoThirds => {
+                let _ = niri::set_column_width(2.0 / 3.0);
+            }
+            At::WidthPreset => {
+                let _ = niri::switch_preset_column_width();
+            }
+            At::Overview => {}
+            At::Workspace(id) => {
+                let _ = niri::move_window_to_workspace(focused_id, id);
+            }
+        });
 }
 
 pub fn key(monitor: &str, key: Key) -> bool {
