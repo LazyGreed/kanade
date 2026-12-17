@@ -38,7 +38,9 @@ On a built-in face, right-click either grip to hide or restore the background be
 
 ### Move and layer a selection
 
-With **Edit Desk widgets** on, click the numbered face buttons at the bottom of the output. Each click adds or removes a face. Outlines mark the selection. Drag any selected bar to move the group together. The group stops when its outer edge reaches a margin. Escape during the drag restores every member. Release saves all positions together under that output’s `desk.place`. A diagonal grip still resizes only its own face.
+With **Edit Desk widgets** on, click the numbered face buttons at the bottom of the output. Each click adds or removes a face. Outlines mark the selection. Drag any selected bar to move the group together. You can also drag the body of a clock, resource display, forecast, agenda or plugin. Use the bar for notes and media so their controls stay usable. Each selected face can snap to guides as the group moves. The group stops when its outer edge reaches a margin. Escape during the drag restores every member. Release saves all positions together under that output’s `desk.place`. A diagonal grip still resizes only its own face.
+
+Click **Undo** or press Z with focus on a grip or toolbar button to reverse a saved move or resize. A group move counts as one change. Each output keeps its last 32 changes until Kanade exits. If another edit has changed a saved placement, Undo skips that change and leaves the newer placement intact.
 
 Select just one face to show four corner handles. Drag one to resize against the opposite corner. With focus on a grip or toolbar button, the arrow keys move the original diagonal grip in 16-pixel steps. Guides show where the edge snaps. Press Enter to save or Escape to undo the resize.
 

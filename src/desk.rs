@@ -1,6 +1,6 @@
 //! The Desk: faces of Services drawn as plain text on the desktop, in a window of its
 //! own on each output, under every other window. The Desk is the shell's whatever core is chosen,
-//! so it lives outside `island/`. The clock, weather, agenda and track line take no pointer. The
+//! so it lives outside `island/`. In edit mode the noninteractive faces also take drags. The
 //! media buttons, notes card, grips and edit toolbar take pointer input. Other clicks
 //! go to what lies below. A face whose switch is off reads no Service. Event titles and the
 //! track's title and artist need their own switches. The notes card is the one face typed into in
@@ -340,12 +340,19 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
         }
         parts.push(Box::new(body));
         if editable {
-            for (handle, resize) in [
-                (place::handle(rect, corner), None),
-                (place::resize_handle(rect, corner), Some((corner, height))),
-            ] {
+            let body = draggable_body(name, edit).then_some((content, Grip::Body));
+            for (handle, kind) in [
+                (place::handle(rect, corner), Grip::Move),
+                (
+                    place::resize_handle(rect, corner),
+                    Grip::Resize(corner, height),
+                ),
+            ]
+            .into_iter()
+            .chain(body)
+            {
                 areas.push(view::input_area(handle));
-                let grouped = resize.is_none() && editor.contains(name);
+                let grouped = !matches!(kind, Grip::Resize(..)) && editor.contains(name);
                 let followers = members
                     .iter()
                     .copied()
@@ -355,7 +362,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                     members[index],
                     handle,
                     monitor,
-                    resize,
+                    kind,
                     followers,
                     editor.grid,
                     rects
@@ -424,7 +431,7 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                     member,
                     handle,
                     monitor,
-                    Some((fixed, height)),
+                    Grip::Resize(fixed, height),
                     Vec::new(),
                     editor.grid,
                     peers.clone(),
@@ -676,16 +683,23 @@ fn resize_mark(corner: Corner, length: f32) -> Arc<Bitmap> {
     Arc::clone(cache.get_or_init(draw))
 }
 
-/*
- * a face's handle: the bar at its inner edge, faded so the faces stay as calm as they have always
- * been. A press on it takes hold of the face's box, and the pointer moves the box; a press on the
- * card elsewhere keeps typing into it
- */
+// Leave text editing and playback controls reachable while arranging faces.
+fn draggable_body(face: &str, edit: bool) -> bool {
+    edit && !matches!(face, "notes" | "media")
+}
+
+#[derive(Clone, Copy)]
+enum Grip {
+    Move,
+    Body,
+    Resize(Corner, f32),
+}
+
 fn grip(
     member: place::Member,
     handle: Rect,
     monitor: &Monitor,
-    resize: Option<(Corner, f32)>,
+    kind: Grip,
     members: Vec<place::Member>,
     grid: bool,
     peers: Vec<Rect>,
@@ -701,6 +715,10 @@ fn grip(
     let screen = monitor.clone();
     let toggle = name.clone();
     let length = (handle.height * 0.6).max(place::BAR);
+    let resize = match kind {
+        Grip::Resize(corner, height) => Some((corner, height)),
+        _ => None,
+    };
     let (cursor, action, bar) = if let Some((corner, _)) = resize {
         let cursor = match corner {
             Corner::TopLeft => Cursor::ResizeBottomRight,
@@ -712,17 +730,19 @@ fn grip(
             .width(place::HANDLE)
             .height(place::HANDLE)
             .fill(Image::bitmap(resize_mark(corner, length)));
-        (cursor, "resize", mark)
+        (cursor, "resize", Some(mark))
+    } else if matches!(kind, Grip::Body) {
+        (Cursor::Grab, "move body", None)
     } else {
         let bar = Rectangle::new()
             .width(place::BAR)
             .height(length)
             .radius(place::BAR / 2.0)
             .fill(theme::faded(theme::ON_SCENE, DISABLED));
-        (Cursor::Grab, "move", bar)
+        (Cursor::Grab, "move", Some(bar))
     };
 
-    Rectangle::new()
+    let target = Rectangle::new()
         .width(handle.width)
         .height(handle.height)
         .translate(handle.x - rect.x, handle.y - rect.y)
@@ -732,7 +752,7 @@ fn grip(
         .align_child(Center, Center)
         // a press on the handle is the handle's, not the card's: it starts nothing being typed
         .on_click(move |button| {
-            if button == Button::Right && !PLUGINS.contains(&face) {
+            if button == Button::Right && !matches!(kind, Grip::Body) && !PLUGINS.contains(&face) {
                 backgrounds::toggle(toggle.clone(), face);
             }
         })
@@ -752,8 +772,11 @@ fn grip(
             point.y += handle.y;
             place::drag(&name, face, rect, stored, room, point)
         })
-        .on_drag_end(move |released| place::release(&let_go, released))
-        .child(bar)
+        .on_drag_end(move |released| place::release(&let_go, released));
+    match bar {
+        Some(bar) => target.child(bar),
+        None => target,
+    }
 }
 
 /*
@@ -1402,6 +1425,17 @@ mod tests {
             assert!(alpha(31, 24 + direction * 7) > 0);
             assert_eq!(alpha(31, 24 + direction * 7), alpha(16, 23 - direction * 7));
             assert_eq!(alpha(35, 24 + direction * 11), 0);
+        }
+    }
+
+    #[test]
+    fn body_drag_only_captures_noninteractive_faces_in_edit_mode() {
+        for face in ["clock", "weather", "agenda", "resources", "plugin-1"] {
+            assert!(draggable_body(face, true));
+            assert!(!draggable_body(face, false));
+        }
+        for face in ["notes", "media"] {
+            assert!(!draggable_body(face, true));
         }
     }
 
