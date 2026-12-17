@@ -5,6 +5,7 @@ use std::process::Command;
 use super::*;
 
 mod preview;
+mod screenshot;
 use preview::Preview;
 
 const FILTER: &str = "Search marketplace";
@@ -231,7 +232,12 @@ fn start(job: Job) {
         .spawn(move || {
             let result = job.run();
             if let Job::Preview(entry) = job {
-                let preview = result.and_then(|text| Preview::parse(&text));
+                let preview = result.and_then(|text| {
+                    let home = std::env::var("HOME").ok();
+                    let state =
+                        crate::config::base("XDG_STATE_HOME", ".local/state", home.as_deref());
+                    Preview::load(&entry, &text, state.as_deref())
+                });
                 let mut state = Marketplace::write();
                 state.busy = false;
                 match preview {

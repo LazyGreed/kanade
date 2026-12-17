@@ -1,15 +1,30 @@
 use super::*;
 use crate::settings::theme_pack::Draft;
+use kanade_runtime::{Bitmap, Image};
+use std::sync::Arc;
 use toml::Value;
 
 pub(super) struct Preview {
     draft: Draft,
     widgets: Vec<String>,
+    screenshot: Option<Arc<Bitmap>>,
 }
 
 impl Preview {
+    pub(super) fn load(
+        entry: &Entry,
+        text: &str,
+        state: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut preview = Self::parse(text)?;
+        preview.screenshot = state
+            .and_then(|base| screenshot::load(base, entry))
+            .map(Arc::new);
+        Ok(preview)
+    }
+
     // The catalog inspector has validated the document. Keep only visible data.
-    pub(super) fn parse(text: &str) -> Result<Self, String> {
+    fn parse(text: &str) -> Result<Self, String> {
         let invalid = "Cannot preview this catalog entry. Refresh the marketplace.";
         let document = text.parse::<toml::Table>().map_err(|_| invalid)?;
         let name = document
@@ -49,6 +64,7 @@ impl Preview {
                 appearance,
             },
             widgets,
+            screenshot: None,
         })
     }
 
@@ -65,7 +81,19 @@ impl Preview {
             }
             previews::StudioPreview::new(&config.appearance)
         };
-        let mut items = vec![scene.island(&self.draft.name)];
+        let mut items: Vec<Box<dyn Widget>> = Vec::new();
+        if let Some(image) = &self.screenshot {
+            let height = content() * image.height() as f32 / image.width() as f32;
+            items.push(readonly("Local screenshot".into(), roles));
+            items.push(Box::new(
+                Rectangle::new()
+                    .width(content())
+                    .height(height.min(360.0))
+                    .fill(Image::contain_bitmap(Arc::clone(image)))
+                    .border(1.0, roles.rule),
+            ));
+        }
+        items.push(scene.island(&self.draft.name));
         for label in &self.widgets {
             let text = wrapped(
                 Text::new(label)
