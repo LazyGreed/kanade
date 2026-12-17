@@ -350,6 +350,7 @@ pub(super) fn begin(start: Start, later: &Later) -> Result<(), String> {
         elapsed: Duration::ZERO,
         segment_started: None,
         markers: Vec::new(),
+        marker_count: 0,
         recording: config::get().recording.clone(),
     });
 
