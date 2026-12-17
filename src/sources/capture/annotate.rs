@@ -1499,7 +1499,7 @@ mod tests {
         assert_eq!(std::fs::read(original).unwrap(), b"original");
         std::fs::remove_dir_all(dir).unwrap();
         assert_eq!(copy.size(), (7, 7));
-        for (index, pixel) in copy.pixels.chunks_exact(4).enumerate() {
+        for (index, pixel) in copy.pixels.as_chunks::<4>().0.iter().enumerate() {
             let (x, y) = (index % 7, index / 7);
             if x < 4 && (1..5).contains(&y) {
                 assert_eq!(pixel, &[7, 8, 9, 255]);
