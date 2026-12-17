@@ -515,6 +515,9 @@ pub fn bindings(settings: &Settings, roles: &Palette) -> Column {
         )),
     ];
 
+    let active: Vec<&str> = niri.bindings().iter().map(|b| b.chord.as_str()).collect();
+    sync_active_binds(&active);
+
     if niri.bindings().is_empty() {
         let said = if niri.loaded {
             "niri's own config binds no keys; a bind in an included file is not renamed here"
@@ -558,15 +561,17 @@ fn bind_row(
         ));
     }
 
+    let slot = bind_slot(&chord);
+
     let control: Box<dyn Widget> = if settings.niri.editable() {
-        let id = row_id("rebind", &chord);
+        let id = rebind_slot_id(slot);
         let old = chord.clone();
 
-        show_staged(id, pending.as_deref());
+        show_staged(slot, id, pending.as_deref());
 
         Box::new(
             Column::new(children![
-                text_field(id, WIDE, "New chord, like Mod+B", roles, move |text| {
+                rebind_field(&chord, id, WIDE, "New chord, like Mod+B", roles, move |text| {
                     niri::rebind(old.clone(), text);
                 }),
                 Text::new("Enter stages the change")
@@ -582,7 +587,7 @@ fn bind_row(
     };
 
     let label = Label {
-        node: row_id("bind", &chord),
+        node: bind_slot_id(slot),
         hover_id: format!("niri bind {chord}"),
         title: chord.clone(),
         help: bind.action.clone(),
@@ -598,40 +603,165 @@ fn bind_row(
     labeled(label, control, true, settings, roles)
 }
 
-thread_local! {
-    // a row built from the file needs a stable id; interning it keeps a redraw from leaking another
-    static ROWS: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
+macro_rules! bind_slot_table {
+    ($prefix:literal, $($tens:literal),*) => {
+        [
+            $(
+                concat!($prefix, $tens, "0"),
+                concat!($prefix, $tens, "1"),
+                concat!($prefix, $tens, "2"),
+                concat!($prefix, $tens, "3"),
+                concat!($prefix, $tens, "4"),
+                concat!($prefix, $tens, "5"),
+                concat!($prefix, $tens, "6"),
+                concat!($prefix, $tens, "7"),
+                concat!($prefix, $tens, "8"),
+                concat!($prefix, $tens, "9"),
+            )*
+        ]
+    };
+}
 
+const REBIND_SLOTS: [&str; 260] = bind_slot_table!(
+    "niri-rebind-",
+    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
+    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+);
+const BIND_SLOTS: [&str; 260] = bind_slot_table!(
+    "niri-bind-",
+    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
+    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+);
+const REBIND_OVERFLOW: &str = "niri-rebind-overflow";
+const BIND_OVERFLOW: &str = "niri-bind-overflow";
+
+#[derive(Default)]
+struct BindSlots {
+    by_chord: HashMap<String, usize>,
     // what each rebind field was last given: a staged chord is set once, so a chord typed by hand
     // is not undone by the next draw
-    static FIELDS: RefCell<HashMap<&'static str, Option<String>>> = RefCell::new(HashMap::new());
+    fields: HashMap<usize, Option<String>>,
+}
+
+impl BindSlots {
+    fn sync_active(&mut self, active: &[&str]) -> Vec<usize> {
+        let mut freed = Vec::new();
+        self.by_chord.retain(|chord, &mut slot| {
+            let keep = active.contains(&chord.as_str());
+            if !keep {
+                freed.push(slot);
+            }
+            keep
+        });
+        for &slot in &freed {
+            self.fields.remove(&slot);
+        }
+        freed
+    }
+
+    fn slot_for(&mut self, chord: &str) -> Option<usize> {
+        if let Some(&slot) = self.by_chord.get(chord) {
+            return Some(slot);
+        }
+        let free = (0..REBIND_SLOTS.len())
+            .find(|slot| !self.by_chord.values().any(|&used| used == *slot))?;
+        self.by_chord.insert(chord.to_owned(), free);
+        Some(free)
+    }
+}
+
+thread_local! {
+    static BIND_SLOT_STATE: RefCell<BindSlots> = RefCell::new(BindSlots::default());
+}
+
+fn sync_active_binds(active: &[&str]) {
+    let freed = BIND_SLOT_STATE.with_borrow_mut(|state| state.sync_active(active));
+    for slot in freed {
+        let id = REBIND_SLOTS[slot];
+        TextInput::blur_if_focused(id);
+        TextInput::set_text(id, "");
+    }
+}
+
+fn bind_slot(chord: &str) -> Option<usize> {
+    BIND_SLOT_STATE.with_borrow_mut(|state| state.slot_for(chord))
+}
+
+fn rebind_slot_id(slot: Option<usize>) -> &'static str {
+    slot.map_or(REBIND_OVERFLOW, |i| REBIND_SLOTS[i])
+}
+
+fn bind_slot_id(slot: Option<usize>) -> &'static str {
+    slot.map_or(BIND_OVERFLOW, |i| BIND_SLOTS[i])
 }
 
 // a staged chord is the field's value, not only its placeholder
-fn show_staged(id: &'static str, pending: Option<&str>) {
-    FIELDS.with_borrow_mut(|fields| {
+fn show_staged(slot: Option<usize>, id: &'static str, pending: Option<&str>) {
+    let Some(slot) = slot else {
+        TextInput::set_text(id, pending.unwrap_or(""));
+        return;
+    };
+    BIND_SLOT_STATE.with_borrow_mut(|state| {
         let wanted = pending.map(str::to_owned);
-
-        if fields.get(id) != Some(&wanted) {
+        if state.fields.get(&slot) != Some(&wanted) {
             TextInput::set_text(id, wanted.as_deref().unwrap_or(""));
-            fields.insert(id, wanted);
+            state.fields.insert(slot, wanted);
         }
     });
 }
 
-fn row_id(kind: &str, chord: &str) -> &'static str {
-    let text = format!("niri {kind} {chord}");
-
-    ROWS.with_borrow_mut(|rows| {
-        *rows
-            .entry(text.clone())
-            .or_insert_with(|| Box::leak(text.into_boxed_str()))
-    })
+fn rebind_field(
+    chord: &str,
+    id: &'static str,
+    width: f32,
+    placeholder: &str,
+    roles: &Palette,
+    submit: impl Fn(String) + 'static,
+) -> Box<dyn Widget> {
+    let token = ring::register(Stop::new(format!("field niri rebind {chord}")).input(id));
+    outlined(
+        Rectangle::new()
+            .width(width)
+            .height(FIELD)
+            .fill(roles.paper)
+            .padding(sides(10.0))
+            .align_child(Start, Center)
+            .child(input_hint(
+                TextInput::new(id)
+                    .on_submit(submit)
+                    .width(Parent)
+                    .size(theme::text::LABEL)
+                    .color(roles.ink),
+                id,
+                placeholder,
+                theme::text::LABEL,
+                roles,
+            )),
+        token,
+        Some(roles.graphite),
+        roles,
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::mentions;
+    use super::*;
+
+    #[test]
+    fn bind_slots_recycle_and_clear_removed_chords() {
+        sync_active_binds(&[]);
+        let first = bind_slot("Mod+K").unwrap();
+        let second = bind_slot("Mod+S").unwrap();
+        assert_ne!(first, second);
+        let first_id = rebind_slot_id(Some(first));
+        show_staged(Some(first), first_id, Some("Mod+B"));
+        assert_eq!(TextInput::text(first_id), "Mod+B");
+
+        sync_active_binds(&["Mod+S"]);
+        assert!(TextInput::text(first_id).is_empty());
+        assert_eq!(bind_slot("Mod+T"), Some(first));
+        sync_active_binds(&[]);
+    }
 
     #[test]
     fn a_query_is_matched_from_the_start_of_a_word_and_not_inside_one() {

@@ -1,6 +1,8 @@
 //! The Dock's pointer: where it is over each output's Dock, the smoothing that keeps the icons
 //! from popping as they grow to it, and the drag that reorders the pinned apps.
 
+use std::sync::{Arc, Condvar, OnceLock};
+
 use super::*;
 
 /*
@@ -355,6 +357,8 @@ pub(super) fn hover(monitor: &str, inside: bool) {
         pointer.shown = Spring::new([shown], pointer.shown.mode());
     }
 
+    let mut action = HoverTimer::Cancel;
+
     if inside {
         pointer.left = None;
 
@@ -363,41 +367,7 @@ pub(super) fn hover(monitor: &str, inside: bool) {
             if pointer.shown(config.island.motion, now) <= 0.02 {
                 // hidden at rest: require brief edge-dwell hysteresis to suppress accidental brushes
                 pointer.entered = Some(now);
-                let monitor = monitor.to_owned();
-
-                thread::spawn(move || {
-                    thread::sleep(REVEAL_DWELL);
-
-                    let still_dwelling = |pointers: &Pointers| {
-                        pointers
-                            .by
-                            .get(&monitor)
-                            .is_some_and(|pointer| pointer.inside && pointer.entered == Some(now))
-                    };
-
-                    if still_dwelling(&Pointers::read()) {
-                        let mut pointers = Pointers::write();
-
-                        if still_dwelling(&pointers) {
-                            pointers.part(&monitor);
-
-                            let now = Instant::now();
-                            let config = config::get();
-                            let pointer = pointers.by.get_mut(&monitor).expect("dwelling found it");
-
-                            pointer.entered = None;
-                            pointer.retime(now);
-                            pointer.shown.damp(config.island.damping.max(0.78));
-                            pointer.shown.to(
-                                [100.0],
-                                config::scale_animation(SHOW, config.animation_speed),
-                                now,
-                            );
-                        } else {
-                            pointers.quiet();
-                        }
-                    }
-                });
+                action = HoverTimer::Schedule(now + REVEAL_DWELL, TimerKind::Reveal { entered: now });
             } else {
                 // returning during hide delay or mid-hide: cancel hide immediately with zero dwell
                 pointer.entered = None;
@@ -424,21 +394,158 @@ pub(super) fn hover(monitor: &str, inside: bool) {
             );
         }
 
-        if !autohide {
-            return;
+        if autohide {
+            // an autohidden Dock waits a moment, so a pointer passing out and back keeps it
+            action = HoverTimer::Schedule(now + DELAY, TimerKind::Hide { left: now });
         }
+    }
 
-        let monitor = monitor.to_owned();
+    drop(pointers);
 
-        // an autohidden Dock waits a moment, so a pointer passing out and back keeps it
-        thread::spawn(move || {
-            thread::sleep(DELAY);
+    match action {
+        HoverTimer::Cancel => cancel_timer(monitor),
+        HoverTimer::Schedule(deadline, kind) => {
+            schedule_timer(monitor.to_owned(), deadline, kind);
+        }
+    }
+}
 
+#[derive(Clone, Copy)]
+enum TimerKind {
+    Reveal { entered: Instant },
+    Hide { left: Instant },
+}
+
+enum HoverTimer {
+    Cancel,
+    Schedule(Instant, TimerKind),
+}
+
+struct Scheduled {
+    deadline: Instant,
+    kind: TimerKind,
+}
+
+struct TimerQueue {
+    pending: Mutex<HashMap<String, Scheduled>>,
+    wake: Condvar,
+}
+
+static HOVER_TIMERS: OnceLock<Arc<TimerQueue>> = OnceLock::new();
+
+fn timer_queue() -> &'static Arc<TimerQueue> {
+    HOVER_TIMERS.get_or_init(|| {
+        let queue = Arc::new(TimerQueue {
+            pending: Mutex::new(HashMap::new()),
+            wake: Condvar::new(),
+        });
+        let worker = Arc::clone(&queue);
+        if let Err(error) = thread::Builder::new()
+            .name(String::from("dock-pointer-timer"))
+            .spawn(move || run_hover_timers(worker))
+        {
+            eprintln!("dock: could not start pointer timer thread: {error}");
+        }
+        queue
+    })
+}
+
+fn schedule_timer(monitor: String, deadline: Instant, kind: TimerKind) {
+    let queue = timer_queue();
+    queue
+        .pending
+        .locked()
+        .insert(monitor, Scheduled { deadline, kind });
+    queue.wake.notify_one();
+}
+
+fn cancel_timer(monitor: &str) {
+    if let Some(queue) = HOVER_TIMERS.get()
+        && queue.pending.locked().remove(monitor).is_some()
+    {
+        queue.wake.notify_one();
+    }
+}
+
+fn run_hover_timers(queue: Arc<TimerQueue>) {
+    loop {
+        let due: Vec<(String, TimerKind)> = {
+            let mut pending = queue.pending.locked();
+            loop {
+                let Some(next_deadline) = pending.values().map(|s| s.deadline).min() else {
+                    pending = queue
+                        .wake
+                        .wait(pending)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    continue;
+                };
+                let now = Instant::now();
+                if next_deadline > now {
+                    let (guard, _) = queue
+                        .wake
+                        .wait_timeout(pending, next_deadline.saturating_duration_since(now))
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    pending = guard;
+                    continue;
+                }
+                let mut ready = Vec::new();
+                pending.retain(|monitor, scheduled| {
+                    if scheduled.deadline <= now {
+                        ready.push((monitor.clone(), scheduled.kind));
+                        false
+                    } else {
+                        true
+                    }
+                });
+                break ready;
+            }
+        };
+
+        for (monitor, kind) in due {
+            fire_hover_timer(&monitor, kind);
+        }
+    }
+}
+
+fn fire_hover_timer(monitor: &str, kind: TimerKind) {
+    match kind {
+        TimerKind::Reveal { entered } => {
+            let still_dwelling = |pointers: &Pointers| {
+                pointers
+                    .by
+                    .get(monitor)
+                    .is_some_and(|pointer| pointer.inside && pointer.entered == Some(entered))
+            };
+
+            if still_dwelling(&Pointers::read()) {
+                let mut pointers = Pointers::write();
+
+                if still_dwelling(&pointers) {
+                    pointers.part(&monitor);
+
+                    let now = Instant::now();
+                    let config = config::get();
+                    let pointer = pointers.by.get_mut(monitor).expect("dwelling found it");
+
+                    pointer.entered = None;
+                    pointer.retime(now);
+                    pointer.shown.damp(config.island.damping.max(0.78));
+                    pointer.shown.to(
+                        [100.0],
+                        config::scale_animation(SHOW, config.animation_speed),
+                        now,
+                    );
+                } else {
+                    pointers.quiet();
+                }
+            }
+        }
+        TimerKind::Hide { left } => {
             let latest = |pointers: &Pointers| {
                 pointers
                     .by
-                    .get(&monitor)
-                    .is_some_and(|pointer| pointer.left == Some(now))
+                    .get(monitor)
+                    .is_some_and(|pointer| pointer.left == Some(left))
             };
 
             if latest(&Pointers::read()) {
@@ -449,7 +556,7 @@ pub(super) fn hover(monitor: &str, inside: bool) {
 
                     let now = Instant::now();
                     let animation_speed = config::get().animation_speed;
-                    let pointer = pointers.by.get_mut(&monitor).expect("latest found it");
+                    let pointer = pointers.by.get_mut(monitor).expect("latest found it");
 
                     // going, it never passes the edge and swings back into view
                     pointer.retime(now);
@@ -461,7 +568,7 @@ pub(super) fn hover(monitor: &str, inside: bool) {
                     pointers.quiet();
                 }
             }
-        });
+        }
     }
 }
 
