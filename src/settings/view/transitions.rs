@@ -259,8 +259,10 @@ mod tests {
 
     #[test]
     fn display_preview_snaps_when_motion_is_reduced() {
-        let mut config = crate::config::Config::default();
-        config.island_layout = "media";
+        let mut config = crate::config::Config {
+            island_layout: "media",
+            ..Default::default()
+        };
         config.island.motion = Mode::Reduced;
         let mut motion = Motion::new(1, 500.0, Instant::now());
         motion.displays.insert("DP-1".into(), Leg::new(0.0));
