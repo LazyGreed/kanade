@@ -8,7 +8,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::changes;
 use crate::unpoisoned::MutexExt;
@@ -27,7 +27,10 @@ const WORKERS: usize = 3;
  * limits retain several scrolled Wallpapers grids alongside magnified Dock icons and other Surfaces.
  */
 const THUMBNAILS: usize = 128;
-const THUMBNAIL_BYTES: usize = 24 << 20;
+const THUMBNAIL_BYTES: usize = 8 << 20;
+
+// how often a cached path's on-disk metadata is re-checked, avoiding per-frame statx syscalls
+const STAMP_TTL: Duration = Duration::from_secs(2);
 
 // the most thumbnails waiting for a worker; past this, the longest unused go so scrolling
 // past many pictures doesn't keep them waiting or decode them after they're gone
@@ -120,8 +123,8 @@ fn decoded_type(cover: Option<(u32, u32)>) -> TypeId {
     }
 }
 
-// file path, optional cover size, and modification time plus length to detect in-place replacement
-type Key = (PathBuf, Option<(u32, u32)>, Stamp);
+// file path, optional cover size, and modification time plus length for a queued decode job
+type Job = (PathBuf, Option<(u32, u32)>, Stamp);
 
 // what a file read when it was asked for; one gone or unreadable stamps as none, and reading it
 // fails, so every such ask of that path shares one
@@ -144,15 +147,22 @@ struct Entry {
 
     // the tick it was last asked for at
     used: u64,
+
+    // modification time and length when this entry was loaded or last verified
+    stamp: Stamp,
+
+    // when on-disk metadata was last checked
+    checked: Instant,
 }
 
 // every image asked for, and those waiting for a worker
 #[derive(Default)]
 struct Loader {
-    entries: HashMap<Key, Entry>,
+    // nested by PathBuf -> cover so lookups by (&Path, cover) allocate nothing
+    entries: HashMap<PathBuf, HashMap<Option<(u32, u32)>, Entry>>,
 
     // the last asked decodes first, so the pictures in view fill in before ones scrolled past
-    waiting: Vec<Key>,
+    waiting: Vec<Job>,
 
     // counts every ask, for which small copy went unused longest
     tick: u64,
@@ -180,34 +190,84 @@ pub fn state(path: &Path, cover: Option<(u32, u32)>) -> ImageState {
 }
 
 fn ask(path: &Path, cover: Option<(u32, u32)>) -> (ImageState, Option<Arc<Bitmap>>) {
-    let mut loader = LOADER.locked();
+    let now = Instant::now();
 
-    loader.tick += 1;
-    let tick = loader.tick;
-    let key = (path.to_path_buf(), cover, stamp(path));
+    // Fast path: zero-alloc lookup by (&Path, cover), zero syscalls while within STAMP_TTL.
+    {
+        let mut loader = LOADER.locked();
+        loader.tick += 1;
+        let tick = loader.tick;
 
-    if let Some(entry) = loader.entries.get_mut(&key) {
-        entry.used = tick;
+        if let Some(entry) = loader.get_entry_mut(path, cover) {
+            entry.used = tick;
 
-        return match &entry.slot {
-            Slot::Loading => {
-                loader.prioritize(&key);
-                changes::note_read(decoded_type(cover));
-                (ImageState::Loading, None)
+            match &entry.slot {
+                Slot::Loading => {
+                    loader.prioritize(path, cover);
+                    drop(loader);
+                    changes::note_read(decoded_type(cover));
+                    return (ImageState::Loading, None);
+                }
+                Slot::Ready(image) if now.saturating_duration_since(entry.checked) < STAMP_TTL => {
+                    return (ImageState::Ready, Some(Arc::clone(image)));
+                }
+                Slot::Failed if now.saturating_duration_since(entry.checked) < STAMP_TTL => {
+                    return (ImageState::Failed, None);
+                }
+                _ => {}
             }
-            Slot::Ready(image) => (ImageState::Ready, Some(Arc::clone(image))),
-            Slot::Failed => (ImageState::Failed, None),
-        };
+        }
     }
 
-    loader.entries.insert(
-        key.clone(),
-        Entry {
-            slot: Slot::Loading,
-            used: tick,
-        },
-    );
-    loader.waiting.push(key.clone());
+    // Slow path (cache miss or TTL expired): statx happens outside the LOADER mutex.
+    let current_stamp = stamp(path);
+    let checked = Instant::now();
+
+    let mut loader = LOADER.locked();
+    loader.tick += 1;
+    let tick = loader.tick;
+
+    if let Some(entry) = loader.get_entry_mut(path, cover) {
+        entry.used = tick;
+
+        if entry.stamp == current_stamp {
+            entry.checked = checked;
+
+            return match &entry.slot {
+                Slot::Loading => {
+                    loader.prioritize(path, cover);
+                    drop(loader);
+                    changes::note_read(decoded_type(cover));
+                    (ImageState::Loading, None)
+                }
+                Slot::Ready(image) => (ImageState::Ready, Some(Arc::clone(image))),
+                Slot::Failed => (ImageState::Failed, None),
+            };
+        }
+
+        // File changed on disk: replace in place and re-decode.
+        entry.slot = Slot::Loading;
+        entry.stamp = current_stamp;
+        entry.checked = checked;
+        loader
+            .waiting
+            .retain(|(p, c, _)| p.as_path() != path || *c != cover);
+    } else {
+        loader.insert_entry(
+            path.to_path_buf(),
+            cover,
+            Entry {
+                slot: Slot::Loading,
+                used: tick,
+                stamp: current_stamp,
+                checked,
+            },
+        );
+    }
+
+    loader
+        .waiting
+        .push((path.to_path_buf(), cover, current_stamp));
     loader.trim_waiting();
 
     if loader.workers < WORKERS {
@@ -226,12 +286,12 @@ fn ask(path: &Path, cover: Option<(u32, u32)>) -> (ImageState, Option<Arc<Bitmap
 // decodes what waits, for good
 fn work() {
     loop {
-        let key = {
+        let job = {
             let mut loader = LOADER.locked();
 
             loop {
-                if let Some(key) = loader.pop_waiting() {
-                    break key;
+                if let Some(job) = loader.pop_waiting() {
+                    break job;
                 }
 
                 loader = WAITING.wait(loader).unwrap_or_else(PoisonError::into_inner);
@@ -239,16 +299,16 @@ fn work() {
         };
 
         // a decoder that panics on a broken file fails that image, not the worker
-        let image = panic::catch_unwind(AssertUnwindSafe(|| read_key(&key)))
+        let image = panic::catch_unwind(AssertUnwindSafe(|| read_job(&job)))
             .ok()
             .flatten();
 
-        finish(key, image);
+        finish(job, image);
     }
 }
 
-fn read_key(key: &Key) -> Option<Bitmap> {
-    let (path, cover, _) = key;
+fn read_job(job: &Job) -> Option<Bitmap> {
+    let (path, cover, _) = job;
 
     let image = read(path)?;
 
@@ -259,19 +319,24 @@ fn read_key(key: &Key) -> Option<Bitmap> {
     })
 }
 
-fn finish(key: Key, image: Option<Bitmap>) {
+fn finish(job: Job, image: Option<Bitmap>) {
+    let (path, cover, job_stamp) = job;
     let mut loader = LOADER.locked();
 
-    let Some(entry) = loader.entries.get_mut(&key) else {
+    let Some(entry) = loader.get_entry_mut(&path, cover) else {
         return;
     };
+
+    if entry.stamp != job_stamp {
+        return;
+    }
 
     entry.slot = match image {
         Some(image) => Slot::Ready(Arc::new(image)),
         None => Slot::Failed,
     };
 
-    if key.1.is_some() {
+    if cover.is_some() {
         loader.trim();
     } else {
         loader.trim_full();
@@ -279,20 +344,50 @@ fn finish(key: Key, image: Option<Bitmap>) {
 
     drop(loader);
 
-    changes::mark(decoded_type(key.1));
+    changes::mark(decoded_type(cover));
 }
 
 impl Loader {
+    fn get_entry(&self, path: &Path, cover: Option<(u32, u32)>) -> Option<&Entry> {
+        self.entries.get(path)?.get(&cover)
+    }
+
+    fn get_entry_mut(&mut self, path: &Path, cover: Option<(u32, u32)>) -> Option<&mut Entry> {
+        self.entries.get_mut(path)?.get_mut(&cover)
+    }
+
+    #[cfg(test)]
+    fn contains_entry(&self, path: &Path, cover: Option<(u32, u32)>) -> bool {
+        self.get_entry(path, cover).is_some()
+    }
+
+    fn insert_entry(&mut self, path: PathBuf, cover: Option<(u32, u32)>, entry: Entry) {
+        self.entries.entry(path).or_default().insert(cover, entry);
+    }
+
+    fn remove_entry(&mut self, path: &Path, cover: Option<(u32, u32)>) -> Option<Entry> {
+        let covers = self.entries.get_mut(path)?;
+        let removed = covers.remove(&cover);
+        if covers.is_empty() {
+            self.entries.remove(path);
+        }
+        removed
+    }
+
     // moves an image asked again to the back of the queue, so it decodes before older ones
-    fn prioritize(&mut self, key: &Key) {
-        if let Some(pos) = self.waiting.iter().position(|k| k == key) {
-            let key = self.waiting.remove(pos);
-            self.waiting.push(key);
+    fn prioritize(&mut self, path: &Path, cover: Option<(u32, u32)>) {
+        if let Some(pos) = self
+            .waiting
+            .iter()
+            .position(|(p, c, _)| p.as_path() == path && *c == cover)
+        {
+            let job = self.waiting.remove(pos);
+            self.waiting.push(job);
         }
     }
 
     // pops the most recently requested full-size decode ahead of any queued thumbnails
-    fn pop_waiting(&mut self) -> Option<Key> {
+    fn pop_waiting(&mut self) -> Option<Job> {
         if let Some(pos) = self
             .waiting
             .iter()
@@ -323,15 +418,17 @@ impl Loader {
                 .iter()
                 .enumerate()
                 .filter(|(_, k)| k.1.is_some() == thumbnail)
-                .min_by_key(|(_, k)| self.entries.get(*k).map(|e| e.used).unwrap_or(0))
+                .min_by_key(|(_, (path, cover, _))| {
+                    self.get_entry(path, *cover).map(|e| e.used).unwrap_or(0)
+                })
                 .map(|(i, _)| i);
 
             let Some(pos) = oldest else {
                 break;
             };
 
-            let evicted = self.waiting.remove(pos);
-            self.entries.remove(&evicted);
+            let (path, cover, _) = self.waiting.remove(pos);
+            self.remove_entry(&path, cover);
         }
     }
 
@@ -340,18 +437,18 @@ impl Loader {
      * held bitmaps and decodes in flight stay
      */
     fn trim_full(&mut self) {
-        let mut unheld: Vec<(u64, Key)> = self
+        let mut unheld: Vec<(u64, PathBuf)> = self
             .entries
             .iter()
-            .filter(|(key, _)| key.1.is_none())
-            .filter_map(|(key, entry)| {
+            .filter_map(|(path, covers)| {
+                let entry = covers.get(&None)?;
                 let unheld = match &entry.slot {
                     Slot::Ready(image) => Arc::strong_count(image) == 1,
                     Slot::Failed => true,
                     Slot::Loading => false,
                 };
 
-                unheld.then(|| (entry.used, key.clone()))
+                unheld.then(|| (entry.used, path.clone()))
             })
             .collect();
 
@@ -362,22 +459,26 @@ impl Loader {
         unheld.sort_unstable_by_key(|(used, _)| *used);
 
         let remove = unheld.len() - FULL_UNHELD;
-        for (_, key) in unheld.into_iter().take(remove) {
-            self.entries.remove(&key);
+        for (_, path) in unheld.into_iter().take(remove) {
+            self.remove_entry(&path, None);
         }
     }
 
     fn forget_unheld_matching(&mut self, include_thumbnails: bool) {
-        self.entries.retain(|(_, cover, _), entry| {
-            if !include_thumbnails && cover.is_some() {
-                return true;
-            }
+        self.entries.retain(|_, covers| {
+            covers.retain(|cover, entry| {
+                if !include_thumbnails && cover.is_some() {
+                    return true;
+                }
 
-            match &entry.slot {
-                Slot::Ready(kept) => Arc::strong_count(kept) > 1,
-                Slot::Failed => false,
-                Slot::Loading => true,
-            }
+                match &entry.slot {
+                    Slot::Ready(kept) => Arc::strong_count(kept) > 1,
+                    Slot::Failed => false,
+                    Slot::Loading => true,
+                }
+            });
+
+            !covers.is_empty()
         });
     }
 
@@ -397,53 +498,58 @@ impl Loader {
      * then is read again later
      */
     fn trim(&mut self) {
-        // a small copy, with its bytes
-        fn thumbnail<'a>(
-            (key, entry): (&'a Key, &'a Entry),
-        ) -> Option<(&'a Key, &'a Entry, usize)> {
-            key.1?;
+        let mut count = 0usize;
+        let mut bytes = 0usize;
 
-            let bytes = match &entry.slot {
-                Slot::Ready(image) => image.bytes(),
-                Slot::Failed => 0,
-                Slot::Loading => return None,
-            };
+        for covers in self.entries.values() {
+            for (cover, entry) in covers {
+                if cover.is_none() {
+                    continue;
+                }
 
-            Some((key, entry, bytes))
+                let size = match &entry.slot {
+                    Slot::Ready(image) => image.bytes(),
+                    Slot::Failed => 0,
+                    Slot::Loading => continue,
+                };
+
+                count += 1;
+                bytes += size;
+            }
         }
-
-        let (mut count, mut bytes) = self
-            .entries
-            .iter()
-            .filter_map(thumbnail)
-            .fold((0, 0), |(count, total), (_, _, bytes)| {
-                (count + 1, total + bytes)
-            });
 
         if count <= THUMBNAILS && bytes <= THUMBNAIL_BYTES {
             return;
         }
 
-        let mut unheld: Vec<(u64, Key, usize)> = self
-            .entries
-            .iter()
-            .filter_map(thumbnail)
-            .filter(|(_, entry, _)| match &entry.slot {
-                Slot::Ready(image) => Arc::strong_count(image) == 1,
-                Slot::Failed => true,
-                Slot::Loading => false,
-            })
-            .map(|(key, entry, bytes)| (entry.used, key.clone(), bytes))
-            .collect();
+        let mut unheld: Vec<(u64, PathBuf, Option<(u32, u32)>, usize)> = Vec::new();
+
+        for (path, covers) in &self.entries {
+            for (cover, entry) in covers {
+                if cover.is_none() {
+                    continue;
+                }
+
+                let (is_unheld, size) = match &entry.slot {
+                    Slot::Ready(image) => (Arc::strong_count(image) == 1, image.bytes()),
+                    Slot::Failed => (true, 0),
+                    Slot::Loading => continue,
+                };
+
+                if is_unheld {
+                    unheld.push((entry.used, path.clone(), *cover, size));
+                }
+            }
+        }
 
         unheld.sort_unstable_by_key(|(used, ..)| *used);
 
-        for (_, key, size) in unheld {
+        for (_, path, cover, size) in unheld {
             if count <= THUMBNAILS && bytes <= THUMBNAIL_BYTES {
                 break;
             }
 
-            self.entries.remove(&key);
+            self.remove_entry(&path, cover);
             count -= 1;
             bytes -= size;
         }
@@ -617,10 +723,7 @@ mod tests {
 
             (1..=300)
                 .map(|i| Some((32, i as u32)))
-                .find(|cover| {
-                    let key = (path.clone(), *cover, stamp(&path));
-                    !loader.entries.contains_key(&key)
-                })
+                .find(|cover| !loader.contains_entry(&path, *cover))
                 .expect("overflowing the queue must evict older thumbnails")
         };
 
@@ -643,6 +746,15 @@ mod tests {
         fs::remove_file(&path).unwrap();
     }
 
+    fn test_entry(slot: Slot, used: u64) -> Entry {
+        Entry {
+            slot,
+            used,
+            stamp: None,
+            checked: Instant::now(),
+        }
+    }
+
     #[test]
     fn full_size_loads_take_priority_and_bound_waiting_and_unheld_entries() {
         let _turn = TEST_TURN.locked();
@@ -650,33 +762,25 @@ mod tests {
         assert_ne!(decoded_type(Some((32, 32))), decoded_type(None));
         assert_eq!(decoded_type(None), TypeId::of::<Decoded>());
 
-        let key =
-            |name: &str, cover: Option<(u32, u32)>| -> Key { (PathBuf::from(name), cover, None) };
+        let job =
+            |name: &str, cover: Option<(u32, u32)>| -> Job { (PathBuf::from(name), cover, None) };
 
         let mut loader = Loader::default();
         let total_full = FULL_QUEUED + 3;
         for i in 1..=total_full {
-            let k = key(&format!("full-{i}.png"), None);
-            loader.entries.insert(
-                k.clone(),
-                Entry {
-                    slot: Slot::Loading,
-                    used: i as u64,
-                },
-            );
-            loader.waiting.push(k);
+            let name = format!("full-{i}.png");
+            loader.insert_entry(PathBuf::from(&name), None, test_entry(Slot::Loading, i as u64));
+            loader.waiting.push(job(&name, None));
         }
 
         for i in 1..=2 {
-            let k = key(&format!("thumb-{i}.png"), Some((32, 32)));
-            loader.entries.insert(
-                k.clone(),
-                Entry {
-                    slot: Slot::Loading,
-                    used: (total_full + i) as u64,
-                },
+            let name = format!("thumb-{i}.png");
+            loader.insert_entry(
+                PathBuf::from(&name),
+                Some((32, 32)),
+                test_entry(Slot::Loading, (total_full + i) as u64),
             );
-            loader.waiting.push(k);
+            loader.waiting.push(job(&name, Some((32, 32))));
         }
 
         loader.trim_waiting();
@@ -687,154 +791,109 @@ mod tests {
             FULL_QUEUED
         );
         for i in 1..=3 {
-            assert!(
-                !loader
-                    .entries
-                    .contains_key(&key(&format!("full-{i}.png"), None))
-            );
+            assert!(!loader.contains_entry(Path::new(&format!("full-{i}.png")), None));
         }
         for i in 4..=total_full {
-            assert!(
-                loader
-                    .entries
-                    .contains_key(&key(&format!("full-{i}.png"), None))
-            );
+            assert!(loader.contains_entry(Path::new(&format!("full-{i}.png")), None));
         }
-        assert!(
-            loader
-                .entries
-                .contains_key(&key("thumb-1.png", Some((32, 32))))
-        );
-        assert!(
-            loader
-                .entries
-                .contains_key(&key("thumb-2.png", Some((32, 32))))
-        );
+        assert!(loader.contains_entry(Path::new("thumb-1.png"), Some((32, 32))));
+        assert!(loader.contains_entry(Path::new("thumb-2.png"), Some((32, 32))));
 
         // workers pop the most recent full-size request ahead of queued thumbnails
         assert_eq!(
             loader.pop_waiting(),
-            Some(key(&format!("full-{total_full}.png"), None))
+            Some(job(&format!("full-{total_full}.png"), None))
         );
 
         // trim_full bounds unheld completed full-size entries while keeping held, loading, and thumbnails
         let mut cache = Loader::default();
         let held_bitmap = Arc::new(Bitmap::empty());
-        let held_key = key("held.png", None);
-        cache.entries.insert(
-            held_key.clone(),
-            Entry {
-                slot: Slot::Ready(Arc::clone(&held_bitmap)),
-                used: 1,
-            },
+        cache.insert_entry(
+            PathBuf::from("held.png"),
+            None,
+            test_entry(Slot::Ready(Arc::clone(&held_bitmap)), 1),
         );
-        let loading_key = key("loading.png", None);
-        cache.entries.insert(
-            loading_key.clone(),
-            Entry {
-                slot: Slot::Loading,
-                used: 2,
-            },
+        cache.insert_entry(
+            PathBuf::from("loading.png"),
+            None,
+            test_entry(Slot::Loading, 2),
         );
-        let thumb_key = key("thumb.png", Some((64, 64)));
-        cache.entries.insert(
-            thumb_key.clone(),
-            Entry {
-                slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                used: 3,
-            },
+        cache.insert_entry(
+            PathBuf::from("thumb.png"),
+            Some((64, 64)),
+            test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 3),
         );
 
         // 5 unheld completed full-size entries: 2 oldest (tick 10, 11) should be evicted
-        cache.entries.insert(
-            key("unheld-1.png", None),
-            Entry {
-                slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                used: 10,
-            },
+        cache.insert_entry(
+            PathBuf::from("unheld-1.png"),
+            None,
+            test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 10),
         );
-        cache.entries.insert(
-            key("unheld-2-failed.png", None),
-            Entry {
-                slot: Slot::Failed,
-                used: 11,
-            },
+        cache.insert_entry(
+            PathBuf::from("unheld-2-failed.png"),
+            None,
+            test_entry(Slot::Failed, 11),
         );
         for (i, used) in [(3, 12), (4, 13), (5, 14)] {
-            cache.entries.insert(
-                key(&format!("unheld-{i}.png"), None),
-                Entry {
-                    slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                    used,
-                },
+            cache.insert_entry(
+                PathBuf::from(format!("unheld-{i}.png")),
+                None,
+                test_entry(Slot::Ready(Arc::new(Bitmap::empty())), used),
             );
         }
 
         cache.trim_full();
 
-        assert!(!cache.entries.contains_key(&key("unheld-1.png", None)));
-        assert!(
-            !cache
-                .entries
-                .contains_key(&key("unheld-2-failed.png", None))
-        );
+        assert!(!cache.contains_entry(Path::new("unheld-1.png"), None));
+        assert!(!cache.contains_entry(Path::new("unheld-2-failed.png"), None));
         for i in 3..=5 {
-            assert!(
-                cache
-                    .entries
-                    .contains_key(&key(&format!("unheld-{i}.png"), None))
-            );
+            assert!(cache.contains_entry(Path::new(&format!("unheld-{i}.png")), None));
         }
-        assert!(cache.entries.contains_key(&held_key));
-        assert!(cache.entries.contains_key(&loading_key));
-        assert!(cache.entries.contains_key(&thumb_key));
+        assert!(cache.contains_entry(Path::new("held.png"), None));
+        assert!(cache.contains_entry(Path::new("loading.png"), None));
+        assert!(cache.contains_entry(Path::new("thumb.png"), Some((64, 64))));
 
         // forget_unheld_full drops all remaining unheld full-size entries, keeping held, loading, and thumbnails
         cache.forget_unheld_full();
 
         for i in 3..=5 {
-            assert!(
-                !cache
-                    .entries
-                    .contains_key(&key(&format!("unheld-{i}.png"), None))
-            );
+            assert!(!cache.contains_entry(Path::new(&format!("unheld-{i}.png")), None));
         }
-        assert!(cache.entries.contains_key(&held_key));
-        assert!(cache.entries.contains_key(&loading_key));
-        assert!(cache.entries.contains_key(&thumb_key));
+        assert!(cache.contains_entry(Path::new("held.png"), None));
+        assert!(cache.contains_entry(Path::new("loading.png"), None));
+        assert!(cache.contains_entry(Path::new("thumb.png"), Some((64, 64))));
 
         // finish ignores keys already evicted from LOADER without inserting them back
-        let missing = key("evicted-before-finish.png", None);
-        finish(missing.clone(), Some(Bitmap::empty()));
-        assert!(!LOADER.locked().entries.contains_key(&missing));
+        let missing = job("evicted-before-finish.png", None);
+        finish(missing, Some(Bitmap::empty()));
+        assert!(
+            !LOADER
+                .locked()
+                .contains_entry(Path::new("evicted-before-finish.png"), None)
+        );
 
         // global forget_unheld_full drops unheld full-size bitmaps and keeps held ones
         let global_held = Arc::new(Bitmap::empty());
-        let global_held_key = key("global-held.png", None);
-        let global_unheld_key = key("global-unheld.png", None);
         {
             let mut global = LOADER.locked();
-            global.entries.insert(
-                global_held_key.clone(),
-                Entry {
-                    slot: Slot::Ready(Arc::clone(&global_held)),
-                    used: 100,
-                },
+            global.insert_entry(
+                PathBuf::from("global-held.png"),
+                None,
+                test_entry(Slot::Ready(Arc::clone(&global_held)), 100),
             );
-            global.entries.insert(
-                global_unheld_key.clone(),
-                Entry {
-                    slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                    used: 101,
-                },
+            global.insert_entry(
+                PathBuf::from("global-unheld.png"),
+                None,
+                test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 101),
             );
         }
         forget_unheld_full();
         {
             let mut global = LOADER.locked();
-            assert!(global.entries.contains_key(&global_held_key));
-            assert!(!global.entries.contains_key(&global_unheld_key));
-            global.entries.remove(&global_held_key);
+            assert!(global.contains_entry(Path::new("global-held.png"), None));
+            assert!(!global.contains_entry(Path::new("global-unheld.png"), None));
+            global.remove_entry(Path::new("global-held.png"), None);
         }
         drop(global_held);
     }
@@ -842,90 +901,94 @@ mod tests {
     #[test]
     fn forget_unheld_evicts_unheld_thumbnails_and_keeps_held_ones() {
         let _turn = TEST_TURN.locked();
-        let key =
-            |name: &str, cover: Option<(u32, u32)>| -> Key { (PathBuf::from(name), cover, None) };
         let mut cache = Loader::default();
 
         let held_thumb = Arc::new(Bitmap::empty());
-        let held_thumb_key = key("thumb-held.png", Some((64, 64)));
-        let unheld_thumb_key = key("thumb-unheld.png", Some((64, 64)));
-        let failed_thumb_key = key("thumb-failed.png", Some((64, 64)));
-        let loading_thumb_key = key("thumb-loading.png", Some((64, 64)));
-        let unheld_full_key = key("full-unheld.png", None);
 
-        cache.entries.insert(
-            held_thumb_key.clone(),
-            Entry {
-                slot: Slot::Ready(Arc::clone(&held_thumb)),
-                used: 1,
-            },
+        cache.insert_entry(
+            PathBuf::from("thumb-held.png"),
+            Some((64, 64)),
+            test_entry(Slot::Ready(Arc::clone(&held_thumb)), 1),
         );
-        cache.entries.insert(
-            unheld_thumb_key.clone(),
-            Entry {
-                slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                used: 2,
-            },
+        cache.insert_entry(
+            PathBuf::from("thumb-unheld.png"),
+            Some((64, 64)),
+            test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 2),
         );
-        cache.entries.insert(
-            failed_thumb_key.clone(),
-            Entry {
-                slot: Slot::Failed,
-                used: 3,
-            },
+        cache.insert_entry(
+            PathBuf::from("thumb-failed.png"),
+            Some((64, 64)),
+            test_entry(Slot::Failed, 3),
         );
-        cache.entries.insert(
-            loading_thumb_key.clone(),
-            Entry {
-                slot: Slot::Loading,
-                used: 4,
-            },
+        cache.insert_entry(
+            PathBuf::from("thumb-loading.png"),
+            Some((64, 64)),
+            test_entry(Slot::Loading, 4),
         );
-        cache.entries.insert(
-            unheld_full_key.clone(),
-            Entry {
-                slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                used: 5,
-            },
+        cache.insert_entry(
+            PathBuf::from("full-unheld.png"),
+            None,
+            test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 5),
         );
 
         cache.forget_unheld();
 
-        assert!(cache.entries.contains_key(&held_thumb_key));
-        assert!(cache.entries.contains_key(&loading_thumb_key));
-        assert!(!cache.entries.contains_key(&unheld_thumb_key));
-        assert!(!cache.entries.contains_key(&failed_thumb_key));
-        assert!(!cache.entries.contains_key(&unheld_full_key));
+        assert!(cache.contains_entry(Path::new("thumb-held.png"), Some((64, 64))));
+        assert!(cache.contains_entry(Path::new("thumb-loading.png"), Some((64, 64))));
+        assert!(!cache.contains_entry(Path::new("thumb-unheld.png"), Some((64, 64))));
+        assert!(!cache.contains_entry(Path::new("thumb-failed.png"), Some((64, 64))));
+        assert!(!cache.contains_entry(Path::new("full-unheld.png"), None));
 
         // global forget_unheld evicts unheld thumbnails while keeping held thumbnails
         let global_held_thumb = Arc::new(Bitmap::empty());
-        let global_held_thumb_key = key("global-thumb-held.png", Some((64, 64)));
-        let global_unheld_thumb_key = key("global-thumb-unheld.png", Some((64, 64)));
         {
             let mut global = LOADER.locked();
-            global.entries.insert(
-                global_held_thumb_key.clone(),
-                Entry {
-                    slot: Slot::Ready(Arc::clone(&global_held_thumb)),
-                    used: 200,
-                },
+            global.insert_entry(
+                PathBuf::from("global-thumb-held.png"),
+                Some((64, 64)),
+                test_entry(Slot::Ready(Arc::clone(&global_held_thumb)), 200),
             );
-            global.entries.insert(
-                global_unheld_thumb_key.clone(),
-                Entry {
-                    slot: Slot::Ready(Arc::new(Bitmap::empty())),
-                    used: 201,
-                },
+            global.insert_entry(
+                PathBuf::from("global-thumb-unheld.png"),
+                Some((64, 64)),
+                test_entry(Slot::Ready(Arc::new(Bitmap::empty())), 201),
             );
         }
         forget_unheld();
         {
             let mut global = LOADER.locked();
-            assert!(global.entries.contains_key(&global_held_thumb_key));
-            assert!(!global.entries.contains_key(&global_unheld_thumb_key));
-            global.entries.remove(&global_held_thumb_key);
+            assert!(global.contains_entry(Path::new("global-thumb-held.png"), Some((64, 64))));
+            assert!(!global.contains_entry(Path::new("global-thumb-unheld.png"), Some((64, 64))));
+            global.remove_entry(Path::new("global-thumb-held.png"), Some((64, 64)));
         }
         drop(global_held_thumb);
         drop(held_thumb);
+    }
+
+    #[test]
+    fn cached_entry_serves_without_restat_until_ttl_expires() {
+        let _turn = TEST_TURN.locked();
+        let path = std::env::temp_dir().join(format!("kanade-ttl-{}.png", std::process::id()));
+        write_png(&path, 0);
+
+        let first = wait_for(&path, [0, 0, 0, 0]);
+        write_png_of(&path, [1, 2, 3, 255]);
+
+        // Within STAMP_TTL, load serves the cached bitmap without restatting.
+        let cached = load(&path, None).expect("cached bitmap should be served");
+        assert!(Arc::ptr_eq(&first, &cached));
+
+        // Expiring the entry's checked timestamp triggers a re-stat and reload.
+        {
+            let mut loader = LOADER.locked();
+            if let Some(entry) = loader.get_entry_mut(&path, None) {
+                entry.checked = Instant::now() - STAMP_TTL - Duration::from_millis(1);
+            }
+        }
+
+        let updated = wait_for(&path, [1, 2, 3, 255]);
+        assert!(!Arc::ptr_eq(&first, &updated));
+
+        fs::remove_file(&path).unwrap();
     }
 }

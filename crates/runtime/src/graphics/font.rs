@@ -1,5 +1,8 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use fontconfig::{CharSet, Fontconfig, Pattern, UnicodeCoverage};
@@ -9,6 +12,62 @@ use crate::Weight;
 use crate::unpoisoned::MutexExt;
 
 const BUILT_IN_FONT: &[u8] = include_bytes!("../../../../assets/fonts/OpenSauceOne-Regular.ttf");
+
+// Large immutable system font files (e.g. 19 MiB CJK, 11 MiB emoji) stay file-backed via read-only
+// MAP_PRIVATE mmap so they are demand-paged and shared rather than copied into private anon RAM.
+const MMAP_THRESHOLD: u64 = 64 * 1024;
+
+const WEIGHT_COUNT: usize = 9;
+
+fn weight_index(weight: Weight) -> usize {
+    match weight {
+        Weight::Thin => 0,
+        Weight::ExtraLight => 1,
+        Weight::Light => 2,
+        Weight::Regular => 3,
+        Weight::Medium => 4,
+        Weight::SemiBold => 5,
+        Weight::Bold => 6,
+        Weight::ExtraBold => 7,
+        Weight::Black => 8,
+    }
+}
+
+mod mmap_file {
+    #![allow(unsafe_code)]
+
+    use std::fs::File;
+
+    use rustix::mm::{MapFlags, ProtFlags, mmap};
+
+    // Map an immutable system font file read-only for the process lifetime; dropping `file` keeps the mapping.
+    pub(super) fn map(file: &File, len: usize) -> std::io::Result<&'static [u8]> {
+        // SAFETY: `ptr` is null so the kernel chooses a non-overlapping page-aligned mapping of `len`
+        // readable bytes backed by `file`; `len <= isize::MAX` is verified by caller and never unmapped.
+        let ptr = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                len,
+                ProtFlags::READ,
+                MapFlags::PRIVATE,
+                file,
+                0,
+            )
+        }
+        .map_err(std::io::Error::from)?;
+
+        // SAFETY: `mmap` succeeded for `len` bytes with `ProtFlags::READ`, never unmapped for process lifetime.
+        Ok(unsafe { std::slice::from_raw_parts(ptr.cast::<u8>(), len) })
+    }
+}
+
+fn is_immutable_system_font(path: &Path) -> bool {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return false;
+    };
+
+    canonical.starts_with("/usr/share/fonts") || canonical.starts_with("/usr/local/share/fonts")
+}
 
 // asked in this order for letters the text's own font lacks, so symbols resolve before CJK
 const FALLBACK_FAMILIES: [&str; 5] = [
@@ -33,10 +92,25 @@ static FILES: LazyLock<Mutex<HashMap<PathBuf, &'static [u8]>>> =
 static FALLBACKS: LazyLock<Mutex<HashMap<char, Option<&'static Face<'static>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+// bumped on set_default / install so thread-local face caches invalidate without locking
+static CACHE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct LocalFaces {
+    generation: u64,
+    default: [Option<&'static Face<'static>>; WEIGHT_COUNT],
+    named: HashMap<String, [Option<&'static Face<'static>>; WEIGHT_COUNT]>,
+}
+
+thread_local! {
+    static LOCAL_FACES: RefCell<LocalFaces> = RefCell::new(LocalFaces::default());
+}
+
 pub fn set_default(family: &str) {
     let mut default_family = DEFAULT_FAMILY.locked();
 
     *default_family = String::from(family);
+    CACHE_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 // faces of one family kept in the binary. An unset `appearance.font` installs them; a set family
@@ -64,6 +138,7 @@ pub fn install(family: &str, faces: &[(&str, &'static [u8])]) {
     for (style, bytes) in faces {
         slot.faces.insert(String::from(*style), *bytes);
     }
+    CACHE_GENERATION.fetch_add(1, Ordering::Release);
 }
 
 // the installed face of `family` in `style`, none when that family was not installed or that
@@ -80,6 +155,49 @@ pub fn installed(family: &str, style: &str) -> Option<&'static [u8]> {
 }
 
 pub fn load_weighted(family: Option<&str>, weight: Weight) -> &'static Face<'static> {
+    let generation = CACHE_GENERATION.load(Ordering::Acquire);
+    let slot = weight_index(weight);
+
+    let cached = LOCAL_FACES.with_borrow(|local| {
+        if local.generation != generation {
+            return None;
+        }
+        match family {
+            None => local.default[slot],
+            Some(name) => local.named.get(name).and_then(|weights| weights[slot]),
+        }
+    });
+    if let Some(font) = cached {
+        return font;
+    }
+
+    let font = load_weighted_global(family, weight);
+
+    // Only populate the thread-local cache if no concurrent set_default/install raced with us.
+    if CACHE_GENERATION.load(Ordering::Acquire) == generation {
+        LOCAL_FACES.with_borrow_mut(|local| {
+            if local.generation != generation {
+                local.generation = generation;
+                local.default = [None; WEIGHT_COUNT];
+                local.named.clear();
+            }
+            match family {
+                None => local.default[slot] = Some(font),
+                Some(name) => {
+                    let weights = local
+                        .named
+                        .entry(String::from(name))
+                        .or_insert([None; WEIGHT_COUNT]);
+                    weights[slot] = Some(font);
+                }
+            }
+        });
+    }
+
+    font
+}
+
+fn load_weighted_global(family: Option<&str>, weight: Weight) -> &'static Face<'static> {
     let family = match family {
         Some(family) => String::from(family),
         None => DEFAULT_FAMILY.locked().clone(),
@@ -181,8 +299,27 @@ pub fn read_file(path: &Path) -> std::io::Result<&'static [u8]> {
         return Ok(*bytes);
     }
 
-    // Owned heap bytes avoid SIGBUS/UB if the font file on disk is truncated or overwritten later.
-    let bytes: &'static [u8] = Vec::leak(std::fs::read(path)?);
+    let bytes: &'static [u8] = if is_immutable_system_font(path) {
+        let file = File::open(path)?;
+        let meta = file.metadata()?;
+        let len = meta.len();
+
+        if meta.is_file()
+            && len >= MMAP_THRESHOLD
+            && len <= isize::MAX as u64
+            && let Ok(map_len) = usize::try_from(len)
+            && let Ok(mapped) = mmap_file::map(&file, map_len)
+        {
+            drop(file);
+            mapped
+        } else {
+            drop(file);
+            Vec::leak(std::fs::read(path)?)
+        }
+    } else {
+        // Owned heap bytes avoid SIGBUS/UB if a user-writable font file is truncated or overwritten.
+        Vec::leak(std::fs::read(path)?)
+    };
 
     files.insert(path.to_path_buf(), bytes);
 
@@ -449,5 +586,43 @@ mod tests {
 
         let second = read_file(&path).expect("second read_file should hit cache");
         assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn thread_local_face_cache_hits_and_invalidates_on_install() {
+        let bytes = read("sans-serif", Weight::Regular).raw_face().data;
+        install("Kanade Cache Fixture", &[("Regular", bytes)]);
+
+        let first = load_weighted(Some("Kanade Cache Fixture"), Weight::Regular);
+        let second = load_weighted(Some("Kanade Cache Fixture"), Weight::Regular);
+        assert!(std::ptr::eq(first, second));
+
+        // Bumping generation via install invalidates the thread-local cache cleanly.
+        let gen_before = CACHE_GENERATION.load(Ordering::Acquire);
+        install(
+            "Kanade Cache Fixture",
+            &[("Regular", bytes), ("Bold", bytes)],
+        );
+        assert!(CACHE_GENERATION.load(Ordering::Acquire) > gen_before);
+
+        let bold = load_weighted(Some("Kanade Cache Fixture"), Weight::Bold);
+        let bold_cached = load_weighted(Some("Kanade Cache Fixture"), Weight::Bold);
+        assert!(std::ptr::eq(bold, bold_cached));
+        assert!(!std::ptr::eq(first, bold));
+    }
+
+    #[test]
+    fn immutable_system_font_detection_distinguishes_system_and_temp_paths() {
+        let temp = std::env::temp_dir();
+        assert!(!is_immutable_system_font(&temp));
+
+        if let Some(fontconfig) = Fontconfig::new()
+            && let Ok(found) = fontconfig.find("sans-serif", None)
+            && let Ok(canonical) = std::fs::canonicalize(&found.path)
+            && (canonical.starts_with("/usr/share/fonts")
+                || canonical.starts_with("/usr/local/share/fonts"))
+        {
+            assert!(is_immutable_system_font(&found.path));
+        }
     }
 }

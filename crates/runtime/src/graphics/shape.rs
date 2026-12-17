@@ -20,7 +20,7 @@ use crate::graphics::font;
 
 // Leave room for dense settings pages while bounding long lines in each cache.
 const CACHE_LIMIT: usize = 2048;
-const CACHE_BYTES: usize = 4 * 1024 * 1024;
+const CACHE_BYTES: usize = 1024 * 1024;
 
 // one glyph where it draws: `x` from the line's pen, `y` down from the baseline
 pub(crate) struct Glyph {
@@ -82,7 +82,7 @@ pub(crate) fn line(
 ) -> Arc<Line> {
     let key = Key::new(text, font, size, tabular);
 
-    let cached = LINES.with_borrow(|lines| lines.get(&key, text));
+    let cached = LINES.with_borrow_mut(|lines| lines.get(&key, text));
 
     if let Some(line) = cached {
         return line;
@@ -281,7 +281,7 @@ fn shaped_run(
 ) -> Arc<ShapedRun> {
     let key = Key::new_run(text, face, size, rtl, tabular);
 
-    let cached = RUNS.with_borrow(|runs| runs.get(&key, text));
+    let cached = RUNS.with_borrow_mut(|runs| runs.get(&key, text));
 
     if let Some(run) = cached {
         return run;
@@ -320,12 +320,16 @@ fn build_run(
     // the direction is set; the script comes from the run's own letters
     buffer.guess_segment_properties();
 
-    let features = match tabular {
-        true => vec![Feature::new(Tag::from_bytes(b"tnum"), 1, ..)],
-        false => Vec::new(),
-    };
+    let tnum = [Feature::new(Tag::from_bytes(b"tnum"), 1, ..)];
+    let features: &[Feature] = if tabular { &tnum } else { &[] };
 
-    let shaped = rustybuzz::shape(&rustybuzz::Face::from_face(face.clone()), &features, buffer);
+    let face_key = std::ptr::from_ref(face) as usize;
+    let shaped = BUZZ_FACES.with_borrow_mut(|faces| {
+        let buzz_face = faces
+            .entry(face_key)
+            .or_insert_with(|| rustybuzz::Face::from_face(face.clone()));
+        rustybuzz::shape(buzz_face, features, buffer)
+    });
 
     let mut x = 0.0;
     let mut glyphs = Vec::with_capacity(shaped.len());
@@ -417,9 +421,17 @@ fn hash(text: &str) -> u64 {
     hasher.finish()
 }
 
-struct Cache<T> {
-    entries: HashMap<Key, (String, Arc<T>)>,
+struct CacheEntry<T> {
+    text: String,
+    value: Arc<T>,
     bytes: usize,
+    used: u64,
+}
+
+struct Cache<T> {
+    entries: HashMap<Key, CacheEntry<T>>,
+    bytes: usize,
+    tick: u64,
 }
 
 impl<T> Cache<T> {
@@ -427,13 +439,19 @@ impl<T> Cache<T> {
         Self {
             entries: HashMap::new(),
             bytes: 0,
+            tick: 0,
         }
     }
 
-    fn get(&self, key: &Key, text: &str) -> Option<Arc<T>> {
+    fn get(&mut self, key: &Key, text: &str) -> Option<Arc<T>> {
         // the hash can collide, the text cannot
-        let (cached, value) = self.entries.get(key)?;
-        (cached == text).then(|| Arc::clone(value))
+        let entry = self.entries.get_mut(key)?;
+        if entry.text != text {
+            return None;
+        }
+        self.tick += 1;
+        entry.used = self.tick;
+        Some(Arc::clone(&entry.value))
     }
 
     fn insert(&mut self, key: Key, text: &str, value: &Arc<T>, glyph_capacity: usize) {
@@ -442,20 +460,55 @@ impl<T> Cache<T> {
             return;
         }
 
-        if self.entries.len() >= CACHE_LIMIT || self.bytes + bytes > CACHE_BYTES {
-            self.entries.clear();
-            self.bytes = 0;
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.bytes);
         }
 
-        self.entries
-            .insert(key, (text.to_owned(), Arc::clone(value)));
+        if self.entries.len() >= CACHE_LIMIT || self.bytes + bytes > CACHE_BYTES {
+            self.evict_cold(bytes);
+        }
+
+        self.tick += 1;
+        self.entries.insert(
+            key,
+            CacheEntry {
+                text: text.to_owned(),
+                value: Arc::clone(value),
+                bytes,
+                used: self.tick,
+            },
+        );
         self.bytes += bytes;
+    }
+
+    // Evicts the least recently used entries in a batch so hot labels survive cache pressure.
+    fn evict_cold(&mut self, incoming_bytes: usize) {
+        let target_entries = (CACHE_LIMIT * 3 / 4).min(CACHE_LIMIT.saturating_sub(1));
+        let target_bytes = (CACHE_BYTES * 3 / 4).min(CACHE_BYTES.saturating_sub(incoming_bytes));
+
+        let mut order: Vec<(u64, Key)> = self
+            .entries
+            .iter()
+            .map(|(key, entry)| (entry.used, *key))
+            .collect();
+        order.sort_unstable_by_key(|(used, _)| *used);
+
+        for (_, key) in order {
+            if self.entries.len() <= target_entries && self.bytes <= target_bytes {
+                break;
+            }
+            if let Some(removed) = self.entries.remove(&key) {
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
     }
 }
 
 thread_local! {
     static LINES: RefCell<Cache<Line>> = RefCell::new(Cache::new());
     static RUNS: RefCell<Cache<ShapedRun>> = RefCell::new(Cache::new());
+    static BUZZ_FACES: RefCell<HashMap<usize, rustybuzz::Face<'static>>> =
+        RefCell::new(HashMap::new());
 }
 
 pub(crate) fn forget_cold() {
@@ -521,6 +574,36 @@ mod tests {
 
         assert!(cache.get(&label, "Shortcut").is_some());
         assert!(cache.get(&large, "Large").is_none());
+    }
+
+    #[test]
+    fn cache_eviction_keeps_hot_entries_instead_of_full_wipe() {
+        let mut cache = Cache::new();
+        let font = face();
+        let value = Arc::new(());
+
+        let hot_key = Key::new("hot-label", font, 16.0, false);
+        cache.insert(hot_key, "hot-label", &value, 8);
+
+        // Fill up past CACHE_LIMIT while touching hot_key so it stays most-recently-used.
+        for i in 0..CACHE_LIMIT {
+            if i == CACHE_LIMIT - 1 {
+                assert!(cache.get(&hot_key, "hot-label").is_some());
+            }
+            let text = format!("cold-{i}");
+            let key = Key::new(&text, font, 16.0, false);
+            cache.insert(key, &text, &value, 8);
+        }
+
+        assert!(
+            cache.get(&hot_key, "hot-label").is_some(),
+            "hot entry should survive LRU eviction"
+        );
+        let oldest = Key::new("cold-0", font, 16.0, false);
+        assert!(
+            cache.get(&oldest, "cold-0").is_none(),
+            "oldest cold entry should be evicted"
+        );
     }
 
     // an Arabic word is shaped, not drawn as isolated placeholder boxes
