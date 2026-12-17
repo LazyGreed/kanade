@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
-use kanade_runtime::{Center, Key, Rectangle, Text, Widget};
+use kanade_runtime::{Center, Cursor, Key, Rectangle, Text, Widget};
 
 use super::pad::{self, Focus};
-use super::store;
+use super::{Outline, store};
 use crate::icon::Icon;
 use crate::island::presentation::{Presentation, Surface};
 use crate::island::service::IslandService;
@@ -321,7 +321,7 @@ pub fn surface(open: bool, visit: u64, held: bool, standing: Standing) -> Rectan
             0,
             Box::new(
                 Rectangle::new()
-                    .width(144.0)
+                    .width(STATUS_WIDTH)
                     .height(pad::PILL)
                     .align_child(Center, Center)
                     .semantics(|| {
@@ -350,6 +350,31 @@ fn status(seconds: u64, paused: bool) -> String {
     }
 }
 
+const STATUS_WIDTH: f32 = 144.0;
+
+fn capture_pill(at: At, width: f32, ring: bool, press: impl Fn() + 'static) -> Rectangle {
+    let name = label(at);
+    let pill = Rectangle::new()
+        .width(width)
+        .height(pad::PILL)
+        .radius(theme::panel_radius(pad::PILL / 2.0))
+        .align_child(Center, Center)
+        .cursor(Cursor::Pointer)
+        .semantics(|| Semantics::new(Role::Button, node(at)).label(name))
+        .on_click(super::on_left(press))
+        .child(
+            Text::new(name)
+                .size(theme::text::LABEL)
+                .color(theme::island().on_surface)
+                .weight(theme::text::SEMIBOLD),
+        );
+    if ring {
+        pill.border_if(true)
+    } else {
+        pill.border(1.0, theme::island().surface_container_high)
+    }
+}
+
 fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn Widget>> {
     row.iter()
         .map(|&(at, _)| {
@@ -357,7 +382,7 @@ fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn
                 .filter(|_| matches!(at, At::Mark | At::Markers))
                 .map(str::to_owned);
             let width = if path.is_some() {
-                let available = pad::WIDTH - 144.0 - row.len() as f32 * pad::PILL_GAP;
+                let available = pad::WIDTH - STATUS_WIDTH - row.len() as f32 * pad::PILL_GAP;
                 match (row.len(), at) {
                     (3, At::Pause) => 62.0,
                     (3, At::Mark) => 94.0,
@@ -367,8 +392,11 @@ fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn
             } else {
                 pad::tile_width(row.len())
             };
-            Box::new(
-                pad::pill(node(at), label(at), ring == Some(at), move || {
+            Box::new(capture_pill(
+                at,
+                width.min(140.0),
+                ring == Some(at),
+                move || {
                     if let Some(path) = &marked {
                         pad::click(Surface::Capture, at, |focus, _| {
                             if at == At::Markers {
@@ -380,10 +408,8 @@ fn pills(row: &[(At, f32)], ring: Option<At>, path: Option<&str>) -> Vec<Box<dyn
                     } else {
                         click(at);
                     }
-                })
-                .width(width.min(140.0))
-                .padding(0.0),
-            ) as _
+                },
+            )) as _
         })
         .collect()
 }
@@ -776,6 +802,35 @@ mod tests {
             ..Standing::default()
         };
         assert!(controls(&saving).is_empty());
+    }
+
+    #[test]
+    fn marker_buttons_fit_their_rows_at_their_actual_widget_sizes() {
+        use kanade_runtime::Size;
+        for (actions, path, reserved) in [
+            (
+                vec![At::Pause, At::Mark, At::Markers],
+                Some("take.mp4"),
+                STATUS_WIDTH + pad::PILL_GAP,
+            ),
+            (
+                vec![At::Back, At::Previous, At::Next, At::Rename, At::Remove],
+                None,
+                0.0,
+            ),
+        ] {
+            let buttons = pills(&spread(&actions), Some(actions[0]), path);
+            let mut width = reserved + (actions.len() - 1) as f32 * pad::PILL_GAP;
+            for button in buttons {
+                assert_eq!(button.height(), Size::Fixed(pad::PILL));
+                let Size::Fixed(w) = button.width() else {
+                    panic!("expected fixed hit area")
+                };
+                assert!(w >= pad::PILL);
+                width += w;
+            }
+            assert!((width - pad::WIDTH).abs() < 0.001);
+        }
     }
 
     #[test]
