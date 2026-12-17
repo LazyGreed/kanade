@@ -16,8 +16,10 @@ use crate::island::activity::{
 };
 use crate::island::fade::Dissolve;
 use crate::island::geometry::{self, Rect};
+use crate::island::motion::Mode;
 use crate::island::presentation::{Content, Presentation, Surface};
 use crate::island::service::IslandService;
+use crate::look::Visualizer;
 use crate::modules;
 use crate::sources::{caffeine, capture, dictation, recording, reminders, session};
 use crate::surfaces;
@@ -185,11 +187,24 @@ pub(super) fn split(
     )
 }
 
+fn show_split_meter(playing: bool, style: Visualizer, motion: Mode) -> bool {
+    playing && style != Visualizer::Off && motion != Mode::Reduced
+}
+
 // the top Satellite grown into the body's end: what it is, then its mark
 pub(super) fn segment(activity: &Activity, output: &str, at: Rect, now: Instant) -> Rectangle {
     let mut row = Vec::<Box<dyn Widget>>::new();
 
     match activity.detail() {
+        Detail::Media(track) => {
+            let settings = crate::config::get();
+            if show_split_meter(track.playing, settings.visualizer, settings.island.motion) {
+                row.push(Box::new(super::media::state(
+                    Change::of(track, None, now),
+                    theme::island().on_surface,
+                )));
+            }
+        }
         Detail::Timer(..) => row.push(Box::new(Icon::Stopwatch.draw(14.0))),
         Detail::Live(job) if job.progress.is_some() => {
             let (icon, ink) = super::live::mark(job);
@@ -779,4 +794,24 @@ pub(super) fn pill_button(action: &Action, pills: &Pills, width: f32, fill: Colo
                 act(&key, &subject);
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_meter_requires_playback_visualization_and_motion() {
+        for style in [
+            Visualizer::Audio,
+            Visualizer::Bars,
+            Visualizer::Wave,
+            Visualizer::Dots,
+        ] {
+            assert!(show_split_meter(true, style, Mode::Spring));
+            assert!(!show_split_meter(false, style, Mode::Spring));
+            assert!(!show_split_meter(true, style, Mode::Reduced));
+        }
+        assert!(!show_split_meter(true, Visualizer::Off, Mode::Spring));
+    }
 }
