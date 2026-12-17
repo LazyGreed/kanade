@@ -16,12 +16,12 @@ Each monitor has an [Island](docs/wiki/Island.md) where a status bar would go. S
 
 Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/Notifications.md) and [lock screen](docs/wiki/Lock.md). Use the [Launcher](docs/wiki/Launcher.md) to find recent files or search [clipboard history](docs/wiki/Clipboard.md). Stage local files in [Files](docs/wiki/Files.md) to drag them into another app. The [workspace overview](docs/wiki/Overview.md) lets you move windows between workspaces.
 
-## Things to try in 0.1.11
+## Things to try in 0.1.12
 
-- Save a [desktop snapshot](docs/wiki/Snapshots.md) with `kanade snapshot save demo`. Run `kanade snapshot preview demo` to see which files a restore would change.
-- Run `kanade scene save work` with all your terminals on one workspace. Open another terminal elsewhere, then run `kanade scene organize work` to [preview its destination](docs/wiki/Presets.md#organize-additional-windows). Add `--apply` to move the windows.
-- In [Settings → Island → Activities](docs/wiki/Island-Design.md), choose **Wide** under **List size limit** to give lists more room.
-- Set `interaction_volume = 25` under `[shell]` to try [interaction sounds](docs/wiki/Sounds.md). With `pw-play` installed, open and close a panel to hear the rising and falling tones.
+- In the Launcher, type `ask: quiet time then dim the screen`. Review the [local assistant’s](docs/wiki/Assistant.md) steps before confirming.
+- During a recording, open Capture and choose **Add marker**. Use [Markers](docs/wiki/Recording.md) to rename it before stopping. Kanade saves the labels in a `.vtt` file beside the video.
+- With one `foot` terminal open, run `kanade scene template-save work foot.desktop`. After signing in again, preview the [workspace template](docs/wiki/Presets.md#reusable-workspace-templates) with `kanade scene template work`. Add `--apply` to launch or move the terminal.
+- Save a [desktop snapshot](docs/wiki/Snapshots.md#move-a-profile-to-another-machine) with `kanade snapshot save work`, then export it with `kanade snapshot export work "$HOME/work.json"`. Keep the file private.
 
 ## More things to try
 
