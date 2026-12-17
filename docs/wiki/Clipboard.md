@@ -4,9 +4,13 @@ Run `kanade clipboard open`. Type to search the full text of a copy. Every word 
 
 Use Up and Down to select a row, Page Up and Page Down to move through longer lists, or Home and End to jump to either end. Left and Right choose copy, pin, collection or delete. Tab and Shift+Tab move through actions across rows. Press Enter to activate the selected action. Restoring text or an image requires `wl-copy`. On success, Clipboard closes and the Island shows **Copied to clipboard** for two seconds. There is no Undo. Deleting a row leaves the current system clipboard alone.
 
-Click a thumbnail or press Ctrl+I on an image for a larger preview. Enter copies it. Backspace or Ctrl+I returns to the list. Escape closes the clipboard.
+Click a thumbnail or press Ctrl+I on an image for a larger preview. Enter copies the original. Click **Collection** or press Ctrl+G to organize the original image. Backspace or Ctrl+I returns to the list. Escape closes the clipboard.
 
 ## Clipboard Studio
+
+On a PNG row, press Ctrl+T to preview a 90° clockwise rotation. Click a button or use Left and Right, Tab or Shift+Tab to choose **Original**, **Rotate 90°**, **Mirror** (horizontal flip) or **Grayscale**. Each starts from the original. Enter copies the selected result once it’s ready. Backspace or Ctrl+T returns to your search.
+
+Edits run locally in memory. They produce an 8-bit RGBA PNG without source metadata or hidden colors in fully transparent pixels. Editing supports still PNGs up to 8,388,608 pixels and 8,192 pixels per side. Results must fit the 16 MiB entry limit. Other formats keep the original preview and copy actions. The original pin and collection stay unchanged. Copied results can enter history, and text exclusions do not inspect pixels.
 
 Click the text icon on a row or press Ctrl+T to preview **Trim**. Choose a button or use Left and Right (Shift+Tab and Tab) to cycle through transformations. Each starts from the original text.
 
