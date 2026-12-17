@@ -594,7 +594,12 @@ pub fn relock() {
 
     let inherited = crate::recovery::relock();
     let started = LOCKER.get_or_init(|| {
-        Locker::start(decode, Box::new(submit), Box::new(heard), Box::new(touched))
+        Locker::start(
+            decode,
+            Box::new(|mut password| submit(std::mem::take(&mut *password))),
+            Box::new(heard),
+            Box::new(touched),
+        )
     });
     if let Err(error) = started {
         eprintln!("kanade: no lock screen: {error}");

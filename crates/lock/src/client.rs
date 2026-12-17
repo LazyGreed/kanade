@@ -207,6 +207,31 @@ impl Presentation {
     }
 }
 
+struct SeatOwned<S, T> {
+    seat: S,
+    device: T,
+}
+
+impl<S: PartialEq, T> SeatOwned<S, T> {
+    fn take_if_seat(slot: &mut Option<Self>, seat: &S) -> Option<T> {
+        if slot.as_ref().is_some_and(|owned| owned.seat == *seat) {
+            slot.take().map(|owned| owned.device)
+        } else {
+            None
+        }
+    }
+}
+
+fn password_for_submit(bytes: &[u8]) -> Option<Zeroizing<String>> {
+    match String::from_utf8(bytes.to_vec()) {
+        Ok(password) => Some(Zeroizing::new(password)),
+        Err(error) => {
+            error.into_bytes().zeroize();
+            None
+        }
+    }
+}
+
 struct State {
     connection: Connection,
     queue: QueueHandle<State>,
@@ -228,8 +253,8 @@ struct State {
     lock: Option<SessionLock>,
     screens: Vec<Screen>,
 
-    keyboard: Option<WlKeyboard>,
-    pointer: Option<(WlPointer, Option<WpCursorShapeDeviceV1>)>,
+    keyboard: Option<SeatOwned<WlSeat, WlKeyboard>>,
+    pointer: Option<SeatOwned<WlSeat, (WlPointer, Option<WpCursorShapeDeviceV1>)>>,
     control: bool,
     caps_lock: bool,
 
@@ -1335,15 +1360,34 @@ impl State {
         }
 
         // typed from keysyms, so it is UTF-8; otherwise its copy is zeroed and nothing sent
-        let password = match String::from_utf8((*self.password).clone()) {
-            Ok(password) => password,
-            Err(error) => {
-                error.into_bytes().zeroize();
-                return;
-            }
+        let Some(password) = password_for_submit(&self.password) else {
+            return;
         };
         if (self.submit)(password) {
             self.clear();
+        }
+    }
+
+    fn release_keyboard(&mut self, seat: &WlSeat) {
+        if let Some(keyboard) = SeatOwned::take_if_seat(&mut self.keyboard, seat) {
+            self.control = false;
+            self.wake.left();
+            // `release` came in version 3; before it, the keyboard stays until the connection ends
+            if keyboard.version() >= 3 {
+                keyboard.release();
+            }
+        }
+    }
+
+    fn release_pointer(&mut self, seat: &WlSeat) {
+        if let Some((pointer, shape)) = SeatOwned::take_if_seat(&mut self.pointer, seat) {
+            self.hand.left();
+            if let Some(shape) = shape {
+                shape.destroy();
+            }
+            if pointer.version() >= 3 {
+                pointer.release();
+            }
         }
     }
 }
@@ -1377,12 +1421,20 @@ fn caret_damage(
 }
 
 impl SessionLockHandler for State {
-    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+    fn locked(&mut self, _: &Connection, _: &QueueHandle<Self>, lock: SessionLock) {
+        // sctk upgrades Weak<SessionLockInner> before dispatching, so a dropped lock cannot fire;
+        // guarding on `self.lock` ensures we only step `stage` while holding the active lock.
+        if self.lock.is_none() || !lock.is_locked() {
+            return;
+        }
         let step = self.stage.locked();
         self.step(step);
     }
 
     fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: SessionLock) {
+        if self.lock.is_none() {
+            return;
+        }
         let step = self.stage.finished();
         self.step(step);
     }
@@ -1537,7 +1589,12 @@ impl SeatHandler for State {
                 Box::new(|state, _, event| state.pressed(&event, false)),
             );
             match keyboard {
-                Ok(keyboard) => self.keyboard = Some(keyboard),
+                Ok(keyboard) => {
+                    self.keyboard = Some(SeatOwned {
+                        seat: seat.clone(),
+                        device: keyboard,
+                    })
+                }
                 Err(error) => eprintln!("kanade: the lock screen has no keyboard: {error}"),
             }
         }
@@ -1550,7 +1607,10 @@ impl SeatHandler for State {
                 .cursors
                 .as_ref()
                 .map(|cursors| cursors.get_shape_device(&pointer, queue));
-            self.pointer = Some((pointer, shape));
+            self.pointer = Some(SeatOwned {
+                seat,
+                device: (pointer, shape),
+            });
         }
     }
 
@@ -1558,31 +1618,22 @@ impl SeatHandler for State {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: WlSeat,
+        seat: WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            // `release` came in version 3; before it, the keyboard stays until the connection ends
-            if keyboard.version() >= 3 {
-                keyboard.release();
-            }
+        if capability == Capability::Keyboard {
+            self.release_keyboard(&seat);
         }
 
-        if capability == Capability::Pointer
-            && let Some((pointer, shape)) = self.pointer.take()
-        {
-            if let Some(shape) = shape {
-                shape.destroy();
-            }
-            if pointer.version() >= 3 {
-                pointer.release();
-            }
+        if capability == Capability::Pointer {
+            self.release_pointer(&seat);
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
+        self.release_keyboard(&seat);
+        self.release_pointer(&seat);
+    }
 }
 
 impl KeyboardHandler for State {
@@ -1606,6 +1657,7 @@ impl KeyboardHandler for State {
         _: &WlSurface,
         _: u32,
     ) {
+        self.control = false;
         self.wake.left();
     }
 
@@ -1676,7 +1728,9 @@ impl PointerHandler for State {
                     // arriving is no movement, as when a lock surface appears under a still pointer
                     self.hand.entered(event.position);
 
-                    if let Some((_, Some(shape))) = &self.pointer {
+                    if let Some(owned) = &self.pointer
+                        && let Some(shape) = &owned.device.1
+                    {
                         shape.set_shape(serial, Shape::Default);
                     }
                 }
@@ -1930,5 +1984,35 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn seat_owned_ignores_other_seat_and_releases_matching_seat() {
+        let mut keyboard = Some(SeatOwned {
+            seat: 1u32,
+            device: "kbd-1",
+        });
+        let mut pointer = Some(SeatOwned {
+            seat: 1u32,
+            device: "ptr-1",
+        });
+
+        assert_eq!(SeatOwned::take_if_seat(&mut keyboard, &2), None);
+        assert_eq!(SeatOwned::take_if_seat(&mut pointer, &2), None);
+        assert!(keyboard.is_some());
+        assert!(pointer.is_some());
+
+        assert_eq!(SeatOwned::take_if_seat(&mut keyboard, &1), Some("kbd-1"));
+        assert!(keyboard.is_none());
+        assert_eq!(SeatOwned::take_if_seat(&mut pointer, &1), Some("ptr-1"));
+        assert!(pointer.is_none());
+    }
+
+    #[test]
+    fn password_for_submit_wraps_valid_utf8_and_rejects_invalid() {
+        let valid = password_for_submit(b"hunter2").expect("valid utf8");
+        assert_eq!(valid.as_str(), "hunter2");
+
+        assert!(password_for_submit(&[0xFF, 0xFE]).is_none());
     }
 }

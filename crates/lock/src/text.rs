@@ -80,7 +80,7 @@ pub(crate) struct Family<'a>(Vec<Face<'a>>);
 impl Family<'_> {
     pub(crate) fn fitted(&self, text: &str, size: f32, width: f32) -> Line {
         let line = self.shape(text, size, false);
-        if line.width <= width {
+        if text.is_empty() || width <= 0.0 || line.width <= width {
             return line;
         }
         let starts = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
@@ -258,5 +258,26 @@ impl OutlineBuilder for Outline {
 
     fn close(&mut self) {
         self.path.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fitted_does_not_panic_on_empty_text_or_non_positive_width() {
+        let (_, faces) = crate::preview::embedded_faces().expect("embedded fonts parse");
+        let family = faces.regular.family(&[], "");
+
+        let empty_neg = family.fitted("", 16.0, -10.0);
+        assert_eq!(empty_neg.width, 0.0);
+
+        let empty_zero = family.fitted("", 16.0, 0.0);
+        assert_eq!(empty_zero.width, 0.0);
+
+        let text_zero = family.fitted("hello", 16.0, 0.0);
+        assert!(text_zero.width > 0.0);
+
+        let text_neg = family.fitted("hello", 16.0, -5.0);
+        assert!(text_neg.width > 0.0);
     }
 }
