@@ -56,7 +56,7 @@ The shift and glow follow the pointer inside the picker and the active workspace
 
 ## Pause desktop motion
 
-In the wallpaper picker, click **Pause motion** or press Ctrl+M to pause playback and desktop effects on all monitors. Click **Resume motion** or press Ctrl+M again to resume. Closing the picker keeps your choice until you restart Kanade.
+In the wallpaper picker, click **Pause motion** or press Ctrl+M to pause playback and desktop effects on all monitors. Click **Resume motion** or press Ctrl+M again to resume. With multiple monitors, click **Pause here** or press Ctrl+D to freeze only the display showing the picker. Use **Resume here** or Ctrl+D to restart it. Resuming all monitors leaves individually paused displays frozen. Closing the picker keeps your choices until you restart Kanade.
 
 With the power module enabled, Kanade pauses automatically in Power Saver. With the battery module enabled, it also pauses when the battery is draining at or below the configured `battery.low` percentage. The picker shows the reason beside search. Motion resumes when both conditions clear, unless you paused it yourself. The current video frame and gradient stay visible. Parallax and glow switch off during the pause.
 
@@ -69,6 +69,6 @@ moving = true
 
 Install `ffmpeg` and `ffprobe` for video. Choose a local file such as an MP4 or WebM. Set a different file on each monitor with `--output`. Changing one monitor leaves playback on the others running. Kanade plays it at up to 60 frames per second and ignores rotation metadata. If a phone video appears sideways, rotate the frames before setting it.
 
-Check the first frame before choosing a video. Kanade uses it for `awww`, the palette, [hooks](Hooks.md), the lock screen and [SDDM](SDDM.md). The preview may stay blank until Kanade extracts that frame. The private cache under `$XDG_CACHE_HOME/kanade/wallpaper` holds up to 32 posters and 256 MiB.
+Check the first frame before choosing a video. Kanade uses it for `awww`, the palette, [hooks](Hooks.md), the lock screen and [SDDM](SDDM.md). Highlight a video to extract its first frame in the background without setting it. A play icon marks videos waiting for a poster. If you move through several videos, Kanade finishes the current extraction and skips ahead to the latest selection. The private cache under `$XDG_CACHE_HOME/kanade/wallpaper` holds up to 32 posters and 256 MiB.
 
 Kanade pauses playback while locked, in the overview or behind a fullscreen or maximized window, even a transparent one. GIFs and APNGs over 64 MiB or 3,000 frames stay with `awww`. If decoding fails, Kanade leaves the still image visible.
