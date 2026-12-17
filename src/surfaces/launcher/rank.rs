@@ -11,7 +11,7 @@ use super::choose::{self, Choices};
 use super::commands;
 use super::commands::Rec;
 use super::destinations;
-use super::destinations::Destinations;
+use super::destinations::{Destination, Destinations};
 use super::local::{Files, Scope, exact_stem};
 use super::provider::{self, Action, Answer, Fit, LauncherProvider};
 use super::quicklinks::{Quicklink, Quicklinks};
@@ -56,7 +56,7 @@ impl Found {
 
 /*
  * the empty query's sections, in the order the plan gives them: the Recents by frecency, then the
- * Quicklinks, Kanade's Commands, the open Windows and the Apps. An answer the Recents show is taken
+ * Quicklinks, local shortcuts, Kanade's Commands, the open Windows and the Apps. A recent is taken
  * out of the section it would list in, so nothing lists twice, and a recent that no longer exists is
  * left out
  */
@@ -107,9 +107,22 @@ fn sections(
         }
     }
 
+    // Only enabled destinations left after removing Recents. Never preview file or clipboard data.
+    found_destinations.retain(|answer| {
+        matches!(
+            answer.action,
+            Action::Open(
+                Destination::Controls
+                    | Destination::Files
+                    | Destination::Settings("appearance" | "displays")
+            )
+        )
+    });
+
     gathered([
         ("Recents", recents),
         ("Quicklinks", Quicklinks(quicklinks).find("")),
+        ("Shortcuts", found_destinations),
         ("Commands", found_commands),
         ("Windows", found_windows),
         ("Apps", found_apps),
@@ -172,7 +185,7 @@ pub(super) fn learned_first(
             answer.filler,
             answer.fit,
             std::cmp::Reverse(learned),
-            answer.action.needs_review(),
+            answer.action.needs_review() || matches!(answer.action, Action::Perform(..)),
             !exact_stem(answer, &query),
         )
     });
@@ -438,5 +451,51 @@ pub(super) fn grouped(
         sections()
     } else {
         ranked()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_search_offers_enabled_shortcuts_once_and_no_private_contents() {
+        let empty = |destinations: Destinations| {
+            sections(&[], &Inputs::default(), Rec::Idle, &[], &destinations, &[])
+        };
+        assert!(empty(Destinations::default()).is_empty());
+        let found = empty(Destinations {
+            controls: true,
+            files: true,
+            clipboard: true,
+            ..Default::default()
+        });
+        for destination in [Destination::Controls, Destination::Files] {
+            let action = Action::Open(destination);
+            assert_eq!(
+                found
+                    .answers
+                    .iter()
+                    .filter(|row| row.action == action)
+                    .count(),
+                1
+            );
+        }
+        assert!(
+            found
+                .answers
+                .iter()
+                .all(|row| matches!(row.action, Action::Open(_)))
+        );
+        assert!(
+            found
+                .answers
+                .iter()
+                .filter(|row| row.fit != Fit::Recent)
+                .all(|row| matches!(
+                    row.action,
+                    Action::Open(Destination::Controls | Destination::Files)
+                ))
+        );
     }
 }
