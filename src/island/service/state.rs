@@ -716,6 +716,7 @@ impl IslandService {
             .chain(
                 self.output_layouts
                     .keys()
+                    .chain(self.output_timings.keys())
                     .filter(|name| self.sizes.fits.contains_key(*name))
                     .map(String::as_str),
             )
@@ -827,6 +828,7 @@ impl IslandService {
             let marks = marks(&frame, presentation, peeked);
             let content = Content::new(presentation, frame.primary, satellite, peeked);
 
+            let timings = self.timings_on(&monitor);
             if let Some(island) = self.islands.get_mut(&monitor) {
                 if island.dismiss.as_ref().is_some_and(|drag| {
                     drag.visit != self.presentations.visit()
@@ -841,7 +843,7 @@ impl IslandService {
                 }
                 let holds = self.sizes.holds(&monitor);
                 let sizes = (&self.sizes, self.presentations.visit(), holds);
-                follow(island, content, marks, self.timings, sizes, now);
+                follow(island, content, marks, timings, sizes, now);
             }
         }
         self.follow_progress(now);

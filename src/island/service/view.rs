@@ -46,6 +46,23 @@ impl IslandService {
         self.timings
     }
 
+    pub fn timings_on(&self, monitor: &str) -> Timings {
+        self.output_timings
+            .get(monitor)
+            .copied()
+            .unwrap_or(self.timings)
+    }
+
+    pub fn set_output_timings(&mut self, timings: HashMap<String, Timings>, now: Instant) -> bool {
+        if self.output_timings == timings {
+            return false;
+        }
+        self.output_timings = timings;
+        self.retime_press(now);
+        self.sync(now);
+        true
+    }
+
     // the config's timings, at start and on each reload; a motion under way keeps its own
     pub fn retime(&mut self, timings: Timings) {
         let changed_mode = self.timings.motion != timings.motion;
@@ -53,17 +70,24 @@ impl IslandService {
         let now = Instant::now();
         let changed_layout = !self.isolated && self.preferences(now);
 
+        self.retime_press(now);
+        if changed_layout || changed_mode {
+            self.sync(now);
+        } else {
+            self.follow_progress(now);
+        }
+    }
+
+    fn retime_press(&mut self, now: Instant) {
+        let timings = self
+            .pressed_on
+            .as_deref()
+            .map_or(self.timings, |name| self.timings_on(name));
         // a reload across reduced motion puts the swell at rest rather than carrying a target the
         // new mode cannot show, so turning motion on or off never jumps
         if self.press.mode() != timings.motion {
             self.press
                 .aim([1.0], timings.for_motion(PRESS), timings.motion, now);
-        }
-
-        if changed_layout || changed_mode {
-            self.sync(now);
-        } else {
-            self.follow_progress(now);
         }
     }
 
@@ -73,19 +97,20 @@ impl IslandService {
      * a write wakes every window. Reduced motion never swells
      */
     pub fn set_pressed(&mut self, monitor: &str, pressed: bool, now: Instant) {
+        let timings = self.timings_on(monitor);
         if pressed {
             if self.pressed_on.as_deref() == Some(monitor) && self.press.target() == [PRESS_SCALE] {
                 return;
             }
             if self.pressed_on.as_deref() != Some(monitor) {
-                self.press = Spring::new([1.0], self.timings.motion);
+                self.press = Spring::new([1.0], timings.motion);
                 self.pressed_on = Some(monitor.to_owned());
             }
             self.press.damp(CRITICAL);
             self.press.aim(
                 [PRESS_SCALE],
-                self.timings.for_motion(PRESS),
-                self.timings.motion,
+                timings.for_motion(PRESS),
+                timings.motion,
                 now,
             );
         } else {
@@ -93,12 +118,8 @@ impl IslandService {
                 return;
             }
             self.press.damp(CRITICAL);
-            self.press.aim(
-                [1.0],
-                self.timings.for_motion(PRESS),
-                self.timings.motion,
-                now,
-            );
+            self.press
+                .aim([1.0], timings.for_motion(PRESS), timings.motion, now);
         }
     }
 
@@ -135,7 +156,7 @@ impl IslandService {
     }
 
     pub fn drag_dismiss(&mut self, monitor: &str, dx: f32, dy: f32, now: Instant) {
-        let mode = self.timings.motion;
+        let mode = self.timings_on(monitor).motion;
         let island = self.island(monitor);
         let Some(drag) = &mut island.dismiss else {
             return;
@@ -183,7 +204,7 @@ impl IslandService {
     }
 
     pub fn pull(&mut self, monitor: &str, dx: f32, dy: f32) {
-        let mode = self.timings.motion;
+        let mode = self.timings_on(monitor).motion;
         let Some(island) = self.islands.get_mut(monitor) else {
             return;
         };
@@ -218,7 +239,9 @@ impl IslandService {
 
     // the island's press swell now; exactly 1.0, never moving, on other monitors or under reduced motion
     pub fn press_scale(&self, monitor: &str, now: Instant) -> f32 {
-        if self.timings.motion == Mode::Reduced || self.pressed_on.as_deref() != Some(monitor) {
+        if self.timings_on(monitor).motion == Mode::Reduced
+            || self.pressed_on.as_deref() != Some(monitor)
+        {
             return 1.0;
         }
 
@@ -227,7 +250,7 @@ impl IslandService {
 
     // false while the press swell still moves on `monitor`, so the view keeps asking for frames
     pub fn press_settled(&self, monitor: &str, now: Instant) -> bool {
-        self.timings.motion == Mode::Reduced
+        self.timings_on(monitor).motion == Mode::Reduced
             || self.pressed_on.as_deref() != Some(monitor)
             || self.press.settled(now)
     }
@@ -255,7 +278,7 @@ impl IslandService {
             self.sizes.fits = fits;
             self.sizes.hang = hang;
             self.forget_gone(now);
-            if !self.output_layouts.is_empty() {
+            if !self.output_layouts.is_empty() || !self.output_timings.is_empty() {
                 self.sync(now);
             }
             self.retarget(now);
@@ -357,7 +380,18 @@ impl IslandService {
 
         for (monitor, island) in &mut self.islands {
             let sizes = (&self.sizes, visit, self.sizes.holds(monitor));
-            reaim(island, sizes, self.timings, response, now);
+            let timings = self
+                .output_timings
+                .get(monitor)
+                .copied()
+                .unwrap_or(self.timings);
+            reaim(
+                island,
+                sizes,
+                timings,
+                timings.for_motion(timings.expand),
+                now,
+            );
         }
 
         let sizes = (&self.sizes, visit, self.sizes.holds(""));
@@ -607,7 +641,9 @@ impl IslandService {
     pub fn surface_offset(&self, monitor: &str, now: Instant) -> f32 {
         let island = self.get(monitor);
         let progress = island.shape.as_ref().map_or(1.0, |body| body.progress(now));
-        island.content.offset(progress, self.timings.motion)
+        island
+            .content
+            .offset(progress, self.timings_on(monitor).motion)
     }
 
     pub fn arrival(&self, monitor: &str, now: Instant) -> f32 {
