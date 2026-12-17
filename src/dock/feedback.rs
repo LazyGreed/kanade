@@ -38,8 +38,6 @@ pub(super) fn watch() {
 enum Event {
     Open,
     Close,
-    Minimize,
-    Restore,
 }
 
 struct Pulse {
@@ -153,7 +151,7 @@ impl Feedback {
                 && was != minimized
             {
                 let fade =
-                    Transition::retarget(self.previews.get(&id), preview_level(was), now, duration);
+                    Transition::retarget(self.previews.get(&id), fold_target(was), now, duration);
                 self.previews.insert(id, fade);
             }
         }
@@ -197,16 +195,7 @@ impl Feedback {
             }
         }
         for item in row {
-            let event = item.windows.iter().find_map(|w| {
-                if !before.contains(&w.id) {
-                    return Some(Event::Open);
-                }
-                match (previous.get(&w.id), self.states.get(&w.id)) {
-                    (Some(false), Some(true)) => Some(Event::Minimize),
-                    (Some(true), Some(false)) => Some(Event::Restore),
-                    _ => None,
-                }
-            });
+            let opening = item.windows.iter().any(|w| !before.contains(&w.id));
             let Some(key) = bounce_key(item) else {
                 continue;
             };
@@ -216,8 +205,8 @@ impl Feedback {
                 let change = Transition::retarget(self.indicators.get(&key), old, now, duration);
                 self.indicators.insert(key.clone(), change);
             }
-            if let Some(event) = event {
-                record(key, event);
+            if opening {
+                record(key, Event::Open);
             }
         }
     }
@@ -239,17 +228,23 @@ impl Feedback {
             scale: 1.0,
             leaving: false,
         };
-        if !item.windows.is_empty()
-            && item
-                .windows
-                .iter()
-                .all(|w| self.states.get(&w.id) == Some(&true))
-        {
-            a.opacity = 0.62;
+        // Only dim the group as its last visible window folds into the Dock.
+        let mut folded = if item.windows.is_empty() {
+            0.0_f32
+        } else {
+            1.0
+        };
+        let mut pinch = 0.0_f32;
+        for window in &item.windows {
+            let amount = self.fold(window.id, now, reduced);
+            folded = folded.min(amount);
+            pinch = pinch.max(4.0 * amount * (1.0 - amount));
         }
+        a.opacity = brightness(folded);
         if reduced {
             return a;
         }
+        a.scale = 1.0 - 0.12 * folded - 0.18 * pinch;
         let Some(key) = bounce_key(item) else {
             return a;
         };
@@ -265,8 +260,12 @@ impl Feedback {
         let dip = (PI * t).sin();
         match pulse.event {
             Event::Open => {
-                a.scale = 1.0 - 0.32 * (1.0 - t).powi(2);
-                a.opacity *= 0.5 + 0.5 * t;
+                let expand = 1.0 - (1.0 - t).powi(3);
+                a.scale *= 0.58 + 0.42 * expand;
+                a.opacity *= 0.5 + 0.5 * expand;
+                if item.windows.len() == 1 {
+                    a.length = 1.0 + (a.length - 1.0) * expand;
+                }
             }
             Event::Close if self.leaving.iter().any(|(_, old)| old == item) => {
                 a.leaving = true;
@@ -277,31 +276,44 @@ impl Feedback {
                 a.scale = 1.0 - 0.2 * dip;
                 a.opacity *= 1.0 - 0.45 * dip;
             }
-            Event::Minimize => {
-                a.scale = 1.0 - 0.28 * dip;
-                a.opacity *= 1.0 - 0.4 * dip;
-            }
-            Event::Restore => {
-                a.scale = 1.0 - 0.25 * (1.0 - t);
-                a.opacity *= 0.62 + 0.38 * t;
-            }
         }
         a
     }
-}
 
-fn preview_level(minimized: bool) -> f32 {
-    if minimized { 0.62 } else { 1.0 }
-}
-
-pub(super) fn preview_opacity(id: WindowId, opened: Instant) -> f32 {
-    let feedback = Feedback::read();
-    let target = preview_level(feedback.states.get(&id) == Some(&true));
-    let config = config::get();
-    if config.island.motion == Mode::Reduced {
-        return target;
+    fn fold(&self, id: WindowId, now: Instant, reduced: bool) -> f32 {
+        let target = fold_target(self.states.get(&id) == Some(&true));
+        if !reduced && let Some(change) = self.previews.get(&id) {
+            return change.sample(target, now);
+        }
+        target
     }
+}
+
+fn fold_target(minimized: bool) -> f32 {
+    if minimized { 1.0 } else { 0.0 }
+}
+
+fn brightness(fold: f32) -> f32 {
+    1.0 - 0.38 * fold
+}
+
+pub(super) struct Preview {
+    pub(super) opacity: f32,
+    pub(super) fold: f32,
+}
+
+pub(super) fn preview(id: WindowId, opened: Instant) -> Preview {
+    let feedback = Feedback::read();
+    let config = config::get();
     let now = clock::now();
+    let reduced = config.island.motion == Mode::Reduced;
+    let fold = feedback.fold(id, now, reduced);
+    if reduced {
+        return Preview {
+            opacity: brightness(fold),
+            fold: 0.0,
+        };
+    }
     let reveal = Transition {
         from: 0.0,
         started: opened,
@@ -311,7 +323,11 @@ pub(super) fn preview_opacity(id: WindowId, opened: Instant) -> f32 {
     if reveal.active(now) || fade.is_some_and(|fade| fade.active(now)) {
         request_frame();
     }
-    reveal.sample(1.0, now) * fade.map_or(target, |fade| fade.sample(target, now))
+    let shown = reveal.sample(1.0, now);
+    Preview {
+        opacity: shown * brightness(fold),
+        fold: 1.0 - shown * (1.0 - fold),
+    }
 }
 
 pub(super) fn leaving_count() -> usize {
@@ -337,6 +353,7 @@ pub(super) fn row() -> (Vec<Item>, Vec<Appearance>) {
             .indicators
             .values()
             .any(|change| change.active(now))
+            || feedback.previews.values().any(|change| change.active(now))
             || feedback
                 .pulses
                 .values()
@@ -383,15 +400,18 @@ mod tests {
         feedback.update_row(vec![item.clone()], &report(false), now, duration);
         item.windows[0].focused = true;
         feedback.update_row(vec![item.clone()], &report(false), now, duration);
-        assert!(feedback.pulses.is_empty());
+        assert!(feedback.pulses.is_empty() && feedback.previews.is_empty());
         feedback.update_row(vec![item.clone()], &report(true), now, duration);
-        let key = bounce_key(&item).unwrap();
-        assert_eq!(feedback.pulses[&key].event, Event::Minimize);
+        let middle = now + duration / 2;
+        let shrinking = feedback.appearance(&item, middle, false);
+        assert!(shrinking.scale < 1.0 && shrinking.opacity < 1.0);
         let reduced = feedback.appearance(&item, now + duration / 2, true);
         assert_eq!(reduced.scale, 1.0);
         assert!(reduced.opacity < 1.0);
-        feedback.update_row(vec![item.clone()], &report(false), now, duration);
-        assert_eq!(feedback.pulses[&key].event, Event::Restore);
+        feedback.update_row(vec![item.clone()], &report(false), middle, duration);
+        let reversing = feedback.appearance(&item, middle, false);
+        assert_eq!(reversing.scale, shrinking.scale);
+        assert_eq!(reversing.opacity, shrinking.opacity);
         feedback.update_row(
             vec![item.clone()],
             &HashMap::new(),
@@ -399,7 +419,7 @@ mod tests {
             duration,
         );
         feedback.update_row(vec![item], &report(true), now + duration, duration);
-        assert!(feedback.pulses.is_empty());
+        assert!(feedback.pulses.is_empty() && feedback.previews.is_empty());
     }
 
     #[test]
@@ -442,12 +462,14 @@ mod tests {
         feedback.update_row(vec![item.clone()], &reports(true), now, duration);
         assert_eq!(feedback.previews.len(), 1);
         let middle = now + duration / 2;
-        let dim = feedback.previews[&id].sample(preview_level(true), middle);
-        assert!(dim > preview_level(true) && dim < 1.0);
+        let fold = feedback.fold(id, middle, false);
+        assert_eq!(fold, 0.5);
+        assert_eq!(feedback.appearance(&item, middle, false).opacity, 1.0);
         feedback.update_row(vec![item.clone()], &reports(false), middle, duration);
-        assert_eq!(feedback.previews[&id].sample(1.0, middle), dim);
+        assert_eq!(feedback.fold(id, middle, false), fold);
         feedback.update_row(vec![item], &HashMap::new(), middle, duration);
         assert!(feedback.previews.is_empty());
+        assert_eq!(feedback.fold(id, middle, false), 0.0);
     }
 
     #[test]
@@ -459,7 +481,11 @@ mod tests {
         let unknown = HashMap::new();
         feedback.update_row(vec![], &unknown, now, duration);
         feedback.update_row(vec![item.clone()], &unknown, now, duration);
-        assert!(feedback.appearance(&item, now, false).scale < 1.0);
+        let start = feedback.appearance(&item, now, false);
+        let rising = feedback.appearance(&item, now + duration / 2, false);
+        assert!(start.scale < rising.scale && rising.scale < 1.0);
+        assert!(start.length < rising.length && rising.length < DOT);
+        assert_eq!(feedback.appearance(&item, now, true).length, DOT);
         assert_eq!(feedback.appearance(&item, now + duration, false).scale, 1.0);
         feedback.update_row(vec![], &unknown, now + duration, duration);
         assert!(feedback.appearance(&item, now + duration, false).leaving);
