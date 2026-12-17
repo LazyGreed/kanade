@@ -36,6 +36,7 @@ use crate::sources::{
     niri::{FocusedWindow, Niri, WorkspaceInfo},
     privacy::Privacy,
     umbriel::Umbriel,
+    weather::{Condition, Weather},
 };
 
 use crate::atomic::{self, Mode};
@@ -142,7 +143,7 @@ impl State {
         CONTEXTS.store(self.rules.is_some(), Ordering::Release);
     }
 
-    fn profile(&self) -> Option<Action> {
+    fn profile(&self, location: Option<config::Location>) -> Option<Action> {
         if let Some(profile) = SessionProfile::read().0 {
             return Some(Action::profile(profile));
         }
@@ -152,6 +153,15 @@ impl State {
             let level = *BatteryLevel::read();
             now.battery = level.draining_percent();
             now.charging = level.present() && level.charging && !level.draining;
+        }
+        if rules.uses_weather() && modules::on("weather") {
+            let weather = Weather::read();
+            if let Some(forecast) = &weather.forecast
+                && Some(forecast.location) == location
+                && !weather.stale(clock::unix_seconds())
+            {
+                now.weather = weather_group(forecast.current.condition);
+            }
         }
         now.casting = modules::on("privacy") && Privacy::read().casting();
         if rules.timed() {
@@ -170,6 +180,19 @@ impl State {
         }
         rules.action(&now)
     }
+}
+
+fn weather_group(condition: Condition) -> Option<&'static str> {
+    use Condition::*;
+    Some(match condition {
+        Clear | MainlyClear => "clear",
+        PartlyCloudy | Overcast => "cloudy",
+        Fog => "fog",
+        Drizzle | FreezingDrizzle | Rain | FreezingRain | RainShowers => "rain",
+        Snow | SnowShowers => "snow",
+        Thunderstorm => "storm",
+        Unknown => return None,
+    })
 }
 
 fn focused(now: &mut Snapshot, workspaces: &[WorkspaceInfo], window: Option<&FocusedWindow>) {
@@ -213,11 +236,11 @@ fn context_changed() {
 fn update_overlay() {
     kanade_runtime::worker::run_latest("context-profile", || {
         let mut state = STATE.locked();
-        let profile = state.profile();
+        let running = config::get();
+        let profile = state.profile(running.location);
         if profile == state.overlay.profile() {
             return;
         }
-        let running = config::get();
         let mut next = (*running).clone();
         state.overlay.apply(&mut next.appearance, profile);
         if next.appearance != running.appearance {
@@ -246,6 +269,7 @@ pub fn spawn() {
     }
     service::watch::<SessionProfile>(update_overlay);
     service::watch::<BatteryLevel>(context_changed);
+    service::watch::<Weather>(context_changed);
     service::watch::<Privacy>(context_changed);
     service::watch::<Monitors>(context_changed);
     service::watch::<Toplevels>(context_changed);
@@ -300,7 +324,7 @@ pub fn reload() -> Outcome {
             let old_base = state.overlay.base(&running.appearance);
             let sync = sync_changed(old_base, &next.appearance).then(|| next.clone());
             state.set_rules(rules);
-            let profile = state.profile();
+            let profile = state.profile(next.location);
             state.overlay = Overlay(None);
             state.overlay.apply(&mut next.appearance, profile);
 
@@ -742,6 +766,13 @@ fn relevant(watches: &HashMap<WatchDescriptor, Vec<Want>>, event: &inotify::Even
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn weather_groups_include_showers_and_skip_unrecognized_codes() {
+        assert_eq!(weather_group(Condition::RainShowers), Some("rain"));
+        assert_eq!(weather_group(Condition::SnowShowers), Some("snow"));
+        assert_eq!(weather_group(Condition::Unknown), None);
+    }
+
     #[test]
     fn empty_workspace_ignores_the_previous_outputs_active_window() {
         let active = WorkspaceInfo {
