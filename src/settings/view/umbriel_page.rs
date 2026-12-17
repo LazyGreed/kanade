@@ -73,7 +73,9 @@ pub fn mentions(path: &str, query: &str) -> bool {
         || (path == DURATION
             && (mentions(PRESET_TITLE) || PRESETS.names.iter().any(|name| mentions(name))))
         || umbriel::item(path)
-            .is_some_and(|item| mentions(item.label) || mentions(item.help) || mentions(item.path))
+            .into_iter()
+            .chain(umbriel::related(path))
+            .any(|item| mentions(item.label) || mentions(item.help) || mentions(item.path))
 }
 
 /// Whether a recommended rule matches the search query.
@@ -97,6 +99,21 @@ fn words(text: &str) -> impl Iterator<Item = String> + '_ {
 
 pub fn row(path: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let item = umbriel::item(path).expect("the layout's umbriel rows are the page's options");
+    let first = field(item, settings, roles);
+    let related = umbriel::related(path);
+    if path == DURATION {
+        return Box::new(ruled(vec![first, animation_preset(settings, roles)], roles));
+    }
+    if related.is_empty() {
+        return first;
+    }
+    let mut rows = vec![first];
+    rows.extend(related.iter().map(|item| field(item, settings, roles)));
+    Box::new(ruled(rows, roles))
+}
+
+fn field(item: &'static Item, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    let path = item.path;
     let shown = settings.umbriel.shown(item);
     let enabled = shown.editable && !shown.busy && !settings.umbriel.is_saving();
 
@@ -125,84 +142,52 @@ pub fn row(path: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn 
         Control::Text { example } => text(item, example, &shown, enabled, roles),
     };
 
-    let field = labeled(
+    labeled(
         label(item, &shown, settings, roles),
         control,
         true,
         settings,
         roles,
-    );
-    if path == DURATION {
-        let preset = animation_preset(&shown, enabled, settings, roles);
-        Box::new(ruled(vec![field, preset], roles))
-    } else {
-        field
-    }
+    )
 }
 
 const DURATION: &str = "animation.duration_ms";
-const SCALE: &str = "animation.windows_minimize.scale";
 const PRESET_TITLE: &str = "Animation preset";
 static PRESETS: crate::config::Choices =
     crate::config::Choices::named(&["fade", "quick", "smooth"]);
 
-fn preset_values(name: &str) -> (f64, f64) {
-    match name {
-        "fade" => (125.0, 1.0),
-        "quick" => (150.0, 0.75),
-        "smooth" => (250.0, 0.5),
-        _ => unreachable!("only preset segments can be selected"),
-    }
-}
-
-fn selected_preset(duration: &Current, scale: &Current) -> &'static str {
-    PRESETS
+fn animation_preset(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
+    let state = &settings.umbriel;
+    let selected = PRESETS
         .names
         .iter()
         .copied()
-        .find(|name| {
-            let (ms, target) = preset_values(name);
-            *duration == Current::Number(ms) && *scale == Current::Number(target)
-        })
-        .unwrap_or("")
-}
-
-fn animation_preset(
-    duration: &Shown,
-    enabled: bool,
-    settings: &Settings,
-    roles: &Palette,
-) -> Box<dyn Widget> {
-    let scale = settings
-        .umbriel
-        .shown(umbriel::item(SCALE).expect("minimize scale control"));
+        .find(|name| state.matches_preset(name))
+        .unwrap_or("");
+    let fields = umbriel::preset_values(PRESETS.names[0]);
     let control = segmented(
         "umbriel animation preset".into(),
         &PRESETS,
-        selected_preset(&duration.current, &scale.current),
+        selected,
         settings,
         roles,
-        enabled && scale.editable && !scale.busy,
-        |name| {
-            let (ms, target) = preset_values(name);
-            // Stage by row so editing either number later replaces its own preset value.
-            for (path, value) in [(DURATION, ms), (SCALE, target)] {
-                umbriel::change(path, vec![(path, Some(value.to_string()))]);
-            }
-        },
+        state.editable()
+            && !state.is_saving()
+            && fields.iter().all(|(path, _)| !state.is_busy(path)),
+        |name| Settings::write().umbriel.stage_preset(name),
     );
     let label = Label {
         node: "umbriel-animation-preset",
         hover_id: "row umbriel animation preset".into(),
         title: PRESET_TITLE.into(),
         help:
-            "Set animation duration and minimize scale. Fade keeps floating windows at full size."
+            "Set opening style and scales. Replace opening, minimize and workspace curves with easeout and set their durations."
                 .into(),
         marks: Vec::new(),
         detail: None,
         keys: settings
             .inspect
-            .then(|| vec![DURATION.into(), SCALE.into()]),
+            .then(|| fields.iter().map(|(path, _)| (*path).into()).collect()),
         value: None,
         off: None,
         hint: None,
@@ -212,26 +197,12 @@ fn animation_preset(
 }
 
 #[test]
-fn animation_presets_match_both_native_numbers() {
+fn animation_search_finds_presets_and_related_controls() {
     for &name in PRESETS.names {
-        let (ms, target) = preset_values(name);
-        for (key, value) in [(DURATION, ms), (SCALE, target)] {
-            let Control::Number(spec) = &umbriel::item(key).unwrap().control else {
-                panic!("{key} must be numeric")
-            };
-            assert!((spec.least..=spec.most).contains(&value));
-        }
-        assert_eq!(
-            selected_preset(&Current::Number(ms), &Current::Number(target)),
-            name
-        );
         assert!(mentions(DURATION, name));
     }
-    assert_eq!(
-        selected_preset(&Current::Number(125.0), &Current::Number(0.5)),
-        ""
-    );
-    assert_eq!(selected_preset(&Current::Empty, &Current::Number(1.0)), "");
+    assert!(mentions("animation.windows_opacity.enabled", "opening"));
+    assert!(mentions("input.touchpad.sensitivity", "swipe"));
 }
 
 pub fn rule_row(id: &'static str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {

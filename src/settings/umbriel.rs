@@ -689,10 +689,10 @@ pub static ITEMS: &[Item] = &[
     number(
         "animation.duration_ms",
         "Animation duration",
-        "Default duration of compositor animations",
-        (0.0, 1000.0, 25.0),
+        "Default duration unless a transition has its own timing",
+        (1.0, 10000.0, 25.0),
         0,
-        Some(200.0),
+        Some(250.0),
         "ms",
     ),
     text(
@@ -723,7 +723,7 @@ pub static ITEMS: &[Item] = &[
     choice(
         "animation.workspaces.style",
         "Workspace transition",
-        "Slide workspaces or use a shader reveal effect",
+        "Reveal requires a workspace shader preset in your includes",
         &WORKSPACE_STYLE,
         "slide",
     ),
@@ -991,9 +991,137 @@ pub static ITEMS: &[Item] = &[
     ),
 ];
 
+static OPEN_STYLE: Choices = Choices::labeled(
+    &["popin", "zoom", "slide", "fade", "none"],
+    &[("popin", "Pop in")],
+);
+static SWIPE: Choices = Choices::labeled(
+    &["workspaces", "overview", "overview_spread", "none"],
+    &[("overview_spread", "Spread")],
+);
+
+const fn timing(path: &'static str, label: &'static str) -> Item {
+    number(
+        path,
+        label,
+        "Use easeout for a fixed duration. Reset duration before using a spring.",
+        (1.0, 10000.0, 25.0),
+        0,
+        None,
+        "ms",
+    )
+}
+
+const fn swipe(path: &'static str, label: &'static str) -> Item {
+    choice(
+        path,
+        label,
+        "Choose Workspaces for native touchpad navigation along the display’s workspace axis",
+        &SWIPE,
+        "workspaces",
+    )
+}
+
+// Each layout row can group related fields. They still read, stage and reset independently.
+pub fn related(path: &str) -> &'static [Item] {
+    static WINDOWS_IN: &[Item] = &[
+        flag_on(
+            "animation.windows_in.enabled",
+            "Animate window opening",
+            "Animate new windows when an app launches or opens another window",
+        ),
+        choice(
+            "animation.windows_in.style",
+            "Opening style",
+            "Choose how new windows appear",
+            &OPEN_STYLE,
+            "popin",
+        ),
+        number(
+            "animation.windows_in.scale",
+            "Opening scale",
+            "Starting size for scale animations",
+            (0.1, 1.0, 0.05),
+            2,
+            Some(0.5),
+            "",
+        ),
+        timing("animation.windows_in.duration_ms", "Opening duration"),
+        text(
+            "animation.windows_in.curve",
+            "Opening curve",
+            "Easing curve or spring for new windows",
+            "easeout",
+        ),
+    ];
+    static WINDOWS_MINIMIZE: &[Item] = &[
+        timing(
+            "animation.windows_minimize.duration_ms",
+            "Minimize duration",
+        ),
+        text(
+            "animation.windows_minimize.curve",
+            "Minimize curve",
+            "Easing curve or spring for minimize and restore",
+            "spring:1,1200",
+        ),
+    ];
+    static WORKSPACES: &[Item] = &[
+        flag_on(
+            "animation.workspaces.enabled",
+            "Animate workspace switches",
+            "Animate transitions between workspaces",
+        ),
+        timing("animation.workspaces.duration_ms", "Workspace duration"),
+        text(
+            "animation.workspaces.curve",
+            "Workspace curve",
+            "Easing curve or spring for workspace switches",
+            "easeout",
+        ),
+        text(
+            "animation.workspaces.effect",
+            "Workspace reveal effect",
+            "Name of an animation shader preset already included in your config",
+            "workspace_wipe",
+        ),
+    ];
+    static TOUCHPAD: &[Item] = &[
+        swipe(
+            "input.touchpad.gestures.three_finger.up",
+            "Three-finger swipe up",
+        ),
+        swipe(
+            "input.touchpad.gestures.three_finger.down",
+            "Three-finger swipe down",
+        ),
+        swipe(
+            "input.touchpad.gestures.three_finger.left",
+            "Three-finger swipe left",
+        ),
+        swipe(
+            "input.touchpad.gestures.three_finger.right",
+            "Three-finger swipe right",
+        ),
+    ];
+    match path {
+        "animation.windows_opacity.enabled" => WINDOWS_IN,
+        "animation.windows_minimize.scale" => WINDOWS_MINIMIZE,
+        "animation.workspaces.style" => WORKSPACES,
+        "input.touchpad.sensitivity" => TOUCHPAD,
+        _ => &[],
+    }
+}
+
+fn fields() -> impl Iterator<Item = &'static Item> {
+    ITEMS
+        .iter()
+        .flat_map(|item| std::iter::once(item).chain(related(item.path)))
+}
+
 /// The option of this path.
 pub fn item(path: &str) -> Option<&'static Item> {
-    ITEMS.iter().find(|item| item.path == path)
+    fields().find(|item| item.path == path)
 }
 
 /// What the file gives for an option.
@@ -1055,7 +1183,62 @@ pub struct State {
     resets: HashMap<&'static str, u64>,
 }
 
+pub fn preset_values(name: &str) -> [(&'static str, Current); 9] {
+    let (ms, style, scale) = match name {
+        "fade" => (125.0, "fade", 1.0),
+        "quick" => (150.0, "popin", 0.75),
+        "smooth" => (250.0, "zoom", 0.5),
+        _ => unreachable!("only preset segments can be selected"),
+    };
+    [
+        ("animation.windows_in.style", Current::Text(style.into())),
+        ("animation.windows_in.scale", Current::Number(scale)),
+        ("animation.windows_minimize.scale", Current::Number(scale)),
+        ("animation.windows_in.duration_ms", Current::Number(ms)),
+        (
+            "animation.windows_minimize.duration_ms",
+            Current::Number(ms),
+        ),
+        ("animation.workspaces.duration_ms", Current::Number(ms)),
+        // Umbriel rejects explicit durations with its default spring curves.
+        (
+            "animation.windows_in.curve",
+            Current::Text("easeout".into()),
+        ),
+        (
+            "animation.windows_minimize.curve",
+            Current::Text("easeout".into()),
+        ),
+        (
+            "animation.workspaces.curve",
+            Current::Text("easeout".into()),
+        ),
+    ]
+}
+
 impl State {
+    pub fn matches_preset(&self, name: &str) -> bool {
+        preset_values(name).iter().all(|(path, expected)| {
+            self.current(item(path).expect("animation preset field")) == *expected
+        })
+    }
+
+    pub fn stage_preset(&mut self, name: &str) {
+        let fields = preset_values(name);
+        if !self.editable() || self.is_saving() || fields.iter().any(|(path, _)| self.is_busy(path))
+        {
+            return;
+        }
+        for (path, value) in fields {
+            let raw = match value {
+                Current::Text(text) => format!("\"{text}\""),
+                Current::Number(number) => number.to_string(),
+                _ => unreachable!("animation presets set only text and numbers"),
+            };
+            self.stage(path, vec![(path, Some(raw))]);
+        }
+    }
+
     pub fn shown(&self, item: &Item) -> Shown {
         let reading = self.reading(item.path);
         let set = matches!(reading, Reading::Own(_));
@@ -1499,7 +1682,7 @@ pub fn sync_inputs(state: &State) {
     LOOKED.set(state.generation);
 
     SYNCED.with_borrow_mut(|synced| {
-        for item in ITEMS {
+        for item in fields() {
             if !matches!(item.control, Control::Number(_) | Control::Text { .. }) {
                 continue;
             }
@@ -1898,7 +2081,7 @@ fn read_all(editor: &Editor) -> Read {
     }
 
     let options = editor.options();
-    for item in ITEMS {
+    for item in fields() {
         read.values.insert(item.path, options.read(item.path));
     }
 
@@ -1917,6 +2100,83 @@ mod tests {
         let item = item("layout.gap").unwrap();
         assert_eq!(item.label, "Gap");
         assert_eq!(item.paths(), vec!["layout.gap"]);
+    }
+
+    #[test]
+    fn native_presets_stage_independent_edits_and_leave_other_settings_alone() {
+        for name in ["fade", "quick", "smooth"] {
+            let mut state = State {
+                loaded: true,
+                ..State::default()
+            };
+            state.stage_preset(name);
+            assert!(state.matches_preset(name));
+            for (path, value) in preset_values(name) {
+                match (&item(path).unwrap().control, value) {
+                    (Control::Number(spec), Current::Number(n)) => {
+                        assert!((spec.least..=spec.most).contains(&n))
+                    }
+                    (Control::Choice { options, .. }, Current::Text(style)) => {
+                        assert!(options.names.contains(&style.as_str()))
+                    }
+                    (Control::Text { .. }, Current::Text(curve)) => assert_eq!(curve, "easeout"),
+                    _ => panic!("wrong preset type for {path}"),
+                }
+            }
+            let path = "animation.workspaces.duration_ms";
+            state.stage(path, vec![(path, Some("320".into()))]);
+            assert!(!state.matches_preset(name));
+            let (changes, _) = state.flush().unwrap();
+            assert_eq!(changes.len(), 9);
+            let mut config = String::from(
+                "[animation]\nduration_ms = 100\n[animation.workspaces]\ncurve = \"spring:1,900\"\n",
+            );
+            for (key, value) in changes {
+                config = umbriel_config::edit::set(&config, key, &value.unwrap())
+                    .unwrap()
+                    .unwrap();
+            }
+            assert_eq!(umbriel_config::edit::get(&config, path).unwrap(), "320");
+            assert_eq!(
+                umbriel_config::edit::get(&config, "animation.duration_ms").unwrap(),
+                "100"
+            );
+            assert_eq!(
+                umbriel_config::edit::get(&config, "animation.workspaces.curve").unwrap(),
+                "\"easeout\""
+            );
+        }
+    }
+
+    #[test]
+    fn native_presets_refuse_partial_updates_and_swipes_discard_independently() {
+        let mut state = State {
+            loaded: true,
+            ..State::default()
+        };
+        let up = "input.touchpad.gestures.three_finger.up";
+        let down = "input.touchpad.gestures.three_finger.down";
+        state.stage(up, vec![(up, Some("\"overview\"".into()))]);
+        state.busy.push("animation.windows_in.scale");
+        state.stage_preset("quick");
+        assert_eq!(state.staged.len(), 1);
+        assert_eq!(
+            state.current(item(up).unwrap()),
+            Current::Text("overview".into())
+        );
+        assert_eq!(
+            state.current(item(down).unwrap()),
+            Current::Text("workspaces".into())
+        );
+        state.busy.clear();
+        state.stage_preset("smooth");
+        state.discard();
+        assert!(!state.has_staged());
+        assert!(!state.matches_preset("smooth"));
+        assert_eq!(
+            state.current(item(up).unwrap()),
+            Current::Text("workspaces".into())
+        );
     }
 
     #[test]
