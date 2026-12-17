@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 use super::provider::Fit;
 
+pub(super) mod model;
 mod vectors;
 
 static EXAMPLES: LazyLock<String> = LazyLock::new(|| {

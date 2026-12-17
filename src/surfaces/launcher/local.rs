@@ -127,6 +127,9 @@ impl<'a> Scope<'a> {
                 "Commands disabled"
             }
             Self::Assistant("") => "Try ask: quiet time then dim the screen",
+            Self::Assistant(term) if super::intent::model::pending(term) => {
+                "Checking the local model…"
+            }
             Self::Assistant(_) => "Use 1–4 enabled actions separated by ‘then’",
             Self::Chain(_) => "Use 2–4 enabled steps, e.g. chain: dnd + dimmer",
             Self::Apps(_) => "No matching apps",
