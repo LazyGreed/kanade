@@ -7,6 +7,16 @@ use super::{Gpu, texture};
 impl Gpu {
     // false when the frame was skipped, so nothing was committed
     pub(crate) fn draw(&mut self, commands: Vec<Command>, width: u32, height: u32) -> bool {
+        self.draw_with_feedback(commands, width, height, || {})
+    }
+
+    pub(crate) fn draw_with_feedback(
+        &mut self,
+        commands: Vec<Command>,
+        width: u32,
+        height: u32,
+        before_present: impl FnOnce(),
+    ) -> bool {
         let atlas_drops = self.atlas_drops.get();
         let resized = self.config.width != width || self.config.height != height;
         let atlas_changed = self.atlas_seen != atlas_drops;
@@ -69,6 +79,7 @@ impl Gpu {
         self.forget_unpainted();
 
         // presenting attaches the frame to the wayland surface and commits it
+        before_present();
         self.queue.present(frame);
         if self.last_frame.is_none() {
             super::flush::after_present(&self.device);
