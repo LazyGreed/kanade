@@ -34,6 +34,9 @@ pub const PATIENCE: Duration = Duration::from_secs(5 * 60);
 // a browser's request line and headers, well past what it sends to the loopback address
 const REQUEST: u64 = 16 * 1024;
 
+// largest Desktop app OAuth client JSON accepted
+const CLIENT_LIMIT: u64 = 64 * 1024;
+
 // the OAuth client from the JSON file Google Cloud gives for a Desktop app
 #[derive(Clone, PartialEq, Eq)]
 pub struct Client {
@@ -44,8 +47,30 @@ pub struct Client {
 impl Client {
     // the client in a file Google Cloud gave, which says why when it is not one
     pub fn read(path: &Path) -> Result<Client, String> {
-        let text =
-            fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{}: expected a regular file", path.display()));
+        }
+        let mut text = String::new();
+        file.take(CLIENT_LIMIT + 1)
+            .read_to_string(&mut text)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if text.len() as u64 > CLIENT_LIMIT {
+            return Err(format!(
+                "{}: OAuth client JSON exceeds {} KiB",
+                path.display(),
+                CLIENT_LIMIT / 1024
+            ));
+        }
 
         Client::parse(&text).ok_or_else(|| {
             format!(
@@ -472,5 +497,24 @@ mod tests {
 
         assert_eq!(one.len(), 43);
         assert_ne!(one, two);
+    }
+
+    #[test]
+    fn client_read_rejects_non_regular_and_oversized_files() {
+        assert!(Client::read(Path::new("/dev/null")).is_err());
+        assert!(Client::read(Path::new("/dev/zero")).is_err());
+
+        let path = std::env::temp_dir().join(format!(
+            "kanade-oauth-oversized-{}.json",
+            std::process::id()
+        ));
+        let oversized = vec![b' '; (CLIENT_LIMIT + 1) as usize];
+        fs::write(&path, &oversized).unwrap();
+        let Err(err) = Client::read(&path) else {
+            let _ = fs::remove_file(&path);
+            panic!("expected oversized client JSON error");
+        };
+        let _ = fs::remove_file(&path);
+        assert!(err.contains("exceeds"), "{err}");
     }
 }

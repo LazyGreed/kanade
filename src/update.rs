@@ -10,12 +10,17 @@ use crate::atomic::{self, Mode};
 use crate::cli;
 use crate::config;
 
+const SYNC_UNIT_ENV: &str = "KANADE_UPDATE_SYNC_UNIT";
+
 pub fn run() -> ExitCode {
-    let dest = match binary() {
+    let unit = match unit_path() {
         Ok(path) => path,
         Err(why) => return fail(&why),
     };
-    let unit = match unit_path() {
+    if std::env::var_os(SYNC_UNIT_ENV).is_some() {
+        return sync_unit(&unit, include_bytes!("../dist/kanade.service"), Vec::new());
+    }
+    let dest = match binary() {
         Ok(path) => path,
         Err(why) => return fail(&why),
     };
@@ -42,10 +47,46 @@ pub fn run() -> ExitCode {
         Ok(_) => return fail("Cargo build failed"),
         Err(why) => return fail(&format!("could not start cargo: {why}")),
     }
-    let unit_bytes = include_bytes!("../dist/kanade.service");
-    let mut lines = vec![format!("built and installed {}", dest.display())];
 
-    match install_unit(&unit, unit_bytes) {
+    let built = format!("built and installed {}", dest.display());
+    // Delegate unit installation to the newly built binary so it writes its own embedded unit.
+    match Command::new(&dest)
+        .arg("update")
+        .env(SYNC_UNIT_ENV, "1")
+        .output()
+    {
+        Ok(output) if output.status.success() => {
+            let mut lines = vec![built];
+            let child_out = String::from_utf8_lossy(&output.stdout);
+            let child_out = child_out.trim_end();
+            if !child_out.is_empty() {
+                lines.push(child_out.to_owned());
+            }
+            return cli::print(&format!("{}\n", lines.join("\n")), ExitCode::SUCCESS);
+        }
+        Ok(output) => {
+            let mut lines = vec![built];
+            let child_out = String::from_utf8_lossy(&output.stdout);
+            let child_out = child_out.trim_end();
+            if !child_out.is_empty() {
+                lines.push(child_out.to_owned());
+            }
+            let child_err = String::from_utf8_lossy(&output.stderr);
+            let child_err = child_err.trim_end();
+            if !child_err.is_empty() {
+                lines.push(child_err.to_owned());
+            }
+            return cli::print(&format!("{}\n", lines.join("\n")), ExitCode::FAILURE);
+        }
+        Err(_) => {}
+    }
+
+    // Fallback if the newly installed binary could not be executed directly.
+    sync_unit(&unit, include_bytes!("../dist/kanade.service"), vec![built])
+}
+
+fn sync_unit(unit: &Path, unit_bytes: &[u8], mut lines: Vec<String>) -> ExitCode {
+    match install_unit(unit, unit_bytes) {
         Ok(Unit::Replaced(backup)) => {
             lines.push(format!(
                 "replaced {}, the old one is {}",
@@ -102,11 +143,29 @@ enum Unit {
 }
 
 fn install_unit(path: &Path, bytes: &[u8]) -> Result<Unit, String> {
-    if fs::read(path).is_ok_and(|have| have == bytes) {
+    let existing = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "refusing to overwrite symlinked unit file {}",
+                path.display()
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!(
+                "refusing to overwrite non-regular unit path {}",
+                path.display()
+            ));
+        }
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+
+    if existing && fs::read(path).is_ok_and(|have| have == bytes) {
         return Ok(Unit::Unchanged);
     }
 
-    let backup = if path.is_file() {
+    let backup = if existing {
         let stamp = stamp();
         let backup = path.with_file_name(format!("kanade.service.bak.{stamp}"));
         fs::copy(path, &backup).map_err(|error| error.to_string())?;
@@ -208,6 +267,29 @@ mod tests {
         assert_eq!(fs::read(&drop_in).unwrap(), b"[Service]\n");
         assert!(backup.starts_with(&dir));
         assert!(!backup.starts_with(dir.join("kanade.service.d")));
+    }
+
+    #[test]
+    fn install_unit_refuses_symlinked_unit_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "kanade-unit-symlink-{}-{}",
+            std::process::id(),
+            stamp()
+        ));
+        let _clean = DirClean(dir.clone());
+        fs::create_dir_all(&dir).unwrap();
+
+        let target = dir.join("target.service");
+        fs::write(&target, b"original\n").unwrap();
+        let unit = dir.join("kanade.service");
+        std::os::unix::fs::symlink(&target, &unit).unwrap();
+
+        let Err(err) = install_unit(&unit, b"new\n") else {
+            panic!("expected symlinked unit file to be refused");
+        };
+        assert!(err.contains("symlink"), "{err}");
+        assert_eq!(fs::read(&target).unwrap(), b"original\n");
+        assert!(!dir_has_backup(&dir));
     }
 
     fn dir_has_backup(dir: &Path) -> bool {

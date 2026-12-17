@@ -122,8 +122,12 @@ pub fn alive(pid: u32) -> bool {
         return true;
     };
 
-    // signal 0: only the lookup, which fails when no such process exists
-    rustix::process::test_kill_process(pid).is_ok()
+    // signal 0: only the lookup, which fails with ESRCH when no such process exists;
+    // EPERM means the process is alive under another user.
+    matches!(
+        rustix::process::test_kill_process(pid),
+        Ok(()) | Err(rustix::io::Errno::PERM)
+    )
 }
 
 fn stage_with(
@@ -306,5 +310,12 @@ mod tests {
         assert_eq!(bits(&path), 0o664);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alive_counts_processes_owned_by_other_users_as_live() {
+        assert!(alive(process::id()));
+        // PID 1 is always alive and typically owned by root (EPERM for non-root callers).
+        assert!(alive(1));
     }
 }

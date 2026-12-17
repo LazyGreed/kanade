@@ -112,8 +112,10 @@ fn collect(
                 | Kind::Quicklinks(_)
                 | Kind::Urls(_)
                 | Kind::PamService(_)
-        ) || setting.key == "clipboard.exclude"
-        {
+        ) || matches!(
+            setting.key,
+            "clipboard.exclude" | "dictate.never_in" | "lock.grace" | "lock.media"
+        ) {
             match source {
                 Source::Export => continue,
                 Source::Transfer => {
@@ -640,5 +642,27 @@ mod tests {
         assert_eq!(read(&path).unwrap(), "two");
         assert_eq!(fs::metadata(first).unwrap().permissions().mode() & 0o077, 0);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn dictate_and_lock_security_settings_are_local_only() {
+        for sample in [
+            "[dictate]\nnever_in = [\"org.keepassxc.KeePassXC\"]\n",
+            "[lock]\ngrace = 15\n",
+            "[lock]\nmedia = \"details\"\n",
+        ] {
+            assert!(
+                parse(sample, Source::Transfer).is_err(),
+                "expected transfer to reject: {sample}"
+            );
+            assert!(
+                parse(sample, Source::Export).unwrap().1.is_empty(),
+                "expected export to omit: {sample}"
+            );
+            assert!(
+                !parse(sample, Source::Local).unwrap().1.is_empty(),
+                "expected local parse to keep: {sample}"
+            );
+        }
     }
 }

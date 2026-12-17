@@ -204,7 +204,15 @@ impl Manager {
 
     fn ensure_reader(&'static self) {
         self.reader_once.call_once(|| {
-            supervise::spawn(self.reader_name, move || self.read_signals());
+            let spawned = thread::Builder::new()
+                .name(self.reader_name.to_owned())
+                .spawn(move || supervise::run(self.reader_name, move || self.read_signals()));
+            if let Err(error) = spawned {
+                let why = format!("cannot start a thread: {error}");
+                eprintln!("kanade: {} {why}", self.reader_name);
+                supervise::stopped(self.reader_name, why);
+                self.mark_ready();
+            }
         });
 
         let state = self

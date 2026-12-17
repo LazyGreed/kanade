@@ -178,7 +178,7 @@ fn spawn(program: &str, args: &[&str]) -> io::Result<Child> {
 fn spawn_guarded(program: &str, args: &[&str]) -> io::Result<Child> {
     followed(
         Command::new(SETPRIV)
-            .args(["--pdeathsig", KILL, program])
+            .args(["--pdeathsig", KILL, "--", program])
             .args(args),
     )
 }
@@ -224,7 +224,7 @@ fn guarded(
 ) -> io::Result<Child> {
     let guarded = start(
         Command::new(SETPRIV)
-            .args(["--pdeathsig", death, program])
+            .args(["--pdeathsig", death, "--", program])
             .args(args),
     );
 
@@ -503,7 +503,7 @@ pub fn hold_stream(program: &str, args: &[&str]) -> io::Result<Child> {
  */
 pub fn hold_quiet(program: &str, args: &[&str]) -> io::Result<Child> {
     Command::new(SETPRIV)
-        .args(["--pdeathsig", KILL, program])
+        .args(["--pdeathsig", KILL, "--", program])
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

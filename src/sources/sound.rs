@@ -288,7 +288,7 @@ fn run(player: &str, arguments: &[OsString]) {
     let mut command = if wake::guards() {
         let mut command = Command::new(SETPRIV);
 
-        command.args(["--pdeathsig", "KILL", player]);
+        command.args(["--pdeathsig", "KILL", "--", player]);
         command
     } else {
         Command::new(player)

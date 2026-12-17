@@ -22,6 +22,8 @@ use crate::supervise;
 
 const PATH: &str = "/org/kanade/bluetooth/agent";
 const AGENT: &str = "org.bluez.Agent1";
+const DBUS: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
 
 // shows codes and answers yes or no, typing none: a keyboard pairs by typing the code shown
 const CAPABILITY: &str = "DisplayYesNo";
@@ -129,6 +131,20 @@ pub fn register() {
                 }
             }
         });
+
+        // Track BlueZ restarts so a new unique name is accepted without waiting for a bus drop.
+        supervise::spawn("bluetooth owner", move || {
+            let mut owners = Bus::system().signals_from(DBUS_PATH, DBUS, "NameOwnerChanged");
+
+            for signal in &mut owners {
+                let [name, _, new] = signal.arguments() else {
+                    continue;
+                };
+                if name.text() == BLUEZ {
+                    update_owner(new.text());
+                }
+            }
+        });
     });
 
     // on every call, not only the first: a pairing that starts now must not race the answering
@@ -207,8 +223,19 @@ fn answer(method: Method) {
             });
         }
 
-        // the user asked for this pairing, from the sub-surface
-        "RequestAuthorization" | "Release" => method.reply(&[]),
+        // Only authorize when Kanade itself has an active pairing for this exact device.
+        "RequestAuthorization" => {
+            if pairing_active(&device) {
+                method.reply(&[]);
+            } else {
+                method.fail(
+                    "org.bluez.Error.Rejected",
+                    "no active pairing for this device",
+                );
+            }
+        }
+
+        "Release" => method.reply(&[]),
 
         "Cancel" => {
             method.reply(&[]);
@@ -220,20 +247,41 @@ fn answer(method: Method) {
     }
 }
 
-// the unique name BlueZ runs as, asked of the bus once and again after a pairing, as BlueZ may
-// have restarted and taken a new one; empty while it is not running
-fn owner() -> String {
-    let mut owner = OWNER.locked();
+fn pairing_active(device: &str) -> bool {
+    !device.is_empty()
+        && matches!(
+            &*super::Request::read(),
+            super::Request::Doing(path, super::Task::Pair) if path == device
+        )
+}
 
-    owner
-        .get_or_insert_with(|| name_owner(Bus::system(), BLUEZ))
-        .clone()
+fn update_owner(new_owner: &str) {
+    *OWNER.locked() = (!new_owner.is_empty()).then(|| new_owner.to_owned());
+}
+
+// the unique name BlueZ runs as, asked of the bus once and refreshed on NameOwnerChanged;
+// never caches an empty owner while BlueZ is stopped
+fn owner_with(lookup: impl FnOnce() -> String) -> String {
+    let mut owner = OWNER.locked();
+    if let Some(cached) = owner.as_ref().filter(|name| !name.is_empty()) {
+        return cached.clone();
+    }
+    let current = lookup();
+    *owner = (!current.is_empty()).then(|| current.clone());
+    current
 }
 
 // whether a call came from BlueZ itself: anyone on the bus can name this path, and only the owner
 // of `org.bluez` is the pairing agent's to answer
 fn from_bluez(sender: &str) -> bool {
-    let owner = owner();
+    from_bluez_with(sender, || name_owner(Bus::system(), BLUEZ))
+}
+
+fn from_bluez_with(sender: &str, lookup: impl FnOnce() -> String) -> bool {
+    if sender.is_empty() {
+        return false;
+    }
+    let owner = owner_with(lookup);
 
     !owner.is_empty() && owner == sender
 }
@@ -338,17 +386,44 @@ mod tests {
     fn only_bluezs_own_unique_name_may_ask() {
         *OWNER.locked() = Some(String::from(":1.7"));
 
-        assert!(from_bluez(":1.7"));
-        assert!(!from_bluez(":1.8"));
-        assert!(!from_bluez(""));
+        assert!(from_bluez_with(":1.7", String::new));
+        assert!(!from_bluez_with(":1.8", String::new));
+        assert!(!from_bluez_with("", String::new));
 
-        // BlueZ not running, so nobody is
-        *OWNER.locked() = Some(String::new());
-
-        assert!(!from_bluez(":1.7"));
-        assert!(!from_bluez(""));
-
+        // BlueZ not running: empty owner is never cached, so a later restart is picked up
         *OWNER.locked() = None;
+        assert!(!from_bluez_with(":1.7", String::new));
+        assert!(OWNER.locked().is_none());
+        assert!(from_bluez_with(":1.9", || String::from(":1.9")));
+
+        // NameOwnerChanged updates the cached owner across bluetoothd restarts
+        update_owner(":1.12");
+        assert!(!from_bluez_with(":1.9", String::new));
+        assert!(from_bluez_with(":1.12", String::new));
+        update_owner("");
+        assert!(OWNER.locked().is_none());
+    }
+
+    #[test]
+    fn request_authorization_requires_active_pairing_for_matching_device() {
+        *super::super::Request::write() = super::super::Request::Idle;
+        assert!(!pairing_active("/org/bluez/hci0/dev_AA_BB"));
+
+        *super::super::Request::write() = super::super::Request::Doing(
+            String::from("/org/bluez/hci0/dev_AA_BB"),
+            super::super::Task::Connect,
+        );
+        assert!(!pairing_active("/org/bluez/hci0/dev_AA_BB"));
+
+        *super::super::Request::write() = super::super::Request::Doing(
+            String::from("/org/bluez/hci0/dev_AA_BB"),
+            super::super::Task::Pair,
+        );
+        assert!(pairing_active("/org/bluez/hci0/dev_AA_BB"));
+        assert!(!pairing_active("/org/bluez/hci0/dev_CC_DD"));
+        assert!(!pairing_active(""));
+
+        *super::super::Request::write() = super::super::Request::Idle;
     }
 
     #[test]
