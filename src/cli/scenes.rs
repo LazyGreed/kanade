@@ -1,4 +1,4 @@
-//! Local, session-bound window placements. Never persist titles or launch commands.
+//! Local window placements and reusable app templates. Never persist titles or launch commands.
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -12,6 +12,7 @@ use crate::sources::{
     niri, umbriel,
 };
 
+mod templates;
 #[cfg(test)]
 mod tests;
 
@@ -130,14 +131,18 @@ impl Desktop {
         unique(rows.iter().filter(|row| row["id"] == *id))
     }
 
-    fn workspace(&self, id: &Value) -> Result<&Value, String> {
-        let ws = self.by_id(&self.workspaces, id)?;
-        label(&ws["output"])?;
-        let key = if self.backend == Compositor::Niri {
+    fn index_key(&self) -> &'static str {
+        if self.backend == Compositor::Niri {
             "idx"
         } else {
             "index"
-        };
+        }
+    }
+
+    fn workspace(&self, id: &Value) -> Result<&Value, String> {
+        let ws = self.by_id(&self.workspaces, id)?;
+        label(&ws["output"])?;
+        let key = self.index_key();
         let index = ws[key].as_u64().ok_or(STALE)?;
         if !(1..=u64::from(u32::MAX)).contains(&index) {
             return Err(STALE.into());
@@ -321,23 +326,36 @@ pub(super) fn run(args: &[&str]) -> Result<String, String> {
     let (verb, name, preview) = match args {
         [verb @ ("save" | "preview" | "restore" | "organize"), name] => (*verb, *name, *verb != "restore"),
         ["organize", name, "--apply"] => ("organize", *name, false),
-        _ => return Err("usage: kanade scene save|preview|restore <name> or kanade scene organize <name> [--apply] (preview by default)".into()),
+        ["template-save", name, _, ..] => ("template-save", *name, true),
+        ["template", name] => ("template", *name, true),
+        ["template", name, "--apply"] => ("template", *name, false),
+        _ => return Err("usage: kanade scene save|preview|restore <name>, organize|template <name> [--apply] (preview by default), or template-save <name> <id.desktop>...".into()),
     };
-    let file = path(name)?;
+    let mut file = path(name)?;
+    let kind = if matches!(verb, "template-save" | "template") {
+        file.set_extension("template.json");
+        "template"
+    } else {
+        "scene"
+    };
     let backend = compositor::active();
     let session = session(backend)?;
     let desktop = Desktop::query(backend, &session)?;
-    if verb == "save" {
-        let scene = desktop.capture(&session)?;
+    if matches!(verb, "save" | "template-save") {
+        let scene = if verb == "template-save" {
+            templates::capture(&desktop, &args[2..])?
+        } else {
+            desktop.capture(&session)?
+        };
         let bytes = scene.to_string();
         if bytes.len() as u64 > LIMIT {
             return Err("scene exceeds 256 KiB".into());
         }
         atomic::write(&file, bytes.as_bytes(), Mode::Private).map_err(|e| e.to_string())?;
-        return Ok(format!("Saved scene {name} to {}\n", file.display()));
+        return Ok(format!("Saved {kind} {name} to {}\n", file.display()));
     }
     if !file.is_file() {
-        return Err(format!("missing scene {name}"));
+        return Err(format!("missing {kind} {name}"));
     }
     let mut bytes = Vec::new();
     File::open(&file)
@@ -347,6 +365,9 @@ pub(super) fn run(args: &[&str]) -> Result<String, String> {
         return Err("scene exceeds 256 KiB".into());
     }
     let scene = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if verb == "template" {
+        return templates::run(&desktop, &session, &scene, preview);
+    }
     let mut steps = desktop.plan(&scene, &session)?;
     if verb == "organize" {
         desktop.organize(&mut steps)?;
