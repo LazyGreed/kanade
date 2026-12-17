@@ -73,6 +73,7 @@ const ROLE_ENTRY: u32 = 79;
 
 // AT-SPI states (atspi-constants.h, AtspiStateType): the bit is the enum's place
 const STATE_CHECKED: u32 = 4;
+const STATE_DEFUNCT: u32 = 6;
 const STATE_EDITABLE: u32 = 7;
 const STATE_ENABLED: u32 = 8;
 const STATE_FOCUSABLE: u32 = 11;
@@ -312,7 +313,7 @@ impl Entry {
             description: String::new(),
             id: String::new(),
             bounds: [0; 4],
-            states: Vec::new(),
+            states: vec![1 << STATE_DEFUNCT],
             interfaces: Vec::new(),
             action: None,
         }
@@ -364,6 +365,7 @@ struct Shared {
 struct Source {
     describe: fn() -> Vec<TreeWindow>,
     locked: fn() -> bool,
+    act: fn(&[String]) -> bool,
 }
 
 impl Default for Source {
@@ -371,6 +373,7 @@ impl Default for Source {
         Self {
             describe,
             locked: crate::lock::holds,
+            act: |arguments| matches!(crate::cli::call(arguments), Ok(crate::cli::Reply::Done(_))),
         }
     }
 }
@@ -674,17 +677,16 @@ impl Shared {
             .map_or(-1, |at| at as i32)
     }
 
-    // the actions AT-SPI may take on a node: the same press `kanade ui press` makes
-    fn press(&self, action: &(String, String)) -> bool {
-        let arguments = vec![
+    fn act(&self, verb: &str, action: &(String, String)) -> bool {
+        let arguments = [
             String::from("ui"),
-            String::from("press"),
+            String::from(verb),
             action.1.clone(),
             String::from("--window"),
             action.0.clone(),
         ];
 
-        matches!(crate::cli::call(&arguments), Ok(crate::cli::Reply::Done(_)))
+        (self.source.act)(&arguments)
     }
 
     fn cache_items(&self) -> Vec<CacheItem> {
@@ -991,17 +993,21 @@ fn states(entry: &States) -> Vec<u32> {
 // a node's name for AT-SPI: its public label, else the end of its id, which is source text. A
 // redacted label is never said, and content never becomes a name here
 fn name(node: &TreeNode) -> String {
-    if let Some(label) = &node.label
+    if let Some(label) = node.label.as_deref().map(str::trim)
         && !label.is_empty()
         && label != kanade_runtime::ui::REDACTED
     {
-        return label.clone();
+        return label.to_owned();
     }
 
     let end = node.id.rsplit('/').next().unwrap_or(&node.id);
 
-    end.trim_end_matches(|character: char| character.is_ascii_digit() || character == '#')
-        .to_owned()
+    match end.rsplit_once('#') {
+        Some((base, suffix)) if !base.is_empty() && suffix.parse::<u32>().is_ok_and(|n| n >= 2) => {
+            base.to_owned()
+        }
+        _ => end.to_owned(),
+    }
 }
 
 // a node's accessible id: the window's name in front of the node's own id, which is only unique
@@ -1070,7 +1076,13 @@ fn entries(windows: &[TreeWindow]) -> Vec<Entry> {
                 .and_then(|parent| placed.get(parent.id.as_str()).copied())
                 .unwrap_or(frame);
             let role = role(node.role, node.secret);
-            let interactive = !node.disabled;
+            // A press targets the center, which can activate an unrelated child of a container.
+            let interactive = !node.disabled
+                && node.bounds[2] > 0.0
+                && node.bounds[3] > 0.0
+                && node.id != "authentication"
+                && !node.id.starts_with("authentication/")
+                && !matches!(node.role, Role::Region | Role::List | Role::Menu);
             let mut interfaces = vec![String::from(ACCESSIBLE), String::from(COMPONENT)];
 
             if interactive {
@@ -1080,8 +1092,8 @@ fn entries(windows: &[TreeWindow]) -> Vec<Entry> {
             let said = States {
                 disabled: node.disabled,
                 focused: node.focused,
-                focusable: node.role == Role::TextInput,
-                editable: node.role == Role::TextInput,
+                focusable: !node.disabled && (node.focused || node.role == Role::TextInput),
+                editable: !node.disabled && node.role == Role::TextInput,
                 checked: node.checked,
                 selectable: matches!(node.role, Role::Item | Role::Tab | Role::MenuItem),
                 selected: node.selected,
@@ -1521,7 +1533,7 @@ impl NodeComponent {
 
         entry
             .action
-            .is_some_and(|action| self.shared.press(&action))
+            .is_some_and(|action| self.shared.act("focus", &action))
     }
 
     fn get_alpha(&self) -> f64 {
@@ -1568,7 +1580,11 @@ impl NodeAction {
 
     fn get_actions(&self) -> Vec<(String, String, String)> {
         match entry(&self.shared, self.slot).action {
-            Some(_) => vec![(String::from("Click"), String::new(), String::new())],
+            Some(_) => vec![(
+                String::from("Click"),
+                String::from("Presses the control"),
+                String::new(),
+            )],
             None => Vec::new(),
         }
     }
@@ -1600,7 +1616,7 @@ impl NodeAction {
 
     fn do_action(&self, index: i32) -> bool {
         match (index, entry(&self.shared, self.slot).action) {
-            (0, Some(action)) => self.shared.press(&action),
+            (0, Some(action)) => self.shared.act("press", &action),
             _ => false,
         }
     }
@@ -1702,6 +1718,7 @@ mod tests {
             Source {
                 describe: no_windows,
                 locked: unlocked,
+                act: |_| panic!("unexpected shell action"),
             },
         )
     }
@@ -1765,6 +1782,100 @@ mod tests {
                 .interfaces
                 .contains(&String::from("org.a11y.atspi.Text"))
         );
+    }
+
+    #[test]
+    fn actions_and_focus_states_follow_the_control() {
+        let mut tab = node("audio/playback", None, Role::Tab);
+        tab.focused = true;
+        tab.selected = true;
+        let mut disabled = node("search", None, Role::TextInput);
+        disabled.disabled = true;
+        let mut hidden = node("hidden", None, Role::Button);
+        hidden.bounds[2] = 0.0;
+        let tree = entries(&[window(vec![
+            tab,
+            disabled,
+            hidden,
+            node("panel", None, Role::Region),
+            node("results", None, Role::List),
+            node("actions", None, Role::Menu),
+            node("authentication/submit", None, Role::Button),
+        ])]);
+        let tab = &tree[2];
+        for bit in [
+            STATE_FOCUSED,
+            STATE_FOCUSABLE,
+            STATE_SELECTED,
+            STATE_SELECTABLE,
+        ] {
+            assert_ne!(tab.states[0] & (1 << bit), 0);
+        }
+        assert!(tab.action.is_some());
+        assert!(tab.interfaces.iter().any(|interface| interface == ACTION));
+        for bit in [STATE_ENABLED, STATE_FOCUSABLE, STATE_EDITABLE] {
+            assert_eq!(tree[3].states[0] & (1 << bit), 0);
+        }
+        for entry in &tree[3..] {
+            assert!(entry.action.is_none(), "{}", entry.id);
+            assert!(!entry.interfaces.iter().any(|interface| interface == ACTION));
+        }
+    }
+
+    #[test]
+    fn focus_uses_the_role_checked_command_and_stale_nodes_cannot_act() {
+        static PRESSES: AtomicUsize = AtomicUsize::new(0);
+        let (server, _client) = linked();
+        let shared = Shared::new(
+            server,
+            String::from(":test"),
+            path(ROOT),
+            String::new(),
+            Source {
+                describe: no_windows,
+                locked: unlocked,
+                act: |args| {
+                    if args[1] == "press" {
+                        assert_eq!(args, ["ui", "press", "search", "--window", "kanade"]);
+                        return PRESSES.fetch_add(1, Ordering::SeqCst) == 0;
+                    }
+                    assert_eq!(args, ["ui", "focus", "search", "--window", "kanade"]);
+                    true
+                },
+            },
+        );
+        shared.rebuild(vec![window(vec![node("search", None, Role::TextInput)])]);
+        let slot = shared.state.lock().unwrap().entries[2].slot;
+        let component = NodeComponent {
+            shared: shared.clone(),
+            slot,
+        };
+        let action = NodeAction {
+            shared: shared.clone(),
+            slot,
+        };
+        assert!(component.grab_focus());
+        assert!(action.do_action(0));
+        assert!(!action.do_action(0)); // the shell refused the second press
+        assert!(!action.do_action(-1));
+        assert!(!action.do_action(1));
+        assert_eq!(
+            action.get_actions(),
+            vec![(
+                action.get_localized_name(0),
+                action.get_description(0),
+                action.get_key_binding(0)
+            )]
+        );
+
+        shared.rebuild(vec![window(vec![node("search", None, Role::Button)])]);
+        assert!(!component.grab_focus());
+        shared.rebuild(Vec::new());
+        assert_eq!(shared.entry(slot).states, [1 << STATE_DEFUNCT]);
+        assert_eq!(action.n_actions(), 0);
+        assert!(!action.do_action(0));
+        assert!(!component.grab_focus());
+        assert_eq!(PRESSES.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -1993,6 +2104,10 @@ mod tests {
         assert_eq!(name(&labelled), "Wi-Fi");
         assert_eq!(name(&redacted), "wifi");
         assert_eq!(name(&node("item#2", None, Role::Item)), "item");
+        assert_eq!(name(&node("workspace/2", None, Role::Item)), "2");
+        assert_eq!(name(&node("wifi6#2", None, Role::Toggle)), "wifi6");
+        labelled.label = Some(String::from("  "));
+        assert_eq!(name(&labelled), "wifi");
     }
 
     // the accessible id is unique across windows, where a node id alone is not
@@ -2053,6 +2168,7 @@ mod tests {
                 describe: || vec![window(vec![node("panel", None, Role::Region)])],
                 // Unlocked before and after describe, locked when registration finishes.
                 locked: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 2,
+                act: |_| panic!("unexpected shell action"),
             },
         );
         shared.work();
@@ -2081,6 +2197,7 @@ mod tests {
             Source {
                 describe: mock_describe,
                 locked: mock_locked,
+                act: |_| panic!("unexpected shell action"),
             },
         );
 
