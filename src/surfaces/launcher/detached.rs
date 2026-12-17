@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use kanade_runtime::service::Service;
 use kanade_runtime::{
-    Horizontal, InputArea, Key, Keyboard, Layer, LayerWindow, Margin, Monitor, Parent, Rectangle,
+    Horizontal, Key, Keyboard, Layer, LayerWindow, Margin, Monitor, Parent, Rectangle,
     Vertical, WindowSize, Zone,
 };
 
@@ -62,56 +62,6 @@ fn panel_rect(screen: (u32, u32), width: f32, height: f32) -> Rect {
     }
 }
 
-// complement of `hole` within `screen`: up to 4 non-overlapping strips so the Launcher is never occluded
-fn outside_areas(screen: (u32, u32), hole: Rect) -> Vec<InputArea> {
-    let sw = screen.0 as i32;
-    let sh = screen.1 as i32;
-    if sw <= 0 || sh <= 0 {
-        return Vec::new();
-    }
-    let x0 = (hole.x.floor() as i32).clamp(0, sw);
-    let y0 = (hole.y.floor() as i32).clamp(0, sh);
-    let x1 = ((hole.x + hole.width).ceil() as i32).clamp(x0, sw);
-    let y1 = ((hole.y + hole.height).ceil() as i32).clamp(y0, sh);
-
-    let mut areas = Vec::with_capacity(4);
-    if y0 > 0 {
-        areas.push(InputArea {
-            x: 0,
-            y: 0,
-            width: sw,
-            height: y0,
-        });
-    }
-    if y1 < sh {
-        areas.push(InputArea {
-            x: 0,
-            y: y1,
-            width: sw,
-            height: sh - y1,
-        });
-    }
-    if y1 > y0 {
-        if x0 > 0 {
-            areas.push(InputArea {
-                x: 0,
-                y: y0,
-                width: x0,
-                height: y1 - y0,
-            });
-        }
-        if x1 < sw {
-            areas.push(InputArea {
-                x: x1,
-                y: y0,
-                width: sw - x1,
-                height: y1 - y0,
-            });
-        }
-    }
-    areas
-}
-
 /*
  * full-output transparent backdrop mapped directly below the detached Launcher so clicking outside
  * it dismisses it, even under Exclusive keyboard grab or on empty desktop
@@ -124,7 +74,7 @@ pub fn dismiss(monitor: &Monitor) -> LayerWindow {
     let areas = if active {
         let shape = view::largest();
         let hole = panel_rect((monitor.width, monitor.height), shape.width, shape.height);
-        outside_areas((monitor.width, monitor.height), hole)
+        view::outside_areas((monitor.width, monitor.height), hole)
     } else {
         Vec::new()
     };
@@ -258,7 +208,8 @@ mod tests {
     use crate::island::presentation::{Input, LauncherStyle};
     use crate::island::service::IslandService;
 
-    use super::{hold, outside_areas, panel_rect};
+    use super::{hold, panel_rect};
+    use crate::view::outside_areas;
 
     const MONITOR: &str = "eDP-1";
 

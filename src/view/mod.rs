@@ -156,8 +156,8 @@ fn placed(
     PLACED.locked().insert(monitor.name.clone(), placed);
 }
 
-// complement of `hole` within `screen`: up to 4 non-overlapping strips so the Island is never occluded
-fn outside_areas(screen: (u32, u32), hole: Rect) -> Vec<InputArea> {
+// complement of `hole` within `screen`: up to 4 non-overlapping strips so the panel is never occluded
+pub(crate) fn outside_areas(screen: (u32, u32), hole: Rect) -> Vec<InputArea> {
     let sw = screen.0 as i32;
     let sh = screen.1 as i32;
     if sw <= 0 || sh <= 0 {

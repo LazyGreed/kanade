@@ -602,6 +602,9 @@ pub fn bindings(settings: &Settings, roles: &Palette) -> Column {
         )),
     ];
 
+    let active: Vec<&str> = umb.bindings().iter().map(|b| b.chord.as_str()).collect();
+    sync_active_binds(&active);
+
     if umb.bindings().is_empty() {
         let said = if umb.loaded {
             "Umbriel's config.toml has no [keybinds] entries"
@@ -645,15 +648,17 @@ fn bind_row(
         ));
     }
 
+    let slot = bind_slot(chord);
+
     let control: Box<dyn Widget> = if settings.umbriel.editable() {
-        let id = bind_row_id("rebind", chord);
+        let id = rebind_slot_id(slot);
         let old = chord.clone();
 
-        show_staged_bind(id, pending);
+        show_staged_bind(slot, id, pending);
 
         Box::new(
             Column::new(children![
-                text_field(id, WIDE, "New chord, like Mod+B", roles, move |text| {
+                rebind_field(chord, id, WIDE, "New chord, like Mod+B", roles, move |text| {
                     umbriel::rebind(old.clone(), text);
                 }),
                 Text::new("Enter stages the change")
@@ -669,7 +674,7 @@ fn bind_row(
     };
 
     let label = Label {
-        node: bind_row_id("bind", chord),
+        node: bind_slot_id(slot),
         hover_id: format!("umbriel bind {chord}"),
         title: chord.clone(),
         help: bind.action.clone(),
@@ -685,28 +690,160 @@ fn bind_row(
     labeled(label, control, true, settings, roles)
 }
 
-thread_local! {
-    static BIND_ROWS: RefCell<HashMap<String, &'static str>> = RefCell::new(HashMap::new());
-    static BIND_FIELDS: RefCell<HashMap<&'static str, Option<String>>> = RefCell::new(HashMap::new());
+macro_rules! bind_slot_table {
+    ($prefix:literal, $($tens:literal),*) => {
+        [
+            $(
+                concat!($prefix, $tens, "0"),
+                concat!($prefix, $tens, "1"),
+                concat!($prefix, $tens, "2"),
+                concat!($prefix, $tens, "3"),
+                concat!($prefix, $tens, "4"),
+                concat!($prefix, $tens, "5"),
+                concat!($prefix, $tens, "6"),
+                concat!($prefix, $tens, "7"),
+                concat!($prefix, $tens, "8"),
+                concat!($prefix, $tens, "9"),
+            )*
+        ]
+    };
 }
 
-fn show_staged_bind(id: &'static str, pending: Option<&str>) {
-    BIND_FIELDS.with_borrow_mut(|fields| {
-        if fields.get(id).map(Option::as_deref) != Some(pending) {
+const REBIND_SLOTS: [&str; 260] = bind_slot_table!(
+    "umbriel-rebind-",
+    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
+    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+);
+const BIND_SLOTS: [&str; 260] = bind_slot_table!(
+    "umbriel-bind-",
+    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
+    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+);
+const REBIND_OVERFLOW: &str = "umbriel-rebind-overflow";
+const BIND_OVERFLOW: &str = "umbriel-bind-overflow";
+
+#[derive(Default)]
+struct BindSlots {
+    by_chord: HashMap<String, usize>,
+    fields: HashMap<usize, Option<String>>,
+}
+
+impl BindSlots {
+    fn sync_active(&mut self, active: &[&str]) -> Vec<usize> {
+        let mut freed = Vec::new();
+        self.by_chord.retain(|chord, &mut slot| {
+            let keep = active.contains(&chord.as_str());
+            if !keep {
+                freed.push(slot);
+            }
+            keep
+        });
+        for &slot in &freed {
+            self.fields.remove(&slot);
+        }
+        freed
+    }
+
+    fn slot_for(&mut self, chord: &str) -> Option<usize> {
+        if let Some(&slot) = self.by_chord.get(chord) {
+            return Some(slot);
+        }
+        let free = (0..REBIND_SLOTS.len())
+            .find(|slot| !self.by_chord.values().any(|&used| used == *slot))?;
+        self.by_chord.insert(chord.to_owned(), free);
+        Some(free)
+    }
+}
+
+thread_local! {
+    static BIND_SLOT_STATE: RefCell<BindSlots> = RefCell::new(BindSlots::default());
+}
+
+fn sync_active_binds(active: &[&str]) {
+    let freed = BIND_SLOT_STATE.with_borrow_mut(|state| state.sync_active(active));
+    for slot in freed {
+        let id = REBIND_SLOTS[slot];
+        TextInput::blur_if_focused(id);
+        TextInput::set_text(id, "");
+    }
+}
+
+fn bind_slot(chord: &str) -> Option<usize> {
+    BIND_SLOT_STATE.with_borrow_mut(|state| state.slot_for(chord))
+}
+
+fn rebind_slot_id(slot: Option<usize>) -> &'static str {
+    slot.map_or(REBIND_OVERFLOW, |i| REBIND_SLOTS[i])
+}
+
+fn bind_slot_id(slot: Option<usize>) -> &'static str {
+    slot.map_or(BIND_OVERFLOW, |i| BIND_SLOTS[i])
+}
+
+fn show_staged_bind(slot: Option<usize>, id: &'static str, pending: Option<&str>) {
+    let Some(slot) = slot else {
+        TextInput::set_text(id, pending.unwrap_or(""));
+        return;
+    };
+    BIND_SLOT_STATE.with_borrow_mut(|state| {
+        if state.fields.get(&slot).map(Option::as_deref) != Some(pending) {
             TextInput::set_text(id, pending.unwrap_or(""));
-            fields.insert(id, pending.map(str::to_owned));
+            state.fields.insert(slot, pending.map(str::to_owned));
         }
     });
 }
 
-fn bind_row_id(kind: &str, chord: &str) -> &'static str {
-    let text = format!("umbriel {kind} {chord}");
-    BIND_ROWS.with_borrow_mut(|rows| {
-        if let Some(&id) = rows.get(&text) {
-            return id;
-        }
-        let id = Box::leak(text.clone().into_boxed_str());
-        rows.insert(text, id);
-        id
-    })
+fn rebind_field(
+    chord: &str,
+    id: &'static str,
+    width: f32,
+    placeholder: &str,
+    roles: &Palette,
+    submit: impl Fn(String) + 'static,
+) -> Box<dyn Widget> {
+    let token = ring::register(Stop::new(format!("field umbriel rebind {chord}")).input(id));
+    outlined(
+        Rectangle::new()
+            .width(width)
+            .height(FIELD)
+            .fill(roles.paper)
+            .padding(sides(10.0))
+            .align_child(Start, Center)
+            .child(input_hint(
+                TextInput::new(id)
+                    .on_submit(submit)
+                    .width(Parent)
+                    .size(theme::text::LABEL)
+                    .color(roles.ink),
+                id,
+                placeholder,
+                theme::text::LABEL,
+                roles,
+            )),
+        token,
+        Some(roles.graphite),
+        roles,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_slots_recycle_and_clear_removed_chords() {
+        sync_active_binds(&[]);
+        let first = bind_slot("Mod+A").unwrap();
+        let second = bind_slot("Mod+B").unwrap();
+        assert_ne!(first, second);
+        let first_id = rebind_slot_id(Some(first));
+        show_staged_bind(Some(first), first_id, Some("Mod+Z"));
+        assert_eq!(TextInput::text(first_id), "Mod+Z");
+
+        // Removing Mod+A frees its slot and resets its TextInput state.
+        sync_active_binds(&["Mod+B"]);
+        assert!(TextInput::text(first_id).is_empty());
+        assert_eq!(bind_slot("Mod+C"), Some(first));
+        sync_active_binds(&[]);
+    }
 }
