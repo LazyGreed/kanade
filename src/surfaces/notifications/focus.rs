@@ -136,6 +136,7 @@ pub(super) struct Shape {
     pub(super) look: Look,
     pub(super) heading: bool,
     pub(super) actions: usize,
+    pub(super) progress: bool,
 
     // the sender takes a typed reply, so the card has a field for it
     pub(super) reply: bool,
@@ -167,7 +168,11 @@ impl Shape {
             (Look::Stack, _) => CARD + STACK,
             (Look::Head, _) => HEAD,
             (Look::Card, _) => {
-                CARD + if self.actions == 0 { 0.0 } else { ACTIONS }
+                CARD + if self.progress {
+                    super::PROGRESS_HEIGHT + 8.0
+                } else {
+                    0.0
+                } + if self.actions == 0 { 0.0 } else { ACTIONS }
                     + if self.reply { REPLY } else { 0.0 }
             }
             (Look::Live, _) => super::super::live::HEIGHT,
