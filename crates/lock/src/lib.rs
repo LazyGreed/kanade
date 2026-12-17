@@ -29,6 +29,7 @@ use smithay_client_toolkit::reexports::calloop::channel::{self, Sender};
 pub use picture::Picture;
 pub use preview::preview;
 pub use text::FontFile;
+pub use zeroize::Zeroizing;
 
 // a color with plain alpha
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -298,7 +299,7 @@ pub enum News {
 pub type Decode = fn(&Path, u32) -> Option<Picture>;
 
 // a password typed, when Enter is pressed; whether the shell took it, which empties the field
-pub type Submit = Box<dyn FnMut(String) -> bool + Send>;
+pub type Submit = Box<dyn FnMut(Zeroizing<String>) -> bool + Send>;
 
 pub type Report = Box<dyn FnMut(News) + Send>;
 
