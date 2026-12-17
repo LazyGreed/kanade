@@ -77,11 +77,25 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         coverage *= clamp(0.5 - d / max(length(gradient), 1e-6), 0.0, 1.0);
     }
 
+    // Bend only the material coordinates inward. Coverage, grain and the blur
+    // seal stay anchored to the original outline, including concave joins.
+    let balance = values[3].w;
+    var normal = vec2<f32>(0.0);
+    var depth = 0.0;
+    var sample_p = p;
+    if glass {
+        normal = gradient / max(width, 1e-6);
+        let reach = clamp(min_dim * 0.14, 2.0, 6.0);
+        depth = 1.0 - smoothstep(0.5, reach, -d);
+        let bend = reach * (0.55 + 0.25 * abs(balance)) * depth * depth;
+        sample_p = clamp(p - normal * bend, -half, half);
+    }
+
     let base_fill = values[4];
     let effects = values[11];
     var fill = base_fill.rgb;
     if effects.w > 0.0 {
-        let t = clamp(0.5 + dot(p, effects.xy), 0.0, 1.0);
+        let t = clamp(0.5 + dot(sample_p, effects.xy), 0.0, 1.0);
         fill = mix(fill, values[10].rgb, t);
         if effects.z > 0.0 {
             let grain = (ign(floor(uv * size)) - 0.5) * effects.z;
@@ -96,7 +110,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     }
     var color = fill;
     if effects.w == 0.0 {
-        color = mix(values[5].rgb, fill, smoothstep(0.0, 0.72, uv.y));
+        color = mix(values[5].rgb, fill, smoothstep(0.0, 0.72, 0.5 + sample_p.y / max(size.y, 1e-6)));
     }
 
     // Cover the compositor's stepped blur boundary before lighting the bevel.
@@ -107,8 +121,6 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     color = mix(color, cutoff, seal / max(alpha, 1e-6));
 
     // The outline gradient also follows the concave fillet of a joined pane.
-    let balance = values[3].w;
-    let normal = gradient / max(width, 1e-6);
     let light = normalize(vec2<f32>(-0.45 + 0.32 * balance, -0.89));
     let facing = dot(normal, light);
     let lit = max(facing, 0.0);
@@ -118,11 +130,9 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let edge = values[6];
     let outer = values[8];
 
-    // Simulate light bending into a tinted band just inside the lip. The
-    // opposite side picks up more color. No background pixels are sampled.
-    let depth = 1.0 - smoothstep(0.5, clamp(min_dim * 0.14, 2.0, 6.0), -d);
+    // The far side concentrates the displaced tint just behind the rim.
     let tint = saturate(values[12].rgb + (fill - base_fill.rgb));
-    color = mix(color, tint, depth * (1.0 - rim_band) * (0.22 + 0.4 * shade));
+    color = mix(color, tint, depth * (1.0 - rim_band) * (0.22 + 0.4 * shade + 0.14 * abs(balance)));
     color = mix(color, outer.rgb, depth * shade * (outer.a + 0.08 * max(-balance, 0.0)));
     color = mix(color, rim.rgb, rim_band * rim.a * (0.22 + 0.38 * lit));
     // A narrow reflection rides on a wider shoulder around curved corners.

@@ -6,6 +6,21 @@ pub(super) fn highlight(mut edge: [f32; 4], hdr: bool) -> [f32; 4] {
     edge
 }
 
+// The wallpaper balance is positive for dark-on-dark, negative for light-on-light.
+// Give pale glass a darker shoulder so the white lip remains distinct.
+pub(super) fn adapt(mut edge: [f32; 4], mut tint: [f32; 4], balance: f32) -> ([f32; 4], [f32; 4]) {
+    if !balance.is_finite() {
+        return (edge, tint);
+    }
+    let balance = balance.clamp(-1.0, 1.0);
+    edge[3] *= 1.0 + 0.30 * balance * (1.0 - edge[3]);
+    let target = if balance > 0.0 { 1.0 } else { 0.0 };
+    for channel in &mut tint[..3] {
+        *channel += (target - *channel) * (0.12 * balance.abs());
+    }
+    (edge, tint)
+}
+
 // Reflect accent chroma in the bevel without importing the accent's brightness.
 // Scale the shift to fit the available gamut, keeping the raised step's luma.
 pub(super) fn reflection(mut tint: [f32; 4], accent: [f32; 3]) -> [f32; 4] {
@@ -44,7 +59,26 @@ pub(super) fn depth(surface: [f32; 3], raised: [f32; 3]) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{depth, highlight, reflection};
+    use super::{adapt, depth, highlight, reflection};
+
+    #[test]
+    fn wallpaper_balance_separates_the_lip_from_the_shoulder() {
+        let edge = [1.0, 1.0, 1.0, 0.5];
+        let tint = [0.3, 0.4, 0.5, 0.19];
+        for balance in [0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(adapt(edge, tint, balance), (edge, tint));
+        }
+        for sign in [-1.0, 1.0] {
+            let (lip, shoulder) = adapt(edge, tint, sign);
+            assert_eq!(adapt(edge, tint, 2.0 * sign), (lip, shoulder));
+            assert_eq!(lip[..3], edge[..3]);
+            assert_eq!(shoulder[3], tint[3]);
+            assert!((lip[3] - edge[3]) * sign > 0.0);
+            assert!((shoulder[0] - tint[0]) * sign > 0.0);
+            assert!(lip.iter().chain(&shoulder).all(|c| (0.0..=1.0).contains(c)));
+            assert_eq!(adapt([0.0; 4], tint, sign).0, [0.0; 4]);
+        }
+    }
 
     #[test]
     fn reflected_accent_preserves_luma_and_cutoff_at_both_gamut_limits() {
