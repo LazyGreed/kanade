@@ -475,6 +475,35 @@ impl Chain {
     }
 }
 
+fn named(name: &str) -> Option<&'static Command> {
+    TABLE.iter().find(|command| {
+        name.eq_ignore_ascii_case(command.title)
+            || command
+                .aliases
+                .iter()
+                .any(|alias| name.eq_ignore_ascii_case(alias))
+    })
+}
+
+fn valid_request(term: &str) -> bool {
+    (1..=128).contains(&term.len())
+        && term
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
+}
+
+// Never reinterpret a disabled command or salvage part of a rejected chain.
+pub(super) fn model_candidate(term: &str) -> bool {
+    valid_request(term)
+        && term.len() >= 3
+        && term.chars().any(char::is_alphabetic)
+        && !term
+            .split_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("then"))
+        && named(term).is_none()
+        && super::intent::assistant_label(&term.to_lowercase()).is_none()
+}
+
 impl Commands {
     fn chainable(&self, verb: Verb) -> bool {
         matches!(
@@ -495,15 +524,14 @@ impl Commands {
     }
 
     pub(super) fn assistant(&self, term: &str) -> Option<Answer> {
-        if term.len() > 128
-            || !term
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-'))
-        {
+        if !valid_request(term) {
             return None;
         }
         let phrase = term.to_lowercase();
-        self.plan(phrase.split(" then "), true)
+        self.plan(phrase.split(" then "), true).or_else(|| {
+            let label = super::intent::model::label(term)?;
+            self.plan(std::iter::once(label), true)
+        })
     }
 
     fn plan<'a>(&self, parts: impl Iterator<Item = &'a str>, assistant: bool) -> Option<Answer> {
@@ -513,15 +541,6 @@ impl Commands {
             if steps.len() == 4 || step.is_empty() {
                 return None;
             }
-            let named = |name: &str| {
-                TABLE.iter().find(|command| {
-                    name.eq_ignore_ascii_case(command.title)
-                        || command
-                            .aliases
-                            .iter()
-                            .any(|alias| name.eq_ignore_ascii_case(alias))
-                })
-            };
             let command = match named(step) {
                 Some(command) => command,
                 None if assistant && !step.split_whitespace().any(|word| word == "then") => {
@@ -805,6 +824,28 @@ mod tests {
             brightness: true,
             recording: Rec::Idle,
         }
+    }
+
+    #[test]
+    fn model_only_handles_unknown_single_actions_and_keeps_review() {
+        assert!(model_candidate("soften audio please"));
+        for term in [
+            "",
+            "dnd",
+            "Quiet time",
+            "restart",
+            "dnd THEN restart",
+            "$(id)",
+            &"a".repeat(129),
+        ] {
+            assert!(!model_candidate(term), "{term}");
+        }
+        let label = crate::surfaces::launcher::intent::model::parse(b"quieter\n").unwrap();
+        let plan = |commands: Commands| commands.plan(std::iter::once(label), true);
+        let answer = plan(all()).unwrap();
+        assert_eq!(answer.detail, "Volume Down");
+        assert!(answer.action.needs_review());
+        assert!(plan(Commands::default()).is_none());
     }
 
     #[test]
