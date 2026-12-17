@@ -2,6 +2,10 @@
 
 Type an app name, a setting, a system action, or a calculation. After two characters, Launcher also searches recent and local files. Each file shows its folder. Literal names rank ahead of initials. For example, `report` ranks ahead of `Report.pdf`, then `Reporting.pdf`, when you search for `report`. A file found in both lists appears once. When match quality and learned preferences tie, opening a result takes priority over running a command.
 
+With an empty search, **Shortcuts** offers Controls, Files, Appearance and Displays when enabled. Items already in Recents appear only there. The Files shortcut opens Files without listing filenames in the empty search.
+
+**Close match** marks spelling suggestions below literal and related results. Try `apps:fierfox` for Firefox, `files:repotr.pdf` for Report.pdf or `actions:prviate` for New Private Window. A correction needs the same first character and at least four letters or digits. It allows one edit, or two from eight characters. Digits stay literal.
+
 | Search | What appears | Enter |
 | --- | --- | --- |
 | `apps:fire` | Matching apps only | Launch the app |

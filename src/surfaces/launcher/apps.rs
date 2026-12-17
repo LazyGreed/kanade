@@ -147,12 +147,15 @@ impl Actions<'_> {
                 let name = action.name.to_lowercase();
                 let anywhere = format!("{} {name}", app.name.to_lowercase());
 
-                let Some(fit) = provider::fit(&query, &name).or_else(|| {
-                    query
-                        .split_whitespace()
-                        .all(|term| anywhere.contains(term))
-                        .then_some(Fit::Anywhere)
-                }) else {
+                let Some(fit) = provider::fit(&query, &name)
+                    .or_else(|| {
+                        query
+                            .split_whitespace()
+                            .all(|term| anywhere.contains(term))
+                            .then_some(Fit::Anywhere)
+                    })
+                    .or_else(|| provider::typo(&query, &name))
+                else {
                     continue;
                 };
 
@@ -210,6 +213,28 @@ mod tests {
             wm_class: None,
             actions: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_misspelled_action_word_preserves_the_app_and_action() {
+        let mut browser = app("Browser");
+        browser.actions.push(crate::sources::desktop::Action {
+            id: "private".into(),
+            name: "New Private Window".into(),
+            launch: browser.launch.clone(),
+        });
+        let apps = [browser];
+        let usage = Usage::default();
+        let results = Actions(&apps, true).found("prviate", &usage, 0);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].fit, Fit::Typo);
+        assert!(matches!(&results[0].action, Action::Perform(_, app, action)
+            if app == "Browser.desktop" && action == "private"));
+        let mut tied = [results[0].clone(), answer(&app("Private"), Fit::Typo)];
+        crate::surfaces::launcher::rank::learned_first(&mut tied, "prviate", 0, &usage);
+        assert!(matches!(tied[0].action, Action::Launch(..)));
+        assert!(Actions(&apps, false).scoped("prviate").is_empty());
+        assert!(Actions(&apps, true).found("xprivate", &usage, 0).is_empty());
     }
 
     // usage orders apps that fit a query alike and never lifts one over a better fit; with
