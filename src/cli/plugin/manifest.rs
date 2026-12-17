@@ -51,6 +51,7 @@ impl Manifest {
         if manifest.producer.trim().is_empty() || manifest.producer.contains('\0') {
             return Err("expected a nonempty producer without NUL bytes".into());
         }
+        super::sdk_permission(&manifest.producer, Some(&manifest.output))?;
         Ok(manifest)
     }
 
@@ -370,6 +371,8 @@ mod tests {
             GOOD.replace("focus", "../x"),
             GOOD.replace("widget", "command"),
             GOOD.replace("exit 99", " "),
+            GOOD.replace("exit 99", "# kanade-sdk v1 island"),
+            GOOD.replace("exit 99", "# kanade-sdk v1 network"),
             format!("{GOOD}\nautostart=true"),
         ] {
             assert!(Manifest::parse(&bad).is_err());

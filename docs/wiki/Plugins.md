@@ -29,6 +29,31 @@ Only `value` and `percent` are optional. Use 1–32 ASCII letters, digits, perio
 
 For this widget, Kanade prefixes the ID with `local.` and a hash of the source, then sends one v1 `widget show` request. Identical scripts share a prefix. The command prints the full ID on success. The Desk expires the widget automatically. Wait for expiry before reusing the same ID or remove it with the v1 command below.
 
+## Shell SDK
+
+The [practice example](../../examples/plugins/practice.sh) calculates progress and shows a widget for one minute. From the repository root, inspect its permission and source before running it.
+
+~~~sh
+kanade plugin inspect examples/plugins/practice.sh
+kanade plugin run examples/plugins/practice.sh
+~~~
+
+Add one comment line, `# kanade-sdk v1 widget` or `# kanade-sdk v1 island`, to load the built-in shell helpers. Call one helper once. Kanade supplies the functions inside the existing sandbox. They quote strings for JSON and write to stdout. The usual field limits apply. Pass decimal numbers without leading zeros.
+
+~~~sh
+# kanade-sdk v1 widget
+kanade_widget practice 60 'Piano practice' '3 of 5 pieces' 60
+~~~
+
+The last two arguments are optional. Pass `''` for an empty value when showing only a percentage. To start an Activity instead, use a separate script.
+
+~~~sh
+# kanade-sdk v1 island
+kanade_island practice 'Piano practice'
+~~~
+
+Both `inspect` and `run` reject unknown versions, unsupported permissions and repeated SDK declarations. Kanade checks the actual output against the declaration before publishing, even for handwritten JSON or TOML. A named producer's SDK permission must also match its manifest. Scripts without an SDK declaration keep their original behavior and receive no helpers.
+
 ## Named plugins
 
 Save this example as `reading.toml` outside the config directory. A manifest has four required fields and an optional `permissions` list. The producer is inline shell source. Keep the whole file within the same 16 KiB limit as a script.
@@ -43,7 +68,7 @@ printf '%s\n' '{"version":1,"island":{"id":"book","title":"Reading"}}'
 '''
 ~~~
 
-Choose a name of 1–64 ASCII letters, digits, periods, underscores or hyphens. A leading period is forbidden. Use `output = "widget"` for the widget format above or `"island"` for an Activity. Both plain scripts and named producers can emit either format. A named producer must match its declaration or nothing is published.
+Choose a name of 1–64 ASCII letters, digits, periods, underscores or hyphens. A leading period is forbidden. Use `output = "widget"` for the widget format above or `"island"` for an Activity. A named producer must match its declaration or nothing is published.
 
 ~~~sh
 kanade plugin inspect-manifest reading.toml
