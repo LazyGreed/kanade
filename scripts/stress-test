@@ -3,10 +3,11 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import runpy
 import subprocess as sp
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 import unittest
 from unittest.mock import Mock, call, patch
 
@@ -16,6 +17,42 @@ stress = runpy.run_path(str(SCRIPT))
 
 
 class StressTest(unittest.TestCase):
+    def setUp(self):
+        self.home = TemporaryDirectory()
+        self.addCleanup(self.home.cleanup)
+        proc = patch.dict(stress['gpu_mib'].__globals__, Path=lambda _: Path(self.home.name))
+        proc.start()
+        self.addCleanup(proc.stop)
+
+    def test_drm_accounting(self):
+        root = Path(self.home.name) / '32'
+        (root / 'fd').mkdir(parents=True)
+        (root / 'fdinfo').mkdir()
+        gpu = stress['gpu_mib']
+        self.assertIsNone(gpu(32))
+        for index, device in enumerate(('a', 'a', 'b')):
+            (root / 'fd' / str(index)).symlink_to('/dev/dri/renderD128')
+            info = root / 'fdinfo' / str(index)
+            info.write_text(f'drm-pdev: {device}\ndrm-client-id: 4\ndrm-total-vram: 3 MiB\n'
+                            'drm-total-gtt: 512 KiB\ndrm-total-cycles-render: 70000\n')
+        self.assertEqual(gpu(32), 7)
+        info.write_text('drm-client-id: 5\ndrm-total-gtt: 1048576\n')
+        self.assertEqual(gpu(32), 4.5)
+        for data in ('', 'drm-total-vram: 3 MB', 'drm-total-gtt: -5 KiB'):
+            info.write_text('drm-client-id: 5\n' + data)
+            self.assertIsNone(gpu(32))
+        info.unlink()
+        self.assertIsNone(gpu(32))
+
+    def test_mixed_profile_requires_current_refresh_and_scale(self):
+        ready = stress['profile_ready']
+        output = dict(name='STRESS', enabled=True, scale=1.25, modes=[dict(current=True, refresh_mhz=120000)])
+        self.assertTrue(ready([output], 120, '1.25'))
+        self.assertFalse(ready([output], 60, '1.25'))
+        self.assertFalse(ready([output], 120, '1.5'))
+        output['modes'][0]['current'] = False
+        self.assertFalse(ready([output], 120, '1.25'))
+
     def test_recovery_is_a_failure(self):
         status = ['kanade 0.1.5, protocol 5, pid 32', 'recovery: Umbriel parent pid 31']
         self.assertEqual(stress['renderer'](status), 32)
@@ -37,12 +74,19 @@ class StressTest(unittest.TestCase):
     def test_mixed_outputs_keep_warmup_and_idle_single_output(self):
         exercise = stress['exercise']
         for mixed in (False, True):
-            args = Mock(binary='kanade', mixed_outputs=mixed, rounds=2, rss_every=None,
+            args = Mock(binary='kanade', mixed_outputs=mixed, rounds=2, rss_every=None, max_gpu_growth=None,
                         max_cpu=None, max_rss=None, max_growth=None, max_redraws=None,
                         max_p95=None, max_gap_p95=None, max_fd_growth=None, max_thread_growth=None)
             events = []
 
             def run(command, **kwargs):
+                if command[:2] == ('umbriel', 'outputs'):
+                    self.assertEqual(events[-1][:3], ('umbriel', 'config', 'set'))
+                    scale = events[-1][-1]
+                    hz = 120 if scale == '1.25' else 60
+                    output = dict(name='STRESS', enabled=True, scale=float(scale),
+                                  modes=[dict(current=True, refresh_mhz=hz * 1000)])
+                    return sp.CompletedProcess(command, 0, json.dumps([output]))
                 events.append(tuple(command))
                 return sp.CompletedProcess(command, 0, 'kanade, pid 32\n')
 
@@ -130,7 +174,7 @@ class StressTest(unittest.TestCase):
         exercise = stress['exercise']
         args = Mock(binary='kanade', mixed_outputs=False, rounds=1, rss_every=None,
                     max_cpu=None, max_rss=None, max_growth=None, max_redraws=None,
-                    max_p95=None, max_gap_p95=None, max_fd_growth=2, max_thread_growth=0)
+                    max_p95=None, max_gap_p95=None, max_fd_growth=2, max_thread_growth=0, max_gpu_growth=None)
 
         def check(final):
             idle = Mock(side_effect=[(0, 1, 0, b'42', resources) for resources in [(5, 3), final]])
@@ -152,6 +196,27 @@ class StressTest(unittest.TestCase):
             check((None, 3))
         args.max_fd_growth = None
         self.assertIn('fds=unavailable threads=+0', check((None, 3)))
+
+        args.max_gpu_growth = 1
+        with self.assertRaisesRegex(RuntimeError, 'gpu_growth unavailable'):
+            check((7, 3))
+        with patch.dict(exercise.__globals__, gpu_mib=Mock(side_effect=[0, 2])):
+            with self.assertRaisesRegex(RuntimeError, 'gpu_growth .* exceeds 1'):
+                check((7, 3))
+
+    def test_late_growth_limits(self):
+        rounds = stress['stress_rounds']
+        for rss, gpu, error in [(2, 2, None), (1, 2, 'late_growth'), (2, 1, 'late_gpu_growth'),
+                                (2, None, 'late_gpu_growth unavailable')]:
+            with patch.dict(stress['perf'], sample=Mock(side_effect=[(0, b'42', 0, n) for n in (2, 4)])), \
+                    patch('os.sysconf', return_value=2**20), redirect_stdout(StringIO()), \
+                    patch.dict(rounds.__globals__, counts=lambda pid: (3, 4),
+                               gpu_mib=Mock(side_effect=[1, 3 if gpu is not None else None])):
+                if error:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        rounds(Mock(), 32, b'42', 40, 40, rss, gpu or 0)
+                else:
+                    rounds(Mock(), 32, b'42', 40, 40, rss, gpu)
 
     def test_late_rss_growth(self):
         for late in (0, 8):
@@ -241,8 +306,11 @@ class StressTest(unittest.TestCase):
         self.assertEqual(check(144, first).returncode, 2)
 
     def test_invalid_budgets(self):
+        result = sp.run([SCRIPT, '--rounds', '1', '--max-late-growth', '0'], capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(b'at least two rounds', result.stderr)
         for option, value in [('--rounds', '0'), ('--seconds', '-1'), ('--rss-every', '0'),
-                              ('--max-growth', 'nan'), ('--max-fd-growth', '-1'),
+                              ('--max-growth', 'nan'), ('--max-late-gpu-growth', 'nan'), ('--max-fd-growth', '-1'),
                               ('--max-thread-growth', '0.5')]:
             result = sp.run([SCRIPT, option, value], capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 2, result.stderr)
