@@ -70,10 +70,53 @@ pub(super) struct Pins<'a> {
 pub(super) struct Look<'a> {
     pub(super) roles: &'a ThemeRoles,
     pub(super) live: bool,
+    pub(super) takes_drops: bool,
     pub(super) appearance: feedback::Appearance,
     pub(super) design: design::Design,
     pub(super) lift: f32,
     pub(super) bounce: f32,
+}
+
+// The separator owns the gaps on either side, never the neighboring icons.
+fn shelf_area(line: Rect, gap: f32) -> Rect {
+    Rect {
+        x: line.x - gap,
+        width: line.width + 2.0 * gap,
+        ..line
+    }
+}
+
+pub(super) fn divider(
+    axes: Axes,
+    size: Size,
+    bounds: Rect,
+    separator: design::Separator,
+    monitor: Option<&str>,
+    roles: &ThemeRoles,
+) -> Option<Rectangle> {
+    let height = separator.height(size.icon)?;
+    let (w, h) = axes.size(DIVIDER, height);
+    let line = Rectangle::new()
+        .width(w)
+        .height(h)
+        .radius(DIVIDER / 2.0)
+        .fill(theme::faded(roles.outline, 0.65));
+    let Some(monitor) = monitor else {
+        let (x, y) = axes.size(bounds.x, bounds.y + ((size.icon - height) / 2.0).round());
+        return Some(line.translate(x, y));
+    };
+    let area = axes.rect(shelf_area(bounds, size.gap));
+    let monitor = monitor.to_owned();
+    Some(
+        Rectangle::new()
+            .width(area.width)
+            .height(area.height)
+            .translate(area.x, area.y)
+            .align_child(Center, Center)
+            .identity("dock-files-separator")
+            .on_drop(move |paths| crate::surfaces::files::stage_from_dock(&monitor, paths))
+            .child(line),
+    )
 }
 
 // an item's icon, `side` across, its dot between it and the edge while it runs, and its click
@@ -89,6 +132,7 @@ pub(super) fn slot(
     let Look {
         roles,
         live,
+        takes_drops,
         appearance,
         design,
         lift,
@@ -167,10 +211,14 @@ pub(super) fn slot(
         (App::Unmatched(_), window) => (2, None, window.map(|window| window.id)),
     };
 
+    // A changed Exec invalidates a pending drop even when the desktop ID stays the same.
     let slot = Rectangle::new()
         .width(hit_width)
         .height(hit_height)
-        .identity(identity);
+        .identity((
+            identity,
+            desktop(&item.app).and_then(|entry| entry.launch.as_ref()),
+        ));
 
     // the dot `BELOW` off the edge, the icon past it
     let (near, away) = if far { (BELOW, 0.0) } else { (0.0, BELOW) };
@@ -317,7 +365,11 @@ pub(super) fn slot(
         _ => slot,
     };
 
-    // only an app whose `Exec` has a file code takes files, so a drag over any other is turned down
+    // A partly folded icon can overlap another target while the file offer is in flight.
+    if !takes_drops {
+        return slot;
+    }
+
     match desktop(&item.app)
         .and_then(|entry| entry.launch.clone())
         .filter(Launch::takes_files)
@@ -598,6 +650,29 @@ pub(super) fn widest(row: &Row, size: Size, most: f32) -> f32 {
             grown.width
         })
         .fold(row.width, f32::max)
+}
+
+#[test]
+fn shelf_drop_fits_between_icons_even_when_magnified() {
+    let size = Size::of(DockSize::Medium);
+    let rest = resting(&[Piece::Icon, Piece::Divider, Piece::Icon], size);
+    for row in [
+        &rest,
+        &rest.grown(size, Along::Center, rest.width / 2.0, 1.0),
+    ] {
+        let line = row.spans[1];
+        let area = shelf_area(
+            Rect {
+                x: line.x,
+                y: 0.0,
+                width: line.width,
+                height: size.icon,
+            },
+            size.gap,
+        );
+        assert!((area.x - row.spans[0].x - row.spans[0].width).abs() < 0.001);
+        assert!((area.right() - row.spans[2].x).abs() < 0.001);
+    }
 }
 
 #[test]
