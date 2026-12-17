@@ -1,4 +1,4 @@
-//! Window-only snapshots. One worker for the overview and dock. Views renew demand
+//! Window-only snapshots. One worker for the overview, window controls and dock. Views renew demand
 //! by reading again after a redraw. The worker never polls an idle desktop.
 use std::collections::VecDeque;
 use std::io::{self, Read};
@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kanade_runtime::{
-    Bitmap, Image, MutexExt,
+    Bitmap, Image, Monitors, MutexExt,
     service::{self, Service},
 };
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
@@ -26,6 +26,7 @@ use crate::sources::{
 const LIMIT: usize = 32;
 const TICK: Duration = Duration::from_millis(200);
 const REFRESH: Duration = Duration::from_millis(400);
+const INTERACTIVE_REFRESH: Duration = Duration::from_millis(250);
 const BETWEEN_WINDOWS: Duration = Duration::from_millis(35);
 const LEASE: Duration = Duration::from_millis(1200);
 const RETRY: Duration = Duration::from_secs(10);
@@ -36,13 +37,18 @@ enum Source {
     Umbriel { window: u64, identifier: String },
 }
 
+fn view_source(window: u64) -> Option<Source> {
+    drop(lock::Said::read());
+    source(window)
+}
+
 fn source(window: u64) -> Option<Source> {
     if lock::holds() {
         return None;
     }
     select_source(
         compositor::active(),
-        || niri_source(window),
+        || niri_source(&Niri::read(), window),
         || {
             Some(Source::Umbriel {
                 window,
@@ -65,8 +71,7 @@ fn select_source(
     }
 }
 
-fn niri_source(window: u64) -> Option<Source> {
-    let state = Niri::read();
+fn niri_source(state: &Niri, window: u64) -> Option<Source> {
     (state.connected
         && state.seen.casts.is_empty()
         && state.seen.windows.iter().any(|w| w.id == window))
@@ -77,23 +82,28 @@ fn niri_source(window: u64) -> Option<Source> {
 }
 
 impl Source {
+    fn matches_stream(&self, niri_stream: Option<u64>) -> bool {
+        match self {
+            Self::Niri { stream, .. } => Some(*stream) == niri_stream,
+            Self::Umbriel { .. } => niri_stream.is_none(),
+        }
+    }
+
     fn current(&self) -> bool {
         let window = match self {
             Self::Niri { window, .. } | Self::Umbriel { window, .. } => *window,
         };
-        source(window).as_ref() == Some(self)
+        // The recorder posts to the island under its mutex. Only check it on the worker.
+        matches!(
+            recording::status(),
+            recording::Status::Idle
+                | recording::Status::Failed { .. }
+                | recording::Status::Saved { .. }
+        ) && source(window).as_ref() == Some(self)
     }
 
     fn capture(&self, job: &Job) -> Option<Bitmap> {
-        if !job.active()
-            || !self.current()
-            || !matches!(
-                recording::status(),
-                recording::Status::Idle
-                    | recording::Status::Failed { .. }
-                    | recording::Status::Saved { .. }
-            )
-        {
+        if !job.active() || !self.current() {
             return None;
         }
         match self {
@@ -254,9 +264,9 @@ fn read_frame(job: &Job, program: &str, args: &[&str], limit: usize) -> Option<V
 
 // A view already holds an IslandService read. Only the worker and watcher
 // look up the current visit, always before taking the queue lock.
-fn overview_visit() -> Option<u64> {
+fn preview_visit() -> Option<u64> {
     let island = IslandService::read();
-    (island.surface() == Some(Surface::Strip)).then(|| island.visit())
+    matches!(island.surface(), Some(Surface::Strip | Surface::Window)).then(|| island.visit())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -271,8 +281,8 @@ impl Job {
         !lock::holds()
             && self
                 .visit
-                .is_none_or(|visit| overview_visit() == Some(visit))
-            && QUEUE.locked().epoch == self.epoch
+                .is_none_or(|visit| preview_visit() == Some(visit))
+            && QUEUE.locked().entries.iter().any(|e| &e.job == self)
     }
 }
 
@@ -292,7 +302,7 @@ struct Queue {
 
 impl Queue {
     #[cfg(test)]
-    fn request(&mut self, source: Source, visit: Option<u64>, now: Instant) -> Option<Image> {
+    fn request(&mut self, source: Source, visit: Option<u64>, now: Instant) -> Option<Arc<Bitmap>> {
         self.demand(source, visit, false, now)
     }
 
@@ -302,17 +312,16 @@ impl Queue {
         visit: Option<u64>,
         preferred: bool,
         now: Instant,
-    ) -> Option<Image> {
+    ) -> Option<Arc<Bitmap>> {
         self.expire(now);
-        let job = Job {
-            source,
-            visit,
-            epoch: self.epoch,
-        };
-        if let Some(entry) = self.entries.iter_mut().find(|e| e.job == job) {
+        if let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.job.source == source && e.job.visit == visit)
+        {
             entry.requested = now;
             entry.preferred = preferred;
-            return entry.image.clone().map(Image::contain_bitmap);
+            return entry.image.clone();
         }
         if preferred
             && self.entries.len() == LIMIT
@@ -324,8 +333,14 @@ impl Queue {
             self.entries.remove(index);
         }
         if self.entries.len() < LIMIT {
+            // Cancelled captures must not publish into renewed demand for the same ID.
+            self.epoch = self.epoch.wrapping_add(1);
             self.entries.push_back(Entry {
-                job,
+                job: Job {
+                    source,
+                    visit,
+                    epoch: self.epoch,
+                },
                 preferred,
                 requested: now,
                 due: now,
@@ -347,22 +362,26 @@ impl Queue {
 
     fn clear(&mut self) {
         self.entries.clear();
-        self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn publish(&mut self, job: &Job, image: Option<Arc<Bitmap>>, now: Instant) {
         if let Some(entry) = self.entries.iter_mut().find(|e| &e.job == job) {
             // A slow capture can outlast the lease before its redraw renews demand.
             // Allow one redraw, but only a real view read can renew the next capture.
+            let refresh = if entry.preferred {
+                INTERACTIVE_REFRESH
+            } else {
+                REFRESH
+            };
             if job.visit.is_some()
-                && now.saturating_duration_since(entry.requested) > LEASE - REFRESH
+                && now.saturating_duration_since(entry.requested) > LEASE - refresh
             {
-                entry.requested = now - (LEASE - REFRESH);
+                entry.requested = now - (LEASE - refresh);
             }
             entry.image = image;
             entry.due = now
                 + if entry.image.is_some() {
-                    REFRESH
+                    refresh
                 } else {
                     RETRY
                 };
@@ -396,8 +415,37 @@ struct Frames;
 impl Service for Frames {
     fn new() -> Self {
         service::watch::<IslandService>(|| {
-            let visit = overview_visit();
-            QUEUE.locked().retain_visit(visit);
+            if recording::recording(&IslandService::read()).is_some() {
+                QUEUE.locked().clear();
+            } else {
+                let visit = preview_visit();
+                QUEUE.locked().retain_visit(visit);
+            }
+        });
+        service::watch::<Monitors>(|| QUEUE.locked().clear());
+        service::watch::<Niri>(|| {
+            let state = Niri::read();
+            QUEUE
+                .locked()
+                .entries
+                .retain(|entry| match &entry.job.source {
+                    Source::Niri { window, .. } => {
+                        niri_source(&state, *window).as_ref() == Some(&entry.job.source)
+                    }
+                    Source::Umbriel { .. } => true,
+                });
+        });
+        service::watch::<Umbriel>(|| {
+            let state = Umbriel::read();
+            QUEUE
+                .locked()
+                .entries
+                .retain(|entry| match &entry.job.source {
+                    Source::Umbriel { window, identifier } => {
+                        state.capture_identifier(*window).as_ref() == Some(identifier)
+                    }
+                    Source::Niri { .. } => true,
+                });
         });
         service::watch::<lock::Said>(|| {
             QUEUE.locked().clear();
@@ -407,18 +455,32 @@ impl Service for Frames {
 }
 
 impl super::Windows {
+    pub(crate) fn focused_preview(
+        window: u64,
+        visit: u64,
+        niri_stream: Option<u64>,
+    ) -> Option<Arc<Bitmap>> {
+        let source = view_source(window)?;
+        if !source.matches_stream(niri_stream) {
+            return None;
+        }
+        QUEUE
+            .locked()
+            .entries
+            .retain(|e| e.job.visit != Some(visit) || e.job.source == source);
+        preview(source, Some(visit), true)
+    }
+
     pub(crate) fn overview_preview(window: u64, visit: u64, preferred: bool) -> Option<Image> {
-        preview(window, Some(visit), preferred)
+        preview(view_source(window)?, Some(visit), preferred).map(Image::contain_bitmap)
     }
 }
 
 pub(super) fn request(window: u64) -> Option<Image> {
-    preview(window, None, true)
+    preview(view_source(window)?, None, true).map(Image::contain_bitmap)
 }
 
-fn preview(window: u64, visit: Option<u64>, preferred: bool) -> Option<Image> {
-    drop(lock::Said::read());
-    let source = source(window)?;
+fn preview(source: Source, visit: Option<u64>, preferred: bool) -> Option<Arc<Bitmap>> {
     drop(Frames::read());
     let mut queue = QUEUE.locked();
     let image = queue.demand(source, visit, preferred, Instant::now());
@@ -452,7 +514,15 @@ fn run() {
             }
             BETWEEN_WINDOWS
         } else {
-            TICK
+            let now = Instant::now();
+            QUEUE
+                .locked()
+                .entries
+                .iter()
+                .map(|e| e.due.saturating_duration_since(now))
+                .min()
+                .unwrap_or(TICK)
+                .min(TICK)
         };
         drop(Frames::write());
         thread::sleep(delay);
@@ -462,6 +532,64 @@ fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focused_preview_rejects_reused_ids_after_reconnect_or_backend_switch() {
+        let source = Source::Niri {
+            stream: 4,
+            window: 7,
+        };
+        assert!(source.matches_stream(Some(4)));
+        assert!(!source.matches_stream(Some(5)));
+        assert!(!source.matches_stream(None));
+        let source = Source::Umbriel {
+            window: 7,
+            identifier: "ab".into(),
+        };
+        assert!(source.matches_stream(None));
+        assert!(!source.matches_stream(Some(4)));
+    }
+
+    #[test]
+    fn renewed_interactive_demand_rejects_cancelled_frames_and_obeys_refresh_limit() {
+        let mut queue = Queue {
+            entries: VecDeque::new(),
+            running: true,
+            epoch: 0,
+        };
+        let now = Instant::now();
+        let source = Source::Niri {
+            stream: 1,
+            window: 8,
+        };
+        queue.demand(source.clone(), Some(4), true, now);
+        let old = queue.next(now).unwrap();
+        queue.retain_visit(None);
+        queue.demand(source.clone(), Some(4), true, now);
+        let frame = Arc::new(Bitmap::from_rgba(1, 1, vec![0; 4]));
+        queue.publish(&old, Some(frame.clone()), now);
+        assert!(queue.demand(source.clone(), Some(4), true, now).is_none());
+        let current = queue.next(now).unwrap();
+        queue.publish(&current, Some(frame), now);
+        assert!(
+            queue
+                .next(now + INTERACTIVE_REFRESH - Duration::from_millis(1))
+                .is_none()
+        );
+        assert_eq!(queue.next(now + INTERACTIVE_REFRESH), Some(current.clone()));
+        queue.clear(); // output topology changed during refresh
+        queue.demand(source.clone(), Some(4), true, now + INTERACTIVE_REFRESH);
+        queue.publish(
+            &current,
+            Some(Arc::new(Bitmap::from_rgba(1, 1, vec![0; 4]))),
+            now + INTERACTIVE_REFRESH,
+        );
+        assert!(
+            queue
+                .demand(source, Some(4), true, now + INTERACTIVE_REFRESH)
+                .is_none()
+        );
+    }
 
     #[test]
     fn workspace_only_adapters_never_consult_capture_providers() {

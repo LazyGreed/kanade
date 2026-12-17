@@ -608,8 +608,19 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             )
                 .hash(&mut layout);
         }
-        for row in &strips {
-            row.workspace.hash(&mut layout);
+        let monitors = Monitors::read();
+        for monitor in monitors.all() {
+            (
+                &monitor.name,
+                monitor.width,
+                monitor.height,
+                monitors.origin(&monitor.name),
+            )
+                .hash(&mut layout);
+        }
+        for workspace in &workspaces {
+            workspace.id.hash(&mut layout);
+            workspace.output.hash(&mut layout);
         }
         drag::Session {
             visit,
@@ -1150,7 +1161,7 @@ fn tile(
     let preview = interaction
         .preview
         .map(|(visit, _)| visit)
-        .filter(|_| width >= 36.0 && height >= 24.0)
+        .filter(|_| width >= 24.0 && height >= 18.0)
         .and_then(|visit| {
             crate::sources::windows::Windows::overview_preview(
                 window.id,
