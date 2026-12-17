@@ -264,6 +264,42 @@ fn found(shelf: &Shelf, lookup: &Lookup) -> Results {
     }
 }
 
+fn stage(visit: u64, paths: Vec<PathBuf>) {
+    shelf::stage(paths);
+    store(Lookup::begin(visit));
+}
+
+pub(crate) fn stage_from_dock(monitor: &str, paths: Vec<PathBuf>) {
+    let visit = dock_visit(&mut IslandService::write(), monitor, Instant::now());
+    if let Some(visit) = visit {
+        stage(visit, paths);
+    }
+}
+
+fn dock_visit(island: &mut IslandService, monitor: &str, now: Instant) -> Option<u64> {
+    let files = Presentation::Expanded(Surface::Files);
+    if island.presentation(monitor) != files {
+        island.open(monitor, Surface::Files, now);
+    }
+    // Auth and the overview may have refused the request.
+    (island.presentation(monitor) == files).then(|| island.visit())
+}
+
+#[test]
+fn dock_drop_reuses_files_and_respects_overview() {
+    let now = Instant::now();
+    let mut island = IslandService::for_inspection(Default::default(), Default::default(), now);
+    let monitor = "inspection";
+    let visit = dock_visit(&mut island, monitor, now).unwrap();
+    assert_eq!(
+        island.presentation(monitor),
+        Presentation::Expanded(Surface::Files)
+    );
+    assert_eq!(dock_visit(&mut island, monitor, now), Some(visit));
+    island.set_niri(Some(monitor.into()), true, now);
+    assert_eq!(dock_visit(&mut island, monitor, now), None);
+}
+
 // the view's own read of the visit, so this never reads IslandService again
 pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
     let shelf = Shelf::read().clone();
@@ -311,10 +347,7 @@ pub fn surface(_monitor: &str, visit: u64) -> Rectangle {
         .align_child(Start, Start)
         .identity(("files", visit, shelf.generation(), picking))
         .semantics(|| Semantics::new(Role::Region, "files"))
-        .on_drop(move |paths| {
-            shelf::stage(paths);
-            store(Lookup::begin(visit));
-        })
+        .on_drop(move |paths| stage(visit, paths))
         .child(
             Column::new(vec![
                 Box::new(view::rise(

@@ -837,30 +837,27 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
     } else {
         pieces.as_slice()
     };
+    let takes_drops = shown >= 1.0 && aside <= 0.0;
     for (piece, span) in icons.iter().zip(&row.spans) {
         let x = left + span.x;
 
         match piece {
             Piece::Divider => {
-                let Some(divider_h) = design.separator.height(size.icon) else {
-                    continue;
-                };
-                let divider_pad = ((size.icon - divider_h) / 2.0).round();
-                let at = axes.rect(Rect {
-                    x,
-                    y: strip_y + lift + if far { size.inset() } else { DOT_ROOM } + divider_pad,
-                    width: DIVIDER,
-                    height: divider_h,
-                });
-
-                layers.push(Box::new(
-                    Rectangle::new()
-                        .width(at.width)
-                        .height(at.height)
-                        .radius(DIVIDER / 2.0)
-                        .fill(theme::faded(roles.outline, 0.65))
-                        .translate(at.x, at.y),
-                ));
+                if let Some(line) = divider(
+                    axes,
+                    size,
+                    Rect {
+                        x,
+                        y: strip_y + lift + if far { size.inset() } else { DOT_ROOM },
+                        width: DIVIDER,
+                        height: size.icon,
+                    },
+                    design.separator,
+                    takes_drops.then_some(monitor.name.as_str()),
+                    &roles,
+                ) {
+                    layers.push(Box::new(line));
+                }
             }
             Piece::Icon => {
                 let Some((item, appearance)) = slots.next() else {
@@ -899,6 +896,7 @@ pub(crate) fn lay(monitor: &Monitor, merged: bool) -> Laid {
                             appearance,
                             design,
                             live: true,
+                            takes_drops,
                             lift: item_lift,
                             bounce: active_bounce(item, now, &config),
                         },
@@ -1165,33 +1163,28 @@ pub(crate) fn between(
         let edge = if before { body.x } else { body.right() };
         let x = edge + unfold * (full - edge);
         let alpha = alpha(near);
+        let takes_drops = unfold >= 1.0 && alpha >= 1.0;
 
         match piece {
             Piece::Divider => {
                 if alpha <= 0.0 {
                     continue;
                 }
-
-                let Some(divider_h) = design.separator.height(size.icon) else {
-                    continue;
-                };
-                let divider_pad = ((size.icon - divider_h) / 2.0).round();
-
-                layers.push(Box::new(
-                    Rectangle::new()
-                        .width(DIVIDER)
-                        .height(divider_h)
-                        .radius(DIVIDER / 2.0)
-                        .fill(theme::faded(roles.outline, 0.65))
-                        .opacity(alpha)
-                        .translate(
-                            x,
-                            shell.strip
-                                + lift
-                                + if far { size.inset() } else { DOT_ROOM }
-                                + divider_pad,
-                        ),
-                ));
+                if let Some(line) = divider(
+                    axes,
+                    size,
+                    Rect {
+                        x,
+                        y: shell.strip + lift + if far { size.inset() } else { DOT_ROOM },
+                        width: DIVIDER,
+                        height: size.icon,
+                    },
+                    design.separator,
+                    takes_drops.then_some(monitor.name.as_str()),
+                    &roles,
+                ) {
+                    layers.push(Box::new(line.opacity(alpha)));
+                }
             }
             Piece::Icon => {
                 let Some((item, appearance)) = slots.next() else {
@@ -1240,6 +1233,7 @@ pub(crate) fn between(
                             appearance,
                             design,
                             live: alpha >= 0.5,
+                            takes_drops,
                             lift: item_lift,
                             bounce: active_bounce(item, now, &config),
                         },
