@@ -35,9 +35,13 @@ use zbus::zvariant::{OwnedObjectPath, Structure, Type};
 // call, short enough that a Surface opening or closing is seen a second later
 const FRESH: Duration = Duration::from_secs(1);
 
-// how long a request waits for the tree before answering with what it has; over `cli`'s own
-// patience for the shell
-const WAIT: Duration = Duration::from_secs(10);
+// how long a request waits for the tree before answering with what it has; tightly bounded so
+// zbus handler threads never stall for seconds when Kanade IPC is slow
+const WAIT: Duration = Duration::from_millis(500);
+
+// defunct exported slots are unexported and pruned past this cap or TTL
+const MAX_DEFUNCT_SLOTS: usize = 256;
+const DEFUNCT_TTL: Duration = Duration::from_secs(60);
 
 // bring-up attempts while the accessibility bus or registry may still be starting, and the first
 // pause between them (doubled up to `RETRY_MOST`)
@@ -326,6 +330,7 @@ struct State {
     by_slot: HashMap<usize, usize>,
     slots: HashMap<Key, usize>,
     keys: HashMap<usize, Key>,
+    defunct_since: HashMap<usize, Instant>,
     next: usize,
     fetched: Option<Instant>,
 }
@@ -342,6 +347,52 @@ impl State {
         self.by_slot.insert(0, 0);
         self.fetched = None;
     }
+
+    // Track defunct slots and evict those past `ttl` or exceeding `max_defunct` (oldest first).
+    fn prune_defunct(&mut self, now: Instant, max_defunct: usize, ttl: Duration) -> Vec<usize> {
+        for &slot in self.keys.keys() {
+            if slot == 0 {
+                continue;
+            }
+            if self.by_slot.contains_key(&slot) {
+                self.defunct_since.remove(&slot);
+            } else {
+                self.defunct_since.entry(slot).or_insert(now);
+            }
+        }
+
+        let mut evicted: Vec<usize> = self
+            .defunct_since
+            .iter()
+            .filter_map(|(&slot, &since)| (now.saturating_duration_since(since) >= ttl).then_some(slot))
+            .collect();
+
+        for &slot in &evicted {
+            self.defunct_since.remove(&slot);
+        }
+
+        if self.defunct_since.len() > max_defunct {
+            let excess = self.defunct_since.len() - max_defunct;
+            let mut oldest: Vec<(Instant, usize)> = self
+                .defunct_since
+                .iter()
+                .map(|(&slot, &since)| (since, slot))
+                .collect();
+            oldest.sort_unstable();
+            for (_, slot) in oldest.into_iter().take(excess) {
+                self.defunct_since.remove(&slot);
+                evicted.push(slot);
+            }
+        }
+
+        for &slot in &evicted {
+            if let Some(key) = self.keys.remove(&slot) {
+                self.slots.remove(&key);
+            }
+        }
+
+        evicted
+    }
 }
 
 struct Shared {
@@ -352,9 +403,9 @@ struct Shared {
     application: AtomicI32,
     address: String,
     state: Mutex<State>,
-    fetching: Mutex<()>,
     requests: mpsc::Sender<()>,
-    done: Mutex<u64>,
+    // (completed fetch generation, whether a fetch is currently in flight)
+    done: Mutex<(u64, bool)>,
     settled: Condvar,
     source: Source,
 }
@@ -395,9 +446,8 @@ impl Shared {
             application: AtomicI32::new(0),
             address,
             state: Mutex::new(State::default()),
-            fetching: Mutex::new(()),
             requests,
-            done: Mutex::new(0),
+            done: Mutex::new((0, false)),
             settled: Condvar::new(),
             source,
         });
@@ -437,7 +487,8 @@ impl Shared {
             .done
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *done += 1;
+        done.0 += 1;
+        done.1 = false;
         self.settled.notify_all();
     }
     fn reference(&self, slot: usize) -> Ref {
@@ -463,32 +514,22 @@ impl Shared {
             return;
         }
 
-        // one fetch at a time; a second caller waits and then finds the fresh answer
-        let _fetching = self
-            .fetching
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if self.fresh_or_locked() {
-            return;
-        }
-
-        let before = *self
-            .done
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if self.requests.send(()).is_err() {
-            return;
-        }
-
         let deadline = Instant::now() + WAIT;
         let mut done = self
             .done
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        while *done == before {
+        let before = done.0;
+        if !done.1 {
+            done.1 = true;
+            if self.requests.send(()).is_err() {
+                done.1 = false;
+                return;
+            }
+        }
+
+        while done.0 == before && done.1 {
             let left = deadline.saturating_duration_since(Instant::now());
 
             if left.is_zero() {
@@ -502,7 +543,7 @@ impl Shared {
 
             done = next;
 
-            if waited.timed_out() && *done == before {
+            if waited.timed_out() && done.0 == before {
                 break;
             }
         }
@@ -572,18 +613,39 @@ impl Shared {
             self.export(slot);
         }
 
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let evicted = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        if (self.source.locked)() {
-            state.truncate();
+            if (self.source.locked)() {
+                state.truncate();
+                return;
+            }
+            let now = Instant::now();
+            state.entries = slotted;
+            state.by_slot = by_slot;
+            state.fetched = Some(now);
+            state.prune_defunct(now, MAX_DEFUNCT_SLOTS, DEFUNCT_TTL)
+        };
+
+        for slot in evicted {
+            self.unexport(slot);
+        }
+    }
+
+    fn unexport(&self, slot: usize) {
+        if slot == 0 {
             return;
         }
-        state.entries = slotted;
-        state.by_slot = by_slot;
-        state.fetched = Some(Instant::now());
+
+        let path = node_path(slot);
+        let object_server = self.connection.object_server();
+
+        let _ = object_server.remove::<NodeAccessible, _>(&path);
+        let _ = object_server.remove::<NodeComponent, _>(&path);
+        let _ = object_server.remove::<NodeAction, _>(&path);
     }
 
     // one node's object on the bus, once; a path is never reused for another node, so a reference
@@ -2060,10 +2122,99 @@ mod tests {
                 .iter()
                 .any(|item| item.7 == ROLE_BUTTON && item.6 == "button")
         );
-        assert!(
+        assert_eq!(
             items
                 .iter()
-                .any(|item| item.7 == ROLE_FRAME && item.6 == "kanade")
+                .any(|item| item.7 == ROLE_FRAME && item.6 == "kanade"),
+            true
+        );
+    }
+
+    #[test]
+    fn defunct_slots_are_pruned_and_unexported_past_cap_and_ttl() {
+        let (server, client) = linked();
+        let shared = bridge(&server);
+
+        shared.rebuild(vec![window(vec![
+            node("live", None, Role::Button),
+            node("old-1", None, Role::Button),
+            node("old-2", None, Role::Button),
+            node("old-3", None, Role::Button),
+        ])]);
+
+        let (live_slot, old1_slot, old2_slot, old3_slot) = {
+            let state = shared.state.lock().unwrap();
+            let slot_of = |id: &str| {
+                state
+                    .entries
+                    .iter()
+                    .find(|entry| entry.id == id)
+                    .unwrap()
+                    .slot
+            };
+            (
+                slot_of("live"),
+                slot_of("old-1"),
+                slot_of("old-2"),
+                slot_of("old-3"),
+            )
+        };
+
+        // Drop old-1, old-2, old-3 while keeping `live` active.
+        shared.rebuild(vec![window(vec![node("live", None, Role::Button)])]);
+
+        let evicted = {
+            let mut state = shared.state.lock().unwrap();
+            let now = Instant::now();
+            // Cap at 1 defunct slot so 2 of the 3 defunct slots are pruned immediately.
+            let evicted = state.prune_defunct(now, 1, DEFUNCT_TTL);
+            assert_eq!(evicted.len(), 2);
+            assert!(state.keys.contains_key(&live_slot));
+            assert!(state.slots.contains_key(&Key::Node(
+                String::from("kanade"),
+                String::from("live"),
+            )));
+            evicted
+        };
+        for slot in &evicted {
+            shared.unexport(*slot);
+        }
+
+        // Unexported paths must no longer answer on D-Bus, while the live node still does.
+        for slot in &evicted {
+            let err = client.call_method(
+                None::<&str>,
+                node_path(*slot).as_str(),
+                Some(ACCESSIBLE),
+                "GetRole",
+                &(),
+            );
+            assert!(err.is_err(), "evicted slot {slot} must be unexported");
+        }
+        let role: u32 = client
+            .call_method(
+                None::<&str>,
+                node_path(live_slot).as_str(),
+                Some(ACCESSIBLE),
+                "GetRole",
+                &(),
+            )
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        assert_eq!(role, ROLE_BUTTON);
+
+        // Advancing past DEFUNCT_TTL prunes the remaining defunct slot as well.
+        let remaining = {
+            let mut state = shared.state.lock().unwrap();
+            state.prune_defunct(Instant::now() + DEFUNCT_TTL + Duration::from_secs(1), 1, DEFUNCT_TTL)
+        };
+        assert_eq!(remaining.len(), 1);
+        assert!([old1_slot, old2_slot, old3_slot].contains(&remaining[0]));
+        shared.unexport(remaining[0]);
+        assert!(
+            !shared.state.lock().unwrap().keys.contains_key(&remaining[0])
         );
     }
 

@@ -4,12 +4,13 @@
  */
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::io::Cursor;
 use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use fontconfig::Fontconfig;
-use kanade_runtime::{Bitmap, MOST_PIXELS, MutexExt, font_file_bytes, request_frame};
+use kanade_runtime::{Bitmap, MOST_PIXELS, MutexExt, request_frame};
 use rustybuzz::ttf_parser::{GlyphId, RasterImageFormat};
 use rustybuzz::{Face, UnicodeBuffer};
 
@@ -29,6 +30,7 @@ static PICTURES: LazyLock<Mutex<Pictures>> = LazyLock::new(Mutex::default);
 
 pub fn clear_cache() {
     *PICTURES.locked() = HashMap::new();
+    *FONT.locked() = None;
 }
 
 fn remember(key: &'static str, picture: Option<Arc<Bitmap>>) {
@@ -62,13 +64,47 @@ static REQUESTS: LazyLock<Option<SyncSender<&'static str>>> = LazyLock::new(|| {
     Some(send)
 });
 
-// the font, read and parsed once: a tile drawn is a glyph looked up in it, so parsing it again for
-// each would cost more than the drawing
-static FACE: LazyLock<Option<Face<'static>>> = LazyLock::new(|| {
-    let (bytes, index) = font()?;
+enum EmojiFont {
+    Loaded(Arc<Vec<u8>>, u32),
+    Missing,
+}
 
-    Face::from_slice(bytes, index)
-});
+// the emoji font bytes, loaded on demand and evicted on `clear_cache()` so the ~10+ MiB color
+// emoji font is not retained permanently when the Emoji surface is closed
+static FONT: LazyLock<Mutex<Option<EmojiFont>>> = LazyLock::new(Mutex::default);
+
+fn font_missing() -> bool {
+    matches!(&*FONT.locked(), Some(EmojiFont::Missing))
+}
+
+fn load_font() -> Option<(Arc<Vec<u8>>, u32)> {
+    {
+        let font = FONT.locked();
+        match font.as_ref() {
+            Some(EmojiFont::Loaded(bytes, index)) => return Some((Arc::clone(bytes), *index)),
+            Some(EmojiFont::Missing) => return None,
+            None => {}
+        }
+    }
+
+    let loaded = font();
+    let mut slot = FONT.locked();
+    match slot.as_ref() {
+        Some(EmojiFont::Loaded(bytes, index)) => Some((Arc::clone(bytes), *index)),
+        Some(EmojiFont::Missing) => None,
+        None => match loaded {
+            Some((bytes, index)) => {
+                let bytes = Arc::new(bytes);
+                *slot = Some(EmojiFont::Loaded(Arc::clone(&bytes), index));
+                Some((bytes, index))
+            }
+            None => {
+                *slot = Some(EmojiFont::Missing);
+                None
+            }
+        },
+    }
+}
 
 pub enum TilePicture {
     Ready(Arc<Bitmap>),
@@ -90,7 +126,7 @@ pub fn picture(emoji: &str) -> TilePicture {
         };
     }
 
-    if FACE.is_none() {
+    if font_missing() {
         remember(key, None);
         return TilePicture::Missing;
     }
@@ -121,13 +157,14 @@ pub fn picture(emoji: &str) -> TilePicture {
 
 // what the emoji font holds for `emoji`, shaped as the Surface would draw it
 fn drawn(emoji: &str) -> Option<Arc<Bitmap>> {
-    let face = FACE.as_ref()?;
+    let (bytes, index) = load_font()?;
+    let face = Face::from_slice(&bytes, index)?;
 
     // shaped, since a flag or a family is one glyph made of several characters
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(emoji);
 
-    let shaped = rustybuzz::shape(face, &[], buffer);
+    let shaped = rustybuzz::shape(&face, &[], buffer);
 
     let [glyph] = shaped.glyph_infos() else {
         return None;
@@ -275,13 +312,13 @@ fn downscale(width: u32, height: u32, pixels: Vec<u8>, max_side: u32) -> (u32, u
 }
 
 // the font fontconfig picks for emoji, and which of the file's fonts it is
-fn font() -> Option<(&'static [u8], u32)> {
+fn font() -> Option<(Vec<u8>, u32)> {
     let found = Fontconfig::new()?.find("emoji", None).ok()?;
 
     // fontconfig keeps a variable font's named style in the upper half, the file only knows the lower
     let index = found.index.unwrap_or(0) as u32 & 0xffff;
 
-    match font_file_bytes(&found.path) {
+    match fs::read(&found.path) {
         Ok(bytes) => Some((bytes, index)),
         Err(error) => {
             eprintln!("kanade: failed to read {}: {error}", found.path.display());

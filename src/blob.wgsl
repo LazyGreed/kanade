@@ -83,7 +83,7 @@ fn main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
         // a neck is as opaque as the dots near it, each fading out over a reach from its edge, so it
         // never changes at once where one dot's nearness passes to another's
-        neck_opacity = max(neck_opacity, bud.w * (1.0 - smoothstep(0.0, values[1].y, own)));
+        neck_opacity = max(neck_opacity, bud.w * (1.0 - smoothstep(0.0, max(values[1].y, 1e-4), own)));
 
         if own < nearest {
             nearest = own;

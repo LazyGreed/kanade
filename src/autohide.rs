@@ -6,7 +6,7 @@
 //! and shares how long it takes.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Condvar, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -172,11 +172,105 @@ impl Out {
             slides,
         }
     }
+
+    // Earliest pending delay/dwell deadline still awaiting completion on this output.
+    fn pending_deadline(&self) -> Option<Instant> {
+        if let Some(since) = self.idle
+            && self.spring.target() != [0.0]
+        {
+            return Some(since + DELAY);
+        }
+        self.reveal.map(|since| since + REVEAL_DWELL)
+    }
 }
 
 #[derive(Default)]
 struct Outs {
     by: HashMap<String, Out>,
+}
+
+impl Outs {
+    fn earliest_deadline(&self) -> Option<Instant> {
+        self.by.values().filter_map(Out::pending_deadline).min()
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct TimerState {
+    deadline: Option<Instant>,
+    notify_now: bool,
+}
+
+impl TimerState {
+    fn update(&mut self, deadline: Option<Instant>, immediate: bool) -> bool {
+        let changed = self.deadline != deadline || (immediate && !self.notify_now);
+        self.deadline = deadline;
+        self.notify_now |= immediate;
+        changed
+    }
+}
+
+struct WakeTimer {
+    state: Mutex<TimerState>,
+    wake: Condvar,
+}
+
+impl WakeTimer {
+    fn start() -> Self {
+        let timer = Self {
+            state: Mutex::new(TimerState::default()),
+            wake: Condvar::new(),
+        };
+        let _ = thread::Builder::new()
+            .name(String::from("autohide-timer"))
+            .spawn(timer_loop);
+        timer
+    }
+
+    fn schedule(&self, deadline: Option<Instant>, immediate: bool) {
+        let notify = self.state.locked().update(deadline, immediate);
+        if notify {
+            self.wake.notify_one();
+        }
+    }
+}
+
+static TIMER: LazyLock<WakeTimer> = LazyLock::new(WakeTimer::start);
+
+fn timer_loop() {
+    loop {
+        let fire = {
+            let mut state = TIMER.state.locked();
+            loop {
+                if state.notify_now {
+                    state.notify_now = false;
+                    break true;
+                }
+                if let Some(deadline) = state.deadline {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        state.deadline = None;
+                        break true;
+                    }
+                    let wait = deadline.saturating_duration_since(now);
+                    let (next, _) = TIMER
+                        .wake
+                        .wait_timeout(state, wait)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state = next;
+                } else {
+                    state = TIMER
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                }
+            }
+        };
+
+        if fire {
+            drop(Wakes::write());
+        }
+    }
 }
 
 static OUT: Mutex<Option<Outs>> = Mutex::new(None);
@@ -193,42 +287,45 @@ pub fn out(monitor: &str, idle: bool, forced: bool, now: Instant) -> (f32, bool)
 
     let config = config::get();
 
-    let mut outs = OUT.locked();
+    let (step, earliest) = {
+        let mut outs = OUT.locked();
 
-    if !(config.island_placement().autohide || forced) {
-        // forgets this output, not the others, which may be hiding for lack of a Rest to show
-        if let Some(outs) = outs.as_mut() {
-            outs.by.remove(monitor);
+        if !(config.island_placement().autohide || forced) {
+            // forgets this output, not the others, which may be hiding for lack of a Rest to show
+            let earliest = if let Some(outs) = outs.as_mut() {
+                outs.by.remove(monitor);
+                outs.earliest_deadline()
+            } else {
+                None
+            };
+            drop(outs);
+            if earliest.is_some() {
+                TIMER.schedule(earliest, false);
+            }
+            return (1.0, false);
         }
 
-        return (1.0, false);
-    }
+        let outs = outs.get_or_insert_with(Outs::default);
 
-    let outs = outs.get_or_insert_with(Outs::default);
+        let step = outs
+            .by
+            .entry(monitor.to_owned())
+            .or_insert_with(|| Out::new(config.island.motion))
+            .step(
+                idle,
+                now,
+                config.island.motion,
+                config.island.damping,
+                config.animation_speed,
+            );
+        let earliest = outs.earliest_deadline();
+        (step, earliest)
+    };
 
-    let step = outs
-        .by
-        .entry(monitor.to_owned())
-        .or_insert_with(|| Out::new(config.island.motion))
-        .step(
-            idle,
-            now,
-            config.island.motion,
-            config.island.damping,
-            config.animation_speed,
-        );
-
-    // an Island no longer idle by then draws once more, for nothing
-    if let Some(wake) = step.wake {
-        thread::spawn(move || {
-            thread::sleep(wake.saturating_duration_since(Instant::now()));
-            drop(Wakes::write());
-        });
-    }
-
-    // what hangs from it, drawn before this, follows from now; the Island draws once more
-    if step.slides {
-        thread::spawn(|| drop(Wakes::write()));
+    // Always drop OUT before signalling the timer worker. Re-arming on `earliest` guarantees
+    // an early frame/sleep wakeup before `since + DELAY` or `since + REVEAL_DWELL` cannot stall.
+    if earliest.is_some() || step.slides {
+        TIMER.schedule(earliest, step.slides);
     }
 
     (step.out, step.moving)
@@ -473,6 +570,59 @@ mod tests {
             prev = step.out;
         }
         assert!(prev <= 0.01);
+    }
+
+    #[test]
+    fn early_wakeup_before_delay_or_dwell_keeps_pending_deadline_for_rearming() {
+        let t0 = Instant::now();
+        let mut out = Out::new(Mode::Spring);
+
+        let first = out.step(true, t0, Mode::Spring, 0.82, 100);
+        assert_eq!(first.wake, Some(t0 + DELAY));
+        assert_eq!(out.pending_deadline(), Some(t0 + DELAY));
+
+        // Simulate an early wakeup 1ms before DELAY elapses.
+        let early = t0 + DELAY - Duration::from_millis(1);
+        let premature = out.step(true, early, Mode::Spring, 0.82, 100);
+        assert!(!premature.slides);
+        assert_eq!(premature.wake, None);
+        assert_eq!(
+            out.pending_deadline(),
+            Some(t0 + DELAY),
+            "pending hide deadline must remain armed after a premature wakeup"
+        );
+
+        let mut timer = TimerState::default();
+        assert!(timer.update(out.pending_deadline(), false));
+        // Timer fires early and clears its deadline; next frame re-arms it.
+        timer.deadline = None;
+        assert!(timer.update(out.pending_deadline(), false));
+        assert_eq!(timer.deadline, Some(t0 + DELAY));
+
+        // Once DELAY elapses, hide begins and pending_deadline clears.
+        let hide = out.step(true, t0 + DELAY, Mode::Spring, 0.82, 100);
+        assert!(hide.slides);
+        assert_eq!(out.pending_deadline(), None);
+
+        // Settle hidden, then verify premature wakeup during REVEAL_DWELL also stays armed.
+        let hidden_at = t0 + DELAY + Duration::from_secs(2);
+        let _ = out.step(true, hidden_at, Mode::Spring, 0.82, 100);
+
+        let touch = hidden_at + Duration::from_millis(20);
+        let _ = out.step(false, touch, Mode::Spring, 0.82, 100);
+        assert_eq!(out.pending_deadline(), Some(touch + REVEAL_DWELL));
+
+        let early_dwell = touch + REVEAL_DWELL - Duration::from_millis(1);
+        let _ = out.step(false, early_dwell, Mode::Spring, 0.82, 100);
+        assert_eq!(
+            out.pending_deadline(),
+            Some(touch + REVEAL_DWELL),
+            "pending reveal dwell deadline must remain armed after a premature wakeup"
+        );
+
+        let revealed = out.step(false, touch + REVEAL_DWELL, Mode::Spring, 0.82, 100);
+        assert!(revealed.slides);
+        assert_eq!(out.pending_deadline(), None);
     }
 
     #[test]
