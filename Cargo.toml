@@ -61,7 +61,7 @@ simd-adler32 = "0.3"
 png = "0.18"
 zune-jpeg = "0.5"
 # the shots of an animated wallpaper, read in pure Rust: the GIF decoder
-gif = "0.14"
+gif = { version = "0.14", default-features = false, features = ["std"] }
 # calloop already builds it; src/clock.rs's timerfd, signals, terminal mode, evdev ioctls and
 # recovery's process lifetime, IPC peer and descriptor operations, with no hand-kept ABI
 rustix = { version = "1", default-features = false, features = ["std", "fs", "time", "process", "event", "net", "stdio"] }
@@ -88,12 +88,26 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
-# the shipped binary: thin LTO across the crates, one codegen unit, and no symbols left in it.
-# The cost is build time only; frames are drawn by the same code.
+# the shipped binary: size-optimised with fat LTO, one codegen unit, and no symbols left in it.
+# Hot CPU rendering/encoding crates stay at opt-level = 3 so frame pacing is unaffected;
+# panic stays "unwind" because runtime/lock/workers rely on catch_unwind panic guards.
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
 strip = true
+
+[profile.release.package.vello]
+opt-level = 3
+
+[profile.release.package.vello_encoding]
+opt-level = 3
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.kanade-lock]
+opt-level = 3
 
 # paints the lock screen on the CPU, too slow unoptimised for niri's second
 [profile.dev.package.kanade-lock]
