@@ -100,9 +100,32 @@ impl Gestures {
 struct Swipe {
     x: f64,
     y: f64,
+    time: u32,
+    velocity: (f64, f64),
 }
 
 impl Swipe {
+    fn update(&mut self, time: u32, dx: f64, dy: f64) {
+        self.x += dx;
+        self.y += dy;
+        // Wayland timestamps wrap every 2^32 milliseconds.
+        let dt = time.wrapping_sub(self.time);
+        self.time = time;
+        self.velocity = if (1..=80).contains(&dt) {
+            let dt = f64::from(dt);
+            let smooth = |old: f64, delta: f64| old + (delta - old * dt) / (dt + 16.);
+            (smooth(self.velocity.0, dx), smooth(self.velocity.1, dy))
+        } else {
+            (0., 0.)
+        };
+    }
+
+    fn release(&mut self, time: u32) {
+        let weight = (1.0 - f64::from(time.wrapping_sub(self.time)) / 80.).max(0.);
+        self.velocity.0 *= weight;
+        self.velocity.1 *= weight;
+    }
+
     fn event(&self, cancelled: bool, has_window: bool) -> (&'static str, f64, f64) {
         (
             self.finish(cancelled || !has_window)
@@ -113,17 +136,22 @@ impl Swipe {
     }
 
     fn finish(&self, cancelled: bool) -> Option<&'static str> {
-        if cancelled {
+        if cancelled || !self.x.is_finite() || !self.y.is_finite() {
             return None;
         }
         let (x, y) = (self.x.abs(), self.y.abs());
-        if x >= 60.0 && x >= 1.5 * y {
+        // Project 40 ms ahead. Require deliberate travel even for a fast flick.
+        let commits = |distance: f64, speed: f64| {
+            distance.abs() >= 36.
+                && distance.abs() + (speed * distance.signum() * 40.).clamp(-24., 24.) >= 60.
+        };
+        if x >= 1.5 * y && commits(self.x, self.velocity.0) {
             Some(if self.x < 0.0 {
                 "swipe-left"
             } else {
                 "swipe-right"
             })
-        } else if y >= 60.0 && y >= 1.5 * x {
+        } else if y >= 1.5 * x && commits(self.y, self.velocity.1) {
             Some(if self.y < 0.0 {
                 "swipe-up"
             } else {
@@ -151,28 +179,41 @@ impl Dispatch<ZwpPointerGestureSwipeV1, ()> for WaylandState {
         }
         match event {
             Event::Begin {
-                surface, fingers, ..
+                surface,
+                fingers,
+                time,
+                ..
             } => {
                 state.cancel_dwell_timer();
                 state.gestures.drop_swipe();
                 state.gestures.swipe = (fingers == 3
                     && state.gestures.buttons == 0
                     && state.window(&surface).is_some())
-                .then(|| (surface, Swipe::default()));
+                .then(|| {
+                    (
+                        surface,
+                        Swipe {
+                            time,
+                            ..Default::default()
+                        },
+                    )
+                });
             }
-            Event::Update { dx, dy, .. } => {
+            Event::Update { time, dx, dy, .. } => {
                 if let Some((_, swipe)) = &mut state.gestures.swipe {
-                    swipe.x += dx;
-                    swipe.y += dy;
+                    swipe.update(time, dx, dy);
                     if let Some(handler) = HANDLER.get() {
                         handler("swipe", swipe.x, swipe.y);
                     }
                 }
             }
-            Event::End { cancelled, .. } => {
-                if let Some((surface, swipe)) = state.gestures.swipe.take()
+            Event::End {
+                time, cancelled, ..
+            } => {
+                if let Some((surface, mut swipe)) = state.gestures.swipe.take()
                     && let Some(handler) = HANDLER.get()
                 {
+                    swipe.release(time);
                     let (name, x, y) =
                         swipe.event(cancelled != 0, state.window(&surface).is_some());
                     handler(name, x, y);
@@ -266,25 +307,64 @@ mod tests {
             (59., 0., None),
             (80., 75., None),
         ] {
-            assert_eq!(Swipe { x, y }.finish(false), expected);
-            assert_eq!(Swipe { x, y }.finish(true), None);
+            let swipe = Swipe {
+                x,
+                y,
+                ..Default::default()
+            };
+            assert_eq!(swipe.finish(false), expected);
+            assert_eq!(swipe.finish(true), None);
         }
     }
 
     #[test]
+    fn flick_requires_recent_motion_and_reversal_can_cancel() {
+        let mut swipe = Swipe {
+            time: u32::MAX - 7,
+            ..Default::default()
+        };
+        swipe.update(8, 0., -30.);
+        assert_eq!(swipe.finish(false), None);
+        swipe.update(24, 0., -12.);
+        swipe.release(28);
+        assert_eq!(swipe.finish(false), Some("swipe-up"));
+        assert_eq!(swipe.finish(true), None);
+        swipe.release(120);
+        assert_eq!(swipe.finish(false), None);
+        swipe.update(200, 0., -40.);
+        swipe.update(216, 0., 20.);
+        assert_eq!(swipe.finish(false), None);
+        swipe.release(310);
+        assert_eq!(swipe.finish(false), Some("swipe-up"));
+    }
+
+    #[test]
     fn a_swipe_reports_its_delta_and_cancels_without_a_direction() {
-        let swipe = Swipe { x: 70., y: -20. };
+        let swipe = Swipe {
+            x: 70.,
+            y: -20.,
+            ..Default::default()
+        };
         assert_eq!(swipe.event(false, true), ("swipe-right", 70., -20.));
         assert_eq!(swipe.event(true, true), ("swipe-cancel", 70., -20.));
         assert_eq!(
-            Swipe { x: 59., y: 0. }.event(false, true),
+            Swipe {
+                x: 59.,
+                y: 0.,
+                ..Default::default()
+            }
+            .event(false, true),
             ("swipe-cancel", 59., 0.)
         );
     }
 
     #[test]
     fn a_swipe_ending_after_its_window_disappears_cancels_the_preview() {
-        let swipe = Swipe { x: 70., y: -20. };
+        let swipe = Swipe {
+            x: 70.,
+            y: -20.,
+            ..Default::default()
+        };
         assert_eq!(swipe.event(false, false), ("swipe-cancel", 70., -20.));
     }
 
