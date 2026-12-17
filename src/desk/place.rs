@@ -12,7 +12,7 @@
 //! The state is the `Places` Service, read by the Desk's windows and written by the handles' pointer
 //! handlers; the worker that keeps a place clears it when the file refused it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::thread;
 
 use kanade_runtime::service::Service;
@@ -122,12 +122,20 @@ impl Moving {
 #[derive(Debug, Default, PartialEq)]
 pub struct Places {
     moving: BTreeMap<String, Moving>,
+    pending: BTreeSet<String>,
+    history: BTreeMap<String, VecDeque<Undo>>,
 
     // the outputs whose pointer is on a handle, so the window asks for the keyboard before the press
     // that takes hold, as the notes card does
     over: BTreeSet<String>,
     // Escape cancels the whole gesture, including motion before the button comes up.
     cancelled: BTreeSet<String>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Undo {
+    restore: Vec<settings::file::Entry>,
+    expected: Vec<settings::file::Entry>,
 }
 
 impl Service for Places {
@@ -139,6 +147,61 @@ impl Service for Places {
 }
 
 impl Places {
+    fn saved(&mut self, monitor: &str, replaced: Vec<settings::file::Replaced>) {
+        self.pending.remove(monitor);
+        let (restore, expected): (Vec<_>, Vec<_>) = replaced
+            .into_iter()
+            .filter(|entry| entry.was != entry.now)
+            .map(|entry| ((entry.path.clone(), entry.was), (entry.path, entry.now)))
+            .unzip();
+        if !restore.is_empty() {
+            let history = self.history.entry(monitor.to_owned()).or_default();
+            if history.len() == 32 {
+                history.pop_front();
+            }
+            history.push_back(Undo { restore, expected });
+        }
+    }
+
+    fn can_undo(&self, monitor: &str) -> bool {
+        !self.pending.contains(monitor)
+            && !self.moving(monitor).is_some_and(|at| at.held)
+            && self.history.get(monitor).is_some_and(|h| !h.is_empty())
+    }
+
+    fn begin_undo(&mut self, monitor: &str) -> Option<Undo> {
+        if !self.can_undo(monitor) {
+            return None;
+        }
+        let undo = self.history.get_mut(monitor)?.pop_back()?;
+        self.pending.insert(monitor.to_owned());
+        Some(undo)
+    }
+
+    fn finish_undo(
+        &mut self,
+        monitor: &str,
+        undo: Undo,
+        result: Result<Vec<settings::file::Replaced>, settings::file::Refusal>,
+    ) {
+        self.pending.remove(monitor);
+        match result {
+            Ok(_) => self.back(monitor),
+            Err(error) => {
+                eprintln!(
+                    "kanade: cannot undo Desk placement on {monitor}: {}",
+                    error.why
+                );
+                if !error.stale {
+                    self.history
+                        .entry(monitor.to_owned())
+                        .or_default()
+                        .push_back(undo);
+                }
+            }
+        }
+    }
+
     fn moving(&self, monitor: &str) -> Option<&Moving> {
         self.moving.get(monitor)
     }
@@ -158,7 +221,10 @@ impl Places {
         room: Room<'_>,
         point: Point,
     ) {
-        if self.cancelled.contains(monitor) || self.key_preview(monitor) {
+        if self.pending.contains(monitor)
+            || self.cancelled.contains(monitor)
+            || self.key_preview(monitor)
+        {
             return;
         }
         let held = self
@@ -189,7 +255,12 @@ impl Places {
         };
         let delta = (point.x - press.x, point.y - press.y);
         let bounds = at.bounds();
-        let (target, guides) = room.align(bounds, delta);
+        let (target, guides) = if at.followers.is_empty() {
+            room.align(bounds, delta)
+        } else {
+            let members = std::iter::once(at.from).chain(at.followers.iter().map(|m| m.from));
+            room.align_group(bounds, delta, members)
+        };
         let to = if at.followers.is_empty() {
             target
         } else {
@@ -209,7 +280,7 @@ impl Places {
     }
 
     fn step(&mut self, monitor: &str, member: Member, room: Room<'_>, delta: (f32, f32)) {
-        if self.cancelled.contains(monitor) {
+        if self.pending.contains(monitor) || self.cancelled.contains(monitor) {
             return;
         }
         if let Some(at) = self.moving.get_mut(monitor).filter(|at| at.held) {
@@ -360,8 +431,8 @@ pub(super) struct Guides {
 // Compare the moving edges with each other face's edges, and centers with centers.
 // During resize only the edge under the pointer can move.
 fn alignment(
-    start: f32,
-    end: f32,
+    (start, end): (f32, f32),
+    members: impl Iterator<Item = (f32, f32)> + Clone,
     change: f32,
     fixed_start: Option<bool>,
     length: f32,
@@ -380,15 +451,17 @@ fn alignment(
     let bounds = (inset(length), length - inset(length));
     for (low, high) in std::iter::once(bounds).chain(peers) {
         let middle = (low + high) / 2.0;
-        if fixed_start.is_none() {
-            consider((start + end) / 2.0, middle);
-        }
-        for target in [low, high, middle] {
-            if fixed_start != Some(true) {
-                consider(start, target);
+        for (start, end) in std::iter::once((start, end)).chain(members.clone()) {
+            if fixed_start.is_none() {
+                consider((start + end) / 2.0, middle);
             }
-            if fixed_start != Some(false) {
-                consider(end, target);
+            for target in [low, high, middle] {
+                if fixed_start != Some(true) {
+                    consider(start, target);
+                }
+                if fixed_start != Some(false) {
+                    consider(end, target);
+                }
             }
         }
     }
@@ -406,9 +479,18 @@ fn alignment(
 
 impl Room<'_> {
     fn align(self, from: Rect, delta: (f32, f32)) -> (Rect, Guides) {
+        self.align_group(from, delta, std::iter::empty())
+    }
+
+    fn align_group(
+        self,
+        from: Rect,
+        delta: (f32, f32),
+        members: impl Iterator<Item = Rect> + Clone,
+    ) -> (Rect, Guides) {
         let (dx, x) = alignment(
-            from.x,
-            from.right(),
+            (from.x, from.right()),
+            members.clone().map(|r| (r.x, r.right())),
             delta.0,
             self.resize.map(|(corner, _)| corner.left()),
             self.output.0,
@@ -416,8 +498,8 @@ impl Room<'_> {
             self.peers.iter().map(|r| (r.x, r.right())),
         );
         let (dy, y) = alignment(
-            from.y,
-            from.bottom(),
+            (from.y, from.bottom()),
+            members.map(|r| (r.y, r.bottom())),
             delta.1,
             self.resize.map(|(corner, _)| corner.top()),
             self.output.1,
@@ -430,16 +512,27 @@ impl Room<'_> {
         };
         let to = clear(candidate, self.island, self.output);
         // Size limits and Island avoidance take priority. Never draw a missed guide.
-        let matches = |a: f32, b: f32, line: f32| {
-            [a, b, (a + b) / 2.0]
-                .into_iter()
-                .any(|v| (v - line).abs() < 0.01)
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        let (aligned_x, aligned_y) = match self.resize {
+            None => (close(to.x, from.x + dx), close(to.y, from.y + dy)),
+            Some((fixed, _)) => (
+                if fixed.left() {
+                    close(to.right(), from.right() + dx)
+                } else {
+                    close(to.x, from.x + dx)
+                },
+                if fixed.top() {
+                    close(to.bottom(), from.bottom() + dy)
+                } else {
+                    close(to.y, from.y + dy)
+                },
+            ),
         };
         (
             to,
             Guides {
-                x: x.filter(|&v| matches(to.x, to.right(), v)),
-                y: y.filter(|&v| matches(to.y, to.bottom(), v)),
+                x: x.filter(|_| aligned_x),
+                y: y.filter(|_| aligned_y),
             },
         )
     }
@@ -698,18 +791,39 @@ fn finish(monitor: &str, released: bool) {
             places.back(monitor);
             return;
         }
+        places.pending.insert(monitor.to_owned());
         let at = places.moving(monitor).unwrap();
         (at.clone(), at.edits(monitor))
     };
     let name = monitor.to_owned();
-    thread::spawn(move || {
-        if let Err(error) = settings::file::set_all(edits, &[]) {
+    thread::spawn(move || match settings::file::set_all(edits, &[]) {
+        Ok(replaced) => Places::write().saved(&name, replaced),
+        Err(error) => {
             eprintln!("kanade: cannot move Desk faces on {name}: {}", error.why);
             let mut places = Places::write();
+            places.pending.remove(&name);
             if places.moving(&name) == Some(&snapshot) {
                 places.back(&name);
             }
         }
+    });
+}
+
+pub(super) fn can_undo(monitor: &str) -> bool {
+    Places::read().can_undo(monitor)
+}
+
+pub(super) fn undo(monitor: &str) {
+    if !Monitors::read().has(monitor) {
+        return;
+    }
+    let Some(undo) = Places::write().begin_undo(monitor) else {
+        return;
+    };
+    let name = monitor.to_owned();
+    thread::spawn(move || {
+        let result = settings::file::set_all(undo.restore.clone(), &undo.expected);
+        Places::write().finish_undo(&name, undo, result);
     });
 }
 
@@ -782,6 +896,96 @@ mod tests {
     const WIDTH: f32 = 420.0;
     const MONITOR: &str = "eDP-1";
     const OTHER: &str = "HDMI-A-1";
+
+    #[test]
+    fn undo_guards_the_whole_group_and_retries_only_transient_errors() {
+        let mut places = Places::default();
+        let from = boxes(Corner::TopLeft)[0];
+        let now = Some(kept(Rect { x: 230.0, ..from }).value());
+        let old = Some(kept(from).value());
+        let change = |monitor: &str, face: &str, was| settings::file::Replaced {
+            path: ["output", monitor, "desk", "place", face]
+                .map(str::to_owned)
+                .to_vec(),
+            was,
+            now: now.clone(),
+        };
+        places.saved(MONITOR, vec![change(MONITOR, "clock", now.clone())]);
+        assert!(!places.can_undo(MONITOR));
+        places.saved(
+            MONITOR,
+            vec![
+                change(MONITOR, "clock", None),
+                change(MONITOR, "notes", old.clone()),
+            ],
+        );
+        places.saved(OTHER, vec![change(OTHER, "clock", None)]);
+        for stale in [false, true] {
+            let undo = places.begin_undo(MONITOR).unwrap();
+            assert!(!places.can_undo(MONITOR));
+            assert!(places.can_undo(OTHER));
+            assert_eq!(undo.restore.len(), 2);
+            assert_eq!(undo.restore[0].1, None);
+            assert_eq!(undo.restore[1].1, old);
+            assert_eq!(undo.expected.len(), 2);
+            assert!(
+                undo.expected
+                    .iter()
+                    .all(|(path, value)| path[1] == MONITOR && *value == now)
+            );
+            places.finish_undo(
+                MONITOR,
+                undo,
+                Err(settings::file::Refusal {
+                    stale,
+                    why: "test".into(),
+                }),
+            );
+            assert_eq!(places.can_undo(MONITOR), !stale);
+        }
+        let undo = places.begin_undo(OTHER).unwrap();
+        places.finish_undo(OTHER, undo, Ok(Vec::new()));
+        assert!(!places.can_undo(OTHER));
+        assert!(places.pending.is_empty());
+    }
+
+    #[test]
+    fn group_snaps_an_interior_edge_without_drifting_after_redraw() {
+        let mut places = Places::default();
+        let from = Rect {
+            x: 100.0,
+            y: 100.0,
+            width: WIDTH,
+            height: 150.0,
+        };
+        let peer = Rect { x: 650.0, ..from };
+        let members = [Member {
+            face: "notes",
+            from: peer,
+            stored: None,
+        }];
+        let targets = [Rect {
+            x: 700.0,
+            y: 500.0,
+            width: 300.0,
+            ..from
+        }];
+        let room = Room {
+            members: &members,
+            peers: &targets,
+            ..room(None)
+        };
+        for x in [0.0, 45.0, 47.0] {
+            let drawn = at(&places, MONITOR, "clock", None, from, OUTPUT);
+            places.drag(MONITOR, "clock", drawn, None, room, Point { x, y: 0.0 });
+        }
+        assert_eq!(
+            places.guides(MONITOR, "clock", None).unwrap().x,
+            Some(700.0)
+        );
+        assert_eq!(at(&places, MONITOR, "clock", None, from, OUTPUT).x, 150.0);
+        assert_eq!(at(&places, MONITOR, "notes", None, peer, OUTPUT).x, 700.0);
+    }
 
     #[test]
     fn keyboard_resize_snaps_cancels_and_commits_the_next_preview() {
