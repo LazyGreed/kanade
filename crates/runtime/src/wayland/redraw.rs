@@ -53,8 +53,21 @@ fn force_gpu() -> bool {
     *FORCE_GPU.get_or_init(|| force_gpu_from_env(std::env::var_os("KANADE_FORCE_GPU").as_deref()))
 }
 
-fn should_use_cpu(commands: &[Command], force_gpu: bool) -> bool {
-    !force_gpu && cpu::can_render(commands)
+// Surfaces whose drawn command bounding box exceeds ~724x724 physical pixels (e.g. full-monitor
+// screenshot selection overlays at 2M-8M px) route to Gpu for 120-144Hz zero-lag interaction,
+// while resting/peeking Island (even on a 1384x1144 canvas), Dock, Banners, and OSD stay on
+// CpuBackend (0 MiB GPU GEM).
+const CPU_MAX_DRAWN_PIXELS: u64 = 524_288;
+
+fn should_use_cpu(
+    commands: &[Command],
+    buffer_width: u32,
+    buffer_height: u32,
+    force_gpu: bool,
+) -> bool {
+    !force_gpu
+        && cpu::can_render(commands)
+        && cpu::drawn_physical_pixels(commands, buffer_width, buffer_height) <= CPU_MAX_DRAWN_PIXELS
 }
 
 pub(super) enum Clear {
@@ -403,8 +416,9 @@ impl OpenWindow {
         }
 
         let was_hidden = self.hidden_size.take().is_some();
+        let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
 
-        if should_use_cpu(&commands, force_gpu()) {
+        if should_use_cpu(&commands, buffer_width, buffer_height, force_gpu()) {
             // Flicker-free Gpu -> Cpu handoff: retire Vulkan WSI (VkSwapchainKHR + VkSurfaceKHR)
             // without committing an intermediate 1x1 buffer, then atomically commit the new wl_shm buffer.
             let retired_gpu = if let Some(gpu) = self.gpu.take() {
@@ -415,7 +429,6 @@ impl OpenWindow {
                 false
             };
 
-            let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
             let cpu = self.cpu.get_or_insert_with(CpuBackend::new);
             if was_hidden || retired_gpu {
                 cpu.invalidate();
@@ -436,8 +449,6 @@ impl OpenWindow {
                 }
             }
         }
-
-        let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
 
         // Flicker-free Cpu -> Gpu handoff: keep the last wl_shm buffer displayed while Gpu
         // initializes and presents the first dmabuf, then drop the CPU shm pool immediately.
@@ -593,8 +604,8 @@ mod tests {
             transform: Transform::IDENTITY,
             color: Color::WHITE,
         }];
-        assert!(should_use_cpu(&ui_commands, false));
-        assert!(!should_use_cpu(&ui_commands, true));
+        assert!(should_use_cpu(&ui_commands, 200, 100, false));
+        assert!(!should_use_cpu(&ui_commands, 200, 100, true));
 
         let img = Arc::new(Bitmap::empty());
         let transition_img =
@@ -608,8 +619,8 @@ mod tests {
             radius: Corners::default(),
             transform: Transform::IDENTITY,
         }];
-        assert!(!should_use_cpu(&transition_commands, false));
-        assert!(!should_use_cpu(&transition_commands, true));
+        assert!(!should_use_cpu(&transition_commands, 1920, 1080, false));
+        assert!(!should_use_cpu(&transition_commands, 1920, 1080, true));
 
         let custom_shader = vec![Command::Shader {
             shader: PathBuf::from("/nonexistent/custom_user_shader.wgsl"),
@@ -618,7 +629,37 @@ mod tests {
             path: None,
             transform: Transform::IDENTITY,
         }];
-        assert!(!should_use_cpu(&custom_shader, false));
+        assert!(!should_use_cpu(&custom_shader, 200, 200, false));
+    }
+
+    #[test]
+    fn cpu_routing_routes_large_drawn_overlays_to_gpu_and_keeps_island_pills_on_cpu() {
+        // Full-monitor 1920x1080 screenshot selection scrim draws 2.07M physical pixels -> GPU.
+        let screenshot_overlay = vec![Command::Rectangle {
+            area: Area::new(0.0, 0.0, 1920.0, 1080.0),
+            radius: Corners::default(),
+            transform: Transform::IDENTITY,
+            color: Color::rgba(0, 0, 0, 128),
+        }];
+        assert!(!should_use_cpu(&screenshot_overlay, 1920, 1080, false));
+
+        // 1384x1144 Island canvas (2x scale) drawing a 400x76 logical media peek pill (~122k px) -> CPU.
+        let media_peek = vec![Command::Rectangle {
+            area: Area::new(146.0, 8.0, 400.0, 76.0),
+            radius: Corners::from(24.0),
+            transform: Transform::from_scale(2.0, 2.0),
+            color: Color::rgba(24, 24, 28, 220),
+        }];
+        assert!(should_use_cpu(&media_peek, 1384, 1144, false));
+
+        // Dock bar (500x68 logical at 2x = 136k px) -> CPU.
+        let dock_bar = vec![Command::Rectangle {
+            area: Area::new(0.0, 0.0, 500.0, 68.0),
+            radius: Corners::from(18.0),
+            transform: Transform::from_scale(2.0, 2.0),
+            color: Color::rgba(24, 24, 28, 220),
+        }];
+        assert!(should_use_cpu(&dock_bar, 1000, 136, false));
     }
 
     #[test]
