@@ -16,7 +16,9 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
     handle
         .insert_source(source, |_, _, state| {
             if crate::memory::take_trim() {
-                state.release_gpu_spares();
+                for gpu in state.window_gpus() {
+                    gpu.release_spares();
+                }
                 crate::memory::trim_caches();
                 crate::memory::defer_pool_release(|deadline| {
                     pool_timer(&state.loop_handle, deadline)
@@ -59,9 +61,13 @@ fn pool_timer(
 ) -> crate::memory::PoolTimer {
     let timer = Timer::from_deadline(deadline);
     let token = handle
-        .insert_source(timer, |_, _, _| {
+        .insert_source(timer, |_, _, state| {
             if let Some(deadline) = crate::memory::pool_timeout(Instant::now()) {
                 return TimeoutAction::ToInstant(deadline);
+            }
+            // Closing redraws can refill the caches after the visit wake.
+            for gpu in state.window_gpus() {
+                gpu.release_idle_resources();
             }
             crate::graphics::release_pool();
             crate::allocator::trim_heap();
