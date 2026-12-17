@@ -120,6 +120,7 @@ pub(crate) struct Snapshot {
     pub casting: bool,
     pub battery: Option<u8>,
     pub charging: bool,
+    pub weather: Option<&'static str>,
     pub workspace_name: Option<String>,
     pub workspace_index: Option<u32>,
     pub time: Option<DayTime>,
@@ -211,7 +212,15 @@ impl Rules {
             || self
                 .workflows
                 .iter()
-                .any(|rule| matches!(rule.when, Trigger::Time(..)))
+                .flat_map(Workflow::triggers)
+                .any(|trigger| matches!(trigger, Trigger::Time(..) | Trigger::Weather(_)))
+    }
+
+    pub(crate) fn uses_weather(&self) -> bool {
+        self.workflows
+            .iter()
+            .flat_map(Workflow::triggers)
+            .any(|trigger| matches!(trigger, Trigger::Weather(_)))
     }
 
     pub(crate) fn enabled(&self) -> bool {
@@ -228,9 +237,9 @@ impl Rules {
         self.select(now).map(Action::profile).or_else(|| {
             self.workflows
                 .iter()
-                .filter(|rule| rule.when.matches(now))
-                .min_by_key(|rule| rule.priority)
-                .map(|rule| rule.action.resolve(now))
+                .filter_map(|rule| Some((rule.priority, rule.choose(now)?)))
+                .min_by_key(|(priority, _)| *priority)
+                .map(|(_, action)| action.resolve(now))
         })
     }
 
@@ -302,6 +311,7 @@ enum Power {
     Saver,
     Performance,
     Adaptive,
+    Dynamic,
 }
 
 impl Action {
@@ -321,6 +331,7 @@ impl Action {
                 Some(Power::Saver) => "saver",
                 Some(Power::Performance) => "performance",
                 Some(Power::Adaptive) => "adaptive",
+                Some(Power::Dynamic) => "dynamic",
             },
         ]
     }
@@ -338,6 +349,7 @@ impl Action {
             Some("saver") => Some(Power::Saver),
             Some("performance") => Some(Power::Performance),
             Some("adaptive") => Some(Power::Adaptive),
+            Some("dynamic") => Some(Power::Dynamic),
             _ => {
                 return Err(io::Error::other(
                     "Expected a profile, corner style and power mode, in that order",
@@ -359,7 +371,13 @@ impl Action {
     }
 
     fn resolve(mut self, now: &Snapshot) -> Self {
-        if self.power == Some(Power::Adaptive) {
+        if self.power == Some(Power::Dynamic) {
+            self.power = match now.battery {
+                Some(0..=20) => Some(Power::Saver),
+                _ if now.fullscreen || now.casting => Some(Power::Performance),
+                _ => None,
+            };
+        } else if self.power == Some(Power::Adaptive) {
             self.power = now.battery.map(|pct| {
                 if pct <= 20 {
                     Power::Saver
@@ -403,46 +421,13 @@ enum Trigger {
     Time(DayTime, DayTime),
     Battery(u8),
     Charging,
+    Weather(&'static str),
 }
+
+pub(crate) const WEATHER: &[&str] = &["clear", "cloudy", "fog", "rain", "snow", "storm"];
 
 impl Trigger {
-    fn matches(&self, now: &Snapshot) -> bool {
-        match self {
-            Self::Workspace(name) => now.workspace_name.as_ref() == Some(name),
-            Self::Index(n) => now.workspace_index == Some(*n),
-            Self::App(id) => now.app.as_ref() == Some(id),
-            Self::Time(start, end) => now.time.is_some_and(|t| in_window(*start, *end, t)),
-            Self::Battery(limit) => now.battery.is_some_and(|pct| pct <= *limit),
-            Self::Charging => now.charging,
-        }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct Workflow {
-    when: Trigger,
-    action: Action,
-    priority: Priority,
-}
-
-impl Workflow {
-    #[cfg(test)]
-    fn new(kind: &str, value: &str, action: &str) -> io::Result<Self> {
-        Self::build(kind, value, Action::parse([action])?, "normal")
-    }
-
-    pub(crate) fn build(
-        kind: &str,
-        value: &str,
-        action: Action,
-        priority: &str,
-    ) -> io::Result<Self> {
-        let priority = match priority {
-            "high" => Priority::High,
-            "normal" => Priority::Normal,
-            "low" => Priority::Low,
-            _ => return Err(io::Error::other("Unknown priority")),
-        };
+    fn parse(kind: &str, value: &str) -> io::Result<Self> {
         let when =
             match kind {
                 "workspace" | "app" => {
@@ -484,25 +469,125 @@ impl Workflow {
                         || io::Error::other("Enter a battery percentage from 0 to 100"),
                     )?)
                 }
+                "weather" => Trigger::Weather(
+                    WEATHER
+                        .iter()
+                        .copied()
+                        .find(|&key| key == value)
+                        .ok_or_else(|| io::Error::other("Unknown weather condition"))?,
+                ),
                 "charging" if value.is_empty() => Trigger::Charging,
                 _ => return Err(io::Error::other("Invalid automation trigger or value")),
             };
-        Ok(Self {
-            when,
-            action,
-            priority,
-        })
+        Ok(when)
     }
 
-    pub(crate) fn fields(&self) -> (&'static str, String, Action, &'static str) {
-        let (kind, value) = match &self.when {
+    fn fields(&self) -> (&'static str, String) {
+        match self {
             Trigger::Workspace(s) => ("workspace", s.clone()),
             Trigger::App(s) => ("app", s.clone()),
             Trigger::Index(n) => ("index", n.to_string()),
             Trigger::Time(s, e) => ("time", format!("{s}-{e}")),
             Trigger::Battery(n) => ("battery", n.to_string()),
             Trigger::Charging => ("charging", String::new()),
+            Trigger::Weather(key) => ("weather", (*key).into()),
+        }
+    }
+
+    fn matches(&self, now: &Snapshot) -> bool {
+        match self {
+            Self::Workspace(name) => now.workspace_name.as_ref() == Some(name),
+            Self::Index(n) => now.workspace_index == Some(*n),
+            Self::App(id) => now.app.as_ref() == Some(id),
+            Self::Time(start, end) => now.time.is_some_and(|t| in_window(*start, *end, t)),
+            Self::Battery(limit) => now.battery.is_some_and(|pct| pct <= *limit),
+            Self::Charging => now.charging,
+            Self::Weather(key) => now.weather == Some(*key),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Workflow {
+    when: Trigger,
+    condition: Option<Trigger>,
+    otherwise: Option<Action>,
+    action: Action,
+    priority: Priority,
+}
+
+impl Workflow {
+    #[cfg(test)]
+    fn new(kind: &str, value: &str, action: &str) -> io::Result<Self> {
+        Self::build(kind, value, Action::parse([action])?, "normal")
+    }
+
+    pub(crate) fn build(
+        kind: &str,
+        value: &str,
+        action: Action,
+        priority: &str,
+    ) -> io::Result<Self> {
+        let priority = match priority {
+            "high" => Priority::High,
+            "normal" => Priority::Normal,
+            "low" => Priority::Low,
+            _ => return Err(io::Error::other("Unknown priority")),
         };
+        Ok(Self {
+            when: Trigger::parse(kind, value)?,
+            condition: None,
+            otherwise: None,
+            action,
+            priority,
+        })
+    }
+
+    fn triggers(&self) -> impl Iterator<Item = &Trigger> {
+        std::iter::once(&self.when).chain(self.condition.iter())
+    }
+
+    fn choose(&self, now: &Snapshot) -> Option<Action> {
+        if !self.when.matches(now) {
+            return None;
+        }
+        if let Some(condition) = &self.condition {
+            // An unavailable sensor is not evidence for the opposite branch.
+            match condition {
+                Trigger::Weather(_) if now.weather.is_none() => return None,
+                Trigger::Time(..) if now.time.is_none() => return None,
+                Trigger::Battery(_) | Trigger::Charging
+                    if now.battery.is_none() && !now.charging =>
+                {
+                    return None;
+                }
+                _ => {}
+            }
+            if !condition.matches(now) {
+                return self.otherwise;
+            }
+        }
+        Some(self.action)
+    }
+
+    pub(crate) fn branch(
+        mut self,
+        kind: &str,
+        value: &str,
+        otherwise: Option<Action>,
+    ) -> io::Result<Self> {
+        self.condition = Some(Trigger::parse(kind, value)?);
+        self.otherwise = otherwise;
+        Ok(self)
+    }
+
+    pub(crate) fn branch_fields(&self) -> Option<(&'static str, String, Option<Action>)> {
+        let (kind, value) = self.condition.as_ref()?.fields();
+        Some((kind, value, self.otherwise))
+    }
+
+    pub(crate) fn fields(&self) -> (&'static str, String, Action, &'static str) {
+        let (kind, value) = self.when.fields();
         (
             kind,
             value,
@@ -558,6 +643,11 @@ impl WorkflowFile {
             when: String,
             value: String,
             action: Steps,
+            #[serde(rename = "if")]
+            condition: Option<String>,
+            if_value: Option<String>,
+            #[serde(rename = "else")]
+            otherwise: Option<Steps>,
             priority: Option<String>,
         }
         #[derive(Deserialize)]
@@ -572,16 +662,23 @@ impl WorkflowFile {
             .rule
             .into_iter()
             .map(|e| {
-                let action = match e.action {
+                let parse = |steps| match steps {
                     Steps::One(key) => Action::parse([key.as_str()]),
                     Steps::Many(keys) => Action::parse(keys.iter().map(String::as_str)),
-                }?;
-                Workflow::build(
+                };
+                let rule = Workflow::build(
                     &e.when,
                     &e.value,
-                    action,
+                    parse(e.action)?,
                     e.priority.as_deref().unwrap_or("normal"),
-                )
+                )?;
+                match (e.condition, e.if_value, e.otherwise) {
+                    (None, None, None) => Ok(rule),
+                    (Some(kind), Some(value), otherwise) => {
+                        rule.branch(&kind, &value, otherwise.map(parse).transpose()?)
+                    }
+                    _ => Err(io::Error::other("Use if and if_value together before else")),
+                }
             })
             .collect::<io::Result<_>>()?;
         Ok(Self {
@@ -618,21 +715,41 @@ impl WorkflowFile {
                 tables.len() - 1
             });
             let table = tables.get_mut(i).unwrap();
-            let steps: Vec<_> = action
-                .steps()
-                .into_iter()
-                .filter(|s| *s != "keep")
-                .collect();
-            let actions = match steps.as_slice() {
-                [one] => value(*one),
-                _ => value(steps.into_iter().collect::<toml_edit::Array>()),
+            let encode = |action: Action| {
+                let steps: Vec<_> = action
+                    .steps()
+                    .into_iter()
+                    .filter(|s| *s != "keep")
+                    .collect();
+                match steps.as_slice() {
+                    [one] => value(*one),
+                    _ => value(steps.into_iter().collect::<toml_edit::Array>()),
+                }
             };
+            let branch = rule.branch_fields();
             for (key, mut item) in [
                 ("when", value(when)),
                 ("value", value(arg.as_str())),
-                ("action", actions),
+                ("action", encode(action)),
+                (
+                    "if",
+                    branch
+                        .as_ref()
+                        .map_or(Item::None, |(kind, _, _)| value(*kind)),
+                ),
+                (
+                    "if_value",
+                    branch
+                        .as_ref()
+                        .map_or(Item::None, |(_, arg, _)| value(arg.as_str())),
+                ),
+                ("else", rule.otherwise.map_or(Item::None, encode)),
                 ("priority", value(priority)),
             ] {
+                if item.is_none() {
+                    table.remove(key);
+                    continue;
+                }
                 if key == "priority" && priority == "normal" && !table.contains_key(key) {
                     continue;
                 }
@@ -887,9 +1004,76 @@ mod tests {
     }
 
     #[test]
+    fn branches_stay_within_event_and_skip_missing_weather() {
+        let file = WorkflowFile::parse(
+            r#"
+            [[rule]]
+            when = "time"
+            value = "22:00-07:00"
+            if = "weather"
+            if_value = "rain"
+            action = ["notebook", "dynamic"]
+            else = "glass"
+            [[rule]]
+            when = "app"
+            value = "editor"
+            action = "studio"
+        "#
+            .into(),
+        )
+        .unwrap();
+        let rules = Rules {
+            workflows: file.rules,
+            ..Rules::default()
+        };
+        assert!(rules.timed() && rules.uses_weather());
+        let mut now = Snapshot {
+            app: Some("editor".into()),
+            time: Some(DayTime::parse("00:01").unwrap()),
+            ..Snapshot::default()
+        };
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Studio)));
+        now.weather = Some("clear");
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Glass)));
+        now.weather = Some("rain");
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Notebook)));
+        now.fullscreen = true;
+        assert_eq!(rules.action(&now).unwrap().power, Some(Power::Performance));
+        now.battery = Some(20);
+        assert_eq!(rules.action(&now).unwrap().power, Some(Power::Saver));
+        now.time = Some(DayTime::parse("07:00").unwrap());
+        assert_eq!(rules.action(&now), Some(Action::profile(Profile::Studio)));
+    }
+
+    #[test]
+    fn conditional_time_arms_clock_and_false_without_else_yields() {
+        let rule = Workflow::new("app", "editor", "glass")
+            .unwrap()
+            .branch("time", "08:00-12:00", None)
+            .unwrap();
+        let rules = Rules {
+            workflows: vec![rule],
+            ..Rules::default()
+        };
+        assert!(rules.timed());
+        assert!(!rules.uses_weather());
+        let now = Snapshot {
+            app: Some("editor".into()),
+            time: Some(DayTime::parse("12:00").unwrap()),
+            ..Snapshot::default()
+        };
+        assert_eq!(rules.action(&now), None);
+    }
+
+    #[test]
     fn invalid_or_executable_workflows_are_rejected() {
         for fields in [
             "action=[]",
+            "action='studio'\nelse='glass'",
+            "action='studio'\nif='charging'",
+            "action='studio'\nif_value='rain'",
+            "action='studio'\nif='weather'\nif_value='unknown'",
+            "action='studio'\nif='weather'\nif_value='rain'\nelse=['exec']",
             "action=['studio','exec']",
             "action=['studio','glass']",
             "action=['saver','square']",
@@ -937,7 +1121,21 @@ mod tests {
             "low",
         )
         .unwrap();
-        let edited = first.save(&path, Some(0), Some(time.clone())).unwrap();
+        let branched = time
+            .clone()
+            .branch(
+                "weather",
+                "snow",
+                Some(Action::parse(["glass", "dynamic"]).unwrap()),
+            )
+            .unwrap();
+        let saved = first.save(&path, Some(0), Some(branched.clone())).unwrap();
+        assert_eq!(
+            WorkflowFile::load(&path).unwrap().rules[0].branch_fields(),
+            branched.branch_fields()
+        );
+        let edited = saved.save(&path, Some(0), Some(time.clone())).unwrap();
+        assert!(edited.rules[0].branch_fields().is_none());
         let loaded = WorkflowFile::load(&path).unwrap();
         assert_eq!(loaded.rules[0].fields(), time.fields());
         assert!(first.save(&path, Some(0), None).is_err());
