@@ -79,6 +79,10 @@ impl WaylandState {
             ui_scale,
 
             frame_requested: false,
+            presentation: self
+                .presentation
+                .clone()
+                .map(super::presentation::Presentation::new),
             last_frame: None,
             frame_clock: crate::clock::FrameClock::new(),
             reads: Reads::default(),
