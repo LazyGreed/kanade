@@ -48,19 +48,21 @@ def difference(before, after, tolerance):
     return mask, mask.histogram()[255] / (mask.width * mask.height)
 
 
-def compare(args):
+def compare(args, scale, folder):
     failed = 0
     for case in CASES + (AUDIT_CASES if args.audit else []):
-        name = '-'.join(case) + '.png'
+        name = folder / ('-'.join(case) + '.png')
         try:
             with (
                 Image.open(args.baseline / name, formats=['PNG']) as before,
                 Image.open(args.actual / name, formats=['PNG']) as after,
             ):
+                if args.scales and case[0] == 'audit' and before.size != mode(scale):
+                    raise ValueError(f'expected baseline size {mode(scale)}, got {before.size}')
                 mask, ratio = difference(before.convert('RGB'), after.convert('RGB'), args.tolerance)
             if ratio > args.max_changed:
-                args.diffs.mkdir(parents=True, exist_ok=True)
-                path = args.diffs / ('diff-' + name)
+                path = args.diffs / folder / ('diff-' + name.name)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 mask.save(path)
                 raise ValueError(f'{ratio:.3%} changed, limit {args.max_changed:.3%}, mask {path}')
             print(f'PASS {name} {ratio:.3%} changed')
@@ -70,18 +72,35 @@ def compare(args):
     return int(bool(failed))
 
 
-def frame(env):
-    data = sp.check_output(['grim', '-t', 'ppm', '-'], env=env, timeout=10)
-    return Image.open(BytesIO(data)).convert('RGB')
+def mode(scale):
+    return int(1280 * scale), int(720 * scale)
 
 
-def settled(env, case, output):
+def configure_output(home, scale):
+    config = home / 'compositor.conf'
+    width, height = mode(scale)
+    defaults = config.read_text()
+    original = 'output * mode 1280x720'
+    if original not in defaults:
+        raise RuntimeError('missing Sway output mode in smoke config')
+    config.write_text(defaults.replace(original, f'output * mode {width}x{height} scale {scale:g}'))
+
+
+def frame(env, scale, *, native=False):
+    data = sp.check_output(['grim', '-s', f'{scale:g}', '-t', 'ppm', '-'], env=env, timeout=10)
+    image = Image.open(BytesIO(data)).convert('RGB')
+    if image.size != mode(scale):
+        raise RuntimeError(f'unexpected frame size {image.size} at scale {scale:g}')
+    return image if native or scale == 1 else image.resize(mode(1), Image.Resampling.NEAREST)
+
+
+def settled(env, case, output, scale):
     previous = None
     deadline = time.monotonic() + 12
     problem = 'frames did not settle'
     while time.monotonic() < deadline:
         time.sleep(0.15)
-        image = frame(env)
+        image = frame(env, scale)
         try:
             crop = smoke['compare'](image, *case)
         except ValueError as error:
@@ -125,7 +144,7 @@ def audit_visible(surface, tree):
                (target != 'pad' or n.get('label') == surface.title()) for n in nodes)
 
 
-def audit(env, cli, tone, output, stack):
+def audit(env, cli, tone, output, stack, scale):
     desktop = previous_page = None
     for surface in AUDIT:
         path = output / f'audit-{tone}-{surface}.png'
@@ -151,11 +170,12 @@ def audit(env, cli, tone, output, stack):
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             time.sleep(0.2)
-            image = frame(env)
+            image = frame(env, scale, native=True)
             try:
                 if surface == 'desktop':
+                    logical = image.resize(mode(1), Image.Resampling.NEAREST)
                     for region in ('island', 'dock'):
-                        smoke['compare'](image, 'mono', tone, region)
+                        smoke['compare'](logical, 'mono', tone, region)
                 else:
                     if not audit_visible(surface, json.loads(cli('ui', 'describe').stdout)):
                         raise ValueError('missing expected UI node')
@@ -212,13 +232,13 @@ def moving(samples):
 PICKER_SECONDS = 2
 
 
-def check_picker(home, env, shell, cli, output):
+def check_picker(home, env, shell, cli, output, scale):
     target = home / 'Pictures/Wallpapers/target.png'
     source = home / 'source.png'
     # The picker always selects the only file in its directory. Set a different
     # background first so the preview and the underlying wallpaper diverge.
     def preview():
-        return frame(env).crop((20, 100, 260, 600))
+        return frame(env, scale).crop((20, 100, 260, 600))
 
     def visible(color):
         image = preview()
@@ -268,13 +288,15 @@ def prepare_audit(env, defaults):
         'weather = false', 'weather = true').replace('wallpaper = false', 'wallpaper = true')
 
 
-def capture(args):
+def capture(args, scale, subdir):
     binary = args.binary.resolve(strict=True)
-    args.output.mkdir(parents=True)
+    output = args.output / subdir
+    output.mkdir(parents=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     with TemporaryDirectory(dir='/tmp', prefix='kanade-visual-') as directory:
         home = Path(directory)
         env = smoke['setup'](home, 'sway')
+        configure_output(home, scale)
         config = home / 'config/kanade/config.toml'
         defaults = config.read_text()
 
@@ -300,7 +322,7 @@ def capture(args):
                                 panel = surface not in ('island', 'dock')
                                 if panel:
                                     cli(surface, 'open')
-                                settled(env, case, args.output / ('-'.join(case) + '.png'))
+                                settled(env, case, output / ('-'.join(case) + '.png'), scale)
                                 if panel:
                                     cli(surface, 'close')
                 if args.audit:
@@ -311,7 +333,7 @@ def capture(args):
                         with service([binary], env) as shell:
                             ready(shell)
                             with ExitStack() as stack:
-                                audit(env, cli, tone, args.output, stack)
+                                audit(env, cli, tone, output, stack, scale)
                 if args.picker:
                     env['KANADE_REDUCED_MOTION'] = '0'
                     folder = home / 'Pictures/Wallpapers'
@@ -324,7 +346,7 @@ def capture(args):
                     # Exercise Sway's background stacking when Kanade starts awww.
                     with service([binary], env) as shell:
                         ready(shell)
-                        check_picker(home, env, shell, cli, args.output)
+                        check_picker(home, env, shell, cli, output, scale)
     return 0
 
 
@@ -345,6 +367,8 @@ def main():
                        help='allowed fraction of changed pixels per crop (default 0.01)')
     check.set_defaults(run=compare)
     for command in (record, check):
+        command.add_argument('--scales', nargs='+', type=float, choices=(1, 1.25, 1.5, 1.75, 2),
+                             help='use one subdirectory per requested output scale')
         command.add_argument('--audit', action='store_true', help='include full-screen dark and light cases')
     args = parser.parse_args()
     if args.run == compare:
@@ -353,7 +377,16 @@ def main():
         if args.baseline.resolve() == args.actual.resolve():
             parser.error('baseline and actual must be different directories')
     try:
-        return args.run(args)
+        if not args.scales:
+            return args.run(args, 1, Path())
+        if len(set(args.scales)) != len(args.scales):
+            parser.error('duplicate output scale')
+        if args.run == capture:
+            args.output.mkdir(parents=True)
+        failed = 0
+        for scale in args.scales:
+            failed |= args.run(args, scale, Path(f'scale-{scale:g}'))
+        return failed
     except (OSError, RuntimeError, sp.SubprocessError) as error:
         sys.exit(f'FAIL {error}')
 

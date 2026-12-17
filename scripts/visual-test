@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Exercise scripts/visual without starting a compositor."""
 
+from io import BytesIO
 from pathlib import Path
+import shutil
 import runpy
 import subprocess as sp
 from tempfile import TemporaryDirectory
@@ -44,6 +46,43 @@ class VisualTest(unittest.TestCase):
         with Image.open(self.diffs / 'diff-mono-dark-dock.png') as mask:
             self.assertEqual(mask.getbbox(), (4, 5, 5, 6))
         self.assertEqual(self.compare('--tolerance', '9', '--max-changed', '0').returncode, 0)
+
+    def test_scaled_comparison(self):
+        for folder in (self.baseline, self.actual):
+            for scale in ('1', '1.25'):
+                subdir = folder / ('scale-' + scale)
+                subdir.mkdir()
+                for image in folder.glob('*.png'):
+                    shutil.copyfile(image, subdir / image.name)
+        options = ('--scales', '1', '1.25')
+        result = self.compare(*options)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('PASS'), 72)
+        Image.new('RGB', (10, 10), 'white').save(self.actual / 'scale-1.25/mono-dark-dock.png')
+        result = self.compare(*options)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL scale-1.25/mono-dark-dock.png', result.stderr)
+        self.assertTrue((self.diffs / 'scale-1.25/diff-mono-dark-dock.png').exists())
+        self.assertEqual(self.compare('--scales', '1', '1.0').returncode, 2)
+        self.assertEqual(self.compare('--scales', '0').returncode, 2)
+        for folder in (self.baseline, self.actual):
+            Image.new('RGB', (1280, 720)).save(folder / 'scale-1.25/audit-dark-desktop.png')
+        result = self.compare('--scales', '1.25', '--audit')
+        self.assertIn('expected baseline size (1600, 900)', result.stderr)
+
+    def test_scaled_capture_keeps_logical_geometry(self):
+        home = self.actual.parent
+        env = visual['smoke']['setup'](home, 'sway')
+        visual['configure_output'](home, 1.25)
+        self.assertIn('output * mode 1600x900 scale 1.25', (home / 'compositor.conf').read_text())
+        data = BytesIO()
+        Image.new('RGB', (1600, 900)).save(data, 'PPM')
+        with patch.object(sp, 'check_output', return_value=data.getvalue()) as grim:
+            self.assertEqual(visual['frame'](env, 1.25).size, (1280, 720))
+            self.assertIn('1.25', grim.call_args.args[0])
+            self.assertEqual(visual['frame'](env, 1.25, native=True).size, (1600, 900))
+            with self.assertRaisesRegex(RuntimeError, 'unexpected frame size'):
+                visual['frame'](env, 2)
 
     def test_invalid_inputs(self):
         (self.actual / 'paper-light-controls.png').unlink()

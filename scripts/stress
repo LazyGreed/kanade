@@ -10,6 +10,7 @@ redraws include attempts that did not submit a frame.
 import argparse
 from contextlib import contextmanager
 import itertools
+import json
 import os
 from pathlib import Path
 import runpy
@@ -155,6 +156,56 @@ def counts(pid):
     return proc_count(pid, 'fd'), proc_count(pid, 'task')
 
 
+def gpu_mib(pid):
+    # Duplicate descriptors can share a DRM client. Client IDs are per device.
+    proc = Path('/proc') / str(pid)
+    clients = {}
+    units = {'B': 1, 'KiB': 1024, 'MiB': 2**20, 'GiB': 2**30}
+    try:
+        for fd in (proc / 'fd').iterdir():
+            try:
+                target = os.readlink(fd)
+            except FileNotFoundError:
+                continue
+            if not target.startswith('/dev/dri/'):
+                continue
+            lines = (proc / 'fdinfo' / fd.name).read_text().splitlines()
+            fields = {key: value.strip() for key, _, value in (line.partition(':') for line in lines)}
+            client = fields.get('drm-client-id')
+            if not client:
+                return None
+            key = fields.get('drm-pdev', target), client
+            if key in clients:
+                continue
+            sizes = []
+            for name, value in fields.items():
+                if name.startswith('drm-total-') and not name.startswith('drm-total-cycles-'):
+                    parts = value.split()
+                    number, unit = (parts[0], 'B') if len(parts) == 1 else parts
+                    if not number.isdecimal() or unit not in units:
+                        return None
+                    sizes.append(int(number) * units[unit])
+            if not sizes:
+                return None
+            clients[key] = sum(sizes)
+    except (OSError, ValueError):
+        return None
+    return sum(clients.values()) / 2**20 if clients else None
+
+
+def gpu_label(value):
+    return 'gpu_mib=unavailable' if value is None else f'gpu_mib={value:.3f}'
+
+
+def check_limit(name, value, limit, pid):
+    if limit is None:
+        return
+    if value is None:
+        raise RuntimeError(f'{name} unavailable for renderer {pid}, check procfs access and driver support')
+    if value > limit:
+        raise RuntimeError(f'{name} {value:.6f} exceeds {limit}')
+
+
 def growth_counts(current, baseline):
     return tuple(end - start if None not in (start, end) else None
                  for end, start in zip(current, baseline))
@@ -188,7 +239,7 @@ def idle(label, pid, log, seconds, expected=None):
     return cpu, rss, rate, identity, resources
 
 
-def stress_rounds(cycle, pid, identity, rounds, every):
+def stress_rounds(cycle, pid, identity, rounds, every, max_late_growth=None, max_late_gpu_growth=None):
     # Compare two in-loop samples before active transitions or final idle.
     start = rounds * 3 // 4
     initial = None
@@ -197,19 +248,24 @@ def stress_rounds(cycle, pid, identity, rounds, every):
         if every is None or (number % every and number not in (start, rounds)):
             continue
         resources = counts(pid)
+        gpu = gpu_mib(pid)
         _, current, _, pages = perf['sample'](pid)
         if current != identity:
             raise RuntimeError('renderer PID changed')
         rss = pages * os.sysconf('SC_PAGE_SIZE') / 2**20
         pairs = number * len(SURFACES)
         print(f'checkpoint rounds={number} open_close_pairs={pairs} rss_mib={rss:.3f} '
-              f'{format_counts(resources)}', flush=True)
+              f'{format_counts(resources)} {gpu_label(gpu)}', flush=True)
         if number == start:
-            initial = rss, resources
+            initial = rss, resources, gpu
         if number == rounds and initial is not None:
+            gpu_growth = None if None in (gpu, initial[2]) else gpu - initial[2]
             print(f'late_growth from_pairs={start * len(SURFACES)} to_pairs={pairs} '
                   f'rss_mib={rss-initial[0]:+.3f} '
-                  f'{format_counts(growth_counts(resources, initial[1]), signed=True)}', flush=True)
+                  f'{format_counts(growth_counts(resources, initial[1]), signed=True)} '
+                  f'{gpu_label(gpu_growth)}', flush=True)
+            check_limit('late_growth', rss - initial[0], max_late_growth, pid)
+            check_limit('late_gpu_growth', gpu_growth, max_late_gpu_growth, pid)
 
 
 def renderer(status, expected=None):
@@ -220,6 +276,12 @@ def renderer(status, expected=None):
     if expected is not None and expected != pid:
         raise RuntimeError(f'renderer restarted ({expected} -> {pid})')
     return pid
+
+
+def profile_ready(outputs, hz, scale):
+    return any(output['name'] == 'STRESS' and output['enabled'] and output.get('scale') == float(scale)
+               and any(mode.get('current') and mode['refresh_mhz'] == hz * 1000
+                       for mode in output['modes']) for output in outputs)
 
 
 def output_cycle(run, layers, binary, profile=None):
@@ -235,7 +297,7 @@ def output_cycle(run, layers, binary, profile=None):
             run(binary, surface, 'close')
         if scale is not None:
             run('umbriel', 'config', 'set', 'output."STRESS".scale', scale)
-            layers(True)
+            layers(True, hz, scale)
     finally:
         run('umbriel', 'output-destroy', 'STRESS')
         layers(False)
@@ -253,7 +315,10 @@ def exercise(args, env, shell, log, login, launched):
         result = sp.run([args.binary, 'status'], env=env, timeout=10, text=True, capture_output=True)
         return result.stdout.splitlines() if result.returncode == 0 else []
 
-    def layers(extra):
+    def layers(extra, hz=None, scale=None):
+        if scale is not None:
+            wait_for(f'STRESS {hz}Hz scale {scale}', lambda: profile_ready(
+                json.loads(run('umbriel', 'outputs', '--json').stdout), hz, scale), shell)
         wait_for(f'Kanade layers with STRESS={extra}', lambda: layers_ready(
             run('umbriel', 'layers').stdout, extra), shell)
 
@@ -271,9 +336,12 @@ def exercise(args, env, shell, log, login, launched):
     layers(False)
     cycle()  # Warm renderer caches before measuring growth.
     base_cpu, base_rss, base_rate, identity, baseline = idle('baseline', pid, log, args.seconds)
+    base_gpu = gpu_mib(pid)
+    print(f'baseline {gpu_label(base_gpu)}')
     if args.mixed_outputs:
         print('mixed_outputs controls=120Hz@1.25 calendar=60Hz@1.5')
-    stress_rounds(lambda: cycle(args.mixed_outputs), pid, identity, args.rounds, args.rss_every)
+    stress_rounds(lambda: cycle(args.mixed_outputs), pid, identity, args.rounds, args.rss_every,
+                  args.max_late_growth, args.max_late_gpu_growth)
     time.sleep(1)
     redraws, work = frames(log)
     if not work:
@@ -283,10 +351,13 @@ def exercise(args, env, shell, log, login, launched):
           f'redraws={redraws} submitted={len(work)} p95_work_ms={p95:.3f}')
     gap_p95 = active(run, log, args.binary)
     cpu, rss, rate, _, settled = idle('final', pid, log, args.seconds, identity)
+    gpu = gpu_mib(pid)
+    gpu_growth = None if None in (gpu, base_gpu) else gpu - base_gpu
+    print(f'final {gpu_label(gpu)}')
     deltas = growth_counts(settled, baseline)
     growth = rss - base_rss
     print(f'growth cpu_points={cpu-base_cpu:+.3f} rss_mib={growth:+.3f} '
-          f'redraws_s={rate-base_rate:+.3f} {format_counts(deltas, signed=True)}')
+          f'redraws_s={rate-base_rate:+.3f} {format_counts(deltas, signed=True)} {gpu_label(gpu_growth)}')
     if login is not None:
         held = 'sleep: delay inhibitor held'
         wait_for(held, lambda: held in status(), shell)
@@ -298,14 +369,9 @@ def exercise(args, env, shell, log, login, launched):
     frames(log)
     for name, value in [('cpu', cpu), ('rss', rss), ('growth', growth),
                         ('redraws', rate), ('p95', p95), ('gap_p95', gap_p95),
-                        ('fd_growth', deltas[0]), ('thread_growth', deltas[1])]:
-        limit = getattr(args, 'max_' + name)
-        if limit is None:
-            continue
-        if value is None:
-            raise RuntimeError(f'{name} unavailable for renderer {pid}, check procfs access')
-        if value > limit:
-            raise RuntimeError(f'{name} {value:.6f} exceeds {limit}')
+                        ('fd_growth', deltas[0]), ('thread_growth', deltas[1]),
+                        ('gpu_growth', gpu_growth)]:
+        check_limit(name, value, getattr(args, 'max_' + name), pid)
 
 
 def main():
@@ -315,17 +381,23 @@ def main():
     parser.add_argument('--mixed-outputs', action='store_true',
                         help='alternate 120/60 Hz and 1.25/1.5 scale, removing the output with controls or calendar open')
     parser.add_argument('--rss-every', type=int, metavar='N',
-                        help='sample RSS, file descriptors and threads every N rounds and at 75%% and 100%% of the run')
+                        help='sample RSS, GPU allocations, file descriptors and threads every N rounds and at 75%% and 100%% of the run')
     for name in ('fd', 'thread'):
         parser.add_argument(f'--max-{name}-growth', type=int, metavar='COUNT',
                             help=f'maximum {name} count increase from warm baseline to final idle')
     parser.add_argument('--seconds', type=int, default=5, help='seconds per idle sample')
     for name, unit in [('cpu', 'PERCENT'), ('rss', 'MIB'), ('growth', 'MIB'),
+                       ('gpu-growth', 'MIB'), ('late-growth', 'MIB'), ('late-gpu-growth', 'MIB'),
                        ('redraws', 'PER_SECOND'), ('p95', 'MS'), ('gap-p95', 'MS')]:
         parser.add_argument('--max-' + name, type=perf['limit'], metavar=unit)
     args = parser.parse_args()
     if min(args.rounds, args.seconds) < 1:
         parser.error('rounds and seconds must be positive')
+    if args.max_late_growth is not None or args.max_late_gpu_growth is not None:
+        if args.rounds < 2:
+            parser.error('late growth requires at least two rounds')
+        if args.rss_every is None:
+            args.rss_every = args.rounds
     if args.rss_every is not None and args.rss_every < 1:
         parser.error('RSS interval must be positive')
     if any(limit is not None and limit < 0 for limit in (args.max_fd_growth, args.max_thread_growth)):
