@@ -183,7 +183,7 @@ impl OpenWindow {
 
         let drawn = trace.then(Instant::now);
 
-        let (presented, hidden_wait) = self.present(frame.renderer);
+        let (presented, hidden_wait) = self.present(frame.renderer, name);
         // A final callback can have the same pixels as its predecessor. Retire
         // burst capacity even when that frame was skipped.
         if !self.frame_requested
@@ -321,7 +321,7 @@ impl OpenWindow {
      * output's scale (not the UI scale, which is in the drawing) goes out with the commit
      * that presenting the frame makes
      */
-    fn present(&mut self, renderer: Renderer) -> (bool, Option<Duration>) {
+    fn present(&mut self, renderer: Renderer, name: &'static str) -> (bool, Option<Duration>) {
         let mut hidden_wait = None;
         let commands = renderer.finish();
 
@@ -357,7 +357,15 @@ impl OpenWindow {
         let surface = self.role.wl_surface().id().as_ptr().cast();
         let gpu = self.gpu.get_or_insert_with(|| Gpu::new(display, surface));
 
-        let submitted = gpu.draw(commands, buffer_width, buffer_height);
+        let submitted = if !commands.is_empty()
+            && let Some(presentation) = &self.presentation
+        {
+            gpu.draw_with_feedback(commands, buffer_width, buffer_height, || {
+                presentation.request(self.role.wl_surface(), &self.qh, name);
+            })
+        } else {
+            gpu.draw(commands, buffer_width, buffer_height)
+        };
         if submitted {
             gpu.finish_spares();
         }
