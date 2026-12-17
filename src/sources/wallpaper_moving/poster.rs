@@ -150,6 +150,7 @@ pub(super) fn decode(path: &Path) -> Result<Vec<u8>, String> {
         let _ = sender.send((read, bytes));
     });
 
+    let started = std::time::Instant::now();
     let decoded = match receiver.recv_timeout(LIMIT) {
         Ok(decoded) => decoded,
         Err(_) => {
@@ -168,9 +169,11 @@ pub(super) fn decode(path: &Path) -> Result<Vec<u8>, String> {
         return Err(String::from("the video's first picture is too large"));
     }
 
-    let status = child.wait();
+    let status = super::within(&mut child, LIMIT.saturating_sub(started.elapsed()), || {
+        false
+    });
 
-    if read.is_err() || !status.is_ok_and(|status| status.success()) || bytes.is_empty() {
+    if read.is_err() || !status.is_some_and(|status| status.success()) || bytes.is_empty() {
         return Err(String::from("the video could not be decoded"));
     }
 

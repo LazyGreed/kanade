@@ -520,8 +520,80 @@ pub(super) fn clear_cache() {
     SHOWN.locked().clear();
 }
 
-// a video's cached poster frame when there is one, else the file itself: a preview must not wait
-// on a decode, so an uncached video shows as one that cannot be decoded
+// Only extract the focused video's poster. Keep at most one decoder and one
+// replaceable request while the user moves through the grid.
+#[derive(Default)]
+struct Poster {
+    wanted: Option<PathBuf>,
+    running: bool,
+    failed: bool,
+}
+
+impl Service for Poster {
+    fn new() -> Self {
+        Self::default()
+    }
+}
+
+impl Poster {
+    fn select(&mut self, wanted: Option<PathBuf>) -> bool {
+        if self.wanted == wanted {
+            return false;
+        }
+        self.wanted = wanted;
+        self.failed = false;
+        if self.running || self.wanted.is_none() {
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    fn finish(&mut self, path: &Path, failed: bool) -> bool {
+        if self.wanted.as_deref().is_some_and(|next| next != path) {
+            return false;
+        }
+        self.running = false;
+        self.failed = self.wanted.is_some() && failed;
+        true
+    }
+}
+
+fn request_poster(path: Option<PathBuf>) {
+    let mut poster = Poster::write();
+    if !poster.select(path) {
+        poster.quiet();
+        return;
+    }
+    poster.quiet();
+    if std::thread::Builder::new()
+        .name("wallpaper-poster".into())
+        .spawn(|| {
+            loop {
+                let path = {
+                    let mut poster = Poster::write();
+                    poster.quiet();
+                    let Some(path) = poster.wanted.clone() else {
+                        poster.running = false;
+                        return;
+                    };
+                    path
+                };
+                let failed = wallpaper_moving::still(&path).is_err();
+                let mut poster = Poster::write();
+                if poster.finish(&path, failed) {
+                    return;
+                }
+                poster.quiet();
+            }
+        })
+        .is_err()
+    {
+        poster.running = false;
+        poster.failed = true;
+    }
+}
+
 fn still_of(path: &Path) -> PathBuf {
     wallpaper_moving::cached_still(path).unwrap_or_else(|| path.to_owned())
 }
@@ -611,6 +683,10 @@ fn sync_preview() {
             Some((m.name.clone(), (x.clamp(0.0, 1.0), y.clamp(0.0, 1.0))))
         }));
     }
+    request_poster(next.values().find_map(|(_, target)| match target {
+        Target::Browse(path) if wallpaper_moving::is_video_name(path) => Some(path.clone()),
+        _ => None,
+    }));
     let mut preview = Preview::write();
     if preview.by == next {
         preview.quiet();
@@ -624,6 +700,7 @@ pub fn start() {
     service::watch::<kanade_runtime::Monitors>(sync_preview);
     service::watch::<IslandService>(sync_preview);
     service::watch::<Pick>(sync_preview);
+    service::watch::<Poster>(sync_preview);
     service::watch::<wallpaper::Shown>(sync_preview);
     service::watch::<crate::sources::fullscreen::Fullscreen>(sync_preview);
     service::watch::<kanade_runtime::Toplevels>(sync_preview);
@@ -671,7 +748,14 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     };
     // Once the layer takes over, never reveal its old source again while the final cover loads.
     let previous = previous.filter(|_| transition.is_none());
-    let (next_shown, path) = resolve_preview(previous, wanted, |path| Image::cover(path).state());
+    let (next_shown, path) = resolve_preview(previous, wanted, |path| {
+        let poster = Poster::read();
+        if poster.running && poster.wanted.as_deref() == Some(path) {
+            ImageState::Loading
+        } else {
+            Image::cover(path).state()
+        }
+    });
 
     {
         let mut shown = SHOWN.locked();
@@ -700,8 +784,15 @@ fn motion_control(monitor: &str) -> bool {
         || Effects::configured(monitor) != Effects::default()
 }
 
+fn display_control(monitor: &str) -> bool {
+    wallpaper_moving::pause_reason().is_none()
+        && (kanade_runtime::Monitors::read().all().len() > 1
+            || wallpaper_moving::display_paused(monitor))
+}
+
 fn search_row(monitor: &str, query: &str) -> Row {
-    const CONTROL: f32 = 176.0;
+    let local_control = motion_control(monitor) && display_control(monitor);
+    let control_width = if local_control { 148.0 } else { 176.0 };
     let mut items = Vec::<Box<dyn Widget>>::new();
     let mut field = width();
     if motion_control(monitor) {
@@ -711,19 +802,38 @@ fn search_row(monitor: &str, query: &str) -> Row {
             Some(Pause::PowerSaver) => ("Paused · Power Saver", true),
             Some(Pause::LowBattery) => ("Paused · Low battery", true),
         };
-        let control = Rectangle::new()
-            .width(CONTROL)
-            .height(FIELD)
-            .radius(theme::panel_radius(FIELD / 2.0))
-            .border(1.0, theme::island().surface_container_high)
-            .align_child(Center, Center)
-            .semantics(|| Semantics::new(Role::Button, label).disabled(automatic))
-            .child(
-                Text::new(label)
-                    .size(theme::text::LABEL_SMALL)
-                    .weight(theme::text::SEMIBOLD)
-                    .color(theme::island().on_surface),
-            );
+        let button = |label: &'static str, automatic: bool| {
+            Rectangle::new()
+                .width(control_width)
+                .height(FIELD)
+                .radius(theme::panel_radius(FIELD / 2.0))
+                .border(1.0, theme::island().surface_container_high)
+                .align_child(Center, Center)
+                .semantics(|| Semantics::new(Role::Button, label).disabled(automatic))
+                .child(
+                    Text::new(label)
+                        .size(theme::text::LABEL_SMALL)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(theme::island().on_surface),
+                )
+        };
+        if local_control {
+            let local = if wallpaper_moving::display_paused(monitor) {
+                "Resume here  Ctrl+D"
+            } else {
+                "Pause here  Ctrl+D"
+            };
+            let name = monitor.to_owned();
+            items.push(Box::new(
+                button(local, false)
+                    .cursor(Cursor::Pointer)
+                    .on_click(super::on_left(move || {
+                        wallpaper_moving::toggle_display(&name)
+                    })),
+            ));
+            field -= control_width + GAP;
+        }
+        let control = button(label, automatic);
         let control = if automatic {
             control
         } else {
@@ -732,7 +842,7 @@ fn search_row(monitor: &str, query: &str) -> Row {
                 .on_click(super::on_left(wallpaper_moving::toggle_pause))
         };
         items.push(Box::new(control));
-        field -= CONTROL + GAP;
+        field -= control_width + GAP;
     }
     items.insert(
         0,
@@ -928,24 +1038,37 @@ fn tile(
     current: bool,
 ) -> Rectangle {
     let (width, height) = (tile_width(), tile_height());
+    let video = wallpaper_moving::is_video_name(path);
+    let poster_failed = video && {
+        let poster = Poster::read();
+        poster.failed && poster.wanted.as_deref() == Some(path)
+    };
     let still = still_of(path);
-    let picture = Image::cover(&still).thumbnail(
-        (width * SCALE).round() as u32,
-        (height * SCALE).round() as u32,
-    );
-
     let tile = Rectangle::new()
         .width(width)
         .height(height)
         .radius(theme::panel_radius(radius::TILE))
         .fill(theme::island().surface_container);
 
-    let tile = match picture.state() {
-        ImageState::Ready => tile.fill(picture),
-        ImageState::Loading => tile,
-        ImageState::Failed => tile
-            .align_child(Center, Center)
-            .child(Icon::Picture.crossed(16.0).opacity(theme::DISABLED)),
+    let tile = if video && still == path && wallpaper_moving::moving(path) {
+        let icon = if poster_failed {
+            Icon::Picture.crossed(16.0).opacity(theme::DISABLED)
+        } else {
+            Icon::Play.on(18.0, theme::island().on_surface)
+        };
+        tile.align_child(Center, Center).child(icon)
+    } else {
+        let picture = Image::cover(&still).thumbnail(
+            (width * SCALE).round() as u32,
+            (height * SCALE).round() as u32,
+        );
+        match picture.state() {
+            ImageState::Ready => tile.fill(picture),
+            ImageState::Loading => tile,
+            ImageState::Failed => tile
+                .align_child(Center, Center)
+                .child(Icon::Picture.crossed(16.0).opacity(theme::DISABLED)),
+        }
     };
 
     let tile = if current {
@@ -969,7 +1092,7 @@ fn tile(
         .cursor(Cursor::Pointer)
         .identity(&path)
         .semantics(|| {
-            Semantics::new(Role::Item, "picture")
+            Semantics::new(Role::Item, if video { "video" } else { "picture" })
                 .content(name(&path))
                 .selected(current)
         })
@@ -1160,6 +1283,12 @@ pub fn key(monitor: &str, key: Key) -> bool {
 
         island.visit()
     };
+
+    if key == Key::Shortcut('d') && motion_control(monitor) && display_control(monitor) {
+        wallpaper_moving::toggle_display(monitor);
+        IslandService::write().attend(monitor, Instant::now());
+        return true;
+    }
 
     if key == Key::Shortcut('m') && motion_control(monitor) {
         if matches!(wallpaper_moving::pause_reason(), None | Some(Pause::Manual)) {
@@ -1441,6 +1570,22 @@ mod tests {
         assert_eq!(click.target(&found), Some(Target::Browse(found[1].clone())));
         click.select(&Press::Shuffle);
         assert_eq!(click.target(&found), Some(Target::Shuffle));
+    }
+
+    #[test]
+    fn poster_worker_skips_stale_failures_and_stops_on_close() {
+        let mut poster = Poster::default();
+        assert!(poster.select(Some("a.mp4".into())));
+        assert!(!poster.select(Some("b.mp4".into())));
+        assert!(!poster.finish(Path::new("a.mp4"), true));
+        assert!(!poster.failed);
+        assert!(poster.finish(Path::new("b.mp4"), true));
+        assert!(poster.failed);
+        assert!(!poster.select(Some("b.mp4".into())));
+        assert!(poster.select(Some("c.mp4".into())));
+        assert!(!poster.select(None));
+        assert!(poster.finish(Path::new("c.mp4"), true));
+        assert!(!poster.running && !poster.failed);
     }
 
     #[test]
