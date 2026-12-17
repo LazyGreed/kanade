@@ -423,8 +423,15 @@ impl BufferSizes {
         let segments = BufferSize::new(1 << 16);
         // 16 * 16 (1 << 8) is one blend spill; scale with target tiles (floor 256 spills, cap 8192 spills = 8 MiB).
         let blend_spill = BufferSize::new(screen_tiles.saturating_mul(256).clamp(1 << 16, 1 << 21));
-        // every tile starts with 64, and a command list grows from there
-        let ptcl = BufferSize::new(screen_tiles.saturating_mul(256).max(1 << 17));
+        // every tile starts with 64 u32s (PTCL_INITIAL_ALLOC), plus 1 << 17 u32s (~512 KiB) of
+        // command-list overflow headroom, capped at 1 << 22 u32s (16 MiB) so 4K uses ~8.4 MiB
+        // instead of 31.6 MiB and huge/pathological dimensions never allocate unboundedly
+        let ptcl = BufferSize::new(
+            screen_tiles
+                .saturating_mul(64)
+                .saturating_add(1 << 17)
+                .clamp(1 << 17, 1 << 22),
+        );
         Self {
             path_reduced,
             path_reduced2,
@@ -512,11 +519,28 @@ mod tests {
     }
 
     #[test]
+    fn ptcl_scales_with_initial_tile_headers_and_caps_safely() {
+        let layout = Layout::new();
+
+        // Small bar (1920x32 -> 240 tiles): 240 * 64 + (1 << 17)
+        let bar = RenderConfig::new(&layout, 1920, 32, &peniko::Color::BLACK);
+        assert_eq!(bar.buffer_sizes.ptcl.len(), 240 * 64 + (1 << 17));
+
+        // 4K display (3840x2160 -> 32400 tiles): 32400 * 64 + (1 << 17) = ~8.4 MiB (well below 31.6 MiB)
+        let uhd = RenderConfig::new(&layout, 3840, 2160, &peniko::Color::BLACK);
+        let uhd_len = 32_400 * 64 + (1 << 17);
+        assert_eq!(uhd.buffer_sizes.ptcl.len(), uhd_len);
+        assert!(uhd.buffer_sizes.ptcl.len() >= 32_400 * 64);
+        assert!(uhd.buffer_sizes.ptcl.size_in_bytes() < 9 * 1024 * 1024);
+    }
+
+    #[test]
     fn pathological_target_dimensions_do_not_overflow() {
         let layout = Layout::new();
         let huge = RenderConfig::new(&layout, u32::MAX, u32::MAX, &peniko::Color::BLACK);
         assert_eq!(huge.buffer_sizes.blend_spill.len(), 1 << 21);
+        assert_eq!(huge.buffer_sizes.ptcl.len(), 1 << 22);
         assert!(huge.buffer_sizes.tiles.size_in_bytes() > 0);
-        assert!(huge.buffer_sizes.ptcl.size_in_bytes() > 0);
+        assert_eq!(huge.buffer_sizes.ptcl.size_in_bytes(), (1 << 22) * 4);
     }
 }

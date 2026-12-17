@@ -9,8 +9,8 @@ use super::{Gpu, texture};
 // then a group canvas if it fits. Independent quotas prevent per-pass eviction churn.
 const MAX_SPARE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SPARE_SCRATCH: usize = 4;
-// Between animations keep at most one HD canvas and small scratch buckets.
-const SETTLED_BYTES: u64 = 8 * 1024 * 1024;
+// Between animations keep at most 2 MiB of spare canvas + scratch per settled window.
+const SETTLED_BYTES: u64 = 2 * 1024 * 1024;
 
 fn settled_budget(canvas: u64) -> (usize, u64) {
     let keep = usize::from(canvas > 0 && canvas <= SETTLED_BYTES);
@@ -193,12 +193,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settled_frames_keep_at_most_one_canvas_and_eight_mib_per_window() {
+    fn settled_frames_keep_at_most_one_canvas_and_two_mib_per_window() {
+        let bar = bytes(1920, 48);
+        let panel = bytes(600, 600);
         let hd = bytes(1920, 1080);
-        assert_eq!(settled_budget(hd), (1, SETTLED_BYTES - hd));
+        assert_eq!(settled_budget(bar), (1, bar));
+        assert_eq!(settled_budget(panel), (1, SETTLED_BYTES - panel));
         assert_eq!(settled_budget(SETTLED_BYTES), (1, 0));
         assert_eq!(settled_budget(SETTLED_BYTES + 1), (0, SETTLED_BYTES));
-        for size in [0, 1, hd, SETTLED_BYTES, SETTLED_BYTES + 1, u64::MAX] {
+        assert_eq!(settled_budget(hd), (0, SETTLED_BYTES));
+        for size in [0, 1, bar, panel, hd, SETTLED_BYTES, SETTLED_BYTES + 1, u64::MAX] {
             let (count, scratch) = settled_budget(size);
             assert!(count <= 1);
             assert!(count as u64 * size + scratch <= SETTLED_BYTES);

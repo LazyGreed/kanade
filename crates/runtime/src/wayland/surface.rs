@@ -26,7 +26,7 @@ use super::{
     effect::Blur,
     hidden::HiddenBuffers,
     layer::{self, Settings},
-    redraw::Clear,
+    redraw::{Clear, PrebuiltView},
 };
 
 // one surface on screen, with everything it needs to draw and take input
@@ -176,46 +176,64 @@ pub enum Content {
 impl OpenWindow {
     // a size of 0 leaves the choice to the window, which then keeps the size it asked for
     pub fn resize(&mut self, width: u32, height: u32) {
-        let visible = match &self.role {
-            Role::Layer { settings, .. } => {
-                let ui = self.ui_scale;
-                crate::clock::set(self.frame_clock.probe_now(Instant::now()));
-                let (content, reads) =
-                    frame::run_view(|| self.view.run(), width as f32 / ui, height as f32 / ui);
-                crate::clock::clear();
-                self.reads = reads;
-                let visible = self.shown(&content);
-                if !visible {
-                    if self.configured.is_none() {
-                        self.configured = Some((1, 1));
-                        if matches!(self.clear_to_hidden(), Clear::Gpu) {
-                            crate::graphics::after_frame();
-                        }
-                        self.width = 0;
-                        self.height = 0;
-                        return;
-                    }
+        let resolved = configured_size(true, self.asked_size(), (width, height))
+            .expect("visible configured_size always returns Some");
 
-                    if settings.visible {
-                        self.update_surface(&content);
+        let prebuilt = if let Role::Layer { settings, .. } = &self.role {
+            let was_visible = settings.visible;
+            let started = Instant::now();
+            let ui = self.ui_scale;
+            let unconfigured = resolved.0 == 0 || resolved.1 == 0;
+            let target = crate::timing::sample(
+                &mut self.frame_clock,
+                started,
+                unconfigured,
+                self.frame_requested,
+            );
+            crate::clock::set(target);
+            let (content, reads) = frame::run_view(
+                || self.view.run(),
+                resolved.0 as f32 / ui,
+                resolved.1 as f32 / ui,
+            );
+            let viewed = crate::timing::enabled().then(Instant::now);
+            let visible = self.shown(&content);
+            if !visible {
+                self.frame_clock.reset();
+                crate::clock::clear();
+                crate::animation::moving::take();
+                self.reads = reads;
+                if self.configured.is_none() {
+                    self.configured = Some((1, 1));
+                    if matches!(self.clear_to_hidden(), Clear::Gpu) {
+                        self.after_frame();
                     }
+                    self.width = 0;
+                    self.height = 0;
                     return;
                 }
-                true
+
+                if was_visible {
+                    self.update_surface(&content);
+                }
+                return;
             }
-
-            Role::Normal { .. } => true,
+            Some(PrebuiltView {
+                started,
+                target,
+                viewed,
+                content,
+                reads,
+            })
+        } else {
+            None
         };
 
-        let Some((width, height)) = configured_size(visible, self.asked_size(), (width, height))
-        else {
-            return;
-        };
-
+        let (width, height) = resolved;
         self.configured = Some((width, height));
         self.width = width;
         self.height = height;
-        self.redraw();
+        self.redraw_with(prebuilt);
     }
 
     fn asked_size(&self) -> (u32, u32) {
