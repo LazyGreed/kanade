@@ -177,6 +177,11 @@ fn luciole_colors(scheme: &Scheme, tone: Tone) -> io::Result<String> {
 
 fn luciole_shape(path: &Path, theme: Option<(&Scheme, Tone)>) -> io::Result<()> {
     let config = |scale: &str| {
+        format!(
+            "# {HEADER} (generated scale {scale})\n[browser]\ncolor_scheme = \"auto\"\ncorner_radius_scale = {scale}\n"
+        )
+    };
+    let legacy = |scale: &str| {
         format!("# {HEADER} (generated scale {scale})\n[browser]\ncorner_radius_scale = {scale}\n")
     };
     // The original scale distinguishes a user edit from a generated preset.
@@ -184,7 +189,7 @@ fn luciole_shape(path: &Path, theme: Option<(&Scheme, Tone)>) -> io::Result<()> 
     if let Some(text) = &current
         && !["0.0", "0.83", "1.0"]
             .iter()
-            .any(|scale| text == &config(scale))
+            .any(|scale| text == &config(scale) || text == &legacy(scale))
     {
         return Ok(());
     }

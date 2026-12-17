@@ -428,21 +428,35 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     assert_eq!(inodes(), before);
     let base = fs::read_to_string(&config).unwrap();
     let parsed = base.parse::<toml::Table>().unwrap();
+    assert_eq!(parsed["browser"]["color_scheme"].as_str(), Some("auto"));
     assert_eq!(
         parsed["browser"]["corner_radius_scale"].as_float(),
         Some(0.83)
     );
     sync(&root, Themes::default()).unwrap();
     assert!(!config.exists() && !colors.exists() && !browser.exists() && !foot.exists());
+    // Legacy generated config (without color_scheme) is upgraded on sync and removed on disable.
+    fs::write(
+        &config,
+        format!("# {HEADER} (generated scale 0.83)\n[browser]\ncorner_radius_scale = 0.83\n"),
+    )
+    .unwrap();
+    apply(Tone::Dark).unwrap();
+    assert_eq!(fs::read_to_string(&config).unwrap(), base);
+    sync(&root, Themes::default()).unwrap();
+    assert!(!config.exists());
     let mut rounded = scheme.clone();
     rounded.dark.insert("kanade_radius".into(), "12px".into());
     sync(&root, Themes::new(&rounded, Tone::Dark, "")).unwrap();
     let original = fs::read_to_string(&config).unwrap();
     let edited = original.replace("corner_radius_scale = 1.0", "corner_radius_scale = 0.83");
+    let edited_scheme = original.replace("color_scheme = \"auto\"", "color_scheme = \"dark\"");
     assert_ne!(original, edited);
+    assert_ne!(original, edited_scheme);
     for text in [
         edited,
-        format!("# {HEADER}\n[browser]\ncorner_radius_scale = 1.0\n"),
+        edited_scheme,
+        format!("# {HEADER}\n[browser]\ncolor_scheme = \"auto\"\ncorner_radius_scale = 1.0\n"),
         format!("{base}# my change\n"),
         String::from("[browser]\n"),
     ] {

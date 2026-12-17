@@ -60,6 +60,8 @@ pub(super) struct SavedQtConfig {
     pub(super) custom_palette: SavedValue,
     pub(super) style: Option<SavedValue>,
     #[serde(default)]
+    pub(super) standard_dialogs: Option<SavedValue>,
+    #[serde(default)]
     pub(super) icon_theme: Option<SavedValue>,
     #[serde(default)]
     pub(super) cursor_theme: Option<SavedValue>,
