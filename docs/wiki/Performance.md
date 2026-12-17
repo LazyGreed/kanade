@@ -25,7 +25,9 @@ The first line gives p50, p95 and p99 CPU time from redraw start through submiss
 
 Use `--window kanade` for the Island on one output. Multiple outputs can share a namespace. A whole-session log includes startup and idle pauses, so use a single interaction or the stress script's active sample to judge pacing. At 60, 120 and 144 Hz, `work_misses` and `gap_misses` count samples longer than one refresh period. These are comparisons against budgets. They cannot establish the display refresh rate, GPU completion time or dropped frames.
 
-At 240 Hz each refresh takes about 4.17 ms. Pointer motion and drag handlers still receive every event. While a Wayland frame callback is pending, repeated motion over the same target skips redundant layer visibility checks. Hover transitions and service changes still trigger checks.
+At 240 Hz each refresh takes about 4.17 ms. A configured window with no pending callback redraws immediately after handled input and requests a callback with that frame. Further input shares the pending redraw. Callbacks stop once a redraw has no new input or animation.
+
+Pointer motion and drag handlers still receive every event. While a Wayland frame callback is pending, repeated motion over the same target skips redundant layer visibility checks. Hover transitions and service changes still trigger checks.
 
 ## GPU buffer uploads
 
