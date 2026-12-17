@@ -21,7 +21,8 @@ use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, radius};
 use crate::view::rise;
 
-const HEADER: f32 = TARGET;
+const HEADER: f32 = TARGET + 12.0;
+const PREVIEW_WIDTH: f32 = HEADER * 16.0 / 9.0;
 const GAP: f32 = 14.0;
 const BUTTON_WIDTH: f32 = (pad::WIDTH - 3.0 * 8.0) / 4.0; // 4 buttons per row with 8px gap
 
@@ -450,7 +451,7 @@ fn workspace_pill(
 pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let is_umbriel =
         crate::sources::compositor::active() == crate::sources::compositor::Compositor::Umbriel;
-    let (focused, workspaces, maximized) = if is_umbriel {
+    let (focused, workspaces, maximized, niri_stream) = if is_umbriel {
         let umbriel = Umbriel::read();
         (
             umbriel.seen.focused_window.clone(),
@@ -459,6 +460,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
                 umbriel.seen.focused_window.as_ref(),
             ),
             umbriel.seen.focused_maximized,
+            None,
         )
     } else {
         let niri = Niri::read();
@@ -466,6 +468,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             niri.seen.focused_window.clone(),
             relevant_workspaces(&niri.seen.workspaces, niri.seen.focused_window.as_ref()),
             false,
+            Some(niri.stream_id),
         )
     };
 
@@ -510,7 +513,18 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         String::from("Window")
     };
 
-    let mut header_items: Vec<Box<dyn Widget>> = vec![icon_widget];
+    let preview = open
+        .then(|| Windows::focused_preview(focused.id, visit, niri_stream))
+        .flatten();
+    let mut header_items: Vec<Box<dyn Widget>> = vec![match &preview {
+        Some(frame) => Box::new(
+            Rectangle::new()
+                .width(PREVIEW_WIDTH)
+                .height(HEADER)
+                .fill(Image::contain_bitmap(frame.clone())),
+        ),
+        None => icon_widget,
+    }];
     let mut title_items: Vec<Box<dyn Widget>> = vec![Box::new(
         Text::new(&title_text)
             .size(theme::text::BODY)
@@ -534,7 +548,16 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
     let reserve = if show_overview { 114.0 } else { 0.0 };
     header_items.push(Box::new(
         Row::new(title_items)
-            .width(pad::WIDTH - HEADER - 10.0 - reserve)
+            .width(
+                pad::WIDTH
+                    - if preview.is_some() {
+                        PREVIEW_WIDTH
+                    } else {
+                        TARGET
+                    }
+                    - 10.0
+                    - reserve,
+            )
             .gap(8.0)
             .align(Center),
     ));
@@ -606,33 +629,54 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
             .column_width
             .is_some_and(|w| (w - 2.0 / 3.0).abs() < 0.02);
 
+    let width_button = |at: At, label: &str, active: bool, fraction: f32| {
+        let button = button(
+            node(at),
+            label,
+            BUTTON_WIDTH,
+            active,
+            false,
+            ring == Some(at),
+            move || click(at),
+        );
+        let Some(frame) = &preview else {
+            return button;
+        };
+        // Show the same captured frame at each proposed column width without recapturing it.
+        let roles = theme::island();
+        let sample = Rectangle::new()
+            .width(44.0)
+            .height(24.0)
+            .fill(roles.surface)
+            .align_child(Start, Center)
+            .child(
+                Rectangle::new()
+                    .width(44.0 * fraction)
+                    .height(24.0)
+                    .fill(Image::bitmap(frame.clone())),
+            );
+        button.child(
+            Row::new(vec![
+                Box::new(sample),
+                Box::new(
+                    Text::new(label)
+                        .size(theme::text::LABEL_SMALL)
+                        .weight(theme::text::SEMIBOLD)
+                        .color(roles.on_surface),
+                ),
+            ])
+            .align(Center)
+            .gap(6.0),
+        )
+    };
     let row1 = Row::new(vec![
-        Box::new(button(
-            node(At::WidthThird),
-            "⅓",
-            BUTTON_WIDTH,
-            is_third,
-            false,
-            ring == Some(At::WidthThird),
-            || click(At::WidthThird),
-        )),
-        Box::new(button(
-            node(At::WidthHalf),
-            "½",
-            BUTTON_WIDTH,
-            is_half,
-            false,
-            ring == Some(At::WidthHalf),
-            || click(At::WidthHalf),
-        )),
-        Box::new(button(
-            node(At::WidthTwoThirds),
+        Box::new(width_button(At::WidthThird, "⅓", is_third, 1.0 / 3.0)),
+        Box::new(width_button(At::WidthHalf, "½", is_half, 0.5)),
+        Box::new(width_button(
+            At::WidthTwoThirds,
             "⅔",
-            BUTTON_WIDTH,
             is_two_thirds,
-            false,
-            ring == Some(At::WidthTwoThirds),
-            || click(At::WidthTwoThirds),
+            2.0 / 3.0,
         )),
         Box::new(button(
             node(At::WidthPreset),
@@ -685,7 +729,7 @@ pub fn surface(open: bool, visit: u64, held: bool) -> Rectangle {
         header,
         Rectangle::new()
             .width(pad::WIDTH)
-            .height(pad::BODY)
+            .height(pad::BODY - (HEADER - TARGET))
             .align_child(Center, Center)
             .child(body),
     )
