@@ -594,8 +594,8 @@ fn workspace_badge(index: u32, contents: &str, level: f32, x: f32, y: f32) -> Re
         .child(
             Rectangle::new()
                 .width(if contents.is_empty() { 200.0 } else { 320.0 })
-                .clip()
                 .height(40.0)
+                .clip()
                 .radius(theme::radius::ROW)
                 .fill(roles.surface)
                 .opacity(level)
