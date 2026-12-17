@@ -53,7 +53,7 @@ const LONGEST_VERB: usize = 200;
 const GLOW_WIDTH: f32 = 16.0;
 const CORE_WIDTH: f32 = 4.0;
 
-// the runtime commits a swipe at 60 logical pixels; the preview is full by then
+// Full emphasis at the slow-swipe threshold. A flick can finish sooner.
 const SWIPE_COMMIT: f32 = 60.0;
 // how far the preview label follows the finger, as a share of the swipe delta
 const PREVIEW_FOLLOW: f64 = 0.5;
@@ -164,6 +164,8 @@ enum Phase {
         monitor: String,
         index: u32,
         since: Instant,
+        origin: Option<Preview>,
+        committed: bool,
     },
     Preview(Preview),
 }
@@ -197,7 +199,9 @@ struct Fading {
 }
 
 // a workspace swipe still under the fingers, before it settles or reverts
+#[derive(Default)]
 struct Preview {
+    contents: String,
     monitor: String,
     index: u32,
     dx: f64,
@@ -211,6 +215,15 @@ impl Preview {
             self.dx
         } else {
             self.dy
+        }
+    }
+
+    fn offset(&self) -> (f32, f32) {
+        let follow = (self.travel() * PREVIEW_FOLLOW / 44.).tanh() as f32 * 44.;
+        if self.dx.abs() >= self.dy.abs() {
+            (follow, 0.)
+        } else {
+            (0., follow)
         }
     }
 
@@ -372,16 +385,22 @@ fn drawing() -> bool {
 
 // the destination follows the finger while a mapped workspace swipe is under way
 fn swipe(dx: f64, dy: f64) {
-    let target = (!lock::holds())
-        .then(|| workspace_direction(swipe_direction(dx, dy)))
-        .flatten()
-        .and_then(workspace::preview)
-        .map(|(monitor, index)| Preview {
-            monitor,
-            index,
-            dx,
-            dy,
-        });
+    let target = (!lock::holds()
+        && !drawing()
+        && dx.is_finite()
+        && dy.is_finite()
+        && dx.abs().max(dy.abs()) > 0.
+        && dx.abs().max(dy.abs()) >= 1.5 * dx.abs().min(dy.abs()))
+    .then(|| workspace_direction(swipe_direction(dx, dy)))
+    .flatten()
+    .and_then(workspace::preview)
+    .map(|(monitor, index, contents)| Preview {
+        contents,
+        monitor,
+        index,
+        dx,
+        dy,
+    });
     set_preview(target);
 }
 
@@ -391,7 +410,9 @@ fn clear_preview() {
 
 fn set_preview(preview: Option<Preview>) {
     let mut gesture = Gesture::write();
-    if !gesture.phase.update_preview(preview) {
+    if gesture.phase.update_preview(preview) {
+        gesture.ticket += 1;
+    } else {
         gesture.quiet();
     }
 }
@@ -401,20 +422,38 @@ impl Phase {
         match (self, preview) {
             (Phase::Drawing(_), _) => return false,
             (phase, Some(preview)) => *phase = Phase::Preview(preview),
-            (phase @ Phase::Preview(_), None) => *phase = Phase::Idle,
+            (phase @ Phase::Preview(_), None) => {
+                let Phase::Preview(preview) = mem::take(phase) else {
+                    unreachable!()
+                };
+                *phase = Phase::Workspace {
+                    monitor: preview.monitor.clone(),
+                    index: preview.index,
+                    since: Instant::now(),
+                    origin: Some(preview),
+                    committed: false,
+                };
+            }
             _ => return false,
         }
         true
     }
 }
 
-// the switch worker clears a preview it could not settle
-pub(super) fn preview_clear(monitor: &str, index: u32) {
+// New input invalidates older workers, even for the same workspace.
+fn switch_ticket() -> Result<u64, String> {
     let mut gesture = Gesture::write();
-    if matches!(&gesture.phase, Phase::Preview(preview) if preview.monitor == monitor && preview.index == index)
-    {
-        gesture.phase = Phase::Idle;
-    } else {
+    gesture.quiet();
+    if matches!(gesture.phase, Phase::Drawing(_)) {
+        return Err("a gesture is being drawn".into());
+    }
+    gesture.ticket += 1;
+    Ok(gesture.ticket)
+}
+
+fn preview_clear(ticket: u64) {
+    let mut gesture = Gesture::write();
+    if gesture.ticket != ticket || !gesture.phase.update_preview(None) {
         gesture.quiet();
     }
 }
@@ -507,25 +546,23 @@ impl Fading {
 const WORKSPACE_HOLD: Duration = Duration::from_millis(450);
 
 // The switch worker wakes the view once the stationary label can fade.
-fn settle(monitor: String, index: u32) {
+fn settle(ticket: u64, monitor: String, index: u32) {
     let mut gesture = Gesture::write();
-    if matches!(&gesture.phase, Phase::Preview(preview) if preview.monitor == monitor && preview.index == index)
-    {
-        gesture.phase = Phase::Idle;
-    }
-    if lock::holds() {
+    if gesture.ticket != ticket || lock::holds() || matches!(gesture.phase, Phase::Drawing(_)) {
         gesture.quiet();
         return;
     }
-    if matches!(gesture.phase, Phase::Drawing(_)) {
-        gesture.quiet();
-        return;
-    }
+    let origin = match mem::take(&mut gesture.phase) {
+        Phase::Preview(p) if p.monitor == monitor && p.index == index => Some(p),
+        _ => None,
+    };
     let since = Instant::now();
     gesture.phase = Phase::Workspace {
         monitor,
         index,
         since,
+        origin,
+        committed: true,
     };
     drop(gesture);
     thread::sleep(WORKSPACE_HOLD);
@@ -535,7 +572,19 @@ fn settle(monitor: String, index: u32) {
     }
 }
 
-fn workspace_badge(index: u32, level: f32, x: f32, y: f32) -> Rectangle {
+fn remaining(elapsed: Duration, duration: Duration) -> f32 {
+    if elapsed >= duration {
+        return 0.;
+    }
+    (1. - elapsed.as_secs_f32() / duration.as_secs_f32()).powi(3)
+}
+
+fn workspace_badge(index: u32, contents: &str, level: f32, x: f32, y: f32) -> Rectangle {
+    let label = if contents.is_empty() {
+        format!("Workspace {index}")
+    } else {
+        format!("Workspace {index} · {contents}")
+    };
     let roles = theme::island();
     Rectangle::new()
         .width(Parent)
@@ -544,16 +593,17 @@ fn workspace_badge(index: u32, level: f32, x: f32, y: f32) -> Rectangle {
         .align_child(Center, Start)
         .child(
             Rectangle::new()
-                .width(200.0)
+                .width(if contents.is_empty() { 200.0 } else { 320.0 })
                 .height(40.0)
+                .clip()
                 .radius(theme::radius::ROW)
                 .fill(roles.surface)
                 .opacity(level)
                 .translate(x, y)
                 .align_child(Center, Center)
                 .child(
-                    Text::new(format!("Workspace {index}"))
-                        .size(theme::text::TITLE)
+                    Text::new(label)
+                        .size(theme::text::BODY)
                         .weight(theme::text::MEDIUM)
                         .color(roles.on_surface),
                 ),
@@ -578,7 +628,8 @@ fn fade(phase: &mut Phase, stroke: Vec<Point>) {
 fn cancel(only: Option<u64>, why: &str) {
     let mut gesture = Gesture::write();
 
-    if only.is_none() && matches!(gesture.phase, Phase::Preview(_)) {
+    if only.is_none() && !matches!(gesture.phase, Phase::Drawing(_)) {
+        gesture.ticket += 1;
         gesture.phase = Phase::Idle;
         return;
     }
@@ -846,43 +897,59 @@ pub fn window(monitor: &Monitor) -> LayerWindow {
                 monitor: output,
                 index,
                 since,
+                origin,
+                committed,
             } if *output == monitor.name && !lock::holds() => {
                 let elapsed = now.saturating_duration_since(*since);
-                if elapsed < WORKSPACE_HOLD {
-                    return base
-                        .click_through()
-                        .child(workspace_badge(*index, 1.0, 0.0, 0.0));
-                }
-                let elapsed = elapsed - WORKSPACE_HOLD;
-                let fade = fade_length(&config::get());
-                if !reduced && elapsed < fade {
-                    let level = 1.0 - elapsed.as_secs_f32() / fade.as_secs_f32();
-                    request_frame();
-                    return base
-                        .click_through()
-                        .child(workspace_badge(*index, level, 0.0, 0.0));
+                let response = config::get()
+                    .animation_timings()
+                    .surface_change
+                    .min(WORKSPACE_HOLD);
+                let left = if reduced || origin.is_none() {
+                    0.
+                } else {
+                    remaining(elapsed, response)
+                };
+                let level = if !committed {
+                    0.
+                } else if elapsed < WORKSPACE_HOLD {
+                    1.
+                } else if reduced {
+                    0.
+                } else {
+                    remaining(elapsed - WORKSPACE_HOLD, fade_length(&config::get()))
+                };
+                if left > 0. || level > 0. {
+                    if left > 0. || elapsed >= WORKSPACE_HOLD {
+                        request_frame();
+                    }
+                    let (x, y) = origin.as_ref().map(Preview::offset).unwrap_or_default();
+                    let start = origin.as_ref().map_or(1., |p| 0.35 + 0.65 * p.progress());
+                    let contents = origin.as_ref().map_or("", |p| p.contents.as_str());
+                    return base.click_through().child(workspace_badge(
+                        *index,
+                        contents,
+                        level + (start - level) * left,
+                        x * left,
+                        y * left,
+                    ));
                 }
                 None
             }
             Phase::Preview(preview) if preview.monitor == monitor.name && !lock::holds() => {
                 let level = if reduced {
-                    1.0
+                    1.
                 } else {
                     0.35 + 0.65 * preview.progress()
                 };
-                let follow = if reduced {
-                    0.0
-                } else {
-                    (preview.travel() * PREVIEW_FOLLOW) as f32
-                };
-                let (x, y) = if preview.dx.abs() >= preview.dy.abs() {
-                    (follow, 0.0)
-                } else {
-                    (0.0, follow)
-                };
-                return base
-                    .click_through()
-                    .child(workspace_badge(preview.index, level, x, y));
+                let (x, y) = if reduced { (0., 0.) } else { preview.offset() };
+                return base.click_through().child(workspace_badge(
+                    preview.index,
+                    &preview.contents,
+                    level,
+                    x,
+                    y,
+                ));
             }
             Phase::Drawing(drawing) if drawing.monitor == monitor.name => {
                 Some((drawing.stroke.clone(), 1.0, Some(hint(drawing))))
@@ -1043,6 +1110,7 @@ mod tests {
             index: 2,
             dx: 70.,
             dy: 0.,
+            ..Default::default()
         })));
         assert!(!phase.update_preview(None));
         assert!(matches!(
@@ -1062,6 +1130,7 @@ mod tests {
             index: 2,
             dx,
             dy,
+            ..Default::default()
         };
         assert_eq!(swipe_direction(10., 20.), "swipe-down");
         assert_eq!(swipe_direction(-30., 20.), "swipe-left");
@@ -1069,6 +1138,34 @@ mod tests {
         assert_eq!(preview(0., -90.).progress(), 1.0);
         assert_eq!(preview(15., 0.).travel(), 15.0);
         assert_eq!(preview(0., 15.).travel(), 15.0);
+    }
+
+    #[test]
+    fn cancelling_retains_the_pose_and_new_input_interrupts_the_return() {
+        let mut phase = Phase::Preview(Preview {
+            dx: 10000.,
+            ..Default::default()
+        });
+        assert!(phase.update_preview(None));
+        let Phase::Workspace {
+            origin: Some(ref p),
+            committed: false,
+            ..
+        } = phase
+        else {
+            panic!()
+        };
+        assert_eq!(p.offset(), (44., 0.));
+        let duration = Duration::from_millis(180);
+        assert_eq!(super::remaining(Duration::ZERO, duration), 1.);
+        assert_eq!(super::remaining(duration / 2, duration), 0.125);
+        assert_eq!(super::remaining(duration, duration), 0.);
+        assert_eq!(super::remaining(Duration::ZERO, Duration::ZERO), 0.);
+        assert!(phase.update_preview(Some(Preview {
+            dy: -30.,
+            ..Default::default()
+        })));
+        assert!(matches!(phase, Phase::Preview(p) if p.offset().1 < 0.));
     }
 
     #[test]
