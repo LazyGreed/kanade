@@ -1,4 +1,12 @@
-# Animation Studio and Island layout
+# Theme Studio, Animation Studio and Island layout
+
+## Preview materials
+
+Open **Settings → Appearance → Theme Studio** and choose **New theme** or open a theme. Under **Finish and shadows**, change opacity, ambient light, noise or gradient angle. Noise adds grain from 0 to 100%. Ambient light needs wallpaper colors. Set a gradient end color to see the angle. Higher contrast removes grain and gradients and makes the surface opaque.
+
+The first Island shows the global draft. Additional samples show displays whose overrides change its appearance. The preview shows the resolved colors and grain. Actual blur and shadows depend on the compositor.
+
+**Apply** saves the global changes together and keeps display overrides. **Undo** restores the previous settings in one step. **Cancel** discards the draft.
 
 ## Preview motion
 
