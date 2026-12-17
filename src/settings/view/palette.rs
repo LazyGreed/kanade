@@ -352,6 +352,13 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     for error in &errors {
         items.push(Box::new(notice(error, roles.warning)));
     }
+    for name in preview.outputs.keys() {
+        let display = preview.on(name);
+        if display.appearance != *a {
+            let local = previews::StudioPreview::new(&display.appearance);
+            items.push(local.island(&format!("{name} · Display overrides")));
+        }
+    }
     items.extend(wallpaper::controls(a, settings, roles));
     items.extend(style::controls(&preview, settings, roles));
     for &(key, id) in theme_pack::FIELDS {
@@ -609,6 +616,27 @@ mod tests {
     }
 
     #[test]
+    fn material_draft_preserves_display_noise_and_rejects_invalid_grain() {
+        let mut base = crate::config::Config::default();
+        let table = "[appearance]\nnoise=10\n[output.external.appearance]\nnoise=0"
+            .parse()
+            .unwrap();
+        assert!(crate::config::apply_table(&mut base, &table).is_empty());
+        let mut draft = theme_pack::Draft::current(&base);
+        let noise = |n| vec![(path("appearance.noise", None), Some(Value::Integer(n)))];
+        draft.edit(&base, noise(80));
+        let (preview, errors) = draft.preview(&base);
+        assert!(errors.is_empty());
+        assert_eq!(preview.on("internal").appearance.noise, 80);
+        assert_eq!(preview.on("external").appearance.noise, 0);
+        assert_eq!(base.appearance.noise, 10);
+        for invalid in [-1, 101] {
+            draft.edit(&base, noise(invalid));
+            assert!(!draft.preview(&base).1.is_empty());
+        }
+    }
+
+    #[test]
     fn contrast_warns_about_requested_text_even_when_the_preview_repairs_it() {
         let dark = Color::from("#000000");
         let light = Color::from("#ffffff");
@@ -660,6 +688,7 @@ mod tests {
             assert!(ring::has_stop(&format!("field {id}")));
         }
         assert!(ring::has_stop("field Theme font search"));
+        assert!(ring::has_stop("field Theme noise"));
         assert!(ring::has_stop("theme appearance.finish"));
         assert!(ring::has_stop("theme follow wallpaper accent"));
         assert!(ring::has_stop("theme appearance.shape"));
