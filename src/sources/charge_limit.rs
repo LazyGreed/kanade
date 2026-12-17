@@ -17,18 +17,20 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use kanade_runtime::service::Service;
+use kanade_runtime::{MutexExt, service::Service};
 use zbus::blocking::Connection;
 
 use super::osd::UPOWER;
-use super::wake::{Pace, Wakes};
 use crate::backoff::Backoff;
 use crate::bus::{Bus, Value};
 use crate::later::Later;
+use crate::reactor::{self, Next, WakeHandle};
+use crate::supervise;
 
 const DEVICE: &str = "org.freedesktop.UPower.Device";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
@@ -52,11 +54,11 @@ const BATTERY: f64 = 2.0;
 const FIRST: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(60);
 
-const SYSFS_PACE: Pace = Pace {
-    poll: Duration::from_secs(1),
-    settle: Duration::from_secs(2),
-    idle: Some(Duration::from_secs(30)),
-};
+const SYSFS_POLL: Duration = Duration::from_secs(1);
+const SYSFS_SETTLE: Duration = Duration::from_secs(2);
+const SYSFS_IDLE: Duration = Duration::from_secs(30);
+
+static SYSFS_WAKE: Mutex<Option<WakeHandle>> = Mutex::new(None);
 
 // the serials of the asks, so an older one's answer never takes a newer one's place
 static ISSUED: AtomicU64 = AtomicU64::new(0);
@@ -168,6 +170,7 @@ pub fn ask(on: bool, done: Option<Done>) -> Result<(), String> {
 
     let spawned = thread::Builder::new()
         .name(String::from("charge-limit ask"))
+        .stack_size(reactor::WORKER_STACK_SIZE)
         .spawn(move || {
             let answer = enable(&device, on);
 
@@ -194,6 +197,10 @@ pub fn ask(on: bool, done: Option<Done>) -> Result<(), String> {
             let state = said(&limit);
 
             drop(limit);
+
+            if let Some(wake) = SYSFS_WAKE.locked().clone() {
+                wake.wake();
+            }
 
             if let Some(done) = done {
                 done(answer.map(|()| state));
@@ -507,22 +514,78 @@ fn follow_upower(bus: Bus, device: &str) {
     }
 }
 
-fn follow_sysfs(path: &Path) {
-    let mut wakes = Wakes::watch(SYSFS_PACE, Vec::new(), &["power_supply"]);
+fn follow_sysfs_on_reactor(path: PathBuf) {
     let mut last: Option<ChargeLimit> = None;
+    let mut settling = Instant::now() + SYSFS_SETTLE;
 
-    while let Some(reading) = read_sysfs(path) {
+    let wake = reactor::schedule("charge-limit", Next::At(Instant::now()), move || {
+        let Some(reading) = read_sysfs(&path) else {
+            *SYSFS_WAKE.locked() = None;
+            supervise::spawn("charge-limit", follow);
+            return Next::Stop;
+        };
+
         let changed = last.as_ref() != Some(&reading);
         publish(reading.clone());
         last = Some(reading);
-        wakes.wait(changed);
-    }
+        if changed {
+            settling = Instant::now() + SYSFS_SETTLE;
+        }
+
+        if Instant::now() < settling {
+            Next::After(SYSFS_POLL)
+        } else {
+            Next::After(SYSFS_IDLE)
+        }
+    });
+
+    *SYSFS_WAKE.locked() = Some(wake);
+}
+
+fn retry_discovery_on_reactor(mut backoff: Backoff) {
+    let probing = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
+    let handle_slot: Arc<Mutex<Option<WakeHandle>>> = Arc::new(Mutex::new(None));
+    let first = backoff.failed();
+
+    let handle_for_task = Arc::clone(&handle_slot);
+    let done_for_task = Arc::clone(&done);
+    let wake = reactor::schedule("charge-limit", Next::After(first), move || {
+        if done_for_task.load(Ordering::Acquire) {
+            return Next::Stop;
+        }
+        if probing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return Next::After(backoff.wait());
+        }
+
+        let flag = Arc::clone(&probing);
+        let done_flag = Arc::clone(&done_for_task);
+        let cancel_slot = Arc::clone(&handle_for_task);
+        reactor::spawn_blocking(move || {
+            let found = battery(Bus::system()).is_some() || find_sysfs().is_some();
+            flag.store(false, Ordering::Release);
+            if found {
+                done_flag.store(true, Ordering::Release);
+                if let Some(handle) = cancel_slot.locked().take() {
+                    handle.cancel();
+                }
+                supervise::spawn("charge-limit", follow);
+            }
+        });
+
+        Next::After(backoff.failed())
+    });
+
+    *handle_slot.locked() = Some(wake);
 }
 
 /*
- * runs on its own thread for good: the battery's limit read at start and on each change UPower
- * announces, or via sysfs fallback when UPower is absent, names no battery, or lacks threshold
- * support. With neither UPower nor sysfs it asks again after a backoff, and says so while it does
+ * Watches the battery's charge limit: uses a blocking UPower D-Bus signal subscription when
+ * UPower reports a supported battery (or no sysfs fallback exists), and hands off to the shared
+ * reactor when using sysfs polling or backoff discovery (0 dedicated threads at rest).
  */
 pub fn follow() {
     let bus = Bus::system();
@@ -543,10 +606,9 @@ pub fn follow() {
             }
 
             if let Some(path) = find_sysfs() {
-                said = false;
-                backoff.reset();
-                follow_sysfs(&path);
-                continue;
+                follow_sysfs_on_reactor(path);
+                supervise::handoff();
+                return;
             }
 
             said = false;
@@ -556,20 +618,20 @@ pub fn follow() {
         }
 
         if let Some(path) = find_sysfs() {
-            said = false;
-            backoff.reset();
-            follow_sysfs(&path);
-            continue;
+            follow_sysfs_on_reactor(path);
+            supervise::handoff();
+            return;
         }
 
         publish(ChargeLimit::default());
 
         if !said {
             eprintln!("kanade: charge limit: UPower names no battery, asking again");
-            said = true;
         }
 
-        thread::sleep(backoff.failed());
+        retry_discovery_on_reactor(backoff);
+        supervise::handoff();
+        return;
     }
 }
 

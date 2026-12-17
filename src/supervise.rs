@@ -19,6 +19,7 @@
 //! trouble, as hardware the machine does not have, `note` says once.
 
 use std::any::Any;
+use std::cell::Cell;
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Mutex;
@@ -30,8 +31,24 @@ use kanade_runtime::{MutexExt, service};
 // how long a source that panicked waits before it runs again, as the runtime waits for a Service
 pub const RESTART: Duration = service::RESTART_DELAY;
 
+/// Explicit default stack size (`512 KiB`) for supervised background threads instead of the
+/// 2–8 MiB OS default, avoiding virtual stack bloat and dirty stack pages while leaving ample
+/// headroom for D-Bus, TLS, and JSON parsing.
+pub const DEFAULT_STACK_SIZE: usize = 512 * 1024;
+
 const MAX_RESTARTS: u32 = 3;
 const STABLE: Duration = Duration::from_secs(60);
+
+thread_local! {
+    static HANDED_OFF: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks the current supervised thread as having handed off its periodic/event work to the shared
+/// reactor (`crate::reactor`), so returning from its entry function is expected and not recorded
+/// as an early stop.
+pub fn handoff() {
+    HANDED_OFF.with(|flag| flag.set(true));
+}
 
 // Compositor and session infrastructure must keep trying, including while locked.
 fn restart_limit(name: &str) -> Option<u32> {
@@ -53,7 +70,12 @@ pub fn run(name: &str, run: impl FnMut()) {
  * it again whole. One that cannot start a thread is stopped
  */
 pub fn spawn(name: &str, source: impl FnMut() + Send + 'static) {
-    spawn_ending(name, source, End::Early);
+    spawn_ending(name, DEFAULT_STACK_SIZE, source, End::Early);
+}
+
+/// Like [`spawn`], with an explicit stack size for callers that need a deeper or tighter stack.
+pub fn spawn_with_stack(name: &str, stack_size: usize, source: impl FnMut() + Send + 'static) {
+    spawn_ending(name, stack_size, source, End::Early);
 }
 
 /*
@@ -63,11 +85,26 @@ pub fn spawn(name: &str, source: impl FnMut() + Send + 'static) {
  * return records nothing, so `status` keeps no standing line for a source that did what it is for
  */
 pub fn spawn_once(name: &str, source: impl FnMut() + Send + 'static) {
-    spawn_ending(name, source, End::ByDesign);
+    spawn_ending(name, DEFAULT_STACK_SIZE, source, End::ByDesign);
 }
 
-fn spawn_ending(name: &str, source: impl FnMut() + Send + 'static, end: End) {
-    if let Err(error) = start(name, source, thread::sleep, end) {
+/// Like [`spawn_once`], with an explicit stack size.
+#[allow(dead_code)]
+pub fn spawn_once_with_stack(
+    name: &str,
+    stack_size: usize,
+    source: impl FnMut() + Send + 'static,
+) {
+    spawn_ending(name, stack_size, source, End::ByDesign);
+}
+
+fn spawn_ending(
+    name: &str,
+    stack_size: usize,
+    source: impl FnMut() + Send + 'static,
+    end: End,
+) {
+    if let Err(error) = start(name, stack_size, source, thread::sleep, end) {
         let why = format!("cannot start a thread: {error}");
 
         eprintln!("kanade: {name} {why}");
@@ -84,6 +121,7 @@ enum End {
 
 fn start(
     name: &str,
+    stack_size: usize,
     source: impl FnMut() + Send + 'static,
     sleep: impl FnMut(Duration) + Send + 'static,
     end: End,
@@ -92,6 +130,7 @@ fn start(
 
     thread::Builder::new()
         .name(name.to_owned())
+        .stack_size(stack_size)
         .spawn(move || keep_ending(&owned, source, sleep, end))
 }
 
@@ -103,6 +142,7 @@ fn keep_ending(name: &str, mut run: impl FnMut(), mut sleep: impl FnMut(Duration
     let limit = restart_limit(name);
     let mut restarts = 0u32;
     loop {
+        HANDED_OFF.with(|flag| flag.set(false));
         let started = Instant::now();
         match panic::catch_unwind(AssertUnwindSafe(&mut run)) {
             Err(payload) => {
@@ -123,7 +163,8 @@ fn keep_ending(name: &str, mut run: impl FnMut(), mut sleep: impl FnMut(Duration
             }
 
             Ok(()) => {
-                if end == End::Early {
+                let handed_off = HANDED_OFF.with(|flag| flag.replace(false));
+                if end == End::Early && !handed_off {
                     returned(name);
                 }
 
@@ -436,7 +477,7 @@ mod tests {
             run(name, || {});
         };
 
-        start(name, source, |_| {}, End::Early)
+        start(name, DEFAULT_STACK_SIZE, source, |_| {}, End::Early)
             .unwrap()
             .join()
             .unwrap();
@@ -491,11 +532,11 @@ mod tests {
         let once = "test one-shot";
         let early = "test ended early";
 
-        start(once, || {}, |_| panic!("no restart"), End::ByDesign)
+        start(once, DEFAULT_STACK_SIZE, || {}, |_| panic!("no restart"), End::ByDesign)
             .unwrap()
             .join()
             .unwrap();
-        start(early, || {}, |_| panic!("no restart"), End::Early)
+        start(early, DEFAULT_STACK_SIZE, || {}, |_| panic!("no restart"), End::Early)
             .unwrap()
             .join()
             .unwrap();
@@ -522,5 +563,28 @@ mod tests {
             .collect();
 
         assert_eq!(lines, [format!("source {name}: this machine has none")]);
+    }
+
+    #[test]
+    fn handoff_returns_without_recording_an_early_stop() {
+        let name = "test reactor handoff";
+        start(
+            name,
+            256 * 1024,
+            || {
+                handoff();
+            },
+            |_| panic!("no restart"),
+            End::Early,
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+
+        let lines: Vec<String> = status()
+            .into_iter()
+            .filter(|line| line.contains(name))
+            .collect();
+        assert!(lines.is_empty(), "{lines:?}");
     }
 }

@@ -11,14 +11,13 @@
 use std::collections::{BTreeSet, HashMap};
 #[cfg(test)]
 use std::io::{self, BufRead};
-use std::thread;
 
 use kanade_runtime::service::Service;
 
 use super::json::Json;
 use super::niri::{self, Acted, Niri, Target};
 use super::pipewire::{self, LINK, NODE, Object};
-use crate::supervise;
+use crate::{reactor, supervise};
 
 // what captures now, as the privacy cluster and the Controls Surface show it
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -86,7 +85,7 @@ pub fn follow_casts() {
  */
 pub fn stop_sharing(sessions: &BTreeSet<u64>) {
     for &session in sessions {
-        thread::spawn(move || match niri::stop(session) {
+        reactor::spawn_blocking(move || match niri::stop(session) {
             Ok(Acted::Done) => {}
             Ok(Acted::Unknown(why)) => eprintln!(
                 "kanade: niri gave no clear answer to stopping a cast ({why}); it may be stopped, check the privacy dots"
