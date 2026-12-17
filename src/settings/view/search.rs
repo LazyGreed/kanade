@@ -87,13 +87,6 @@ fn row_metadata(row: &Line) -> RowMetadata {
 
     match row {
         Line::Key(MODULES) => {
-            for module in modules::ALL {
-                labels.push(module.name.to_string());
-                labels.push(module_label(module));
-                keys.push(format!("{MODULES}.{}", module.name));
-                descriptions.push(module.about.to_string());
-            }
-            descriptions.extend(MODULE_GROUPS.iter().map(|(group, _)| group.to_string()));
             keys.push(MODULES.to_string());
             aliases.extend(MODULE_ALIASES);
         }
@@ -292,6 +285,13 @@ pub(crate) fn score_row(
         }
     };
 
+    if matches!(row, Line::Key(MODULES)) && query != MODULES {
+        return MatchScore {
+            score: best_module(query).0,
+            reason: None,
+        };
+    }
+
     if let Some(key) = config_keys
         .iter()
         .find(|key| key.eq_ignore_ascii_case(query))
@@ -376,31 +376,29 @@ pub(crate) fn score_row(
         };
     }
 
-    // Allow words in any order across a row's label, page and key. A module
-    // must satisfy all terms itself, since its layout row covers many switches.
-    if query.split_whitespace().nth(1).is_some() {
-        let matches = if matches!(row, Line::Key(MODULES)) {
-            modules::ALL
-                .iter()
-                .any(|module| module_matches(module, query))
-        } else {
-            let fields = labels
-                .iter()
-                .chain(descriptions)
-                .map(String::as_str)
-                .chain(aliases.iter().copied())
-                .chain([section_title.as_ref(), page_title.as_ref()]);
-            query.split_whitespace().all(|word| {
-                fields.clone().any(|field| field.contains(word))
-                    || config_keys.iter().any(|key| lowercase(key).contains(word))
-            })
+    let fields = labels
+        .iter()
+        .chain(descriptions)
+        .chain(config_keys)
+        .map(String::as_str)
+        .chain(aliases.iter().copied())
+        .chain([section_title.as_ref(), page_title.as_ref()]);
+    let score = terms(query, fields, SCORE_DESCRIPTION);
+    if score == SCORE_FUZZY {
+        return MatchScore {
+            score: if terms(query, labels.iter().map(String::as_str), SCORE_DESCRIPTION) > 0 {
+                SCORE_FUZZY_LABEL
+            } else {
+                SCORE_FUZZY
+            },
+            reason: None,
         };
-        if matches {
-            return MatchScore {
-                score: SCORE_DESCRIPTION,
-                reason: config_keys.first().cloned().map(MatchReason::Key),
-            };
-        }
+    }
+    if score > 0 {
+        return MatchScore {
+            score,
+            reason: config_keys.first().cloned().map(MatchReason::Key),
+        };
     }
 
     match row {
@@ -569,6 +567,44 @@ pub(crate) fn quick_link(
     )
 }
 
+// Keep approximate results below every literal tier. Match within words so
+// unrelated letters scattered through help text cannot form an abbreviation.
+const SCORE_FUZZY: u32 = 5;
+const SCORE_FUZZY_LABEL: u32 = 6;
+
+fn terms<'a>(query: &str, fields: impl Iterator<Item = &'a str> + Clone, literal: u32) -> u32 {
+    let mut score = literal;
+    for term in query.split_whitespace() {
+        if fields.clone().any(|field| field.contains(term)) {
+            continue;
+        }
+        if !(4..=64).contains(&term.len())
+            || !term.bytes().all(|c| c.is_ascii_alphanumeric())
+            || !fields.clone().any(|field| {
+                field
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| fuzzy_word(term, word))
+            })
+        {
+            return 0;
+        }
+        score = SCORE_FUZZY;
+    }
+    score
+}
+
+fn fuzzy_word(term: &str, word: &str) -> bool {
+    if word.len().abs_diff(term.len()) <= 1 && one_typo(term, word) {
+        return true;
+    }
+    if word.len() <= term.len() || word.len() > 2 * term.len() || !word.starts_with(&term[..1]) {
+        return false;
+    }
+    let mut letters = word.bytes();
+    term.bytes()
+        .all(|wanted| letters.any(|letter| letter == wanted))
+}
+
 fn one_typo(query: &str, word: &str) -> bool {
     let mut a = query.as_bytes();
     let mut b = word.as_bytes();
@@ -648,16 +684,27 @@ fn module_label(module: &Module) -> String {
     }
 }
 
+// A shared alias or group can match several switches. Only jump to a unique winner.
+fn best_module(query: &str) -> (u32, Option<&'static str>) {
+    let mut best = None;
+    let mut high = 0;
+    for module in modules::ALL {
+        let score = module_score(module, query);
+        if score > high {
+            high = score;
+            best = Some(module.name);
+        } else if score == high {
+            best = None;
+        }
+    }
+    (high, best)
+}
+
 fn module_target(query: &str) -> Option<String> {
-    modules::ALL
-        .iter()
-        .find(|module| {
-            module.name != modules::CORE
-                && (module.name == query
-                    || module_label(module).eq_ignore_ascii_case(query)
-                    || query.strip_prefix("modules.") == Some(module.name))
-        })
-        .map(|module| format!("switch {MODULES}.{}", module.name))
+    best_module(query)
+        .1
+        .filter(|name| *name != modules::CORE)
+        .map(|name| format!("switch {MODULES}.{name}"))
 }
 
 struct MatchedSection {
@@ -674,11 +721,16 @@ fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Optio
     let mut consider = |chord: &str, action: &str| {
         let score = if chord.eq_ignore_ascii_case(query) || action.eq_ignore_ascii_case(query) {
             SCORE_EXACT_LABEL
-        } else if chord.to_lowercase().contains(query) || action.to_lowercase().contains(query) {
-            SCORE_SUBSTRING_LABEL
         } else {
-            return;
+            terms(
+                query,
+                [lowercase(chord).as_ref(), lowercase(action).as_ref()].into_iter(),
+                SCORE_SUBSTRING_LABEL,
+            )
         };
+        if score == 0 {
+            return;
+        }
         if best.as_ref().is_none_or(|(_, previous)| score > *previous) {
             best = Some((chord.to_owned(), score));
         }
@@ -703,18 +755,22 @@ fn binding_match(page: &'static Page, settings: &Settings, query: &str) -> Optio
             editable.then(|| format!("field {} rebind {chord}", page.name)),
             score,
         )
-    } else if [
-        "key bindings",
-        "keybindings",
-        "keyboard shortcuts",
-        page.title,
-    ]
-    .iter()
-    .any(|label| label.to_lowercase().contains(query))
-    {
-        (None, SCORE_SECTION_OR_PAGE)
     } else {
-        return None;
+        let score = terms(
+            query,
+            [
+                "key bindings",
+                "keybindings",
+                "keyboard shortcuts",
+                lowercase(page.title).as_ref(),
+            ]
+            .into_iter(),
+            SCORE_SECTION_OR_PAGE,
+        );
+        if score == 0 {
+            return None;
+        }
+        (None, score)
     };
     Some(MatchedSection {
         page,
@@ -772,21 +828,23 @@ fn editor_match(page: &'static Page, settings: &Settings, query: &str) -> Option
         _ => return None,
     };
     let mut best = None;
-    let page_title = page.title.to_lowercase();
+    let page_title = lowercase(page.title);
     for &(title, aliases, stop) in controls {
-        let label = title.to_lowercase();
+        let label = lowercase(title);
         let score = if label == query {
             SCORE_EXACT_LABEL
         } else if label.contains(query) {
             SCORE_SUBSTRING_LABEL
-        } else if query
-            .split_whitespace()
-            .all(|word| label.contains(word) || aliases.contains(word) || page_title.contains(word))
-        {
-            SCORE_ALIAS
         } else {
-            continue;
+            terms(
+                query,
+                [label.as_ref(), aliases, page_title.as_ref()].into_iter(),
+                SCORE_ALIAS,
+            )
         };
+        if score == 0 {
+            continue;
+        }
         if best
             .as_ref()
             .is_none_or(|m: &MatchedSection| score > m.max_score)
@@ -807,12 +865,22 @@ fn editor_match(page: &'static Page, settings: &Settings, query: &str) -> Option
 fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSection> {
     let mut matched_sections = Vec::new();
     for page in pages_for(comp) {
-        if page.sections.is_empty() && page.title.to_lowercase().contains(query) {
+        let title = lowercase(page.title);
+        let page_score = if page.sections.is_empty() {
+            terms(
+                query,
+                std::iter::once(title.as_ref()),
+                SCORE_SECTION_OR_PAGE,
+            )
+        } else {
+            0
+        };
+        if page_score > 0 {
             matched_sections.push(MatchedSection {
                 page,
                 title: "",
                 target: None,
-                max_score: SCORE_SECTION_OR_PAGE,
+                max_score: page_score,
                 rows: vec![],
             });
         } else {
@@ -821,8 +889,8 @@ fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSect
         matched_sections.extend(binding_match(page, settings, query));
         // Keep the former page names searchable, including in multi-word queries.
         let title = match page.name {
-            "shell" | "data" => format!("{} {}", page.title, page.name).to_lowercase(),
-            _ => page.title.to_lowercase(),
+            "shell" | "data" => Cow::Owned(format!("{title} {}", page.name)),
+            _ => title,
         };
         for section in page.sections {
             let section_title = section.title.to_lowercase();
@@ -841,8 +909,12 @@ fn ranked(settings: &Settings, query: &str, comp: Compositor) -> Vec<MatchedSect
                     for name in names {
                         if name.eq_ignore_ascii_case(query) {
                             match_score.score = SCORE_EXACT_LABEL;
-                        } else if name.to_lowercase().contains(query) {
-                            match_score.score = match_score.score.max(SCORE_SUBSTRING_LABEL);
+                        } else {
+                            match_score.score = match_score.score.max(terms(
+                                query,
+                                std::iter::once(lowercase(&name).as_ref()),
+                                SCORE_SUBSTRING_LABEL,
+                            ));
                         }
                     }
                 }
@@ -958,20 +1030,57 @@ pub(crate) fn matches_for(row: &Line, query: &str, comp: Compositor) -> bool {
 }
 
 pub(crate) fn module_matches(module: &Module, query: &str) -> bool {
-    query
-        .split_whitespace()
-        .all(|word| module_word(module, word))
+    module_score(module, query) > 0
 }
 
-fn module_word(module: &Module, query: &str) -> bool {
-    MODULE_ALIASES.iter().any(|alias| alias.contains(query))
-        || module.name.contains(query)
-        || module_label(module).to_lowercase().contains(query)
-        || format!("{MODULES}.{}", module.name).contains(query)
-        || module.about.to_lowercase().contains(query)
-        || MODULE_GROUPS.iter().any(|(group, names)| {
-            group.to_lowercase().contains(query) && names.contains(&module.name)
-        })
+fn module_score(module: &Module, query: &str) -> u32 {
+    static FIELDS: OnceLock<HashMap<&str, [String; 4]>> = OnceLock::new();
+    let fields = FIELDS.get_or_init(|| {
+        modules::ALL
+            .iter()
+            .map(|module| {
+                let group = MODULE_GROUPS
+                    .iter()
+                    .find(|(_, names)| names.contains(&module.name))
+                    .map_or("", |(group, _)| *group);
+                (
+                    module.name,
+                    [
+                        module_label(module).to_lowercase(),
+                        format!("{MODULES}.{}", module.name),
+                        module.about.to_lowercase(),
+                        group.to_lowercase(),
+                    ],
+                )
+            })
+            .collect()
+    });
+    let [label, key, about, group] = &fields[module.name];
+    if query == module.name || query == label || query == key {
+        return SCORE_EXACT_LABEL;
+    }
+    if is_word_start(label, query) {
+        return SCORE_PREFIX_LABEL;
+    }
+    if label.contains(query) || module.name.contains(query) {
+        return SCORE_SUBSTRING_LABEL;
+    }
+    if MODULE_ALIASES.iter().any(|alias| alias.contains(query)) {
+        return SCORE_ALIAS;
+    }
+    let names = [module.name, label.as_str(), key.as_str()];
+    let score = terms(
+        query,
+        names
+            .into_iter()
+            .chain([about.as_str(), group.as_str()])
+            .chain(MODULE_ALIASES.iter().copied()),
+        SCORE_DESCRIPTION,
+    );
+    if score == SCORE_FUZZY && terms(query, names.into_iter(), SCORE_DESCRIPTION) > 0 {
+        return SCORE_FUZZY_LABEL;
+    }
+    score
 }
 
 #[cfg(test)]
@@ -1019,12 +1128,65 @@ mod tests {
         ring::set_at("search");
         results(&settings, &Palette::for_tone(crate::look::Tone::Dark));
         ring::key(Key::Down);
-        assert!(ring::is_at("empty destination notifications"));
-        assert!(!ring::has_stop("switch notifications.sound"));
+        assert!(!ring::has_stop("empty destination notifications"));
+        assert!(ring::has_stop("switch notifications.sound"));
+        ring::begin();
+        ring::set_at("search");
+        results(
+            &Settings {
+                query: "unrelatedxyz".into(),
+                ..Default::default()
+            },
+            &Palette::for_tone(crate::look::Tone::Dark),
+        );
         ring::key(Key::Down);
         assert!(ring::is_at("empty destination displays"));
         ring::key(Key::Escape);
         assert!(ring::is_at("search"));
+    }
+
+    #[test]
+    fn fuzzy_results_reach_visible_controls() {
+        for (query, stop) in [
+            ("visulizer", "choice media.visualizer"),
+            ("media visulaizer", "choice media.visualizer"),
+            ("bluetoth", "switch modules.bluetooth"),
+            ("brghtns", "switch modules.brightness"),
+        ] {
+            ring::begin();
+            let settings = Settings {
+                query: query.into(),
+                ..Default::default()
+            };
+            results(&settings, &Palette::for_tone(crate::look::Tone::Dark));
+            assert!(ring::has_stop(stop), "{query}");
+            assert!(
+                ranked(&settings, query, Compositor::None)
+                    .iter()
+                    .any(|section| section.target.as_deref() == Some(stop)),
+                "{query}"
+            );
+        }
+        assert!(!matches_for(
+            &Line::Key(MODULES),
+            "bluetoth brghtns",
+            Compositor::None
+        ));
+        assert!(!matches_for(&Line::Outputs, "dsp", Compositor::None));
+        let row = Line::Key("media.visualizer");
+        let fuzzy = score_row(&row, "", "", "visulizer", Compositor::None);
+        assert_eq!(fuzzy.score, SCORE_FUZZY_LABEL);
+        assert!(score_row(&row, "", "", "media visualizer", Compositor::None).score > fuzzy.score);
+        assert!(!matches_for(
+            &Line::Niri("layout.gaps"),
+            "gpas",
+            Compositor::Umbriel
+        ));
+        assert!(matches_for(
+            &Line::Niri("layout.gaps"),
+            "gpas",
+            Compositor::Niri
+        ));
     }
 
     #[test]
@@ -1094,6 +1256,12 @@ mod tests {
     fn editor_headings_route_to_controls_without_executing_them() {
         use kanade_runtime::Key;
         for (query, page, title, stop) in [
+            (
+                "Instal from file",
+                "marketplace",
+                "Install from file",
+                "market file",
+            ),
             (
                 "Install from file",
                 "marketplace",
