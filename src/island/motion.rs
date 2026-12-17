@@ -436,6 +436,9 @@ impl Body {
     }
 
     pub fn to(&mut self, target: [f32; 3], response: Duration, now: Instant) {
+        // A new form supersedes the old waist. First adopt any settle already on screen.
+        self.tick(now);
+        self.settle = None;
         self.resize(target, response, now);
         self.phase = Spring::new([0.0], self.mode);
         self.phase.to([1.0], response, now);
@@ -452,11 +455,14 @@ impl Body {
                 axis.damp(damping);
             }
         }
-        self.settle = None;
+        if response.is_zero() {
+            self.settle = None;
+        }
+        let previous = self.target();
         // Lead along the narrower form's long axis. A side pill opens vertically
         // before pushing inward. Larger changes in depth bend the path more.
-        let [width, height, _] = self.at(now);
-        let [w, h, _] = target;
+        let [width, height, radius] = self.at(now);
+        let [w, h, next_radius] = target;
         let upright = if width.min(height) < w.min(h) {
             height > width
         } else {
@@ -465,21 +471,33 @@ impl Body {
         let (depth, next_depth) = if upright { (width, w) } else { (height, h) };
         let travel = (depth - next_depth).abs() / depth.max(next_depth).max(1.0);
         let lead = 0.92 - 0.10 * travel;
-        let pace = if upright {
-            [1.0, lead, 1.06]
+        // Matching spring responses keep a capsule's radius proportional to its
+        // depth, including carried velocity. Let card corners trail independently.
+        let corners = if radius * 2.0 == depth && next_radius * 2.0 == next_depth {
+            1.0
         } else {
-            [lead, 1.0, 1.06]
+            1.06
         };
-        for ((axis, target), pace) in self.axes.iter_mut().zip(target).zip(pace) {
-            if axis.target() == [target] && !response.is_zero() {
+        let pace = if upright {
+            [1.0, lead, corners]
+        } else {
+            [lead, 1.0, corners]
+        };
+        for (i, axis) in self.axes.iter_mut().enumerate() {
+            if previous[i] == target[i] && !response.is_zero() {
                 continue;
             }
             // Reduced geometry snaps, but its heading lasts one unscaled response.
             let duration = match self.mode {
                 Mode::Reduced => response,
-                Mode::Spring => response.mul_f32(pace),
+                Mode::Spring => response.mul_f32(pace[i]),
             };
-            axis.aim([target], duration, self.mode, now);
+            axis.aim([target[i]], duration, self.mode, now);
+            if let Some(settle) = &mut self.settle {
+                // Carry this measurement through the deadline without replacing
+                // the prepared trajectories for the untouched dimensions.
+                settle.axes[i] = *axis;
+            }
         }
     }
 
@@ -951,6 +969,68 @@ mod tests {
         assert!(side.settled(end));
         assert_eq!(side.at(end), rest);
         assert_eq!(side.velocity(end), [0.0; 3]);
+    }
+
+    #[test]
+    fn pill_corners_follow_the_short_axis_through_a_reversal() {
+        let start = Instant::now();
+        for upright in [false, true] {
+            let pill = |length, depth| {
+                if upright {
+                    [depth, length, depth * 0.5]
+                } else {
+                    [length, depth, depth * 0.5]
+                }
+            };
+            let compact = pill(220.0, 38.0);
+            let mut body = Body::new(compact, Mode::Spring);
+            body.configure(0.69, Mode::Spring);
+            body.to(pill(300.0, 54.0), ms(150), start);
+            for elapsed in 0..=600 {
+                let now = start + ms(elapsed);
+                let pose = body.at(now);
+                let velocity = body.velocity(now);
+                if elapsed == 42 {
+                    body.to(pill(300.0, 38.0), ms(150), now);
+                    assert_eq!(body.at(now), pose);
+                    assert_eq!(body.velocity(now), velocity);
+                }
+                assert!((pose[2] - pose[0].min(pose[1]) * 0.5).abs() < 0.01);
+            }
+            assert_eq!(body.at(start + ms(600))[2], 19.0);
+        }
+    }
+
+    #[test]
+    fn measurements_during_collapse_keep_the_other_axes_settling_on_schedule() {
+        let start = Instant::now();
+        let mut body = Body::new([440.0, 330.0, 32.0], Mode::Spring);
+        body.configure(0.97, Mode::Spring);
+        body.collapse([220.0, 38.0, 19.0], ms(136), start);
+        let original = body.clone();
+        let due = body.next_due().unwrap();
+        let target = [260.0, 38.0, 19.0];
+        let change = due - ms(20);
+        body.resize(target, ms(150), change);
+        assert_eq!(body.at(change), original.at(change));
+        assert_eq!(body.velocity(change), original.velocity(change));
+        assert_eq!(body.target(), target);
+        assert_eq!(body.next_due(), Some(due));
+        let mut snap = body.clone();
+        snap.resize(target, Duration::ZERO, change);
+        assert_eq!(snap.next_due(), None);
+        assert_eq!(snap.at(change), target);
+        assert_eq!(snap.velocity(due), [0.0; 3]);
+
+        let replay = body.clone();
+        body.tick(due);
+        for now in [due, due + ms(20), due + ms(65)] {
+            assert_eq!(body.at(now), replay.at(now));
+            assert_eq!(body.at(now)[1..], original.at(now)[1..]);
+            assert_eq!(body.velocity(now)[1..], original.velocity(now)[1..]);
+            assert_eq!(body.progress(now), original.progress(now));
+        }
+        assert_eq!(body.at(start + ms(800)), target);
     }
 
     #[test]
