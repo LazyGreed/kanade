@@ -38,10 +38,6 @@ impl ShadowStyle {
         color: theme::SHADOW_CONTACT,
     };
 
-    // both, the ambient one under; the ambient one reaches furthest
-    #[allow(dead_code)]
-    pub(crate) const ALL: [Self; 2] = [Self::AMBIENT, Self::CONTACT];
-
     // how far past the body's edge the blur reaches, in logical pixels
     pub(crate) fn reach(self) -> u32 {
         3 * self.blur + 1

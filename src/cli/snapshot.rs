@@ -42,8 +42,8 @@ pub(super) fn run(args: &[&str]) -> Result<String, String> {
     let state = config::settings_file().ok_or("missing state directory")?;
     let rules = config::context::path().ok_or("missing config directory")?;
     Desktop {
-        state: state.parent().unwrap().into(),
-        rules: rules.parent().unwrap().into(),
+        state: state.parent().ok_or("missing state directory")?.into(),
+        rules: rules.parent().ok_or("missing config directory")?.into(),
     }
     .run(args)
 }
@@ -219,7 +219,10 @@ impl Desktop {
             return Err("expected absolute desktop directories".into());
         }
         check_dir(&self.state, false)?;
-        check_dir(self.rules.parent().unwrap(), false)?;
+        check_dir(
+            self.rules.parent().ok_or("missing config directory")?,
+            false,
+        )?;
         check_dir(&self.rules, false)?;
         check_dir(&dir, true)?;
         Ok(path)
@@ -227,7 +230,7 @@ impl Desktop {
 
     fn execute(&self, action: &str, name: &str, include_layers: bool) -> Result<String, String> {
         let path = self.snapshot_path(name)?;
-        let dir = path.parent().unwrap();
+        let dir = path.parent().ok_or("missing snapshot directory")?;
         let paths = FILES.map(|file| {
             if file.ends_with(".toml") && file != "settings.toml" {
                 self.rules.join(file)

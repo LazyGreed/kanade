@@ -235,6 +235,8 @@ fn enable(dir: &Path, data: &str, grant: Option<&str>) -> Result<String, String>
         .create(dir)
         .map_err(|e| format!("cannot create plugin state: {e}"))?;
     let path = entry(dir, &manifest.name)?;
+    let lock = File::open(dir).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
     let data = toml::to_string(&Installed::new(data)).map_err(|e| e.to_string())?;
     let staged =
         atomic::stage(&path, data.as_bytes(), atomic::Mode::Private).map_err(|e| e.to_string())?;

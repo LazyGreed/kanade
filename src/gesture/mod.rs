@@ -422,17 +422,18 @@ impl Phase {
         match (self, preview) {
             (Phase::Drawing(_), _) => return false,
             (phase, Some(preview)) => *phase = Phase::Preview(preview),
-            (phase @ Phase::Preview(_), None) => {
-                let Phase::Preview(preview) = mem::take(phase) else {
-                    unreachable!()
-                };
-                *phase = Phase::Workspace {
-                    monitor: preview.monitor.clone(),
-                    index: preview.index,
-                    since: Instant::now(),
-                    origin: Some(preview),
-                    committed: false,
-                };
+            (phase, None) if matches!(phase, Phase::Preview(_)) => {
+                if let Phase::Preview(preview) = mem::take(phase) {
+                    *phase = Phase::Workspace {
+                        monitor: preview.monitor.clone(),
+                        index: preview.index,
+                        since: Instant::now(),
+                        origin: Some(preview),
+                        committed: false,
+                    };
+                } else {
+                    return false;
+                }
             }
             _ => return false,
         }

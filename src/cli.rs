@@ -620,6 +620,7 @@ fn mistake(words: &[&str], style: Style) -> String {
 
 // how long the shell may take to answer before it counts as stuck; over its own `LATER`, so what it says of a late answer arrives
 const PATIENCE: Duration = Duration::from_secs(6);
+const MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
 
 /*
  * `kanade <verb> [args]`: 2 for words that are no verb, 1 for a refusal, no shell to ask or a failed
@@ -650,11 +651,10 @@ pub fn run(arguments: &[String]) -> ExitCode {
                 }
             };
         }
-        ["completions", shell] if completions::script(shell).is_some() => {
-            return print(
-                &completions::script(shell).unwrap_or_default(),
-                ExitCode::SUCCESS,
-            );
+        ["completions", shell] => {
+            if let Some(script) = completions::script(shell) {
+                return print(&script, ExitCode::SUCCESS);
+            }
         }
         ["api", ..] => return api::run(&arguments[1..]),
         ["motion", "inspect", ref rest @ ..] => return crate::motion_inspect::run(rest),
@@ -1196,17 +1196,7 @@ fn connect(arguments: &[String], patience: Option<Duration>) -> Result<UnixStrea
         return UnixStream::connect(socket).map_err(|_| String::from(NO_SHELL));
     };
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || drop(sender.send(UnixStream::connect(socket))));
-
-    // a shell with room answers at once, so a spent deadline still tells "no shell" from "full"
-    match receiver.recv_timeout(patience.max(Duration::from_millis(50))) {
-        Ok(connected) => connected.map_err(|_| String::from(NO_SHELL)),
-        Err(_) => Err(format!(
-            "the shell did not take the call within {patience:?}"
-        )),
-    }
+    connect_nonblocking(&socket, patience.max(Duration::from_millis(50)), patience)
 }
 
 /*
@@ -1214,6 +1204,66 @@ fn connect(arguments: &[String], patience: Option<Duration>) -> Result<UnixStrea
  * read and exits 0, or exits 1 with nothing printed when the user dismisses it. The shell answers
  * with the line's place, so a line the Launcher shows cleaned is still printed whole
  */
+fn connect_nonblocking(
+    socket: &std::path::Path,
+    wait: Duration,
+    patience: Duration,
+) -> Result<UnixStream, String> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
+    use rustix::net::{
+        AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with, sockopt,
+    };
+
+    let addr = SocketAddrUnix::new(socket).map_err(|_| String::from(NO_SHELL))?;
+    let fd = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(|_| String::from(NO_SHELL))?;
+
+    match connect(&fd, &addr) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::INPROGRESS | rustix::io::Errno::AGAIN) => {
+            let deadline = Instant::now() + wait;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(format!(
+                        "the shell did not take the call within {patience:?}"
+                    ));
+                }
+                let timeout = Timespec {
+                    tv_sec: left.as_secs() as _,
+                    tv_nsec: left.subsec_nanos() as _,
+                };
+                let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+                match poll(&mut fds, Some(&timeout)) {
+                    Ok(0) => {
+                        return Err(format!(
+                            "the shell did not take the call within {patience:?}"
+                        ));
+                    }
+                    Ok(_) => break,
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(_) => return Err(String::from(NO_SHELL)),
+                }
+            }
+            match sockopt::socket_error(&fd) {
+                Ok(Ok(())) => {}
+                _ => return Err(String::from(NO_SHELL)),
+            }
+        }
+        Err(_) => return Err(String::from(NO_SHELL)),
+    }
+
+    let flags = fcntl_getfl(&fd).map_err(|_| String::from(NO_SHELL))?;
+    fcntl_setfl(&fd, flags & !OFlags::NONBLOCK).map_err(|_| String::from(NO_SHELL))?;
+    Ok(UnixStream::from(fd))
+}
+
 fn dmenu(prompt: Option<String>) -> ExitCode {
     let lines = match choices(io::stdin().lock()) {
         Ok(lines) => lines,
@@ -1369,7 +1419,15 @@ fn send(
                 break Some(String::from("closed the connection without answering"));
             }
             Ok(0) => break None,
-            Ok(count) => reply.extend_from_slice(&read[..count]),
+            Ok(count) => {
+                if reply.len() + count > MAX_REPLY_BYTES {
+                    return Err(format!(
+                        "the shell reply exceeded {} MiB",
+                        MAX_REPLY_BYTES / (1024 * 1024)
+                    ));
+                }
+                reply.extend_from_slice(&read[..count]);
+            }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error)
                 if matches!(
@@ -1772,5 +1830,31 @@ mod tests {
 
         assert!(usage.contains("niri-config bindings"), "{usage}");
         assert!(usage.contains("niri-config rebind <old> <new>"), "{usage}");
+    }
+
+    #[test]
+    fn send_rejects_reply_exceeding_max_reply_bytes() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        let writer = thread::spawn(move || {
+            let mut incoming = Vec::new();
+            let _ = server.read_to_end(&mut incoming);
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut sent = 0;
+            while sent <= MAX_REPLY_BYTES + 64 * 1024 {
+                if server.write_all(&chunk).is_err() {
+                    break;
+                }
+                sent += chunk.len();
+            }
+        });
+
+        let error = send(
+            client,
+            &IpcCall::new(HANDLER, &[String::from("status")]),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap_err();
+        assert!(error.contains("exceeded"), "unexpected error: {error}");
+        let _ = writer.join();
     }
 }
