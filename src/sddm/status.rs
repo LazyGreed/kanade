@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use super::class::{self, Class};
 use super::config_ini::{Said, read_theme};
 use super::overlay::{
-    farm_current, make_data, modes, owned, plan, point_sddm, root_owned_ancestors,
-    root_owned_read_only, set_qt_version, target_qt_version,
+    farm_current, make_data, modes, owned, plan, point_sddm, root_owned_read_only, set_qt_version,
+    target_qt_version,
 };
 use super::picture::MOST_BYTES;
 use super::sync::{Wanted, plain_target};
@@ -131,9 +131,7 @@ pub(super) fn theme_state(w: &Where, theme: &str) -> String {
     let overlay = w.overlay(theme);
 
     if theme == OWN {
-        if root_owned_read_only(&w.root, &w.prefix()).is_err()
-            || root_owned_ancestors(&w.root, &overlay).is_err()
-        {
+        if root_owned_read_only(&w.root, &w.prefix()).is_err() {
             return String::from("missing or not root-owned");
         }
         let target_qt = target_qt_version(w, &overlay);
@@ -315,8 +313,7 @@ pub(super) fn gather(w: &Where, config: &Config) -> Result<Status, String> {
         want.background.name()
     ));
 
-    let executable = root_owned_read_only(&w.root, &w.prefix())
-        .and_then(|()| root_owned_ancestors(&w.root, &w.overlay(OWN)));
+    let executable = root_owned_read_only(&w.root, &w.prefix());
     let made = executable.is_ok();
     match executable {
         Ok(()) => lines.push(format!(

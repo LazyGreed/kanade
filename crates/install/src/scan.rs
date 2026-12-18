@@ -46,7 +46,7 @@ pub fn scan() -> Scan {
 
     let machine = uname_m();
     lines.push(format!("machine: {machine}"));
-    refusal.extend(scan_refusals(has_pacman, &machine));
+    refusal.extend(scan_refusals(has_pacman));
 
     if command_exists("niri") {
         lines.push("niri: on PATH".to_string());
@@ -143,15 +143,22 @@ fn notification_line() -> String {
 }
 
 fn command_exists(name: &str) -> bool {
-    Command::new("sh")
-        .args([
-            "-c",
-            "command -v \"$1\" >/dev/null 2>&1",
-            "kanade-install",
-            name,
-        ])
-        .status()
-        .is_ok_and(|status| status.success())
+    use std::os::unix::fs::PermissionsExt;
+
+    if name.is_empty() {
+        return false;
+    }
+    let is_executable = |path: &Path| {
+        std::fs::metadata(path)
+            .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+    };
+    if name.contains('/') {
+        return is_executable(Path::new(name));
+    }
+    let Some(paths) = env::var_os("PATH") else {
+        return false;
+    };
+    env::split_paths(&paths).any(|dir| is_executable(&dir.join(name)))
 }
 
 fn uname_m() -> String {
@@ -199,10 +206,10 @@ pub fn quit_code(scan: &Scan) -> i32 {
 }
 
 pub fn stdio_is_tty() -> bool {
-    io::IsTerminal::is_terminal(&io::stdin())
+    io::IsTerminal::is_terminal(&io::stdin()) && io::IsTerminal::is_terminal(&io::stdout())
 }
 
-fn scan_refusals(has_pacman: bool, _machine: &str) -> Vec<String> {
+fn scan_refusals(has_pacman: bool) -> Vec<String> {
     let mut refusal = Vec::new();
     if !has_pacman {
         refusal.push(NO_PACMAN.to_string());
@@ -215,14 +222,12 @@ mod tests {
     use super::{NO_PACMAN, scan_refusals};
 
     #[test]
-    fn allows_non_x86_64_linux_hosts_when_pacman_is_present() {
-        assert!(scan_refusals(true, "x86_64").is_empty());
-        assert!(scan_refusals(true, "aarch64").is_empty());
-        assert!(scan_refusals(true, "riscv64").is_empty());
+    fn allows_hosts_when_pacman_is_present() {
+        assert!(scan_refusals(true).is_empty());
     }
 
     #[test]
     fn refuses_when_pacman_is_missing() {
-        assert_eq!(scan_refusals(false, "aarch64"), vec![NO_PACMAN.to_string()]);
+        assert_eq!(scan_refusals(false), vec![NO_PACMAN.to_string()]);
     }
 }

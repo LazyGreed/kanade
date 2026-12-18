@@ -3,8 +3,6 @@
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, Permissions};
 use std::io;
-#[cfg(test)]
-use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -81,7 +79,22 @@ pub(super) fn root_owned_ancestors(trusted_root: &Path, path: &Path) -> Result<(
 }
 
 pub(crate) fn root_owned_read_only(trusted_root: &Path, path: &Path) -> Result<(), String> {
-    fn visit(path: &Path, expected_owner: u32) -> Result<(), String> {
+    const MAX_DEPTH: usize = 12;
+    const MAX_ENTRIES: usize = 10_000;
+
+    fn visit(
+        path: &Path,
+        expected_owner: u32,
+        depth: usize,
+        seen: &mut usize,
+    ) -> Result<(), String> {
+        *seen += 1;
+        if depth > MAX_DEPTH || *seen > MAX_ENTRIES {
+            return Err(format!(
+                "{}: directory tree exceeds safety limit",
+                class::plain(&path.display().to_string())
+            ));
+        }
         let meta = fs::symlink_metadata(path)
             .map_err(|error| format!("{}: {error}", class::plain(&path.display().to_string())))?;
         let mode = meta.permissions().mode();
@@ -109,7 +122,7 @@ pub(crate) fn root_owned_read_only(trusted_root: &Path, path: &Path) -> Result<(
                 let entry = entry.map_err(|error| {
                     format!("{}: {error}", class::plain(&path.display().to_string()))
                 })?;
-                visit(&entry.path(), expected_owner)?;
+                visit(&entry.path(), expected_owner, depth + 1, seen)?;
             }
         }
         Ok(())
@@ -117,14 +130,19 @@ pub(crate) fn root_owned_read_only(trusted_root: &Path, path: &Path) -> Result<(
 
     let expected_owner = if cfg!(test) { getuid().as_raw() } else { 0 };
     root_owned_ancestors(trusted_root, path)?;
-    visit(path, expected_owner)
+    let mut seen = 0;
+    visit(path, expected_owner, 0, &mut seen)
+}
+
+pub(super) fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 // Only setup may replace an untrusted executable tree. Never chown it in place.
 pub(super) fn make_data(w: &Where) -> String {
+    let data = shell_quote(&class::plain(&w.data().display().to_string()));
     format!(
-        "test ! -L {0} && install -d -o {1} -g {2} -m 755 {0}",
-        w.data().display(),
+        "test ! -L {data} && install -d -o {} -g {} -m 755 {data}",
         getuid().as_raw(),
         getgid().as_raw()
     )
@@ -137,10 +155,14 @@ pub(super) fn make_data(w: &Where) -> String {
  */
 pub(super) fn point_sddm(w: &Where, theme: &str) -> Result<String, String> {
     let prefix = w.text()?;
+    let meta = shell_quote(&format!("{prefix}/themes/{theme}/metadata.desktop"));
+    let content = shell_quote(&format!(
+        "[Theme]\\nThemeDir={prefix}/themes\\nCurrent={theme}\\n"
+    ));
+    let ours = shell_quote(&class::plain(&w.ours().display().to_string()));
 
     Ok(format!(
-        "test -f {prefix}/themes/{theme}/metadata.desktop && printf '[Theme]\\nThemeDir={prefix}/themes\\nCurrent={theme}\\n' | install -D -m 644 /dev/stdin {}",
-        class::plain(&w.ours().display().to_string())
+        "test -f {meta} && printf {content} | install -D -m 644 /dev/stdin {ours}"
     ))
 }
 
@@ -310,79 +332,6 @@ pub(super) fn modes(dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/*
- * build the overlay beside the active one, then replace it with `renameat2(RENAME_EXCHANGE)` so it
- * is never absent. If exchange is unsupported, fail with the active theme unchanged; the overlay is
- * Kanade's and is replaced whole.
- */
-#[cfg(test)]
-pub(super) fn farm(
-    overlay: &Path,
-    wanted: &[(PathBuf, Option<PathBuf>)],
-    user: &str,
-) -> Result<(), String> {
-    let said =
-        |error: io::Error| format!("{}: {error}", class::plain(&overlay.display().to_string()));
-    let (new, old) = (beside(overlay, ".new"), beside(overlay, ".old"));
-
-    // a run that died with the overlay gone and the last working theme in `.old` is put back before
-    // the cleanup below would remove it; nothing here makes a `.old` any more, so this is for an
-    // older install or one that died before the exchange
-    recover(overlay).map_err(said)?;
-
-    // parts a run that died left
-    for left in [&new, &old] {
-        match fs::symlink_metadata(left) {
-            Ok(meta) if meta.is_dir() => fs::remove_dir_all(left),
-            Ok(_) => fs::remove_file(left),
-            Err(_) => Ok(()),
-        }
-        .map_err(said)?;
-    }
-
-    let built = (|| {
-        make_dir(&new)?;
-        for (rel, target) in wanted {
-            let path = new.join(rel);
-
-            match target {
-                None => make_dir(&path)?,
-                Some(target) => symlink(target, &path)?,
-            }
-        }
-
-        let at = new.join(USER);
-        atomic::write(&at, user.as_bytes(), Mode::Exactly(0o644))
-    })();
-
-    if let Err(error) = built {
-        let _ = fs::remove_dir_all(&new);
-        return Err(said(error));
-    }
-
-    // After exchange, .new holds whatever the overlay was; clean it up after the atomic swap.
-    if fs::symlink_metadata(overlay).is_ok() {
-        if let Err(error) = clock::exchange(&new, overlay) {
-            let _ = fs::remove_dir_all(&new);
-            return Err(format!(
-                "{}: atomic theme exchange is unavailable; active theme was left unchanged: {error}",
-                class::plain(&overlay.display().to_string())
-            ));
-        }
-        let _ = fs::remove_dir_all(&new).or_else(|_| fs::remove_file(&new));
-        return Ok(());
-    }
-
-    // no overlay to exchange with, so the one built is moved into place; a run that dies before the
-    // move leaves no overlay and a `.new` the next run sweeps, never a theme aside in `.old`
-    if let Err(error) = fs::rename(&new, overlay) {
-        let _ = fs::remove_dir_all(&new).or_else(|_| fs::remove_file(&new));
-        return Err(said(error));
-    }
-
-    Ok(())
-}
-
 pub(super) fn is_executable(path: &Path) -> bool {
     fs::metadata(path)
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
@@ -509,32 +458,6 @@ pub(super) fn configured_qt_version_under(w: &Where, config: &Config) -> u8 {
     5
 }
 
-// Kanade's theme into its overlay; the files that already read the same are left alone
-#[cfg(test)]
-pub(super) fn copy_own(w: &Where, overlay: &Path) -> Result<usize, String> {
-    let mut written = 0;
-    let target_qt = target_qt_version(w, overlay);
-
-    for (name, text) in THEME {
-        let path = overlay.join(name);
-        let content: std::borrow::Cow<str> = if *name == "metadata.desktop" {
-            std::borrow::Cow::Owned(set_qt_version(text, target_qt))
-        } else {
-            std::borrow::Cow::Borrowed(*text)
-        };
-
-        if class::text(&path).as_deref() == Some(content.as_ref()) {
-            continue;
-        }
-
-        atomic::write(&path, content.as_bytes(), Mode::Exactly(0o644))
-            .map_err(|error| format!("{}: {error}", class::plain(&path.display().to_string())))?;
-        written += 1;
-    }
-
-    Ok(written)
-}
-
 // Root-only install of the built-in executable theme. Assemble the whole directory beside the
 // active tree and exchange it only after every file is written successfully.
 pub(super) fn remove_tree_entry(path: &Path) -> io::Result<()> {
@@ -568,7 +491,7 @@ pub(super) fn legacy_settings(w: &Where, overlay: &Path) -> (Option<String>, Opt
  * it, and replaced by a fresh root-owned one. Never recover or read settings from an untrusted
  * prefix, since symlinks or user-writable files inside it cannot be trusted.
  */
-pub(super) fn migrate_legacy_prefix(w: &Where) -> Result<(Option<String>, Option<String>), String> {
+pub(super) fn migrate_legacy_prefix(w: &Where) -> Result<(), String> {
     let prefix = w.prefix();
     let present = match fs::symlink_metadata(&prefix) {
         Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
@@ -587,25 +510,35 @@ pub(super) fn migrate_legacy_prefix(w: &Where) -> Result<(Option<String>, Option
         }
     };
     if !present || root_owned_read_only(&w.root, &prefix).is_ok() {
-        return Ok((None, None));
+        return Ok(());
     }
 
-    let parent = prefix.parent().expect("prefix has a parent");
+    let Some(parent) = prefix.parent() else {
+        return Err(format!(
+            "{}: overlay prefix has no parent directory",
+            class::plain(&prefix.display().to_string())
+        ));
+    };
     root_owned_ancestors(&w.root, parent)?;
     let legacy = beside(&prefix, ".legacy");
     remove_tree_entry(&legacy)
         .map_err(|error| format!("{}: {error}", class::plain(&legacy.display().to_string())))?;
     fs::rename(&prefix, &legacy)
         .map_err(|error| format!("{}: {error}", class::plain(&prefix.display().to_string())))?;
-    Ok((None, None))
+    Ok(())
 }
 
 pub(super) fn install_own(w: &Where) -> Result<(), String> {
     let overlay = w.overlay(OWN);
-    let themes = overlay.parent().expect("theme has a parent");
+    let Some(themes) = overlay.parent() else {
+        return Err(format!(
+            "{}: overlay theme has no parent directory",
+            class::plain(&overlay.display().to_string())
+        ));
+    };
     let prefix = w.prefix();
     let temp = beside(&overlay, ".new");
-    let (legacy_qt, legacy_user) = migrate_legacy_prefix(w)?;
+    migrate_legacy_prefix(w)?;
 
     if fs::symlink_metadata(&prefix).is_err() {
         make_dir(&prefix)
@@ -620,10 +553,8 @@ pub(super) fn install_own(w: &Where) -> Result<(), String> {
     recover(&overlay)
         .map_err(|error| format!("{}: {error}", class::plain(&overlay.display().to_string())))?;
 
-    let target_qt = legacy_qt
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| target_qt_version(w, &overlay));
-    let previous_user = legacy_user.or_else(|| legacy_settings(w, &overlay).1);
+    let target_qt = target_qt_version(w, &overlay);
+    let previous_user = legacy_settings(w, &overlay).1;
     let user = preserve_user_settings(previous_user.as_deref().unwrap_or(""));
     match fs::symlink_metadata(&temp) {
         Ok(meta) if meta.is_dir() => fs::remove_dir_all(&temp),

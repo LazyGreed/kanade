@@ -545,6 +545,33 @@ fn filled(buffer: &mut [u8], data: &[u8]) -> bool {
     }
 }
 
+fn filled_bgra(buffer: &mut [u8], data: &[u8]) -> bool {
+    let Some(dst) = buffer.get_mut(..data.len()) else {
+        return false;
+    };
+    let (to, _) = dst.as_chunks_mut::<4>();
+    let (from, _) = data.as_chunks::<4>();
+    for (to, from) in to.iter_mut().zip(from) {
+        *to = [from[2], from[1], from[0], from[3]];
+    }
+    true
+}
+
+fn buffer_dimensions(width: u32, height: u32) -> Option<(i32, i32, i32, usize)> {
+    let stride = width.checked_mul(4)?;
+    let bytes = stride
+        .checked_mul(height)
+        .and_then(|total| usize::try_from(total).ok())?;
+    let w = i32::try_from(width).ok()?;
+    let h = i32::try_from(height).ok()?;
+    let s = i32::try_from(stride).ok()?;
+    Some((w, h, s, bytes))
+}
+
+fn is_clear_shortcut(keysym: Keysym, control: bool) -> bool {
+    control && matches!(keysym, Keysym::u | Keysym::U)
+}
+
 /*
  * `work`, or none if it panicked: a picture that crashes its decoder or the drawing only goes
  * undrawn, never ends the lock, which would crash again on the same picture as the shell restarts
@@ -1172,7 +1199,10 @@ impl State {
         damage: Option<IntRect>,
     ) -> bool {
         let (width, height) = (pixmap.width(), pixmap.height());
-        let stride = width * 4;
+        let Some((w, h, s, bytes)) = buffer_dimensions(width, height) else {
+            eprintln!("kanade: the lock screen frame dimensions overflow");
+            return false;
+        };
 
         if self.pool.is_none() {
             self.order = if self.shm.formats().contains(&Format::Abgr8888) {
@@ -1180,7 +1210,7 @@ impl State {
             } else {
                 Order::Bgra
             };
-            self.pool = SlotPool::new((stride * height) as usize, &self.shm).ok();
+            self.pool = SlotPool::new(bytes, &self.shm).ok();
         }
         let Some(pool) = &mut self.pool else {
             eprintln!("kanade: the lock screen has no shared memory to draw in");
@@ -1191,29 +1221,21 @@ impl State {
             Order::Rgba => Format::Abgr8888,
             Order::Bgra => Format::Argb8888,
         };
-        let (buffer, canvas) =
-            match pool.create_buffer(width as i32, height as i32, stride as i32, format) {
-                Ok(created) => created,
-                Err(error) => {
-                    eprintln!("kanade: the lock screen cannot draw a frame: {error}");
-                    return false;
-                }
-            };
+        let (buffer, canvas) = match pool.create_buffer(w, h, s, format) {
+            Ok(created) => created,
+            Err(error) => {
+                eprintln!("kanade: the lock screen cannot draw a frame: {error}");
+                return false;
+            }
+        };
 
-        match self.order {
-            Order::Rgba => {
-                if !filled(canvas, pixmap.data()) {
-                    eprintln!("kanade: the lock screen's buffer is smaller than its frame");
-                    return false;
-                }
-            }
-            Order::Bgra => {
-                let (to, _) = canvas.as_chunks_mut::<4>();
-                let (from, _) = pixmap.data().as_chunks::<4>();
-                for (to, from) in to.iter_mut().zip(from) {
-                    *to = [from[2], from[1], from[0], from[3]];
-                }
-            }
+        let ok = match self.order {
+            Order::Rgba => filled(canvas, pixmap.data()),
+            Order::Bgra => filled_bgra(canvas, pixmap.data()),
+        };
+        if !ok {
+            eprintln!("kanade: the lock screen's buffer is smaller than its frame");
+            return false;
         }
 
         let screen = &mut self.screens[index];
@@ -1328,7 +1350,7 @@ impl State {
                 self.password[start..].zeroize();
                 self.password.truncate(start);
             }
-            Keysym::u if self.control => self.clear(),
+            keysym if is_clear_shortcut(keysym, self.control) => self.clear(),
             // sctk's key event keeps its own copy of the text, freed unzeroed; nothing here can
             // reach it
             _ => {
@@ -1368,13 +1390,50 @@ impl State {
         }
     }
 
-    fn release_keyboard(&mut self, seat: &WlSeat) {
+    fn acquire_keyboard(&mut self, queue: &QueueHandle<Self>, seat: &WlSeat) {
+        if self.keyboard.is_some() {
+            return;
+        }
+        // held keys repeat at the compositor's rate, as Backspace held empties the field
+        let keyboard = self.seats.get_keyboard_with_repeat(
+            queue,
+            seat,
+            None,
+            self.events.clone(),
+            Box::new(|state, _, event| state.pressed(&event, false)),
+        );
+        match keyboard {
+            Ok(keyboard) => {
+                self.keyboard = Some(SeatOwned {
+                    seat: seat.clone(),
+                    device: keyboard,
+                });
+            }
+            Err(error) => eprintln!("kanade: the lock screen has no keyboard: {error}"),
+        }
+    }
+
+    fn release_keyboard(&mut self, queue: &QueueHandle<Self>, seat: &WlSeat) {
         if let Some(keyboard) = SeatOwned::take_if_seat(&mut self.keyboard, seat) {
             self.control = false;
+            if self.caps_lock {
+                self.caps_lock = false;
+                self.redraw();
+            }
             self.wake.left();
             // `release` came in version 3; before it, the keyboard stays until the connection ends
             if keyboard.version() >= 3 {
                 keyboard.release();
+            }
+            let replacement = self.seats.seats().find(|candidate| {
+                candidate != seat
+                    && self
+                        .seats
+                        .info(candidate)
+                        .is_some_and(|info| info.has_keyboard)
+            });
+            if let Some(other) = replacement {
+                self.acquire_keyboard(queue, &other);
             }
         }
     }
@@ -1579,24 +1638,8 @@ impl SeatHandler for State {
         seat: WlSeat,
         capability: Capability,
     ) {
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            // held keys repeat at the compositor's rate, as Backspace held empties the field
-            let keyboard = self.seats.get_keyboard_with_repeat(
-                queue,
-                &seat,
-                None,
-                self.events.clone(),
-                Box::new(|state, _, event| state.pressed(&event, false)),
-            );
-            match keyboard {
-                Ok(keyboard) => {
-                    self.keyboard = Some(SeatOwned {
-                        seat: seat.clone(),
-                        device: keyboard,
-                    })
-                }
-                Err(error) => eprintln!("kanade: the lock screen has no keyboard: {error}"),
-            }
+        if capability == Capability::Keyboard {
+            self.acquire_keyboard(queue, &seat);
         }
 
         if capability == Capability::Pointer
@@ -1617,12 +1660,12 @@ impl SeatHandler for State {
     fn remove_capability(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        queue: &QueueHandle<Self>,
         seat: WlSeat,
         capability: Capability,
     ) {
         if capability == Capability::Keyboard {
-            self.release_keyboard(&seat);
+            self.release_keyboard(queue, &seat);
         }
 
         if capability == Capability::Pointer {
@@ -1630,8 +1673,8 @@ impl SeatHandler for State {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: WlSeat) {
-        self.release_keyboard(&seat);
+    fn remove_seat(&mut self, _: &Connection, queue: &QueueHandle<Self>, seat: WlSeat) {
+        self.release_keyboard(queue, &seat);
         self.release_pointer(&seat);
     }
 }
@@ -1658,6 +1701,10 @@ impl KeyboardHandler for State {
         _: u32,
     ) {
         self.control = false;
+        if self.caps_lock {
+            self.caps_lock = false;
+            self.redraw();
+        }
         self.wake.left();
     }
 
@@ -2014,5 +2061,37 @@ mod tests {
         assert_eq!(valid.as_str(), "hunter2");
 
         assert!(password_for_submit(&[0xFF, 0xFE]).is_none());
+    }
+
+    #[test]
+    fn filled_bgra_swaps_channels_and_rejects_short_buffer() {
+        let data = [10u8, 20, 30, 40, 50, 60, 70, 80];
+        let mut buf = [0u8; 8];
+        assert!(filled_bgra(&mut buf, &data));
+        assert_eq!(buf, [30, 20, 10, 40, 70, 60, 50, 80]);
+
+        let mut short = [0u8; 4];
+        assert!(!filled_bgra(&mut short, &data));
+        assert_eq!(short, [0; 4]);
+    }
+
+    #[test]
+    fn buffer_dimensions_rejects_overflow() {
+        assert_eq!(
+            buffer_dimensions(1920, 1080),
+            Some((1920, 1080, 7680, 1920 * 1080 * 4))
+        );
+        assert_eq!(buffer_dimensions(u32::MAX, 1), None);
+        assert_eq!(buffer_dimensions(1 << 29, 1), None);
+        assert_eq!(buffer_dimensions(100_000, 100_000), None);
+    }
+
+    #[test]
+    fn ctrl_u_matches_lowercase_and_uppercase() {
+        assert!(is_clear_shortcut(Keysym::u, true));
+        assert!(is_clear_shortcut(Keysym::U, true));
+        assert!(!is_clear_shortcut(Keysym::u, false));
+        assert!(!is_clear_shortcut(Keysym::U, false));
+        assert!(!is_clear_shortcut(Keysym::a, true));
     }
 }

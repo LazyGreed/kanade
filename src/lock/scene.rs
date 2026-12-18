@@ -300,285 +300,6 @@ fn palette(finish: Finish, tone: Tone, roles: theme::ThemeRoles) -> Palette {
     }
 }
 
-#[test]
-fn reduced_motion_skips_refusals_without_replaying_them() {
-    let baseline = AtomicU64::new(0);
-    assert_eq!(refusal_count(Mode::Spring, 1, &baseline), 1);
-    assert_eq!(refusal_count(Mode::Reduced, 1, &baseline), 0);
-    assert_eq!(refusal_count(Mode::Reduced, 2, &baseline), 0);
-    assert_eq!(refusal_count(Mode::Spring, 2, &baseline), 0);
-    assert_eq!(refusal_count(Mode::Spring, 3, &baseline), 1);
-}
-
-#[test]
-fn reduced_motion_keeps_depth_without_requesting_live_effects() {
-    let mut config = config::Config {
-        lock_depth: true,
-        lock_animated: true,
-        lock_spectrum: true,
-        lock_media: LockMedia::Controls,
-        ..Default::default()
-    };
-    config.island.motion = Mode::Spring;
-    assert!(effects(&config).animated && effects(&config).spectrum);
-    config.lock_media = LockMedia::Off;
-    assert!(!effects(&config).spectrum);
-    config.lock_media = LockMedia::Details;
-    config.island.motion = Mode::Reduced;
-    assert_eq!(
-        effects(&config),
-        kanade_lock::Effects {
-            depth: true,
-            ..Default::default()
-        }
-    );
-}
-
-#[test]
-fn lock_weather_only_shows_a_fresh_temperature_for_the_selected_location() {
-    use crate::sources::weather::{Condition, Current, Forecast, State, Units};
-    let location = config::Location::new(10.0, 20.0).unwrap();
-    let mut config = config::Config {
-        location: Some(location),
-        units: Units::Imperial,
-        ..Default::default()
-    };
-    assert_eq!(temperature(&config, &Weather::default(), 100), None);
-    let weather = Weather {
-        state: State::Fetched,
-        forecast: Some(Forecast {
-            location,
-            at: 100,
-            offset: 0,
-            current: Current {
-                temperature: 10.0,
-                feels: None,
-                humidity: None,
-                wind: None,
-                condition: Condition::Clear,
-                day: true,
-            },
-            days: vec![],
-        }),
-    };
-    assert_eq!(temperature(&config, &weather, 100).as_deref(), Some("50°"));
-    assert_eq!(temperature(&config, &weather, 86_500), None);
-    config.location = Some(config::Location::new(30.0, 40.0).unwrap());
-    assert_eq!(temperature(&config, &weather, 100), None);
-}
-
-#[test]
-fn lock_placement_moves_the_whole_preview_except_the_corner() {
-    let roles = theme::Palette::notebook(Tone::Light).shell();
-    let draw = |placement, width| {
-        let config = config::Config {
-            lock_placement: placement,
-            lock_avatar: true,
-            lock_media: LockMedia::Controls,
-            lock_widgets: "both",
-            lock_backdrop: LockBackdrop::Solid,
-            ..Default::default()
-        };
-        preview(&config, &config.appearance, roles, (width, 800))
-            .unwrap()
-            .rgba
-    };
-    let centered = draw("center", 1280);
-    assert!(draw("auto", 1280) == centered);
-    for (placement, center) in [("left", 320), ("right", 960)] {
-        let frame = draw(placement, 1280);
-        assert!(frame != centered);
-        assert!(frame[..48 * 1280 * 4] == centered[..48 * 1280 * 4]);
-        // Compare extents, since subpixel rasterization can change edge coverage.
-        for rows in [100..260, 345..420, 520..575, 640..700] {
-            let bounds = |pixels: &[u8]| {
-                let mut left = 1280;
-                let mut right = 0;
-                for y in rows.clone() {
-                    let row = &pixels[y * 1280 * 4..(y + 1) * 1280 * 4];
-                    for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
-                        if pixel != &pixels[..4] {
-                            left = left.min(x);
-                            right = right.max(x);
-                        }
-                    }
-                }
-                assert!(left < right);
-                (left, right)
-            };
-            let (left, right) = bounds(&frame);
-            let (a, b) = bounds(&centered);
-            assert!((left + 640).abs_diff(a + center) <= 1);
-            assert!((right + 640).abs_diff(b + center) <= 1);
-        }
-        assert!(draw(placement, 320) == draw("center", 320));
-    }
-}
-
-#[test]
-fn lock_preview_options_change_only_the_clock_and_corner() {
-    let roles = theme::Palette::notebook(Tone::Light).shell();
-    let draw = |layout, widgets| {
-        let config = config::Config {
-            lock_clock_layout: layout,
-            lock_widgets: widgets,
-            lock_backdrop: LockBackdrop::Solid,
-            ..Default::default()
-        };
-        preview(&config, &config.appearance, roles, (160, 400))
-            .unwrap()
-            .rgba
-    };
-    let classic = draw("classic", "none");
-    let stacked = draw("stacked", "none");
-    let compact = draw("compact", "none");
-    let corner = 24 * 160 * 4;
-    let below = 130 * 160 * 4;
-    for (a, b) in [
-        (&classic, &stacked),
-        (&stacked, &compact),
-        (&compact, &classic),
-    ] {
-        assert!(a[..corner] == b[..corner]);
-        assert!(a[corner..below] != b[corner..below]);
-        assert!(a[below..] == b[below..]);
-    }
-    let battery = draw("classic", "battery");
-    let weather = draw("classic", "weather");
-    let both = draw("classic", "both");
-    let frames = [&classic, &battery, &weather, &both];
-    for (i, frame) in frames.iter().enumerate() {
-        assert!(frame[corner..] == classic[corner..]);
-        for previous in &frames[..i] {
-            assert!(frame[..corner] != previous[..corner]);
-        }
-    }
-}
-
-#[test]
-fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
-    use kanade_lock::Preferences;
-    let pixel = |frame: &Picture, x: usize, y: usize| {
-        let i = (y * frame.width as usize + x) * 4;
-        kanade_lock::Color::rgba(
-            frame.rgba[i],
-            frame.rgba[i + 1],
-            frame.rgba[i + 2],
-            frame.rgba[i + 3],
-        )
-    };
-    for tone in [Tone::Light, Tone::Dark] {
-        let tinted = match tone {
-            Tone::Light => theme::tint::paper(theme::tint::NEUTRAL),
-            Tone::Dark => theme::tint::roles(theme::tint::NEUTRAL),
-        };
-        for (finish, roles) in [
-            (Finish::Mono, theme::widget(tone, |_| None)),
-            (Finish::Paper, theme::Palette::notebook(tone).shell()),
-            (Finish::Blur, tinted),
-        ] {
-            let p = palette(finish, tone, roles);
-            let surface = color(roles.surface);
-            let draw = |prefs: Preferences| {
-                let mut cfg = config::Config {
-                    lock_backdrop: LockBackdrop::Solid,
-                    lock_avatar: prefs.avatar,
-                    lock_clock_size: prefs.clock_px.into(),
-                    ..Default::default()
-                };
-                cfg.appearance.finish = finish;
-                cfg.appearance.tone = tone;
-                if prefs.radius == Some(0) {
-                    cfg.appearance.shape = Corners::Square;
-                }
-                preview(&cfg, &cfg.appearance, roles, (640, 800)).unwrap()
-            };
-            let frame = draw(Preferences::default());
-            assert_eq!(
-                (frame.width, frame.height, frame.rgba.len()),
-                (640, 800, 640 * 800 * 4)
-            );
-            assert_eq!(pixel(&frame, 0, 0), surface);
-            assert_eq!(pixel(&frame, 320, 380), p.action);
-            let ink = |frame: &Picture, rows: std::ops::Range<usize>| {
-                rows.map(|y| (140..500).filter(|&x| pixel(frame, x, y) == p.text).count())
-                    .sum::<usize>()
-            };
-            assert!(ink(&frame, 100..130) > 50);
-            assert!(ink(&frame, 140..246) > 1000);
-            assert!(ink(&frame, 535..570) > 20);
-            if finish != Finish::Blur {
-                assert_eq!(pixel(&frame, 190, 671), p.plate);
-            }
-            let compact = draw(Preferences {
-                clock_px: 64,
-                avatar: false,
-                radius: Some(0),
-                ..Preferences::default()
-            });
-            assert!(ink(&compact, 140..246) < ink(&frame, 140..246) / 2);
-            assert_eq!(ink(&compact, 535..570), 0);
-            // Compare the curved and square corners relative to each field's top.
-            assert_ne!(pixel(&frame, 179, 651), pixel(&compact, 179, 613));
-            assert_eq!(
-                pixel(&frame, 243, 355) == pixel(&compact, 243, 355),
-                finish == Finish::Paper
-            );
-            assert_eq!(pixel(&frame, 190, 671), pixel(&compact, 190, 633));
-            let cfg = config::Config::default();
-            assert!(preview(&cfg, &cfg.appearance, roles, (320, 0)).is_none());
-        }
-    }
-}
-
-#[test]
-fn lock_colors_cover_both_wallpaper_extremes_and_the_solid_fallback() {
-    use theme::{contrast, over, tint};
-    let rgb = |c: kanade_lock::Color| Color::rgba(c.red, c.green, c.blue, c.alpha);
-    for tone in [Tone::Light, Tone::Dark] {
-        let notebook = theme::Palette::notebook(tone);
-        let tinted = match tone {
-            Tone::Light => tint::paper(tint::NEUTRAL),
-            Tone::Dark => tint::roles(tint::NEUTRAL),
-        };
-        for (finish, roles) in [
-            (Finish::Mono, theme::widget(tone, |_| None)),
-            (Finish::Paper, notebook.shell()),
-            (Finish::Blur, tinted),
-        ] {
-            let p = palette(finish, tone, roles);
-            assert_eq!(p.text, color(roles.on_surface));
-            assert_eq!(p.muted, color(roles.on_surface_variant));
-            if finish == Finish::Paper {
-                assert_eq!(p.plate, color(notebook.inset));
-                assert_eq!(p.critical, color(notebook.critical));
-            }
-            assert_eq!(p.rim, color(roles.outline));
-            assert_eq!(p.action, color(roles.primary));
-            assert_eq!(p.on_action, color(roles.on_primary));
-            assert_eq!(p.plate.alpha < 255, finish == Finish::Blur);
-            assert!(contrast(rgb(p.action), rgb(p.on_action)) >= 4.5);
-            for background in [Color::BLACK, Color::WHITE, roles.surface] {
-                let labels = over(theme::lock_scrim(tone), background);
-                assert!(contrast(rgb(p.text), labels) >= 4.5);
-                assert!(contrast(rgb(p.text), roles.surface) >= 4.5);
-                let plate = over(rgb(p.plate), background);
-                for ink in [p.text, p.muted] {
-                    assert!(
-                        contrast(rgb(ink), plate) >= 4.5,
-                        "{finish:?} {tone:?} {ink:?} {plate:?}"
-                    );
-                }
-                assert!(
-                    contrast(rgb(p.critical), over(rgb(p.plate), labels)) >= 4.5,
-                    "{finish:?} {tone:?}"
-                );
-                assert!(contrast(rgb(p.critical), roles.surface) >= 4.5);
-            }
-        }
-    }
-}
-
 fn player(
     mode: LockMedia,
     keys: impl FnOnce() -> Option<Keys>,
@@ -595,33 +316,6 @@ fn player(
         next: keys.can_next,
         details: (mode == LockMedia::Details).then(details).flatten(),
     })
-}
-
-#[test]
-fn lock_media_only_reads_track_data_by_request() {
-    let keys = || {
-        Some(Keys {
-            playing: true,
-            can_previous: false,
-            can_play_pause: true,
-            can_next: true,
-        })
-    };
-    let private = || panic!("private metadata read");
-    assert!(player(LockMedia::Off, || panic!(), private).is_none());
-    assert!(player(LockMedia::Details, || None, private).is_none());
-    let controls = player(LockMedia::default(), keys, private).unwrap();
-    assert!(controls.details.is_none() && controls.play_pause && !controls.previous);
-    let details = player(LockMedia::Details, keys, || {
-        Some(kanade_lock::Details {
-            title: "Song".into(),
-            artist: String::new(),
-            cover: None,
-            progress: None,
-        })
-    })
-    .unwrap();
-    assert_eq!(details.details.unwrap().title, "Song");
 }
 
 fn color(color: Color) -> kanade_lock::Color {
@@ -773,67 +467,6 @@ fn fonts_for(
     fonts
 }
 
-#[test]
-fn lock_fallback_covers_visible_cjk_with_a_latin_account_and_mixed_labels() {
-    let media = kanade_lock::Media {
-        playing: true,
-        previous: true,
-        play_pause: true,
-        next: true,
-        details: Some(kanade_lock::Details {
-            title: "Sunrise 夜明け 中文 \u{1f389}\u{10ffff}".into(),
-            artist: "가수".into(),
-            cover: None,
-            progress: None,
-        }),
-    };
-    assert!(
-        fonts_for("Alex", "US", "", "Monday", None, None)
-            .fallbacks
-            .is_empty()
-    );
-    let Some(fc) = Fontconfig::new() else { return };
-    let installed = |ch| {
-        let mut chars = CharSet::new(&fc).unwrap();
-        chars.add_char(ch).unwrap();
-        let mut pattern = Pattern::new(&fc).unwrap();
-        pattern.add_charset(chars).unwrap();
-        fontconfig::list_fonts(&pattern, None)
-            .unwrap()
-            .iter()
-            .next()
-            .is_some()
-    };
-    for (fonts, required) in [
-        (
-            fonts_for("Alex", "US", "", "Monday", None, Some(&media)),
-            "夜明け中文가수",
-        ),
-        (
-            fonts_for("林 Alex 김", "US", "", "Monday", None, None),
-            "林김",
-        ),
-        (fonts_for("Alex", "한", "", "Monday", None, None), "한"),
-        (
-            fonts_for("Alex", "US", "再試行", "Monday", None, None),
-            "再試行",
-        ),
-        (fonts_for("Alex", "US", "", "月曜日", None, None), "月曜日"),
-    ] {
-        let mut missing: Vec<_> = required.chars().filter(|&ch| installed(ch)).collect();
-        for file in fonts.fallbacks {
-            let bytes = std::fs::read(file.path).unwrap();
-            let face = rustybuzz::Face::from_slice(&bytes, file.index & 0xffff).unwrap();
-            missing.retain(|&ch| {
-                face.glyph_index(ch)
-                    .and_then(|id| face.glyph_bounding_box(id))
-                    .is_none()
-            });
-        }
-        assert!(missing.is_empty(), "missing installed glyphs {missing:?}");
-    }
-}
-
 fn fallback(fc: &Fontconfig, ch: char) -> Option<FontFile> {
     let mut characters = CharSet::new(fc).ok()?;
     characters.add_char(ch).ok()?;
@@ -886,4 +519,376 @@ pub(super) fn decode(path: &Path, vector_side: u32) -> Option<Picture> {
         height,
         rgba,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reduced_motion_skips_refusals_without_replaying_them() {
+        let baseline = AtomicU64::new(0);
+        assert_eq!(refusal_count(Mode::Spring, 1, &baseline), 1);
+        assert_eq!(refusal_count(Mode::Reduced, 1, &baseline), 0);
+        assert_eq!(refusal_count(Mode::Reduced, 2, &baseline), 0);
+        assert_eq!(refusal_count(Mode::Spring, 2, &baseline), 0);
+        assert_eq!(refusal_count(Mode::Spring, 3, &baseline), 1);
+    }
+
+    #[test]
+    fn reduced_motion_keeps_depth_without_requesting_live_effects() {
+        let mut config = config::Config {
+            lock_depth: true,
+            lock_animated: true,
+            lock_spectrum: true,
+            lock_media: LockMedia::Controls,
+            ..Default::default()
+        };
+        config.island.motion = Mode::Spring;
+        assert!(effects(&config).animated && effects(&config).spectrum);
+        config.lock_media = LockMedia::Off;
+        assert!(!effects(&config).spectrum);
+        config.lock_media = LockMedia::Details;
+        config.island.motion = Mode::Reduced;
+        assert_eq!(
+            effects(&config),
+            kanade_lock::Effects {
+                depth: true,
+                ..Default::default()
+            }
+        );
+    }
+
+    #[test]
+    fn lock_weather_only_shows_a_fresh_temperature_for_the_selected_location() {
+        use crate::sources::weather::{Condition, Current, Forecast, State, Units};
+        let location = config::Location::new(10.0, 20.0).unwrap();
+        let mut config = config::Config {
+            location: Some(location),
+            units: Units::Imperial,
+            ..Default::default()
+        };
+        assert_eq!(temperature(&config, &Weather::default(), 100), None);
+        let weather = Weather {
+            state: State::Fetched,
+            forecast: Some(Forecast {
+                location,
+                at: 100,
+                offset: 0,
+                current: Current {
+                    temperature: 10.0,
+                    feels: None,
+                    humidity: None,
+                    wind: None,
+                    condition: Condition::Clear,
+                    day: true,
+                },
+                days: vec![],
+            }),
+        };
+        assert_eq!(temperature(&config, &weather, 100).as_deref(), Some("50°"));
+        assert_eq!(temperature(&config, &weather, 86_500), None);
+        config.location = Some(config::Location::new(30.0, 40.0).unwrap());
+        assert_eq!(temperature(&config, &weather, 100), None);
+    }
+
+    #[test]
+    fn lock_placement_moves_the_whole_preview_except_the_corner() {
+        let roles = theme::Palette::notebook(Tone::Light).shell();
+        let draw = |placement, width| {
+            let config = config::Config {
+                lock_placement: placement,
+                lock_avatar: true,
+                lock_media: LockMedia::Controls,
+                lock_widgets: "both",
+                lock_backdrop: LockBackdrop::Solid,
+                ..Default::default()
+            };
+            preview(&config, &config.appearance, roles, (width, 800))
+                .unwrap()
+                .rgba
+        };
+        let centered = draw("center", 1280);
+        assert!(draw("auto", 1280) == centered);
+        for (placement, center) in [("left", 320), ("right", 960)] {
+            let frame = draw(placement, 1280);
+            assert!(frame != centered);
+            assert!(frame[..48 * 1280 * 4] == centered[..48 * 1280 * 4]);
+            // Compare extents, since subpixel rasterization can change edge coverage.
+            for rows in [100..260, 345..420, 520..575, 640..700] {
+                let bounds = |pixels: &[u8]| {
+                    let mut left = 1280;
+                    let mut right = 0;
+                    for y in rows.clone() {
+                        let row = &pixels[y * 1280 * 4..(y + 1) * 1280 * 4];
+                        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+                            if pixel != &pixels[..4] {
+                                left = left.min(x);
+                                right = right.max(x);
+                            }
+                        }
+                    }
+                    assert!(left < right);
+                    (left, right)
+                };
+                let (left, right) = bounds(&frame);
+                let (a, b) = bounds(&centered);
+                assert!((left + 640).abs_diff(a + center) <= 1);
+                assert!((right + 640).abs_diff(b + center) <= 1);
+            }
+            assert!(draw(placement, 320) == draw("center", 320));
+        }
+    }
+
+    #[test]
+    fn lock_preview_options_change_only_the_clock_and_corner() {
+        let roles = theme::Palette::notebook(Tone::Light).shell();
+        let draw = |layout, widgets| {
+            let config = config::Config {
+                lock_clock_layout: layout,
+                lock_widgets: widgets,
+                lock_backdrop: LockBackdrop::Solid,
+                ..Default::default()
+            };
+            preview(&config, &config.appearance, roles, (160, 400))
+                .unwrap()
+                .rgba
+        };
+        let classic = draw("classic", "none");
+        let stacked = draw("stacked", "none");
+        let compact = draw("compact", "none");
+        let corner = 24 * 160 * 4;
+        let below = 130 * 160 * 4;
+        for (a, b) in [
+            (&classic, &stacked),
+            (&stacked, &compact),
+            (&compact, &classic),
+        ] {
+            assert!(a[..corner] == b[..corner]);
+            assert!(a[corner..below] != b[corner..below]);
+            assert!(a[below..] == b[below..]);
+        }
+        let battery = draw("classic", "battery");
+        let weather = draw("classic", "weather");
+        let both = draw("classic", "both");
+        let frames = [&classic, &battery, &weather, &both];
+        for (i, frame) in frames.iter().enumerate() {
+            assert!(frame[corner..] == classic[corner..]);
+            for previous in &frames[..i] {
+                assert!(frame[..corner] != previous[..corner]);
+            }
+        }
+    }
+
+    #[test]
+    fn lock_preview_draws_the_clock_player_avatar_and_empty_field() {
+        use kanade_lock::Preferences;
+        let pixel = |frame: &Picture, x: usize, y: usize| {
+            let i = (y * frame.width as usize + x) * 4;
+            kanade_lock::Color::rgba(
+                frame.rgba[i],
+                frame.rgba[i + 1],
+                frame.rgba[i + 2],
+                frame.rgba[i + 3],
+            )
+        };
+        for tone in [Tone::Light, Tone::Dark] {
+            let tinted = match tone {
+                Tone::Light => theme::tint::paper(theme::tint::NEUTRAL),
+                Tone::Dark => theme::tint::roles(theme::tint::NEUTRAL),
+            };
+            for (finish, roles) in [
+                (Finish::Mono, theme::widget(tone, |_| None)),
+                (Finish::Paper, theme::Palette::notebook(tone).shell()),
+                (Finish::Blur, tinted),
+            ] {
+                let p = palette(finish, tone, roles);
+                let surface = color(roles.surface);
+                let draw = |prefs: Preferences| {
+                    let mut cfg = config::Config {
+                        lock_backdrop: LockBackdrop::Solid,
+                        lock_avatar: prefs.avatar,
+                        lock_clock_size: prefs.clock_px.into(),
+                        ..Default::default()
+                    };
+                    cfg.appearance.finish = finish;
+                    cfg.appearance.tone = tone;
+                    if prefs.radius == Some(0) {
+                        cfg.appearance.shape = Corners::Square;
+                    }
+                    preview(&cfg, &cfg.appearance, roles, (640, 800)).unwrap()
+                };
+                let frame = draw(Preferences::default());
+                assert_eq!(
+                    (frame.width, frame.height, frame.rgba.len()),
+                    (640, 800, 640 * 800 * 4)
+                );
+                assert_eq!(pixel(&frame, 0, 0), surface);
+                assert_eq!(pixel(&frame, 320, 380), p.action);
+                let ink = |frame: &Picture, rows: std::ops::Range<usize>| {
+                    rows.map(|y| (140..500).filter(|&x| pixel(frame, x, y) == p.text).count())
+                        .sum::<usize>()
+                };
+                assert!(ink(&frame, 100..130) > 50);
+                assert!(ink(&frame, 140..246) > 1000);
+                assert!(ink(&frame, 535..570) > 20);
+                if finish != Finish::Blur {
+                    assert_eq!(pixel(&frame, 190, 671), p.plate);
+                }
+                let compact = draw(Preferences {
+                    clock_px: 64,
+                    avatar: false,
+                    radius: Some(0),
+                    ..Preferences::default()
+                });
+                assert!(ink(&compact, 140..246) < ink(&frame, 140..246) / 2);
+                assert_eq!(ink(&compact, 535..570), 0);
+                // Compare the curved and square corners relative to each field's top.
+                assert_ne!(pixel(&frame, 179, 651), pixel(&compact, 179, 613));
+                assert_eq!(
+                    pixel(&frame, 243, 355) == pixel(&compact, 243, 355),
+                    finish == Finish::Paper
+                );
+                assert_eq!(pixel(&frame, 190, 671), pixel(&compact, 190, 633));
+                let cfg = config::Config::default();
+                assert!(preview(&cfg, &cfg.appearance, roles, (320, 0)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn lock_colors_cover_both_wallpaper_extremes_and_the_solid_fallback() {
+        use theme::{contrast, over, tint};
+        let rgb = |c: kanade_lock::Color| Color::rgba(c.red, c.green, c.blue, c.alpha);
+        for tone in [Tone::Light, Tone::Dark] {
+            let notebook = theme::Palette::notebook(tone);
+            let tinted = match tone {
+                Tone::Light => tint::paper(tint::NEUTRAL),
+                Tone::Dark => tint::roles(tint::NEUTRAL),
+            };
+            for (finish, roles) in [
+                (Finish::Mono, theme::widget(tone, |_| None)),
+                (Finish::Paper, notebook.shell()),
+                (Finish::Blur, tinted),
+            ] {
+                let p = palette(finish, tone, roles);
+                assert_eq!(p.text, color(roles.on_surface));
+                assert_eq!(p.muted, color(roles.on_surface_variant));
+                if finish == Finish::Paper {
+                    assert_eq!(p.plate, color(notebook.inset));
+                    assert_eq!(p.critical, color(notebook.critical));
+                }
+                assert_eq!(p.rim, color(roles.outline));
+                assert_eq!(p.action, color(roles.primary));
+                assert_eq!(p.on_action, color(roles.on_primary));
+                assert_eq!(p.plate.alpha < 255, finish == Finish::Blur);
+                assert!(contrast(rgb(p.action), rgb(p.on_action)) >= 4.5);
+                for background in [Color::BLACK, Color::WHITE, roles.surface] {
+                    let labels = over(theme::lock_scrim(tone), background);
+                    assert!(contrast(rgb(p.text), labels) >= 4.5);
+                    assert!(contrast(rgb(p.text), roles.surface) >= 4.5);
+                    let plate = over(rgb(p.plate), background);
+                    for ink in [p.text, p.muted] {
+                        assert!(
+                            contrast(rgb(ink), plate) >= 4.5,
+                            "{finish:?} {tone:?} {ink:?} {plate:?}"
+                        );
+                    }
+                    assert!(
+                        contrast(rgb(p.critical), over(rgb(p.plate), labels)) >= 4.5,
+                        "{finish:?} {tone:?}"
+                    );
+                    assert!(contrast(rgb(p.critical), roles.surface) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lock_media_only_reads_track_data_by_request() {
+        let keys = || {
+            Some(Keys {
+                playing: true,
+                can_previous: false,
+                can_play_pause: true,
+                can_next: true,
+            })
+        };
+        let private = || panic!("private metadata read");
+        assert!(player(LockMedia::Off, || panic!(), private).is_none());
+        assert!(player(LockMedia::Details, || None, private).is_none());
+        let controls = player(LockMedia::default(), keys, private).unwrap();
+        assert!(controls.details.is_none() && controls.play_pause && !controls.previous);
+        let details = player(LockMedia::Details, keys, || {
+            Some(kanade_lock::Details {
+                title: "Song".into(),
+                artist: String::new(),
+                cover: None,
+                progress: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(details.details.unwrap().title, "Song");
+    }
+
+    #[test]
+    fn lock_fallback_covers_visible_cjk_with_a_latin_account_and_mixed_labels() {
+        let media = kanade_lock::Media {
+            playing: true,
+            previous: true,
+            play_pause: true,
+            next: true,
+            details: Some(kanade_lock::Details {
+                title: "Sunrise 夜明け 中文 \u{1f389}\u{10ffff}".into(),
+                artist: "가수".into(),
+                cover: None,
+                progress: None,
+            }),
+        };
+        assert!(
+            fonts_for("Alex", "US", "", "Monday", None, None)
+                .fallbacks
+                .is_empty()
+        );
+        let Some(fc) = Fontconfig::new() else { return };
+        let installed = |ch| {
+            let mut chars = CharSet::new(&fc).unwrap();
+            chars.add_char(ch).unwrap();
+            let mut pattern = Pattern::new(&fc).unwrap();
+            pattern.add_charset(chars).unwrap();
+            fontconfig::list_fonts(&pattern, None)
+                .unwrap()
+                .iter()
+                .next()
+                .is_some()
+        };
+        for (fonts, required) in [
+            (
+                fonts_for("Alex", "US", "", "Monday", None, Some(&media)),
+                "夜明け中文가수",
+            ),
+            (
+                fonts_for("林 Alex 김", "US", "", "Monday", None, None),
+                "林김",
+            ),
+            (fonts_for("Alex", "한", "", "Monday", None, None), "한"),
+            (
+                fonts_for("Alex", "US", "再試行", "Monday", None, None),
+                "再試行",
+            ),
+            (fonts_for("Alex", "US", "", "月曜日", None, None), "月曜日"),
+        ] {
+            let mut missing: Vec<_> = required.chars().filter(|&ch| installed(ch)).collect();
+            for file in fonts.fallbacks {
+                let bytes = std::fs::read(file.path).unwrap();
+                let face = rustybuzz::Face::from_slice(&bytes, file.index & 0xffff).unwrap();
+                missing.retain(|&ch| {
+                    face.glyph_index(ch)
+                        .and_then(|id| face.glyph_bounding_box(id))
+                        .is_none()
+                });
+            }
+            assert!(missing.is_empty(), "missing installed glyphs {missing:?}");
+        }
+    }
 }
