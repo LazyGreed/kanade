@@ -14,6 +14,7 @@
 //! at once (`opened`). Forecasts are kept in memory only: a restart fetches again.
 
 use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -446,7 +447,7 @@ pub fn follow() {
     let mut worker = Worker::new(OpenMeteo);
     worker.outside.publish(&worker.weather);
     let mut initial_due = worker.location.is_some();
-    let mut in_flight = false;
+    let in_flight = Arc::new(AtomicBool::new(false));
 
     let wake = reactor::schedule("weather", Next::Wait, move || {
         let (reread, refresh, opened, fetched) = {
@@ -462,7 +463,7 @@ pub fn follow() {
         let mut due = std::mem::take(&mut initial_due);
 
         if let Some((fetched_loc, result)) = fetched {
-            in_flight = false;
+            in_flight.store(false, Ordering::Release);
             if worker.location == Some(fetched_loc) {
                 worker.apply_result(result);
             }
@@ -470,7 +471,7 @@ pub fn follow() {
             if reread {
                 due |= worker.handle(Message::Reread);
             }
-        } else if in_flight {
+        } else if in_flight.load(Ordering::Acquire) {
             // Keep pending reread until the in-flight fetch returns.
             if reread {
                 INBOX.locked().reread = true;
@@ -492,10 +493,16 @@ pub fn follow() {
         }
 
         if due && let Some(location) = worker.location {
-            in_flight = true;
+            in_flight.store(true, Ordering::Release);
             worker.tried = Some(worker.outside.now());
             let agent = Arc::clone(&agent);
+            let flag = Arc::clone(&in_flight);
             reactor::spawn_blocking(move || {
+                let _guard = reactor::AtomicGuard::with_wake(flag, || {
+                    if let Some(wake) = INBOX.locked().wake.clone() {
+                        wake.wake();
+                    }
+                });
                 let result = fetch(&agent, location);
                 nudge(|inbox| inbox.fetched = Some((location, result)));
             });

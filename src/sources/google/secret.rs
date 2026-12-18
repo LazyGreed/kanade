@@ -5,6 +5,7 @@
 use std::fmt;
 
 use serde_json::{Value, json};
+use zeroize::Zeroize;
 
 use crate::sources::secrets;
 
@@ -20,6 +21,13 @@ pub struct Credentials {
     pub client_id: String,
     pub client_secret: String,
     pub refresh_token: String,
+}
+
+impl Drop for Credentials {
+    fn drop(&mut self) {
+        self.client_secret.zeroize();
+        self.refresh_token.zeroize();
+    }
 }
 
 // the client id is no secret, the rest is

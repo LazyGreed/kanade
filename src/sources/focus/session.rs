@@ -315,7 +315,9 @@ fn advance() {
         return;
     }
     if running.periods.is_empty() {
-        session.take().unwrap().finish(false, &mut problems);
+        if let Some(finished) = session.take() {
+            finished.finish(false, &mut problems);
+        }
     } else {
         running.show(now, &mut problems);
     }

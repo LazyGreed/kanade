@@ -173,9 +173,10 @@ impl Calendars {
             && sources_unchanged(&self.sources)
         {
             let (start, end) = bounds(from, to);
-            let (Some(start), Some(end)) =
-                (instant(start, &clock::local_time), instant(end, &clock::local_time))
-            else {
+            let (Some(start), Some(end)) = (
+                instant(start, &clock::local_time),
+                instant(end, &clock::local_time),
+            ) else {
                 return Events::default();
             };
             let occurrences = window
@@ -276,7 +277,8 @@ impl Occurrence {
 }
 
 // whether a thread is expanding a new day's events
-static TURNING: AtomicBool = AtomicBool::new(false);
+static TURNING: std::sync::LazyLock<Arc<AtomicBool>> =
+    std::sync::LazyLock::new(|| Arc::new(AtomicBool::new(false)));
 
 /*
  * today's events, from a view; on a new day they are yesterday's until a thread has expanded

@@ -70,7 +70,18 @@ enum Message {
     Reread,
 
     // the wlsunset `serial` names closed its stderr, having said `said`, so it ended
-    Ended { serial: u64, said: VecDeque<String> },
+    Ended {
+        serial: u64,
+        said: VecDeque<String>,
+    },
+
+    // wlsunset was reaped on the blocking worker pool
+    Reaped {
+        serial: u64,
+        ran: Duration,
+        status: io::Result<ExitStatus>,
+        said: VecDeque<String>,
+    },
 }
 
 /*
@@ -293,13 +304,17 @@ fn arguments(
 struct Running {
     serial: u64,
     started: Instant,
-    child: Child,
+    child: Option<Child>,
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
-        drop(self.child.kill());
-        drop(self.child.wait());
+        if let Some(mut child) = self.child.take() {
+            reactor::spawn_blocking(move || {
+                drop(child.kill());
+                drop(child.wait());
+            });
+        }
     }
 }
 
@@ -348,6 +363,16 @@ pub fn follow() {
             match message {
                 Message::Reread => holder.reread(),
                 Message::Ended { serial, said } => holder.ended(serial, said),
+                Message::Reaped {
+                    serial,
+                    ran,
+                    status,
+                    said,
+                } => {
+                    if holder.issued == serial {
+                        holder.finish_ended(status, ran, said);
+                    }
+                }
             }
         }
 
@@ -455,7 +480,7 @@ impl Holder {
         let running = Running {
             serial,
             started: Instant::now(),
-            child,
+            child: Some(child),
         };
 
         if let Err(error) = followed {
@@ -473,10 +498,36 @@ impl Holder {
             return;
         };
 
-        let status = running.child.wait();
         let ran = running.started.elapsed();
+        let Some(mut child) = running.child.take() else {
+            return;
+        };
         drop(running);
 
+        match child.try_wait() {
+            Ok(Some(status)) => self.finish_ended(Ok(status), ran, said),
+            Ok(None) => {
+                // Reap off the shared reactor thread so a slow child never stalls other tasks.
+                reactor::spawn_blocking(move || {
+                    let status = child.wait();
+                    send(Message::Reaped {
+                        serial,
+                        ran,
+                        status,
+                        said,
+                    });
+                });
+            }
+            Err(error) => self.finish_ended(Err(error), ran, said),
+        }
+    }
+
+    fn finish_ended(
+        &mut self,
+        status: io::Result<ExitStatus>,
+        ran: Duration,
+        said: VecDeque<String>,
+    ) {
         // one that ran for a while failed anew, so it shows again and waits as at first
         if ran >= HEALTHY {
             self.shown = false;

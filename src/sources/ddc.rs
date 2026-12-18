@@ -346,8 +346,9 @@ enum Job {
 static JOBS: LazyLock<Sender<Job>> = LazyLock::new(|| {
     let (sender, receiver) = mpsc::channel::<Job>();
 
-    thread::Builder::new()
+    if let Err(error) = thread::Builder::new()
         .name(String::from("ddc-ci"))
+        .stack_size(crate::supervise::DEFAULT_STACK_SIZE)
         .spawn(move || {
             let mut failed: Option<(u32, Instant)> = None;
 
@@ -367,7 +368,11 @@ static JOBS: LazyLock<Sender<Job>> = LazyLock::new(|| {
                 run(job, &mut failed);
             }
         })
-        .expect("failed to start the ddc thread");
+    {
+        let why = format!("cannot start a thread: {error}");
+        eprintln!("kanade: ddc-ci {why}");
+        crate::supervise::stopped("ddc-ci", why);
+    }
 
     sender
 });

@@ -4,26 +4,18 @@ pub fn upcoming(today: NaiveDate) -> Arc<[Occurrence]> {
     let upcoming = Calendars::read().upcoming.clone();
 
     if upcoming.day != Some(today) && !TURNING.swap(true, Ordering::AcqRel) {
-        let spawned = thread::Builder::new()
-            .name("calendar-day".into())
-            .spawn(move || {
-                let calendars = Calendars::read().clone();
-                let turned = Upcoming::of(&calendars, today);
+        let flag = Arc::clone(&TURNING);
+        crate::reactor::spawn_blocking(move || {
+            let _guard = crate::reactor::AtomicGuard::new(flag);
+            let calendars = Calendars::read().clone();
+            let turned = Upcoming::of(&calendars, today);
 
-                // a read since expanded its own day
-                let mut service = Calendars::write();
-                if service.generation == calendars.generation {
-                    service.upcoming = turned;
-                }
-                drop(service);
-
-                TURNING.store(false, Ordering::Release);
-            });
-
-        if let Err(error) = spawned {
-            eprintln!("kanade: cannot expand today's events ({error})");
-            TURNING.store(false, Ordering::Release);
-        }
+            // a read since expanded its own day
+            let mut service = Calendars::write();
+            if service.generation == calendars.generation {
+                service.upcoming = turned;
+            }
+        });
     }
 
     upcoming.events

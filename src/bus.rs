@@ -206,6 +206,7 @@ impl Manager {
         self.reader_once.call_once(|| {
             let spawned = thread::Builder::new()
                 .name(self.reader_name.to_owned())
+                .stack_size(supervise::DEFAULT_STACK_SIZE)
                 .spawn(move || supervise::run(self.reader_name, move || self.read_signals()));
             if let Err(error) = spawned {
                 let why = format!("cannot start a thread: {error}");
@@ -332,32 +333,37 @@ impl Manager {
         };
 
         if let Some((connection, generation)) = active {
+            let mut failed = false;
             if let Some((wk, add_owner_rule)) = owner_setup {
                 if let Some(owner_rule) = add_owner_rule
                     && connection.is_bus()
                     && add_match(&connection, &owner_rule).is_err()
                 {
                     self.disconnected(generation);
+                    failed = true;
                 }
 
-                let resolved = get_name_owner(&connection, &wk);
-                let mut state = self
-                    .demuxer
-                    .inner
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if state
-                    .active
-                    .as_ref()
-                    .is_some_and(|(_, current)| *current == generation)
-                    && let Some(entry) = state.owners.get_mut(&wk)
-                    && entry.owner.is_none()
-                {
-                    entry.owner = resolved;
+                if !failed {
+                    let resolved = get_name_owner(&connection, &wk);
+                    let mut state = self
+                        .demuxer
+                        .inner
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if state
+                        .active
+                        .as_ref()
+                        .is_some_and(|(_, current)| *current == generation)
+                        && let Some(entry) = state.owners.get_mut(&wk)
+                        && entry.owner.is_none()
+                    {
+                        entry.owner = resolved;
+                    }
                 }
             }
 
-            if let Some(rule) = need_rule
+            if !failed
+                && let Some(rule) = need_rule
                 && connection.is_bus()
                 && add_match(&connection, &rule).is_err()
             {
@@ -668,15 +674,24 @@ impl Manager {
                 continue;
             };
 
-            let keep = callback(make_event());
-            if keep && slot.alive.load(Ordering::Acquire) {
-                *slot
-                    .cb
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(callback);
-            } else {
-                slot.alive.store(false, Ordering::Release);
-                to_remove.push(*id);
+            let outcome =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback(make_event())));
+            match outcome {
+                Ok(true) if slot.alive.load(Ordering::Acquire) => {
+                    *slot
+                        .cb
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(callback);
+                }
+                Ok(_) => {
+                    slot.alive.store(false, Ordering::Release);
+                    to_remove.push(*id);
+                }
+                Err(payload) => {
+                    supervise::panicked(self.reader_name, payload.as_ref());
+                    slot.alive.store(false, Ordering::Release);
+                    to_remove.push(*id);
+                }
             }
         }
 
@@ -1752,5 +1767,34 @@ mod tests {
 
         assert!(rule_matches_signal(&dbus_rule, &bus_signal, &owners));
         assert!(!rule_matches_signal(&dbus_rule, &spoofed_bus, &owners));
+    }
+
+    #[test]
+    fn panicking_signal_callback_is_isolated_and_unsubscribed() {
+        let manager = Manager::new(Connection::session, "test bus");
+        let healthy_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let healthy_calls_c = Arc::clone(&healthy_calls);
+
+        let panicking_slot = Arc::new(SubscriberSlot {
+            alive: Arc::new(AtomicBool::new(true)),
+            cb: Mutex::new(Some(Box::new(|_| panic!("boom in subscriber")))),
+        });
+        let healthy_slot = Arc::new(SubscriberSlot {
+            alive: Arc::new(AtomicBool::new(true)),
+            cb: Mutex::new(Some(Box::new(move |_| {
+                healthy_calls_c.fetch_add(1, Ordering::SeqCst);
+                true
+            }))),
+        });
+
+        let targets = vec![
+            (1, Arc::clone(&panicking_slot)),
+            (2, Arc::clone(&healthy_slot)),
+        ];
+        manager.dispatch_event(&targets, || SignalEvent::Reconnected);
+
+        assert!(!panicking_slot.alive.load(Ordering::Acquire));
+        assert!(healthy_slot.alive.load(Ordering::Acquire));
+        assert_eq!(healthy_calls.load(Ordering::SeqCst), 1);
     }
 }

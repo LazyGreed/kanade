@@ -322,7 +322,10 @@ fn drag_finish() {
             recording::picked(serial, Some(rect));
         }
         Pick::Shot { result } => {
-            let (fw, fh) = size.expect("a shot pick has its frozen frame");
+            let Some((fw, fh)) = size else {
+                let _ = result.send(None);
+                return;
+            };
             let rect = crop((min_x, min_y, w, h), drag.monitor_size, (fw, fh));
 
             let _ = result.send(Some((drag.monitor, rect)));

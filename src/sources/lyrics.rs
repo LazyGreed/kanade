@@ -927,7 +927,9 @@ impl Worker {
         self.resolved = true;
         *OUTCOME.locked() = outcome;
 
-        let wanted = self.current.as_ref().expect("shown track");
+        let Some(wanted) = self.current.as_ref() else {
+            return;
+        };
         Current::write().0 = Some(Loaded {
             mode: wanted.mode,
             target: wanted.target.clone(),

@@ -12,12 +12,11 @@
 //!
 //! This is Kanade's platform boundary: the only `unsafe`, and the only hand-kept ABI, Linux-PAM's
 //! and the evdev event's. Everything else asks `rustix` (timerfd, signals, the terminal's mode,
-//! ioctl opcodes) or the `libc` crate (what rustix leaves out: local time and signal dispositions; only `tzset` is declared here).
-//! It also holds `interrupt`, which std lacks, for a child that must end cleanly, the one place a
-//! UTC moment becomes local time, which the calendar's events need too, `authenticate`, Linux-PAM's
-//! password check, which the lock screen runs itself so it can drop a result sleep made stale, and
-//! the kernel's input and rfkill ABI the OSD reads keys, lock lights and radios through,
-//! and `WallTimer`, a wall-clock moment for a thread to wait for, like a calendar reminder.
+//! ioctl opcodes, poll, pidfd/peercred) or the `libc` crate (what rustix leaves out: local time,
+//! `renameat2`, and signal dispositions; only `tzset` is declared here).
+//! It also holds `interrupt`, `open_i2c` (DDC/CI), `exchange` (`RENAME_EXCHANGE`), `ipc_process`,
+//! `disable_unused_vulkan_icds`, local-time conversion, `authenticate` (Linux-PAM), the kernel's
+//! input and rfkill ABI, and `WallTimer`.
 
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::fs::File;
@@ -564,11 +563,6 @@ pub fn user_signal(pid: u32) -> io::Result<()> {
  * kills the process `pid` outright, for a child that does not end when told to and that another
  * thread waits on, so the caller makes sure it is not reaped, as `interrupt` says
  */
-#[allow(dead_code)]
-pub fn kill_pid(pid: u32) -> io::Result<()> {
-    signal_process(pid, Signal::KILL)
-}
-
 fn signal_process(pid: u32, signal: Signal) -> io::Result<()> {
     let pid = i32::try_from(pid)
         .ok()
@@ -806,14 +800,18 @@ pub fn wait_readable(
     timeout: Option<std::time::Duration>,
 ) -> io::Result<Vec<bool>> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
-    let deadline = timeout.map(|wait| std::time::Instant::now() + wait);
+    let deadline = timeout.and_then(|wait| std::time::Instant::now().checked_add(wait));
     let mut fds: Vec<_> = fds
         .iter()
         .map(|fd| PollFd::from_borrowed_fd(*fd, PollFlags::IN))
         .collect();
     loop {
         let left = deadline.map(|end| {
-            Timespec::try_from(end.saturating_duration_since(std::time::Instant::now())).unwrap()
+            let rem = end.saturating_duration_since(std::time::Instant::now());
+            Timespec::try_from(rem).unwrap_or(Timespec {
+                tv_sec: i64::MAX,
+                tv_nsec: 999_999_999,
+            })
         });
         match poll(&mut fds, left.as_ref()) {
             Ok(_) => return Ok(fds.iter().map(|fd| !fd.revents().is_empty()).collect()),
@@ -1104,22 +1102,14 @@ extern "C" fn converse(
                     // the prompt's own words name what is asked for, never what was typed
                     let prompt = clean(&texts[index].1).unwrap_or_default();
                     let Some(secret) = talk.secret(answered, &prompt) else {
-                        for done in 0..count {
-                            libc::free((*answers.add(done)).text.cast());
-                        }
-                        libc::free(answers.cast());
-
+                        free_pam_answers(answers, count);
                         return PAM_CONV_ERR;
                     };
                     let text = libc::strdup(secret.as_ptr());
                     answered += 1;
 
                     if text.is_null() {
-                        for done in 0..count {
-                            libc::free((*answers.add(done)).text.cast());
-                        }
-                        libc::free(answers.cast());
-
+                        free_pam_answers(answers, count);
                         return PAM_CONV_ERR;
                     }
 
@@ -1134,6 +1124,22 @@ extern "C" fn converse(
     }
 
     PAM_SUCCESS
+}
+
+// SAFETY: `answers` must be a `calloc`'d array of `count` `PamResponse`s whose non-null `text`
+// pointers are NUL-terminated `strdup` allocations owned by this function.
+unsafe fn free_pam_answers(answers: *mut PamResponse, count: usize) {
+    unsafe {
+        for done in 0..count {
+            let text = (*answers.add(done)).text;
+            if !text.is_null() {
+                let len = libc::strlen(text);
+                std::slice::from_raw_parts_mut(text.cast::<u8>(), len).zeroize();
+                libc::free(text.cast());
+            }
+        }
+        libc::free(answers.cast());
+    }
 }
 
 fn local(seconds: i64) -> Option<libc::tm> {

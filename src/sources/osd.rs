@@ -480,9 +480,9 @@ fn ask(volume: &Sender<Instant>, now: Instant) -> Result<(), String> {
 pub fn volume_asks() -> Receiver<Instant> {
     let (sender, asks) = mpsc::channel();
 
-    VOLUME
-        .set(sender)
-        .expect("the volume thread is started once");
+    if VOLUME.set(sender).is_err() {
+        eprintln!("kanade: osd: volume channel already initialized");
+    }
     asks
 }
 

@@ -220,7 +220,9 @@ impl Brightness {
         Self::refresh();
         loop {
             let received = match ddc_wait_deadline(up, settling, due) {
-                Some(deadline) => recv.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                Some(deadline) => {
+                    recv.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                }
                 None => recv.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             let scan = match received {

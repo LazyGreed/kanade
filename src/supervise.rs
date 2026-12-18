@@ -51,7 +51,7 @@ pub fn handoff() {
 }
 
 // Compositor and session infrastructure must keep trying, including while locked.
-fn restart_limit(name: &str) -> Option<u32> {
+pub(crate) fn restart_limit(name: &str) -> Option<u32> {
     match name {
         "niri" | "umbriel" | "workspaces" | "sleep" | "idle" | "idle-logind" | "session"
         | "system bus" | "session bus" | "clock" | "seat" | "lock" => None,
@@ -88,22 +88,7 @@ pub fn spawn_once(name: &str, source: impl FnMut() + Send + 'static) {
     spawn_ending(name, DEFAULT_STACK_SIZE, source, End::ByDesign);
 }
 
-/// Like [`spawn_once`], with an explicit stack size.
-#[allow(dead_code)]
-pub fn spawn_once_with_stack(
-    name: &str,
-    stack_size: usize,
-    source: impl FnMut() + Send + 'static,
-) {
-    spawn_ending(name, stack_size, source, End::ByDesign);
-}
-
-fn spawn_ending(
-    name: &str,
-    stack_size: usize,
-    source: impl FnMut() + Send + 'static,
-    end: End,
-) {
+fn spawn_ending(name: &str, stack_size: usize, source: impl FnMut() + Send + 'static, end: End) {
     if let Err(error) = start(name, stack_size, source, thread::sleep, end) {
         let why = format!("cannot start a thread: {error}");
 
@@ -532,14 +517,26 @@ mod tests {
         let once = "test one-shot";
         let early = "test ended early";
 
-        start(once, DEFAULT_STACK_SIZE, || {}, |_| panic!("no restart"), End::ByDesign)
-            .unwrap()
-            .join()
-            .unwrap();
-        start(early, DEFAULT_STACK_SIZE, || {}, |_| panic!("no restart"), End::Early)
-            .unwrap()
-            .join()
-            .unwrap();
+        start(
+            once,
+            DEFAULT_STACK_SIZE,
+            || {},
+            |_| panic!("no restart"),
+            End::ByDesign,
+        )
+        .unwrap()
+        .join()
+        .unwrap();
+        start(
+            early,
+            DEFAULT_STACK_SIZE,
+            || {},
+            |_| panic!("no restart"),
+            End::Early,
+        )
+        .unwrap()
+        .join()
+        .unwrap();
 
         let lines: Vec<String> = status()
             .into_iter()

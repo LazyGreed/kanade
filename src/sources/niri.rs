@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
-use std::io::{self, BufRead, BufReader, Write as _};
+use std::io::{self, BufRead, BufReader, Read as _, Write as _};
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1790,9 +1790,10 @@ fn exchange(stream: UnixStream, request: &str, patience: Duration) -> io::Result
     let left = deadline
         .saturating_duration_since(Instant::now())
         .max(Duration::from_millis(1));
+    const MAX_IPC_LINE: u64 = 16 * 1024 * 1024;
     let read = stream
         .set_read_timeout(Some(left))
-        .and_then(|()| BufReader::new(stream).read_line(&mut reply));
+        .and_then(|()| BufReader::new(stream.take(MAX_IPC_LINE)).read_line(&mut reply));
 
     let unanswered = match read {
         Ok(0) => Some(io::Error::new(

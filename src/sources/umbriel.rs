@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -981,9 +981,18 @@ pub(crate) fn request(request: &str) -> Result<Json, String> {
     exchange(connect()?, request)
 }
 
+const MAX_IPC_LINE: u64 = 16 * 1024 * 1024;
+
 fn connect() -> Result<UnixStream, String> {
     let socket = socket_path().ok_or_else(|| String::from("umbriel socket not found"))?;
-    UnixStream::connect(&socket).map_err(|e| format!("connecting to umbriel socket: {e}"))
+    let stream =
+        UnixStream::connect(&socket).map_err(|e| format!("connecting to umbriel socket: {e}"))?;
+    let peer = rustix::net::sockopt::socket_peercred(&stream)
+        .map_err(|e| format!("verifying umbriel socket peer: {e}"))?;
+    if peer.uid != rustix::process::getuid() {
+        return Err(String::from("umbriel socket belongs to another user"));
+    }
+    Ok(stream)
 }
 
 fn exchange(mut stream: UnixStream, request: &str) -> Result<Json, String> {
@@ -998,7 +1007,7 @@ fn exchange(mut stream: UnixStream, request: &str) -> Result<Json, String> {
         .map_err(|e| format!("sending request to umbriel: {e}"))?;
 
     let mut reply = String::new();
-    let bytes = BufReader::new(stream)
+    let bytes = BufReader::new(stream.take(MAX_IPC_LINE))
         .read_line(&mut reply)
         .map_err(|e| format!("reading umbriel response: {e}"))?;
     if bytes == 0 {
@@ -1089,11 +1098,7 @@ fn supports_addressed_close(peer: rustix::net::UCred) -> bool {
 }
 
 fn run_stream() -> bool {
-    let Some(socket) = socket_path() else {
-        return false;
-    };
-
-    let Ok(mut stream) = UnixStream::connect(&socket) else {
+    let Ok(mut stream) = connect() else {
         return false;
     };
 
@@ -1111,11 +1116,16 @@ fn run_stream() -> bool {
         state.connected = true;
     }
 
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let Ok(line) = line else {
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let Ok(bytes) = reader.by_ref().take(MAX_IPC_LINE).read_line(&mut line) else {
             break;
         };
+        if bytes == 0 {
+            break;
+        }
         if let Some(event) = json::parse(&line) {
             let dock = dock_event(&event);
 
@@ -1382,8 +1392,7 @@ fn update_windows_from_raw(state: &mut Umbriel) {
     }
 
     strip_windows.sort_by_key(|w| (w.workspace_id, w.col, w.row, w.id));
-    let live_windows: std::collections::HashSet<u64> =
-        strip_windows.iter().map(|w| w.id).collect();
+    let live_windows: std::collections::HashSet<u64> = strip_windows.iter().map(|w| w.id).collect();
     state.window_bridge.retain_ids(&live_windows);
     state.seen.windows = strip_windows;
     state.seen.windows_count = parsed_windows.len();
