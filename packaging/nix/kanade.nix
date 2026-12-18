@@ -64,7 +64,7 @@ rustPlatform.buildRustPackage {
 
     install -Dm644 dist/kanade.service $out/lib/systemd/user/kanade.service
     substituteInPlace $out/lib/systemd/user/kanade.service \
-      --replace-fail 'ExecStart=%h/.cargo/bin/kanade' "ExecStart=$out/bin/kanade"
+      --replace-fail 'ExecStart=%h/.local/bin/kanade' "ExecStart=$out/bin/kanade"
     install -Dm644 dist/kanade.png $out/share/icons/hicolor/256x256/apps/kanade.png
     # the installer TUI finds this from $out/bin at ../share/kanade/install.sh
     install -Dm644 scripts/install $out/share/kanade/install.sh

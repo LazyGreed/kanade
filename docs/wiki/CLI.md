@@ -260,7 +260,7 @@ To undo an edit, run `kanade niri-config undo` or `kanade umbriel-config undo` w
 
 - `status` reports the last configuration load, errors and pending restarts. `doctor` runs read-only diagnostics and exits 1 on failure.
 - `completions bash|fish|zsh` prints a completion script. See [Installation](Installation.md).
-- `update` builds GitHub's `main` with Cargo, replaces `~/.cargo/bin/kanade`, refreshes the user unit and restarts it if active. A failed build leaves the installed binary intact.
+- `update` builds GitHub's `main` with Cargo, replaces `~/.local/bin/kanade`, refreshes the user unit and restarts it if active. A failed build leaves the installed binary intact.
 - `sddm status` prints [repair steps](SDDM.md#repair-before-logging-out) for root and the desktop user. Check the report even on exit 0. `sddm setup` requires root. `sync` updates backdrop data. See [SDDM](SDDM.md) before using `sddm enable`, `disable` or `theme list|info|use`.
 
 ## Inspection
