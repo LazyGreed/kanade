@@ -144,19 +144,23 @@ pub(super) fn read(input: impl Read) -> Result<Table, String> {
         .map_err(|error| format!("invalid TOML: {}", error.message()))
 }
 
+pub(super) fn load_file(file: File, label: &str) -> Result<Table, String> {
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("{label}: {error}"))?;
+    if !meta.is_file() {
+        return Err(format!("{label}: expected a local file"));
+    }
+    read(file)
+}
+
 pub(super) fn load(path: &str) -> Result<Table, String> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|error| format!("{path}: {error}"))?;
-    let meta = file
-        .metadata()
-        .map_err(|error| format!("{path}: {error}"))?;
-    if !meta.is_file() {
-        return Err(format!("{path}: expected a local file"));
-    }
-    read(file)
+    load_file(file, path)
 }
 
 pub(super) fn inspect(path: &str) -> Result<String, String> {

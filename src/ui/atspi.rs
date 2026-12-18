@@ -2165,11 +2165,10 @@ mod tests {
                 .iter()
                 .any(|item| item.7 == ROLE_BUTTON && item.6 == "button")
         );
-        assert_eq!(
+        assert!(
             items
                 .iter()
-                .any(|item| item.7 == ROLE_FRAME && item.6 == "kanade"),
-            true
+                .any(|item| item.7 == ROLE_FRAME && item.6 == "kanade")
         );
     }
 

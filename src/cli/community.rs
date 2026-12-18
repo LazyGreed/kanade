@@ -80,6 +80,10 @@ impl crate::settings::theme_pack::Draft {
         Self::from_theme(&preset::load(path)?)
     }
 
+    pub(crate) fn load_file(file: std::fs::File, label: &str) -> Result<Self, String> {
+        Self::from_theme(&preset::load_file(file, label)?)
+    }
+
     fn from_theme(document: &Table) -> Result<Self, String> {
         let appearance = preset::checked(document)?;
         if appearance.contains_key("app_overrides") {

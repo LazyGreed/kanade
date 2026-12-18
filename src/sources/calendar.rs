@@ -1611,7 +1611,8 @@ mod tests {
         let anchor = day(2026, 10, 10);
         write_ics("InWindow", "20261012T100000");
 
-        let (window, sources) = project_window(&[path.clone()], anchor, None, clock::local_time);
+        let (window, sources) =
+            project_window(std::slice::from_ref(&path), anchor, None, clock::local_time);
         let service = Calendars {
             generation: 1,
             found: 1,
