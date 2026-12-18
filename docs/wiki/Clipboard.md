@@ -32,7 +32,7 @@ Click **Pins only** or **All entries**, or press Ctrl+F, to switch views without
 
 Search words can match a collection name and the copy together. For example, `work png` finds PNG images in a collection called Work. Collection names share the unencrypted pin file. Keep sensitive details out of names. Older versions of Kanade cannot load pins while the file contains collection names.
 
-Pins stay first and survive `kanade clipboard clear` and restarts. Delete a pin to forget it, or unpin it to keep it in memory until cleared or evicted. History holds up to 50 entries and 64 MiB, with a 16 MiB limit per entry. Up to 20 pins totaling 16 MiB can be saved. Kanade stores them unencrypted in the owner-only file `$XDG_STATE_HOME/kanade/clipboard-pins` (normally `~/.local/state/kanade/clipboard-pins`).
+Pins stay first and survive `kanade clipboard clear` and restarts. Delete a pin to forget it, or unpin it to keep it in memory until cleared or evicted. History holds up to 50 entries and 64 MiB, with a 16 MiB limit per entry. Up to 20 pins totaling 16 MiB can be saved. Kanade stores them unencrypted in the owner-only file `$XDG_STATE_HOME/kanade/clipboard-pins` (normally `~/.local/state/kanade/clipboard-pins`). Images larger than 64 KiB spill out of RAM into private owner-only (`0600`) files under `$XDG_RUNTIME_DIR/kanade/clipboard/` and are swept on eviction, clear, or restart.
 
 ## Exclude sensitive text
 

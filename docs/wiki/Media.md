@@ -16,7 +16,7 @@ The button appears only when the player reports an MPRIS track list and allows c
 
 With the Blur finish, the play button and current lyric use the cover’s accent. Kanade adjusts the color for contrast and uses a neutral color for gray or missing artwork. When you switch players, the previous cover and accent clear without a fade.
 
-While a track plays, the cover in the Island and Media controls pulses with the bass. The meter appears beside the title in Peek, in the compact Island and in the full player. It follows the default PipeWire output, including sound from other apps. It uses the output monitor and never opens a microphone. During silence or while Kanade reconnects, the meter rests at its minimum height.
+While a track plays, the cover in the Island and Media controls pulses with the bass. The meter appears in the compact Island and in the full player. Media Peek omits it so the track title gets full width. It follows the default PipeWire output, including sound from other apps. It uses the output monitor and never opens a microphone. During silence or while Kanade reconnects, the meter rests at its minimum height.
 
 Search Settings for **Media visualizer**. Choose `bars` or `audio` for four frequency bands, `wave` for a wave, or `dots` for bass, mids and treble. Choose `off` or enable [reduced motion](Accessibility.md) to stop the pulse and meter capture.
 

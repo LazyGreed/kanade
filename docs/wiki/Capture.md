@@ -47,9 +47,9 @@ kanade capture record start window mic
 
 ## Mark a moment
 
-While recording, reopen Capture and choose **Add marker** with the mouse or Tab and Enter. Capture closes after each mark. When the video saves, open the matching `.vtt` file beside it as a subtitle track. Each mark displays a number for two seconds. Times follow the recording clock and skip pauses. Encoder startup can shift them slightly.
+While recording, reopen Capture and choose **Add marker** with the mouse or Tab and Enter. Capture closes after each mark. Open [Markers](Recording.md) before stopping to rename a marker (up to 32 characters) or remove it. When the video saves, open the matching `.vtt` file beside it as a subtitle track. Each mark displays its label (or number) for two seconds. Times follow the recording clock and skip pauses. Encoder startup can shift them slightly.
 
-Kanade writes only marker numbers and times. It skips the track when there are no marks and never replaces an existing track. If export fails, the video stays saved and Kanade logs the error.
+Kanade writes marker labels and times to the `.vtt` track. It skips the track when there are no marks and never replaces an existing track. If export fails, the video stays saved and Kanade logs the error.
 
 ## Pause, stop or recover a recording
 

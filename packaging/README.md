@@ -21,9 +21,9 @@ Keep `bin/kanade-install` and [`share/kanade/install.sh`](../scripts/install) un
 
 ## Run the packaged shell on niri
 
-Both packages include the [systemd user unit](../dist/kanade.service) for [niri](../docs/wiki/Niri.md#startup). It starts `%h/.cargo/bin/kanade` by default. If you previously used Cargo, that can start an older copy even after a package upgrade.
+Both packages include the [systemd user unit](../dist/kanade.service) for [niri](../docs/wiki/Niri.md#startup) and patch `ExecStart` to the packaged binary (`/usr/bin/kanade` on Arch, `$out/bin/kanade` on Nix). Neither package enables the unit.
 
-Run `systemctl --user edit kanade.service`. Clear the inherited `ExecStart` first, then give the absolute path to the packaged binary. On Arch, use the following override.
+If you install manually from the release archive or a local build, the shipped unit still points to `%h/.cargo/bin/kanade`. Run `systemctl --user edit kanade.service`, clear the inherited `ExecStart` first, then give the absolute path to your binary:
 
 ```ini
 [Service]
@@ -31,7 +31,7 @@ ExecStart=
 ExecStart=/usr/bin/kanade
 ```
 
-Neither package enables the unit. Check the override, then enable the service for your next `niri-session` login.
+Check the unit, then enable the service for your next `niri-session` login.
 
 ```sh
 systemctl --user cat kanade.service
@@ -46,5 +46,5 @@ If you started Kanade directly, avoid launching a second copy. Remove any `spawn
 
 For a `v*` tag, the [release workflow](../.github/workflows/release.yml) checks the version against `Cargo.toml`, builds on Arch and publishes `SHA256SUMS` and two x86_64 Linux archives.
 
-- The shell archive includes the unit, icon and license files.
+- The shell archive includes the unit, shell completions, icon and license files.
 - Extract the entire installer archive. Moving just the binary breaks its relative path to the script.

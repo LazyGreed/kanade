@@ -29,9 +29,15 @@ At 240 Hz each refresh takes about 4.17 ms. A configured window with no pending 
 
 Pointer motion and drag handlers still receive every event. While a Wayland frame callback is pending, repeated motion over the same target skips redundant layer visibility checks. Hover transitions and service changes still trigger checks.
 
+## Hybrid CPU/GPU rendering and idle memory
+
+Kanade routes frames whose drawn area is at most 524,288 physical pixels (such as the idle Island and small popups) to its CPU renderer (`tiny-skia` over `wl_shm`, 0 MiB GPU GEM). Larger surfaces route to the Vulkan/Vello GPU backend. Set `KANADE_FORCE_GPU=1` to force GPU rendering for all windows. When no GPU-rendered windows remain open, Kanade tears down the Vulkan device completely so idle GPU memory drops to zero.
+
+Idle background sources share a single reactor, and supervised source threads run on 512 KiB stacks to keep resident anonymous memory low.
+
 ## GPU buffer uploads
 
-Run `grep '^gpu uploads ' frames.log` on the manual log above. The [GPU renderer](../../crates/runtime/src/graphics/gpu/upload.rs) logs one row per submitted frame. Rows have no window name, so a log with several windows mixes their samples.
+Run `grep '^gpu uploads ' frames.log` on the manual log above. The [GPU renderer](../../crates/runtime/src/graphics/gpu/upload.rs) logs one row per GPU-submitted frame (CPU-rendered frames do not emit `gpu uploads` lines). Rows have no window name, so a log with several windows mixes their samples.
 
 - `created` counts new draw-input buffers, including replacements when an input grows.
 - `reused` counts uploads into existing buffers, including reuse within the same frame.
