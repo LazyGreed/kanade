@@ -89,9 +89,10 @@ fn focus(name: &str) -> (f32, f32) {
     if !motion.contains_key(name) {
         let monitors = Monitors::read();
         motion.retain(|key, _| monitors.has(key));
-        motion.insert(name.to_owned(), Spring::new(at, Mode::Spring));
     }
-    let spring = motion.get_mut(name).expect("registered output");
+    let spring = motion
+        .entry(name.to_owned())
+        .or_insert_with(|| Spring::new(at, Mode::Spring));
     if spring.target() != at {
         spring.to(at, Duration::from_millis(260), now);
     }

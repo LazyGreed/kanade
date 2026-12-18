@@ -611,10 +611,6 @@ pub struct Wakes {
 }
 
 impl Wakes {
-    pub fn watch(pace: Pace, announcers: Vec<Announcer>, uevents: &[&'static str]) -> Wakes {
-        Self::watch_sources(pace, announcers, uevents, false)
-    }
-
     pub fn watch_pulse(
         pace: Pace,
         announcers: Vec<Announcer>,

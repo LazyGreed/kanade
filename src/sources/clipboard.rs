@@ -113,7 +113,7 @@ impl SpillDir {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 let name = entry.file_name();
                 let pid = name.to_str().and_then(|s| s.parse::<u32>().ok());
-                if pid.is_some_and(|pid| pid == ours || !atomic::alive(pid)) {
+                if pid.is_some_and(|pid| pid != ours && !atomic::alive(pid)) {
                     let _ = fs::remove_dir_all(&path);
                 }
             }
@@ -128,9 +128,12 @@ fn spill_dir() -> Option<&'static SpillDir> {
 }
 
 fn sweep_spills() {
-    if let Some(dir) = spill_dir() {
-        dir.sweep();
-    }
+    static SWEPT: std::sync::Once = std::sync::Once::new();
+    SWEPT.call_once(|| {
+        if let Some(dir) = spill_dir() {
+            dir.sweep();
+        }
+    });
 }
 
 struct SpilledFile {
@@ -1606,8 +1609,7 @@ mod tests {
     fn large_images_spill_to_private_files_and_clean_up_on_eviction_and_clear() {
         use std::os::unix::fs::{PermissionsExt, symlink};
 
-        let runtime =
-            env::temp_dir().join(format!("kanade-clipboard-spill-{}", process::id()));
+        let runtime = env::temp_dir().join(format!("kanade-clipboard-spill-{}", process::id()));
         let _ = fs::remove_dir_all(&runtime);
         fs::create_dir_all(&runtime).unwrap();
         let dir = SpillDir::under(Some(runtime.clone().into_os_string())).unwrap();
@@ -1666,7 +1668,7 @@ mod tests {
         assert!(clipboard.clear());
         assert!(!path_to_clear.exists());
 
-        // Startup sweep removes dead PID dirs and own stale dir, keeping live sibling PIDs.
+        // Startup sweep removes dead PID dirs while keeping live sibling and own live PID dirs.
         let mut live_proc = Command::new("sleep").arg("30").spawn().unwrap();
         let live_dir = SpillDir::of(dir.root.clone(), live_proc.id());
         let mut dead_proc = Command::new("true").spawn().unwrap();
@@ -1676,16 +1678,16 @@ mod tests {
 
         let _live_file = live_dir.write(&payload).unwrap();
         let _dead_file = dead_dir.write(&payload).unwrap();
-        let _own_stale = dir.write(&payload).unwrap();
+        let _own_live = dir.write(&payload).unwrap();
         // Prevent Drop from deleting before sweep checks them.
         std::mem::forget(_live_file);
         std::mem::forget(_dead_file);
-        std::mem::forget(_own_stale);
+        std::mem::forget(_own_live);
 
         dir.sweep();
         assert!(live_dir.own.exists(), "live sibling kanade kept");
         assert!(!dead_dir.own.exists(), "dead kanade swept");
-        assert!(!dir.own.exists(), "own stale dir swept");
+        assert!(dir.own.exists(), "own live dir kept across restarts");
 
         drop(live_proc.kill());
         drop(live_proc.wait());

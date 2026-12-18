@@ -578,6 +578,11 @@ fn begin(method: Method) {
         return;
     }
 
+    let Some(user) = user else {
+        method.reply(&[]);
+        return;
+    };
+
     // what polkit reads as the answer, when anything ends this request
     let answer: Box<dyn FnOnce() + Send> = Box::new(move || method.reply(&[]));
 
@@ -585,7 +590,7 @@ fn begin(method: Method) {
         cookie,
         message,
         action,
-        user: user.unwrap(),
+        user,
         tries: TRIES,
         answer: Some(answer),
     });
@@ -1129,7 +1134,7 @@ fn unescape(text: &str) -> String {
             Some('\\') => out.push('\\'),
             Some('"') => out.push('"'),
             Some(digit @ '0'..='7') => {
-                let mut value = digit.to_digit(8).unwrap();
+                let mut value = u32::from(digit as u8 - b'0');
                 let mut steps = 0;
 
                 while steps < 2 {

@@ -527,11 +527,9 @@ pub fn spawn() {
     INBOX.locked().wake = Some(wake.clone());
     wake.wake();
 
-    supervise::spawn_with_stack(
-        "reminder-timer",
-        reactor::WORKER_STACK_SIZE,
-        move || wait(&timer),
-    );
+    supervise::spawn_with_stack("reminder-timer", reactor::WORKER_STACK_SIZE, move || {
+        wait(&timer)
+    });
 }
 
 // the wall-clock timer thread, which wakes the shared reactor on deadline or clock step

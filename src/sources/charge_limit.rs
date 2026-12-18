@@ -566,13 +566,7 @@ fn retry_discovery_on_reactor(mut backoff: Backoff) {
         let done_flag = Arc::clone(&done_for_task);
         let cancel_slot = Arc::clone(&handle_for_task);
         reactor::spawn_blocking(move || {
-            struct ResetOnDrop(Arc<AtomicBool>);
-            impl Drop for ResetOnDrop {
-                fn drop(&mut self) {
-                    self.0.store(false, Ordering::Release);
-                }
-            }
-            let _reset = ResetOnDrop(flag);
+            let _reset = reactor::AtomicGuard::new(flag);
 
             let found = battery(Bus::system()).is_some() || find_sysfs().is_some();
             if found {

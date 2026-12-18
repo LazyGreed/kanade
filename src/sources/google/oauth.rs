@@ -17,6 +17,7 @@ use ring::digest;
 use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use ureq::Agent;
+use zeroize::Zeroize;
 
 use super::Problem;
 use super::secret::Credentials;
@@ -42,6 +43,12 @@ const CLIENT_LIMIT: u64 = 64 * 1024;
 pub struct Client {
     pub id: String,
     pub secret: String,
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.secret.zeroize();
+    }
 }
 
 impl Client {
@@ -102,6 +109,13 @@ pub struct Pending {
     redirect: String,
     verifier: String,
     state: String,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.verifier.zeroize();
+        self.state.zeroize();
+    }
 }
 
 impl Pending {
@@ -175,6 +189,7 @@ impl Pending {
     fn answer(&self, mut stream: TcpStream) -> Option<Result<Returned, String>> {
         let _ = stream.set_nonblocking(false);
         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
         let mut line = String::new();
         BufReader::new((&stream).take(REQUEST))
@@ -332,6 +347,12 @@ fn random(bytes: usize) -> Result<String, String> {
 pub struct Access {
     pub token: String,
     pub until: Instant,
+}
+
+impl Drop for Access {
+    fn drop(&mut self) {
+        self.token.zeroize();
+    }
 }
 
 // an access token for the credentials; a revoked or expired grant is `Problem::Revoked`

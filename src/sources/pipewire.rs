@@ -137,8 +137,10 @@ fn compact(object: &Json) -> Json {
                         compact_entry.insert("mute".into(), mute.clone());
                     }
                     let mut compact_params = serde_json::Map::new();
-                    compact_params
-                        .insert("Props".into(), Json::Array(vec![Json::Object(compact_entry)]));
+                    compact_params.insert(
+                        "Props".into(),
+                        Json::Array(vec![Json::Object(compact_entry)]),
+                    );
                     compact_info.insert("params".into(), Json::Object(compact_params));
                 }
 
@@ -666,13 +668,19 @@ mod tests {
             .unwrap();
         assert_eq!(props_param.len(), 1);
         assert!(props_param[0].get("channelVolumes").is_some());
-        assert_eq!(props_param[0].get("mute").and_then(Json::as_bool), Some(true));
+        assert_eq!(
+            props_param[0].get("mute").and_then(Json::as_bool),
+            Some(true)
+        );
         assert!(props_param[0].get("softMute").is_none());
 
         let link = snapshot.get(&20).unwrap();
         let parsed_link = Object(link);
         let link_info = parsed_link.info().unwrap();
-        assert_eq!(link_info.get("state").and_then(Json::as_str), Some("active"));
+        assert_eq!(
+            link_info.get("state").and_then(Json::as_str),
+            Some("active")
+        );
         assert_eq!(
             link_info.get("output-node-id").and_then(Json::as_u64),
             Some(5)

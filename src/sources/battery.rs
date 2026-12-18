@@ -421,9 +421,7 @@ impl Reminder {
                     Argument::from(summary),
                     Argument::from(body),
                     Argument::TextList(Vec::new()),
-                    Argument::Map(
-                        [("category".into(), Argument::from("device.battery"))].into(),
-                    ),
+                    Argument::Map([("category".into(), Argument::from("device.battery"))].into()),
                     Argument::Int(-1),
                 ],
             );
@@ -635,13 +633,7 @@ pub fn follow() {
             estimated = Some(Instant::now());
             let flag = Arc::clone(&estimating);
             reactor::spawn_blocking(move || {
-                struct ResetOnDrop(Arc<AtomicBool>);
-                impl Drop for ResetOnDrop {
-                    fn drop(&mut self) {
-                        self.0.store(false, Ordering::Release);
-                    }
-                }
-                let _reset = ResetOnDrop(flag);
+                let _reset = reactor::AtomicGuard::new(flag);
 
                 let estimate = Remaining::estimate(reading);
                 let mut remaining = Remaining::write();

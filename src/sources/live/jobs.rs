@@ -59,9 +59,9 @@ impl Board {
             entry.actions = actions;
             entry.pending = None;
         })?;
-        if fresh {
+        if fresh && let Some(entry) = self.live.get_mut(id) {
             // The initial post already includes the first sample.
-            self.live.get_mut(id).unwrap().held = false;
+            entry.held = false;
         }
         Ok((fresh || post).then(|| self.live[id].job.clone()))
     }

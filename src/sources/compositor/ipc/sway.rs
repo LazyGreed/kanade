@@ -4,11 +4,12 @@ use std::io::{Read, Write};
 fn frame(reader: &mut impl Read) -> io::Result<(u32, Vec<u8>)> {
     let mut header = [0; 14];
     reader.read_exact(&mut header)?;
-    let len = u32::from_ne_bytes(header[6..10].try_into().unwrap()) as usize;
-    if &header[..6] != b"i3-ipc" || len > MAX {
+    let [m0, m1, m2, m3, m4, m5, l0, l1, l2, l3, k0, k1, k2, k3] = header;
+    let len = u32::from_ne_bytes([l0, l1, l2, l3]) as usize;
+    if &[m0, m1, m2, m3, m4, m5] != b"i3-ipc" || len > MAX {
         return Err(invalid());
     }
-    let kind = u32::from_ne_bytes(header[10..].try_into().unwrap());
+    let kind = u32::from_ne_bytes([k0, k1, k2, k3]);
     let mut payload = vec![0; len];
     reader.read_exact(&mut payload)?;
     Ok((kind, payload))

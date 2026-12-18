@@ -3,12 +3,13 @@
 //! Replaces dozens of mostly-idle sleeping/polling source threads with one lazily-started
 //! `"kanade-reactor"` thread (`256 KiB` stack) backed by a `BinaryHeap` + `Mutex` + `Condvar`
 //! (zero busy-wait; sleeps until the exact next deadline and wakes immediately on any new task
-//! or nudge). Blocking I/O (HTTP fetches, D-Bus calls, process spawns) is dispatched to a tiny
-//! bounded 2-thread worker pool (`256 KiB` stacks) so the reactor never stalls.
+//! or nudge). Blocking I/O (HTTP fetches, D-Bus calls, process spawns) is dispatched to a
+//! bounded 4-thread worker pool (`512 KiB` stacks) so the reactor never stalls.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::panic::{self, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -20,11 +21,43 @@ use crate::supervise;
 /// Stack size for the shared reactor thread (`256 KiB`).
 pub const REACTOR_STACK_SIZE: usize = 256 * 1024;
 
-/// Stack size for each worker thread in the bounded blocking pool (`256 KiB`).
-pub const WORKER_STACK_SIZE: usize = 256 * 1024;
+/// Stack size for each worker thread in the bounded blocking pool (`512 KiB`).
+pub const WORKER_STACK_SIZE: usize = 512 * 1024;
 
 /// Maximum number of threads in the shared blocking worker pool.
-const WORKER_POOL_SIZE: usize = 2;
+const WORKER_POOL_SIZE: usize = 4;
+
+/// Panic-safe RAII guard that resets an [`AtomicBool`] to `false` on drop and optionally invokes
+/// a wakeup callback so in-flight state never wedges after a worker panic.
+pub struct AtomicGuard {
+    flag: Arc<AtomicBool>,
+    on_drop: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl AtomicGuard {
+    pub fn new(flag: Arc<AtomicBool>) -> Self {
+        Self {
+            flag,
+            on_drop: None,
+        }
+    }
+
+    pub fn with_wake(flag: Arc<AtomicBool>, wake: impl FnOnce() + Send + 'static) -> Self {
+        Self {
+            flag,
+            on_drop: Some(Box::new(wake)),
+        }
+    }
+}
+
+impl Drop for AtomicGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, AtomicOrdering::Release);
+        if let Some(wake) = self.on_drop.take() {
+            wake();
+        }
+    }
+}
 
 /// When a reactor task should run next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +106,7 @@ struct TaskSlot {
     pending_wake: Option<Instant>,
     canceled: bool,
     restarts: u32,
+    last_panic: Option<Instant>,
 }
 
 struct State {
@@ -164,15 +198,23 @@ impl Reactor {
         });
 
         let loop_shared = Arc::clone(&shared);
-        let handle = thread::Builder::new()
+        let handle = match thread::Builder::new()
             .name(thread_name.to_owned())
             .stack_size(REACTOR_STACK_SIZE)
             .spawn(move || run_loop(&loop_shared))
-            .expect("cannot start kanade-reactor thread");
+        {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                let why = format!("cannot start a thread: {error}");
+                eprintln!("kanade: {thread_name} {why}");
+                supervise::stopped(thread_name, why);
+                None
+            }
+        };
 
         Self {
             shared,
-            thread: Mutex::new(Some(handle)),
+            thread: Mutex::new(handle),
         }
     }
 
@@ -209,6 +251,7 @@ impl Reactor {
                 pending_wake: None,
                 canceled: false,
                 restarts: 0,
+                last_panic: None,
             },
         );
 
@@ -255,9 +298,7 @@ fn run_loop(shared: &Shared) {
                 // Discard stale, canceled, or currently-running entries.
                 while let Some(top) = state.heap.peek().copied() {
                     let valid = state.tasks.get(&top.id).is_some_and(|slot| {
-                        !slot.canceled
-                            && slot.generation == top.generation
-                            && slot.task.is_some()
+                        !slot.canceled && slot.generation == top.generation && slot.task.is_some()
                     });
                     if valid {
                         break;
@@ -296,7 +337,6 @@ fn run_loop(shared: &Shared) {
             }
         };
 
-        let started = Instant::now();
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| task()));
 
         let mut panicked_payload = None;
@@ -321,7 +361,7 @@ fn run_loop(shared: &Shared) {
             continue;
         };
 
-        if slot.canceled || matches!(next, Some(Next::Stop)) {
+        if slot.canceled {
             state.tasks.remove(&id);
             continue;
         }
@@ -330,16 +370,22 @@ fn run_loop(shared: &Shared) {
             Some(Next::At(at)) => Some(at),
             Some(Next::After(delay)) => Some(Instant::now() + delay),
             Some(Next::Wait) => None,
-            Some(Next::Stop) => unreachable!(),
+            Some(Next::Stop) => {
+                state.tasks.remove(&id);
+                continue;
+            }
             None => {
-                if started.elapsed() >= Duration::from_secs(60) {
+                let now = Instant::now();
+                let limit = supervise::restart_limit(name);
+                if slot
+                    .last_panic
+                    .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_secs(60))
+                {
                     slot.restarts = 0;
                 }
-                if slot.restarts >= 3 {
-                    let why = format!(
-                        "exhausted {} restarts after repeated panics",
-                        slot.restarts
-                    );
+                slot.last_panic = Some(now);
+                if limit == Some(slot.restarts) {
+                    let why = format!("exhausted {} restarts after repeated panics", slot.restarts);
                     eprintln!("kanade: {name} stopped: {why}");
                     state.tasks.remove(&id);
                     drop(state);
@@ -352,7 +398,7 @@ fn run_loop(shared: &Shared) {
                     slot.restarts,
                     supervise::RESTART
                 );
-                Some(Instant::now() + supervise::RESTART)
+                Some(now + supervise::RESTART)
             }
         };
 
@@ -421,15 +467,24 @@ impl WorkerPool {
         for index in 0..size {
             let shared = Arc::clone(&shared);
             let name = format!("{prefix}-{}", index + 1);
-            let handle = thread::Builder::new()
+            let spawn_name = name.clone();
+            match thread::Builder::new()
                 .name(name.clone())
                 .stack_size(WORKER_STACK_SIZE)
-                .spawn(move || worker_loop(&shared, &name))
-                .expect("cannot start kanade-pool worker thread");
-            #[cfg(test)]
-            workers.push(handle);
-            #[cfg(not(test))]
-            drop(handle);
+                .spawn(move || worker_loop(&shared, &spawn_name))
+            {
+                Ok(handle) => {
+                    #[cfg(test)]
+                    workers.push(handle);
+                    #[cfg(not(test))]
+                    drop(handle);
+                }
+                Err(error) => {
+                    let why = format!("cannot start a thread: {error}");
+                    eprintln!("kanade: {name} {why}");
+                    supervise::stopped(&name, why);
+                }
+            }
         }
 
         Self {
@@ -485,8 +540,8 @@ fn worker_loop(shared: &(Mutex<PoolState>, Condvar), name: &str) {
 
 static WORKER_POOL: OnceLock<WorkerPool> = OnceLock::new();
 
-/// Dispatches a blocking I/O job to Kanade's lazily-started bounded 2-thread worker pool
-/// (`256 KiB` stacks), keeping the reactor thread non-blocking.
+/// Dispatches a blocking I/O job to Kanade's lazily-started bounded 4-thread worker pool
+/// (`512 KiB` stacks), keeping the reactor thread non-blocking.
 pub fn spawn_blocking(job: impl FnOnce() + Send + 'static) {
     WORKER_POOL
         .get_or_init(|| WorkerPool::new(WORKER_POOL_SIZE, "kanade-pool"))
@@ -506,16 +561,24 @@ mod tests {
         let now = Instant::now();
 
         let tx3 = tx.clone();
-        reactor.schedule("third", Next::At(now + Duration::from_millis(60)), move || {
-            let _ = tx3.send(3);
-            Next::Stop
-        });
+        reactor.schedule(
+            "third",
+            Next::At(now + Duration::from_millis(60)),
+            move || {
+                let _ = tx3.send(3);
+                Next::Stop
+            },
+        );
 
         let tx1 = tx.clone();
-        reactor.schedule("first", Next::At(now + Duration::from_millis(10)), move || {
-            let _ = tx1.send(1);
-            Next::Stop
-        });
+        reactor.schedule(
+            "first",
+            Next::At(now + Duration::from_millis(10)),
+            move || {
+                let _ = tx1.send(1);
+                Next::Stop
+            },
+        );
 
         let tx2 = tx;
         reactor.schedule(
@@ -567,15 +630,11 @@ mod tests {
         let (tx, rx) = mpsc::channel();
 
         let runs_a = Arc::clone(&runs);
-        let handle = reactor.schedule(
-            "resched",
-            Next::After(Duration::from_secs(60)),
-            move || {
-                let n = runs_a.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = tx.send(n);
-                Next::After(Duration::from_secs(60))
-            },
-        );
+        let handle = reactor.schedule("resched", Next::After(Duration::from_secs(60)), move || {
+            let n = runs_a.fetch_add(1, Ordering::SeqCst) + 1;
+            let _ = tx.send(n);
+            Next::After(Duration::from_secs(60))
+        });
 
         // Reschedule from 60s down to 15ms.
         handle.wake_at(Instant::now() + Duration::from_millis(15));
@@ -653,5 +712,30 @@ mod tests {
 
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 42);
         pool.shutdown();
+    }
+
+    #[test]
+    fn atomic_guard_resets_flag_and_wakes_on_panic() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let woke = Arc::new(AtomicBool::new(false));
+        let flag_c = Arc::clone(&flag);
+        let woke_c = Arc::clone(&woke);
+
+        let result = panic::catch_unwind(AssertUnwindSafe(move || {
+            let _guard = AtomicGuard::with_wake(flag_c, move || {
+                woke_c.store(true, AtomicOrdering::Release);
+            });
+            panic!("simulated worker panic");
+        }));
+
+        assert!(result.is_err());
+        assert!(!flag.load(AtomicOrdering::Acquire));
+        assert!(woke.load(AtomicOrdering::Acquire));
+    }
+
+    #[test]
+    fn worker_pool_config_has_tls_headroom() {
+        assert!(WORKER_STACK_SIZE >= 512 * 1024);
+        assert!(WORKER_POOL_SIZE >= 4);
     }
 }

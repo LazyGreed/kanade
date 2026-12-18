@@ -104,6 +104,7 @@ const CADENCE: Duration = Duration::from_millis(33);
 static REDRAW_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 static REDRAW_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
     crate::reactor::schedule("spectrum-redraw", crate::reactor::Next::Wait, || {
+        *REDRAW_NEXT.locked() = None;
         drop(Spectrum::write());
         crate::reactor::Next::Wait
     })

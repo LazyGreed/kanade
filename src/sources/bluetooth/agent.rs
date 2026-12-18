@@ -9,9 +9,10 @@
 //! can call this path, and the system bus's policy is not Kanade's to rely on.
 
 use std::fmt;
-use std::hash::{BuildHasher, RandomState};
 use std::mem;
 use std::sync::{Mutex, Once};
+
+use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::bus::{Argument, Bus, Method, MethodEvent, Value};
 use kanade_runtime::{MutexExt, service::Service};
@@ -105,7 +106,7 @@ impl Prompt {
 // a PIN is at most 16 bytes
 const LONGEST_PIN: usize = 16;
 
-// BlueZ's question the Confirm or Pin prompt waits to answer
+// BlueZ's question and matching prompt, updated together so `confirm` cannot race `answer`/`clear`
 static PENDING: Mutex<Option<Method>> = Mutex::new(None);
 
 // the unique name BlueZ runs as, empty when it is not running or the bus did not say
@@ -178,8 +179,7 @@ fn answer(method: Method) {
         "RequestConfirmation" => {
             let passkey = format!("{:06}", number(1));
 
-            *PENDING.locked() = Some(method);
-            show(Prompt::Confirm { device, passkey });
+            replace_pending(Some(method), Prompt::Confirm { device, passkey });
         }
 
         "DisplayPasskey" => {
@@ -205,11 +205,13 @@ fn answer(method: Method) {
                 method.reply(&[Argument::from(code.as_str())]);
                 show(Prompt::Show { device, code });
             } else {
-                *PENDING.locked() = Some(method);
-                show(Prompt::Pin {
-                    device,
-                    pin: String::new(),
-                });
+                replace_pending(
+                    Some(method),
+                    Prompt::Pin {
+                        device,
+                        pin: String::new(),
+                    },
+                );
             }
         }
 
@@ -288,13 +290,17 @@ fn from_bluez_with(sender: &str, lookup: impl FnOnce() -> String) -> bool {
 
 // the user saw the same passkey on the device, or typed its PIN; an empty PIN answers nothing
 pub fn confirm() {
-    let pin = match &*Prompt::read() {
-        Prompt::Confirm { .. } => None,
-        Prompt::Pin { pin, .. } if !pin.is_empty() => Some(pin.clone()),
-        _ => return,
+    let (pending, pin) = {
+        let mut pending = PENDING.locked();
+        let pin = match &*Prompt::read() {
+            Prompt::Confirm { .. } => None,
+            Prompt::Pin { pin, .. } if !pin.is_empty() => Some(pin.clone()),
+            _ => return,
+        };
+        let method = pending.take();
+        show(Prompt::None);
+        (method, pin)
     };
-
-    let pending = PENDING.locked().take();
 
     if let Some(method) = pending {
         match &pin {
@@ -302,8 +308,18 @@ pub fn confirm() {
             None => method.reply(&[]),
         }
     }
+}
 
-    show(Prompt::None);
+fn replace_pending(next: Option<Method>, prompt: Prompt) {
+    let old = {
+        let mut pending = PENDING.locked();
+        let old = mem::replace(&mut *pending, next);
+        show(prompt);
+        old
+    };
+    if let Some(method) = old {
+        method.fail("org.bluez.Error.Canceled", "pairing request canceled");
+    }
 }
 
 /*
@@ -337,10 +353,9 @@ pub fn over(device: &str) {
     }
 }
 
-// unanswered, BlueZ's question fails once it gives up waiting
+// cancel any pending BlueZ question immediately instead of letting it time out
 fn clear() {
-    PENDING.locked().take();
-    show(Prompt::None);
+    replace_pending(None, Prompt::None);
 }
 
 fn show(prompt: Prompt) {
@@ -355,9 +370,21 @@ fn keyboard(device: &str) -> bool {
     icon.text().starts_with("input-keyboard")
 }
 
-// six digits nobody could guess, from the hasher's random keys
+// unbiased six-digit pairing code from OS CSPRNG via rejection sampling
 fn random() -> u32 {
-    (RandomState::new().hash_one(()) % 1_000_000) as u32
+    const RANGE: u32 = 1_000_000;
+    const LIMIT: u32 = u32::MAX - (u32::MAX % RANGE);
+    let rng = SystemRandom::new();
+    let mut buf = [0u8; 4];
+    loop {
+        if rng.fill(&mut buf).is_err() {
+            return 0;
+        }
+        let value = u32::from_ne_bytes(buf);
+        if value < LIMIT {
+            return value % RANGE;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -436,5 +463,12 @@ mod tests {
 
         assert!(debug.contains("<redacted>"), "{debug}");
         assert!(!debug.contains("0492"), "{debug}");
+    }
+
+    #[test]
+    fn random_passkey_is_always_six_digits() {
+        for _ in 0..128 {
+            assert!(random() < 1_000_000);
+        }
     }
 }

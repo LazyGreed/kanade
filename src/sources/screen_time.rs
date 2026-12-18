@@ -176,7 +176,9 @@ fn follow() {
         .and_then(read_file)
         .map(|bytes| Ledger::decode(&bytes))
         .unwrap_or_default();
-    let inbox = INBOX.get().expect("start sets the inbox");
+    let Some(inbox) = INBOX.get() else {
+        return;
+    };
 
     publish(
         &ledger,
