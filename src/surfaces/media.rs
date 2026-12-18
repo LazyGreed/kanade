@@ -6,9 +6,11 @@
 use std::cell::RefCell;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::sources::pulse::Audio;
+use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 use kanade_runtime::ui::{Role, Semantics};
 use kanade_runtime::{
@@ -43,6 +45,49 @@ const GAP: f32 = 14.0;
 
 const QUEUE_WIDTH: f32 = 76.0;
 const CHIP: f32 = 24.0;
+
+// Cap moving lyric-underline redraws to ~30 Hz instead of spinning at display refresh rate.
+const LYRICS_CADENCE: Duration = Duration::from_millis(33);
+
+#[derive(Default)]
+struct LyricsTick;
+
+impl Service for LyricsTick {
+    fn new() -> Self {
+        Self
+    }
+
+    fn listen() {}
+}
+
+static LYRICS_TICK_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+static LYRICS_TICK_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
+    crate::reactor::schedule("media-lyrics-redraw", crate::reactor::Next::Wait, || {
+        *LYRICS_TICK_NEXT.locked() = None;
+        drop(LyricsTick::write());
+        crate::reactor::Next::Wait
+    })
+});
+
+fn next_lyrics_wake(scheduled: &mut Option<Instant>, now: Instant) -> Option<Instant> {
+    if scheduled.is_some_and(|at| at > now) {
+        return None;
+    }
+    let next = now + LYRICS_CADENCE;
+    *scheduled = Some(next);
+    Some(next)
+}
+
+fn schedule_lyrics_redraw(now: Instant) {
+    drop(LyricsTick::read());
+    let next = {
+        let mut scheduled = LYRICS_TICK_NEXT.locked();
+        next_lyrics_wake(&mut scheduled, now)
+    };
+    if let Some(at) = next {
+        LYRICS_TICK_WAKE.wake_at(at);
+    }
+}
 const CHIP_WIDTH: f32 = 110.0;
 const CHIP_GAP: f32 = 6.0;
 
@@ -267,14 +312,14 @@ fn lyric_rows(
                 deck.timeline.length,
                 crate::config::get().island.motion == crate::island::motion::Mode::Reduced,
             );
-            // The follower wakes at line boundaries. Only a moving underline needs frames in between.
+            // The follower wakes at line boundaries. Cap moving-underline redraws to ~30 Hz.
             if open
                 && progress.is_some()
                 && deck.track.target().playing
                 && deck.timeline.rate.is_finite()
                 && deck.timeline.rate > 0.0
             {
-                request_frame();
+                schedule_lyrics_redraw(now);
             }
             let lines = rows.iter().enumerate().map(|(index, line)| {
                 let current = *active == Some(index);

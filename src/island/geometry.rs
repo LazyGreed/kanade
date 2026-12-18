@@ -567,7 +567,9 @@ impl Sizes {
         };
 
         Shape {
-            height: asks.clamp(PEEK.height, shape.height).round(),
+            height: asks
+                .clamp(PEEK.height.min(shape.height), shape.height)
+                .round(),
             ..shape
         }
     }

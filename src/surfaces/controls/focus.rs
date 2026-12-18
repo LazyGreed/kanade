@@ -413,16 +413,18 @@ impl Focus {
                 sub: None,
                 offset: 0.0,
             },
-            Some(Subsurface::Audio(view)) if view.picker.is_some() => {
+            Some(Subsurface::Audio(view)) => {
                 let mut view = *view;
-                let node = view.picker.take().unwrap();
-                self.audio_view(view, At::Route(node))
+                if let Some(node) = view.picker.take() {
+                    self.audio_view(view, At::Route(node))
+                } else {
+                    Focus {
+                        ring: self.ring.onto(At::Audio),
+                        sub: None,
+                        offset: 0.0,
+                    }
+                }
             }
-            Some(Subsurface::Audio(_)) => Focus {
-                ring: self.ring.onto(At::Audio),
-                sub: None,
-                offset: 0.0,
-            },
             Some(Subsurface::Focus) => Focus {
                 ring: self.ring.onto(At::Focus),
                 sub: None,

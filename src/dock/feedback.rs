@@ -123,8 +123,8 @@ impl Feedback {
         now: Instant,
         duration: Duration,
     ) {
-        let old = self.previous.replace(row);
-        let row = self.previous.as_ref().unwrap();
+        let old = self.previous.take();
+        let row = &*self.previous.insert(row);
         let ids = |row: &[Item]| {
             row.iter()
                 .flat_map(|item| item.windows.iter().map(|w| w.id))

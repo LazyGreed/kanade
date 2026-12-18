@@ -19,7 +19,7 @@ impl Transform {
     }
 
     pub(super) fn cycle(self, forward: bool) -> Self {
-        let index = Self::ALL.iter().position(|&item| item == self).unwrap();
+        let index = Self::ALL.iter().position(|&item| item == self).unwrap_or(0);
         let step = if forward { 1 } else { Self::ALL.len() - 1 };
         Self::ALL[(index + step) % Self::ALL.len()]
     }

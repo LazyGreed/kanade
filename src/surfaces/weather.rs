@@ -274,7 +274,7 @@ fn range_bar(
 
     if let Some(value) = marker {
         let dot = height + 4.0;
-        let left = (at(value) - dot / 2.0).clamp(0.0, width - dot);
+        let left = (at(value) - dot / 2.0).clamp(0.0, (width - dot).max(0.0));
 
         layers.push(Box::new(
             Rectangle::new()

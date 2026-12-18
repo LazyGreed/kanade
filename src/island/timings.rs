@@ -12,13 +12,9 @@ pub(super) const SURFACE_CHANGE: Duration = Duration::from_millis(180);
 pub(super) const COLLAPSE: Duration = Duration::from_millis(136);
 
 // Tactile press-scale compression and elastic spring release timings.
-#[allow(dead_code)]
 pub const PRESS_COMPRESS: f32 = 0.96;
-#[allow(dead_code)]
 pub const PRESS_DOWN: Duration = Duration::from_millis(70);
-#[allow(dead_code)]
 pub const PRESS_RELEASE: Duration = Duration::from_millis(125);
-#[allow(dead_code)]
 pub const PRESS_RELEASE_DAMPING: f32 = 0.66;
 
 // a pointer resting on a Compact island for 100-140 ms peeks

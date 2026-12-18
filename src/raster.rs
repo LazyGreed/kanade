@@ -28,8 +28,7 @@ const BLOCK: usize = 65_535;
 const CACHE_LIMIT: usize = 64;
 
 // per-folder LRU order of cached raster files so dynamic tray icons never exhaust tmpfs
-static RECENT: LazyLock<Mutex<HashMap<PathBuf, VecDeque<PathBuf>>>> =
-    LazyLock::new(Mutex::default);
+static RECENT: LazyLock<Mutex<HashMap<PathBuf, VecDeque<PathBuf>>>> = LazyLock::new(Mutex::default);
 
 /*
  * named by its contents, so a file left by an older build never stands in for a changed one;
@@ -262,10 +261,8 @@ mod tests {
 
     fn temp_dir(label: &str) -> PathBuf {
         let id = WRITES.fetch_add(1, Ordering::Relaxed);
-        let dir = env::temp_dir().join(format!(
-            "kanade-raster-test-{label}-{}-{id}",
-            process::id()
-        ));
+        let dir =
+            env::temp_dir().join(format!("kanade-raster-test-{label}-{}-{id}", process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -282,8 +279,14 @@ mod tests {
         assert_eq!(write_in(&dir, "png", b"icon-0", 3), first);
 
         let fourth = write_in(&dir, "png", b"icon-3", 3);
-        assert!(first.exists(), "recently accessed entry must survive eviction");
-        assert!(!second.exists(), "least recently used entry must be evicted");
+        assert!(
+            first.exists(),
+            "recently accessed entry must survive eviction"
+        );
+        assert!(
+            !second.exists(),
+            "least recently used entry must be evicted"
+        );
         assert!(third.exists());
         assert!(fourth.exists());
 

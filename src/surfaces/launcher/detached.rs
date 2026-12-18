@@ -7,8 +7,8 @@ use std::time::Instant;
 
 use kanade_runtime::service::Service;
 use kanade_runtime::{
-    Horizontal, Key, Keyboard, Layer, LayerWindow, Margin, Monitor, Parent, Rectangle,
-    Vertical, WindowSize, Zone,
+    Horizontal, Key, Keyboard, Layer, LayerWindow, Margin, Monitor, Parent, Rectangle, Vertical,
+    WindowSize, Zone,
 };
 
 use crate::island::geometry::Rect;

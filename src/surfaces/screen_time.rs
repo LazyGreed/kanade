@@ -251,7 +251,9 @@ impl Lookup {
                 .ceil()
                 .max(0.0) as usize;
 
-            self.selected = self.selected.clamp(first, last.min(count - 1));
+            let max = last.min(count - 1);
+            let min = first.min(max);
+            self.selected = self.selected.clamp(min, max);
         }
 
         self
@@ -699,5 +701,11 @@ mod tests {
         lookup.filter(Key::Right, &snap);
         assert_eq!(lookup.period, Period::Today);
         assert!(lookup.of(2).query.is_empty());
+    }
+
+    #[test]
+    fn wheel_clamps_safely_when_offset_exceeds_single_row() {
+        let lookup = Lookup::begin(1).wheel(10.0, 1, room() + 4.0 * (ROW + ITEM_GAP));
+        assert_eq!(lookup.selected, 0);
     }
 }

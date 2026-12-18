@@ -164,6 +164,7 @@ impl Service for PeekTimelineTick {
 static PEEK_TIMELINE_NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 static PEEK_TIMELINE_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
     crate::reactor::schedule("peek-timeline", crate::reactor::Next::Wait, || {
+        *PEEK_TIMELINE_NEXT.locked() = None;
         drop(PeekTimelineTick::write());
         crate::reactor::Next::Wait
     })
@@ -324,6 +325,23 @@ impl<'a> Change<'a> {
         let bars = live(to.playing, settings.visualizer, settings.island.motion)
             .then(|| spectrum::sample(now))
             .flatten();
+        Self::with_bars(to, dissolve, now, bars)
+    }
+
+    pub(crate) fn of_without_spectrum(
+        to: &'a Track,
+        dissolve: Option<&'a Dissolve<Track>>,
+        now: Instant,
+    ) -> Self {
+        Self::with_bars(to, dissolve, now, None)
+    }
+
+    fn with_bars(
+        to: &'a Track,
+        dissolve: Option<&'a Dissolve<Track>>,
+        now: Instant,
+        bars: Option<[u8; spectrum::BARS]>,
+    ) -> Self {
         match dissolve.filter(|dissolve| dissolve.target().in_place(to)) {
             Some(dissolve) => Self {
                 from: dissolve.layers(now),
@@ -958,7 +976,10 @@ mod tests {
             None
         );
         assert_eq!(
-            next_timeline_wake(&mut scheduled, t0 + PEEK_TIMELINE_INTERVAL - Duration::from_millis(1)),
+            next_timeline_wake(
+                &mut scheduled,
+                t0 + PEEK_TIMELINE_INTERVAL - Duration::from_millis(1)
+            ),
             None
         );
 
@@ -968,6 +989,24 @@ mod tests {
             next_timeline_wake(&mut scheduled, t1),
             Some(t1 + PEEK_TIMELINE_INTERVAL)
         );
+
+        // Clearing `scheduled` inside the reactor callback lets an early/in-flight frame re-arm
+        // instead of stalling permanently in `Next::Wait`.
+        scheduled = None;
+        let early = t1 + Duration::from_millis(1);
+        assert_eq!(
+            next_timeline_wake(&mut scheduled, early),
+            Some(early + PEEK_TIMELINE_INTERVAL)
+        );
+
+        // Peek builds a static Change without sampling the audio spectrum.
+        let playing = Track {
+            title: "Song".into(),
+            artist: "Artist".into(),
+            playing: true,
+            ..Track::default()
+        };
+        assert!(!Change::of_without_spectrum(&playing, None, t0).has_spectrum());
 
         // The peek timeline container + title/artist stack fits comfortably inside PEEK.height (54px)
         // with balanced top/bottom breathing room matching the album art.

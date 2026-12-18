@@ -320,12 +320,7 @@ fn strips(windows: &[StripWindow], workspaces: &[WorkspaceInfo]) -> Vec<Strip> {
             let mut columns: Vec<StripColumn> = Vec::new();
 
             for window in windows_of(windows, workspace) {
-                let open = columns
-                    .last()
-                    .is_some_and(|column| column.col == window.col);
-
-                if open {
-                    let column = columns.last_mut().expect("just checked");
+                if let Some(column) = columns.last_mut().filter(|c| c.col == window.col) {
                     column.windows.push(window.id);
                     column.width = match (column.width, window.tile_width) {
                         (Some(was), Some(now)) => Some(was.max(now)),
@@ -1099,8 +1094,8 @@ fn strip_view(
         } else {
             (strip_height * 0.8).min(80.0)
         };
-        let x = (cx - w / 2.0).clamp(0.0, cell_width - w);
-        let y = (cy - h / 2.0).clamp(0.0, strip_height - h);
+        let x = (cx - w / 2.0).clamp(0.0, (cell_width - w).max(0.0));
+        let y = (cy - h / 2.0).clamp(0.0, (strip_height - h).max(0.0));
         // Keep the original hit areas stable while showing the whole moving stack.
         let height = |window: &StripWindow| window.tile_height.unwrap_or(1.0).max(1.0);
         let windows = moving

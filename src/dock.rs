@@ -2135,14 +2135,14 @@ fn reached(bottom: bool, size: Size, height: f32, strip_y: f32, side: f32) -> (f
         let far = strip_y
             .min(slot_y(bottom, size, strip_y, side))
             .floor()
-            .clamp(0.0, height - TRIGGER);
+            .clamp(0.0, (height - TRIGGER).max(0.0));
 
-        (far, height - far)
+        (far, (height - far).max(0.0))
     } else {
         let far = (strip_y + size.body())
             .max(strip_y + DOT_ROOM + side)
             .ceil()
-            .clamp(TRIGGER, height);
+            .clamp(TRIGGER.min(height), height.max(0.0));
 
         (0.0, far)
     }
@@ -2644,5 +2644,17 @@ mod tests {
         assert_eq!(launch_bounce_offset(finished, 100), None);
         assert_eq!(launch_bounce_offset(finished / 2, 200), None);
         assert!(launch_bounce_offset(finished / 2, 100).is_some());
+    }
+
+    #[test]
+    fn reached_clamps_safely_when_height_is_smaller_than_trigger() {
+        let size = Size::of(crate::look::DockSize::Medium);
+        for height in [0.0_f32, 1.0, TRIGGER * 0.5] {
+            for bottom in [true, false] {
+                let (top, span) = reached(bottom, size, height, 0.0, 48.0);
+                assert!(top.is_finite() && span.is_finite());
+                assert!(top >= 0.0 && span >= 0.0);
+            }
+        }
     }
 }
