@@ -123,7 +123,7 @@ impl WindowHandler for WaylandState {
         configure: WindowConfigure,
         _: u32,
     ) {
-        let Some(window) = self.window(xdg_window.wl_surface()) else {
+        let Some((window, shm)) = self.window_with_shm(xdg_window.wl_surface()) else {
             return;
         };
 
@@ -133,7 +133,7 @@ impl WindowHandler for WaylandState {
         let width = width.map_or(0, NonZeroU32::get);
         let height = height.map_or(0, NonZeroU32::get);
 
-        window.resize(width, height);
+        window.resize(width, height, shm);
         self.refresh_cursor(xdg_window.wl_surface());
     }
 }

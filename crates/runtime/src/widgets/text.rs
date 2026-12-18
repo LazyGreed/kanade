@@ -313,9 +313,8 @@ mod tests {
         assert_eq!(text.cell(face), expected_cell);
         assert_eq!(text.cell(face), expected_cell);
 
-        let expected_width = expected_cell * 4.0
-            + lines::measure(":", face, 16.0)
-            + lines::measure("%", face, 16.0);
+        let expected_width =
+            expected_cell * 4.0 + lines::measure(":", face, 16.0) + lines::measure("%", face, 16.0);
         assert_eq!(text.width(), Size::Fixed(expected_width));
     }
 

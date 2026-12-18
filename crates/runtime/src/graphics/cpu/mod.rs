@@ -1,3 +1,4 @@
+mod blend;
 mod paint;
 mod sdf;
 mod shm;
@@ -8,7 +9,13 @@ use wayland_client::protocol::wl_surface::WlSurface;
 
 use crate::graphics::renderer::Command;
 
-pub(crate) use paint::{DirtyRect, can_render, drawn_physical_pixels};
+#[cfg(test)]
+pub(crate) use paint::drawn_physical_pixels;
+pub(crate) use paint::{DirtyRect, can_render};
+
+pub(crate) fn commands_bounds(commands: &[Command], width: u32, height: u32) -> Option<DirtyRect> {
+    paint::commands_bounds(commands, width, height, (0.0, 0.0))
+}
 
 pub(crate) struct CpuBackend {
     shm: shm::ShmSurface,
@@ -38,6 +45,7 @@ impl CpuBackend {
         self.full_damage = true;
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn present(
         &mut self,
         shm: &Shm,
@@ -46,6 +54,7 @@ impl CpuBackend {
         height: u32,
         scale: f32,
         commands: &[Command],
+        frame_rect: Option<DirtyRect>,
     ) -> Result<bool, String> {
         if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
             return Ok(false);
@@ -55,10 +64,10 @@ impl CpuBackend {
         }
 
         let scale_bits = scale.to_bits();
-        let fingerprint = Command::fingerprint_frame(commands, width, height, u64::from(scale_bits));
+        let fingerprint =
+            Command::fingerprint_frame(commands, width, height, u64::from(scale_bits));
 
-        if !commands.is_empty()
-            && self.last_frame == Some(fingerprint)
+        if self.last_frame == Some(fingerprint)
             && self.last_size == (width, height)
             && self.last_scale == scale_bits
         {
@@ -77,8 +86,6 @@ impl CpuBackend {
             self.prev_drawn = None;
             self.full_damage = true;
         }
-
-        let frame_rect = paint::commands_bounds(commands, width, height, (0.0, 0.0));
         let damage_rect = if self.full_damage {
             DirtyRect::full(width, height)
         } else {
@@ -104,6 +111,7 @@ impl CpuBackend {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn render_to_pixmap(
     width: u32,
     height: u32,
@@ -220,8 +228,7 @@ mod tests {
 
         // Transition must be rejected.
         let img = Arc::new(Bitmap::empty());
-        let transition_img =
-            crate::Image::transition(img.clone(), img, "ripple", 0.5, (0.5, 0.5));
+        let transition_img = crate::Image::transition(img.clone(), img, "ripple", 0.5, (0.5, 0.5));
         let Some(crate::style::Picture::Transition(frame)) = transition_img.picture else {
             panic!("expected transition");
         };
@@ -335,10 +342,16 @@ mod tests {
     fn renders_glyphs_clips_groups_cuts_and_shadows() {
         let face = font::load_weighted(None, Weight::Regular);
         let mut r = Renderer::new(1.0);
-        r.text("Hi", face, 18.0, Color::WHITE, Area::new(4.0, 4.0, 60.0, 24.0));
+        r.text(
+            "Hi",
+            face,
+            18.0,
+            Color::WHITE,
+            Area::new(4.0, 4.0, 60.0, 24.0),
+        );
         let glyph_cmds = r.finish();
         let buf = render_to_pixmap(64, 32, 1.0, &glyph_cmds).expect("rendered glyphs");
-        let lit_pixels = buf.chunks_exact(4).filter(|p| p[3] > 0).count();
+        let lit_pixels = buf.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count();
         assert!(lit_pixels > 20, "glyphs should produce visible pixels");
 
         // Opacity group + clip + cut + shadow
@@ -436,7 +449,11 @@ mod tests {
         .expect("pane rendered");
         let center = pixel(&pane_buf, 80, 40, 16);
         assert!(center[3] > 180, "pane center should be opaque/translucent");
-        assert_eq!(pixel(&pane_buf, 80, 0, 0)[3], 0, "pane corner should be clear");
+        assert_eq!(
+            pixel(&pane_buf, 80, 0, 0)[3],
+            0,
+            "pane corner should be clear"
+        );
 
         // Blob SDF
         let blob_vals = vec![
@@ -460,7 +477,10 @@ mod tests {
         )
         .expect("blob rendered");
         let dot_px = pixel(&blob_buf, 80, 56, 16);
-        assert!(dot_px[0] > 150 && dot_px[3] > 240, "satellite dot should be drawn");
+        assert!(
+            dot_px[0] > 150 && dot_px[3] > 240,
+            "satellite dot should be drawn"
+        );
         assert_eq!(
             pixel(&blob_buf, 80, 30, 16)[3],
             0,
@@ -583,7 +603,7 @@ mod tests {
 
         // Large image (> 256*256) exercises streaming bilinear sampler
         let mut pixels = vec![0u8; 300 * 300 * 4];
-        for px in pixels.chunks_exact_mut(4) {
+        for px in pixels.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[40, 180, 90, 255]);
         }
         let big = Arc::new(Bitmap::from_rgba(300, 300, pixels));
@@ -722,7 +742,11 @@ mod tests {
 
         let before_hits = sdf::cache_hits();
         let buf1 = render_to_pixmap(120, 60, 2.0, &cmds).expect("first pane render");
-        assert_eq!(sdf::cache_hits(), before_hits, "first render is a cache miss");
+        assert_eq!(
+            sdf::cache_hits(),
+            before_hits,
+            "first render is a cache miss"
+        );
 
         let center = pixel(&buf1, 120, 60, 30);
         assert_eq!(center, [51, 77, 102, 128]);
@@ -765,9 +789,87 @@ mod tests {
             },
         ];
         let bounds = paint::commands_bounds(&cmds, 1384, 1144, (0.0, 0.0)).expect("non-empty");
-        assert_eq!(bounds, DirtyRect { x0: 491, y0: 15, x1: 893, y1: 97 });
+        assert_eq!(
+            bounds,
+            DirtyRect {
+                x0: 491,
+                y0: 15,
+                x1: 893,
+                y1: 97
+            }
+        );
         let drawn = drawn_physical_pixels(&cmds, 1384, 1144);
         assert_eq!(drawn, 402 * 82);
-        assert!(drawn < 50_000, "collapsed pill should stay far below 524k GPU threshold");
+        assert!(
+            drawn < 50_000,
+            "collapsed pill should stay far below 524k GPU threshold"
+        );
+    }
+
+    #[test]
+    fn extreme_offscreen_bounds_do_not_overflow_or_bypass_sdf_cache() {
+        let face = font::load_weighted(None, Weight::Regular);
+        let glyph_id = face.glyph_index('A').map_or(0, |g| g.0);
+        let pane_path = write_temp_shader(
+            "pane-extreme-bounds.wgsl",
+            &format!(
+                "{}{}",
+                continuous::WGSL,
+                include_str!("../../../../../src/pane.wgsl")
+            ),
+        );
+
+        sdf::clear_cache();
+        let cmds = vec![
+            Command::Glyph {
+                face,
+                id: glyph_id,
+                size: 16.0,
+                color: Color::WHITE,
+                x: 1e12,
+                y: 1e12,
+            },
+            Command::Glyph {
+                face,
+                id: glyph_id,
+                size: 16.0,
+                color: Color::WHITE,
+                x: -1e12,
+                y: -1e12,
+            },
+            Command::Shadow {
+                area: Area::new(-1e12, -1e12, 20.0, 20.0),
+                radius: Corners::from(4.0),
+                transform: Transform::IDENTITY,
+                color: Color::BLACK,
+                blur: 16.0,
+            },
+            Command::Shadow {
+                area: Area::new(1e12, 1e12, 20.0, 20.0),
+                radius: Corners::from(4.0),
+                transform: Transform::IDENTITY,
+                color: Color::BLACK,
+                blur: 16.0,
+            },
+            // Spanning beyond i32::MAX width must not wrap raw_w into the SDF cache.
+            Command::Shader {
+                shader: pane_path.clone(),
+                values: vec![
+                    [0.0, 0.0, 0.0, 0.0],
+                    [1.0, 1.0, 1.0, 1.0],
+                    [0.0, 0.0, 0.0, 0.0],
+                    [0.0, 0.0, 0.0, 0.0],
+                ],
+                area: Area::new(-1.5e9, -10.0, 3.0e9, 40.0),
+                path: None,
+                transform: Transform::IDENTITY,
+            },
+        ];
+
+        let buf = render_to_pixmap(32, 32, 1.0, &cmds).expect("extreme bounds should not panic");
+        assert_eq!(buf.len(), 32 * 32 * 4);
+        assert_eq!(sdf::cache_hits(), 0);
+
+        let _ = fs::remove_file(pane_path);
     }
 }

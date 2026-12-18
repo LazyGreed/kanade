@@ -78,7 +78,6 @@ pub struct OpenWindow {
 
     // CPU wl_shm backend for resting UI frames; dropped before role/wl_surface
     pub(crate) cpu: Option<crate::graphics::cpu::CpuBackend>,
-    pub(crate) shm: Shm,
 
     // per-window 1x1 transparent buffer used while hidden or empty without a gpu; destroyed before role
     pub hidden_buffer: Option<WlBuffer>,
@@ -181,7 +180,7 @@ pub enum Content {
 
 impl OpenWindow {
     // a size of 0 leaves the choice to the window, which then keeps the size it asked for
-    pub fn resize(&mut self, width: u32, height: u32) {
+    pub fn resize(&mut self, width: u32, height: u32, shm: &Shm) {
         let resolved = configured_size(true, self.asked_size(), (width, height))
             .expect("visible configured_size always returns Some");
 
@@ -239,7 +238,7 @@ impl OpenWindow {
         self.configured = Some((width, height));
         self.width = width;
         self.height = height;
-        self.redraw_with(prebuilt);
+        self.redraw_with(prebuilt, shm);
     }
 
     fn asked_size(&self) -> (u32, u32) {

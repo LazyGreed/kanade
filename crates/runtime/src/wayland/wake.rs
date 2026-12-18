@@ -41,9 +41,7 @@ pub fn insert(handle: &LoopHandle<'static, WaylandState>) {
 
     let handle = handle.downgrade();
     crate::memory::set_pool_scheduler(move |deadline| {
-        handle
-            .upgrade()
-            .map(|handle| pool_timer(&handle, deadline))
+        handle.upgrade().map(|handle| pool_timer(&handle, deadline))
     });
     changes::set_waker(move || ping.ping());
 }

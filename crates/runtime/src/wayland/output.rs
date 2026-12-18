@@ -42,6 +42,7 @@ impl OutputHandler for WaylandState {
         self.publish(None);
         self.publish_toplevels();
 
+        let shm = &self.shm;
         for window in &mut self.windows {
             if window.output.as_ref() != Some(&output) {
                 continue;
@@ -51,7 +52,7 @@ impl OutputHandler for WaylandState {
                 *current = monitor.clone();
             }
 
-            window.request_frame();
+            window.request_frame(shm);
         }
     }
 

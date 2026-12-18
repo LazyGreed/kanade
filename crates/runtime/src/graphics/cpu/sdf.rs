@@ -4,12 +4,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tiny_skia::{
-    BlendMode, FilterQuality, Mask, Pixmap, PixmapPaint, Transform as SkiaTransform,
-};
+use tiny_skia::{BlendMode, FilterQuality, Mask, Pixmap, PixmapPaint, Transform as SkiaTransform};
 
 use crate::graphics::continuous::{self, ContinuousCorner};
 use crate::graphics::{Area, Transform, VALUE_ROWS};
+
+use super::blend;
+use super::paint::DirtyRect;
 
 const CACHE_LIMIT: usize = 64;
 const MAX_SDF_CACHE: usize = 16;
@@ -203,16 +204,12 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
 
 #[inline]
 fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [
-        mix(a[0], b[0], t),
-        mix(a[1], b[1], t),
-        mix(a[2], b[2], t),
-    ]
+    [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)]
 }
 
 #[inline]
 fn ign(x: f32, y: f32) -> f32 {
-    wgsl_fract(52.982_918_9 * wgsl_fract(x * 0.067_110_56 + y * 0.005_837_15))
+    wgsl_fract(52.982_918 * wgsl_fract(x * 0.067_110_56 + y * 0.005_837_15))
 }
 
 #[inline]
@@ -238,50 +235,15 @@ fn liquid_union(a: f32, b: f32, k: f32) -> f32 {
 fn gaussian_tail(z: f32) -> f32 {
     let a = z.abs().min(6.0);
     let t = 1.0 / (1.0 + 0.231_641_9 * a);
-    let tail = 0.398_942_280_4
+    let tail = 0.398_942_3
         * (-0.5 * a * a).exp()
         * t
         * (0.319_381_53
-            + t * (-0.356_563_782
-                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
+            + t * (-0.356_563_78 + t * (1.781_477_9 + t * (-1.821_255_9 + t * 1.330_274_5))));
     if z < 0.0 { 1.0 - tail } else { tail }
 }
 
-// Blends a straight (non-premultiplied) RGBA float color over a premultiplied RGBA8 pixel.
-#[inline]
-fn blend_straight_over(dst: &mut [u8], r: f32, g: f32, b: f32, a: f32) {
-    let a = a.clamp(0.0, 1.0);
-    if a <= 0.0 {
-        return;
-    }
-    let sr = (r.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u32;
-    let sg = (g.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u32;
-    let sb = (b.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u32;
-    let sa = (a * 255.0 + 0.5) as u32;
-
-    if sa >= 255 {
-        dst[0] = sr.min(255) as u8;
-        dst[1] = sg.min(255) as u8;
-        dst[2] = sb.min(255) as u8;
-        dst[3] = 255;
-        return;
-    }
-
-    let inv_a = 255 - sa;
-    dst[0] = (sr + (u32::from(dst[0]) * inv_a + 127) / 255).min(255) as u8;
-    dst[1] = (sg + (u32::from(dst[1]) * inv_a + 127) / 255).min(255) as u8;
-    dst[2] = (sb + (u32::from(dst[2]) * inv_a + 127) / 255).min(255) as u8;
-    dst[3] = (sa + (u32::from(dst[3]) * inv_a + 127) / 255).min(255) as u8;
-}
-
-struct DeviceBounds {
-    x0: i32,
-    y0: i32,
-    x1: i32,
-    y1: i32,
-}
-
-fn raw_transformed_bounds(area: Area, transform: Transform) -> Option<DeviceBounds> {
+fn raw_transformed_bounds(area: Area, transform: Transform) -> Option<DirtyRect> {
     if area.width <= 0.0 || area.height <= 0.0 {
         return None;
     }
@@ -312,10 +274,10 @@ fn raw_transformed_bounds(area: Area, transform: Transform) -> Option<DeviceBoun
     if x0 >= x1 || y0 >= y1 {
         return None;
     }
-    Some(DeviceBounds { x0, y0, x1, y1 })
+    Some(DirtyRect { x0, y0, x1, y1 })
 }
 
-fn clamp_bounds(bounds: &DeviceBounds, width: u32, height: u32) -> Option<DeviceBounds> {
+fn clamp_bounds(bounds: DirtyRect, width: u32, height: u32) -> Option<DirtyRect> {
     if width == 0 || height == 0 {
         return None;
     }
@@ -323,10 +285,7 @@ fn clamp_bounds(bounds: &DeviceBounds, width: u32, height: u32) -> Option<Device
     let y0 = bounds.y0.clamp(0, height as i32);
     let x1 = bounds.x1.clamp(0, width as i32);
     let y1 = bounds.y1.clamp(0, height as i32);
-    if x0 >= x1 || y0 >= y1 {
-        return None;
-    }
-    Some(DeviceBounds { x0, y0, x1, y1 })
+    (x0 < x1 && y0 < y1).then_some(DirtyRect { x0, y0, x1, y1 })
 }
 
 fn pad_values(values: &[[f32; 4]]) -> [[f32; 4]; VALUE_ROWS] {
@@ -368,8 +327,12 @@ fn blend_premul_masked(
 
     let x0 = 0.max(src_x0).max(mask_x0);
     let y0 = 0.max(src_y0).max(mask_y0);
-    let x1 = pw.min(src_x0 + sw).min(mask_x0 + mw);
-    let y1 = ph.min(src_y0 + sh).min(mask_y0 + mh);
+    let x1 = pw
+        .min(src_x0.saturating_add(sw))
+        .min(mask_x0.saturating_add(mw));
+    let y1 = ph
+        .min(src_y0.saturating_add(sh))
+        .min(mask_y0.saturating_add(mh));
     if x0 >= x1 || y0 >= y1 {
         return;
     }
@@ -414,21 +377,7 @@ fn blend_premul_masked(
                 continue;
             }
             let doff = (dst_row + px as usize) * 4;
-            if sa >= 255 {
-                dst[doff] = sr.min(255) as u8;
-                dst[doff + 1] = sg.min(255) as u8;
-                dst[doff + 2] = sb.min(255) as u8;
-                dst[doff + 3] = 255;
-            } else {
-                let inv_a = 255 - sa;
-                dst[doff] = (sr + (u32::from(dst[doff]) * inv_a + 127) / 255).min(255) as u8;
-                dst[doff + 1] =
-                    (sg + (u32::from(dst[doff + 1]) * inv_a + 127) / 255).min(255) as u8;
-                dst[doff + 2] =
-                    (sb + (u32::from(dst[doff + 2]) * inv_a + 127) / 255).min(255) as u8;
-                dst[doff + 3] =
-                    (sa + (u32::from(dst[doff + 3]) * inv_a + 127) / 255).min(255) as u8;
-            }
+            blend::source_over_premul(&mut dst[doff..doff + 4], sr, sg, sb, sa);
         }
     }
 }
@@ -444,16 +393,18 @@ pub(crate) fn render(
     let Some(raw) = raw_transformed_bounds(area, transform) else {
         return;
     };
-    let Some(clamped) = clamp_bounds(&raw, pixmap.width(), pixmap.height()) else {
+    let Some(clamped) = clamp_bounds(raw, pixmap.width(), pixmap.height()) else {
         return;
     };
     let v = pad_values(values);
 
-    let raw_w = (raw.x1 - raw.x0) as u32;
-    let raw_h = (raw.y1 - raw.y0) as u32;
-    let raw_pixels = u64::from(raw_w) * u64::from(raw_h);
+    let raw_dims = u32::try_from(i64::from(raw.x1) - i64::from(raw.x0))
+        .ok()
+        .zip(u32::try_from(i64::from(raw.y1) - i64::from(raw.y0)).ok());
 
-    if raw_pixels <= MAX_CACHED_SDF_PIXELS {
+    if let Some((raw_w, raw_h)) = raw_dims
+        && u64::from(raw_w) * u64::from(raw_h) <= MAX_CACHED_SDF_PIXELS
+    {
         let (ox, oy) = transform.map(area.x, area.y);
         let key = SdfCacheKey {
             kind,
@@ -480,15 +431,19 @@ pub(crate) fn render(
                 };
                 let inv = shifted.invert()?;
                 let mut local = Pixmap::new(raw_w, raw_h)?;
-                let local_bounds = DeviceBounds {
+                let local_bounds = DirtyRect {
                     x0: 0,
                     y0: 0,
                     x1: raw_w as i32,
                     y1: raw_h as i32,
                 };
                 match kind {
-                    BuiltinShader::Pane => render_pane(&mut local, &v, area, inv, local_bounds, None),
-                    BuiltinShader::Blob => render_blob(&mut local, &v, area, inv, local_bounds, None),
+                    BuiltinShader::Pane => {
+                        render_pane(&mut local, &v, area, inv, local_bounds, None)
+                    }
+                    BuiltinShader::Blob => {
+                        render_blob(&mut local, &v, area, inv, local_bounds, None)
+                    }
                     BuiltinShader::Shadow => {
                         render_shadow(&mut local, &v, area, inv, local_bounds, None)
                     }
@@ -549,7 +504,7 @@ fn render_pane(
     values: &[[f32; 4]; VALUE_ROWS],
     area: Area,
     inv: Transform,
-    bounds: DeviceBounds,
+    bounds: DirtyRect,
     mask: Option<(i32, i32, &Mask)>,
 ) {
     let size_x = area.width;
@@ -689,8 +644,8 @@ fn render_pane(
                 let t = (0.5 + sample_x * effects[0] + sample_y * effects[1]).clamp(0.0, 1.0);
                 fill = mix3(fill, [grad_end[0], grad_end[1], grad_end[2]], t);
                 if effects[2] > 0.0 {
-                    let grain = (ign((uv_x * size_x).floor(), (uv_y * size_y).floor()) - 0.5)
-                        * effects[2];
+                    let grain =
+                        (ign((uv_x * size_x).floor(), (uv_y * size_y).floor()) - 0.5) * effects[2];
                     fill = [
                         (fill[0] + grain).clamp(0.0, 1.0),
                         (fill[1] + grain).clamp(0.0, 1.0),
@@ -701,7 +656,11 @@ fn render_pane(
 
             let (out_rgb, out_a) = if !glass {
                 let band = smoothstep(-aa, aa, d + 1.0);
-                let rgb = mix3(fill, [rim_col[0], rim_col[1], rim_col[2]], rim_col[3] * band);
+                let rgb = mix3(
+                    fill,
+                    [rim_col[0], rim_col[1], rim_col[2]],
+                    rim_col[3] * band,
+                );
                 (rgb, base_fill[3] * coverage)
             } else {
                 let mut color = fill;
@@ -774,7 +733,7 @@ fn render_pane(
             };
 
             let off = pixel_idx * 4;
-            blend_straight_over(
+            blend::source_over_straight(
                 &mut data[off..off + 4],
                 out_rgb[0],
                 out_rgb[1],
@@ -790,7 +749,7 @@ fn render_blob(
     values: &[[f32; 4]; VALUE_ROWS],
     area: Area,
     inv: Transform,
-    bounds: DeviceBounds,
+    bounds: DirtyRect,
     mask: Option<(i32, i32, &Mask)>,
 ) {
     const MOST: usize = 6;
@@ -917,8 +876,7 @@ fn render_blob(
                 let own_cov = smoothstep(-own_aa, own_aa, -own);
                 dots = dots.max(own_cov * bud[3]);
 
-                neck_opacity =
-                    neck_opacity.max(bud[3] * (1.0 - smoothstep(0.0, reach_denom, own)));
+                neck_opacity = neck_opacity.max(bud[3] * (1.0 - smoothstep(0.0, reach_denom, own)));
 
                 if own < nearest {
                     nearest = own;
@@ -968,7 +926,7 @@ fn render_blob(
             ];
 
             let off = pixel_idx * 4;
-            blend_straight_over(
+            blend::source_over_straight(
                 &mut data[off..off + 4],
                 color[0],
                 color[1],
@@ -984,7 +942,7 @@ fn render_shadow(
     values: &[[f32; 4]; VALUE_ROWS],
     area: Area,
     inv: Transform,
-    bounds: DeviceBounds,
+    bounds: DirtyRect,
     mask: Option<(i32, i32, &Mask)>,
 ) {
     let size_x = area.width;
@@ -1078,7 +1036,7 @@ fn render_shadow(
             }
 
             let off = pixel_idx * 4;
-            blend_straight_over(
+            blend::source_over_straight(
                 &mut data[off..off + 4],
                 rgb[0],
                 rgb[1],

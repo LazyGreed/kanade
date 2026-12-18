@@ -14,6 +14,8 @@ pub enum Direction {
     Column,
 }
 
+type CachedPlacement = (Area, Justify, Align, Vec<Area>);
+
 pub struct Layout {
     direction: Direction,
     children: Vec<Box<dyn Widget>>,
@@ -32,7 +34,7 @@ pub struct Layout {
     gap: f32,
 
     // cached child placements so draw() and collect_targets() share one layout pass
-    placement: RefCell<Option<(Area, Justify, Align, Vec<Area>)>>,
+    placement: RefCell<Option<CachedPlacement>>,
 }
 
 impl Layout {
@@ -153,7 +155,9 @@ impl Layout {
             return;
         }
 
-        let mut areas = cached.take().map_or_else(Vec::new, |(_, _, _, areas)| areas);
+        let mut areas = cached
+            .take()
+            .map_or_else(Vec::new, |(_, _, _, areas)| areas);
         self.place_into(area, &mut areas);
         *cached = Some((area, self.justify, self.align, areas));
     }
@@ -183,7 +187,8 @@ impl Widget for Layout {
         let cached = self.placement.borrow();
         let (_, _, _, child_areas) = cached.as_ref().expect("placement cached");
 
-        for (place, (child, &child_area)) in self.children.iter().zip(child_areas.iter()).enumerate()
+        for (place, (child, &child_area)) in
+            self.children.iter().zip(child_areas.iter()).enumerate()
         {
             let first = targets.len();
 

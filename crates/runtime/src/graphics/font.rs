@@ -475,6 +475,8 @@ fn load_file(path: &str, index: u32) -> Option<&'static Face<'static>> {
 mod tests {
     use super::*;
 
+    static FONT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     // `appearance.font` is the user's: a family that is not installed draws in a fallback
     #[test]
     fn a_family_that_is_not_installed_still_gives_a_font() {
@@ -486,6 +488,7 @@ mod tests {
 
     #[test]
     fn installed_family_case_variants_share_a_face_per_weight() {
+        let _guard = FONT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bytes = read("sans-serif", Weight::Regular).raw_face().data;
         install("Kanade Fixture", &[("Regular", bytes), ("Medium", bytes)]);
 
@@ -590,6 +593,7 @@ mod tests {
 
     #[test]
     fn thread_local_face_cache_hits_and_invalidates_on_install() {
+        let _guard = FONT_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bytes = read("sans-serif", Weight::Regular).raw_face().data;
         install("Kanade Cache Fixture", &[("Regular", bytes)]);
 

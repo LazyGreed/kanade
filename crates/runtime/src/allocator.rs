@@ -29,10 +29,11 @@ pub fn limit() {
         let mapped = unsafe { mallopt(M_MMAP_THRESHOLD, MMAP_THRESHOLD) };
         let pooled = unsafe { mallopt(M_ARENA_MAX, POOLS) };
 
-        assert!(
-            mapped == 1 && pooled == 1,
-            "failed to set the allocator's limits"
-        );
+        if mapped != 1 || pooled != 1 {
+            eprintln!(
+                "kanade: warning: failed to set allocator limits (mmap={mapped}, arenas={pooled})"
+            );
+        }
     });
 }
 

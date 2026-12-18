@@ -95,7 +95,6 @@ impl WaylandState {
 
             gpu: None,
             cpu: None,
-            shm: Shm::from(self.shm.wl_shm().clone()),
             hidden_buffer: None,
             hidden_size: None,
 
@@ -168,11 +167,20 @@ impl WaylandState {
             .find(|window| window.role.wl_surface() == surface)
     }
 
+    // split borrow so callers can pass the bound `Shm` (with compositor format events) into a window
+    pub fn window_with_shm(&mut self, surface: &WlSurface) -> Option<(&mut OpenWindow, &Shm)> {
+        let shm = &self.shm;
+        self.windows
+            .iter_mut()
+            .find(|window| window.role.wl_surface() == surface)
+            .map(|window| (window, shm))
+    }
+
     // draws the window, then sets the cursor again: a pointer that did not move may now be over
     // something else
     pub fn redraw_on(&mut self, surface: &WlSurface) {
-        if let Some(window) = self.window(surface) {
-            window.redraw();
+        if let Some((window, shm)) = self.window_with_shm(surface) {
+            window.redraw(shm);
         }
 
         // the caret is known once the window is drawn
@@ -193,21 +201,22 @@ impl WaylandState {
 
     // a service or handler may have changed what any of the windows shows
     pub fn request_frames(&mut self) {
+        let shm = &self.shm;
         for window in &mut self.windows {
-            window.request_frame();
+            window.request_frame(shm);
         }
     }
 
     // input only changes the window it arrived in, besides the services it wrote
     pub fn request_frame_on(&mut self, surface: &WlSurface) {
-        let Some(window) = self.window(surface) else {
+        let Some((window, shm)) = self.window_with_shm(surface) else {
             return;
         };
         if window.queue_input() {
             self.redraw_on(surface);
         } else {
             // Pending layers still need to check for an immediate hide.
-            window.request_frame();
+            window.request_frame(shm);
         }
     }
 
@@ -226,12 +235,13 @@ impl WaylandState {
             return;
         }
 
+        let shm = &self.shm;
         for window in &mut self.windows {
             if !changed.touches(&window.reads) {
                 continue;
             }
 
-            window.request_frame();
+            window.request_frame(shm);
         }
     }
 

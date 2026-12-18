@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::FrameCallbackData;
+use smithay_client_toolkit::shm::Shm;
 use wayland_client::{Proxy, backend::ObjectId};
 
 use crate::clock;
@@ -59,15 +60,27 @@ fn force_gpu() -> bool {
 // CpuBackend (0 MiB GPU GEM).
 const CPU_MAX_DRAWN_PIXELS: u64 = 524_288;
 
+fn cpu_frame_bounds(
+    commands: &[Command],
+    buffer_width: u32,
+    buffer_height: u32,
+    force_gpu: bool,
+) -> Option<Option<cpu::DirtyRect>> {
+    if force_gpu || !cpu::can_render(commands) {
+        return None;
+    }
+    let bounds = cpu::commands_bounds(commands, buffer_width, buffer_height);
+    (bounds.map_or(0, cpu::DirtyRect::area_pixels) <= CPU_MAX_DRAWN_PIXELS).then_some(bounds)
+}
+
+#[cfg(test)]
 fn should_use_cpu(
     commands: &[Command],
     buffer_width: u32,
     buffer_height: u32,
     force_gpu: bool,
 ) -> bool {
-    !force_gpu
-        && cpu::can_render(commands)
-        && cpu::drawn_physical_pixels(commands, buffer_width, buffer_height) <= CPU_MAX_DRAWN_PIXELS
+    cpu_frame_bounds(commands, buffer_width, buffer_height, force_gpu).is_some()
 }
 
 pub(super) enum Clear {
@@ -111,11 +124,11 @@ impl OpenWindow {
     }
 
     // one frame: run the view, send its settings, draw it and show it
-    pub fn redraw(&mut self) {
-        self.redraw_with(None);
+    pub fn redraw(&mut self, shm: &Shm) {
+        self.redraw_with(None, shm);
     }
 
-    pub(super) fn redraw_with(&mut self, prebuilt: Option<PrebuiltView>) {
+    pub(super) fn redraw_with(&mut self, prebuilt: Option<PrebuiltView>, shm: &Shm) {
         let input = take_input(self.role.wl_surface().id());
 
         // views and drawing work in the virtual space, the compositor's pixels over the UI scale
@@ -247,7 +260,7 @@ impl OpenWindow {
 
         let drawn = trace.then(Instant::now);
 
-        let (presented, hidden_wait) = self.present(frame.renderer, name);
+        let (presented, hidden_wait) = self.present(frame.renderer, name, shm);
         // A final callback can have the same pixels as its predecessor. Retire
         // burst capacity even when that frame was skipped.
         if !self.frame_requested
@@ -301,13 +314,13 @@ impl OpenWindow {
         }
     }
 
-    pub fn request_frame(&mut self) {
+    pub fn request_frame(&mut self, shm: &Shm) {
         /*
          * a hidden or unconfigured window gets no frame callbacks,
          * so the view runs right away to see if the window should show
          */
         if self.width == 0 || self.height == 0 {
-            self.redraw();
+            self.redraw(shm);
 
             return;
         }
@@ -337,7 +350,7 @@ impl OpenWindow {
         clock::clear();
 
         if !self.shown(&content) {
-            self.redraw();
+            self.redraw(shm);
 
             return;
         }
@@ -385,7 +398,12 @@ impl OpenWindow {
      * output's scale (not the UI scale, which is in the drawing) goes out with the commit
      * that presenting the frame makes
      */
-    fn present(&mut self, renderer: Renderer, name: &'static str) -> (bool, Option<Duration>) {
+    fn present(
+        &mut self,
+        renderer: Renderer,
+        name: &'static str,
+        shm: &Shm,
+    ) -> (bool, Option<Duration>) {
         let mut hidden_wait = None;
         let commands = renderer.finish();
 
@@ -418,7 +436,9 @@ impl OpenWindow {
         let was_hidden = self.hidden_size.take().is_some();
         let (buffer_width, buffer_height) = self.target_buffer_size(self.width, self.height);
 
-        if should_use_cpu(&commands, buffer_width, buffer_height, force_gpu()) {
+        if let Some(frame_rect) =
+            cpu_frame_bounds(&commands, buffer_width, buffer_height, force_gpu())
+        {
             // Flicker-free Gpu -> Cpu handoff: retire Vulkan WSI (VkSwapchainKHR + VkSurfaceKHR)
             // without committing an intermediate 1x1 buffer, then atomically commit the new wl_shm buffer.
             let retired_gpu = if let Some(gpu) = self.gpu.take() {
@@ -435,12 +455,13 @@ impl OpenWindow {
             }
 
             match cpu.present(
-                &self.shm,
+                shm,
                 self.role.wl_surface(),
                 buffer_width,
                 buffer_height,
                 self.scale * self.ui_scale,
                 &commands,
+                frame_rect,
             ) {
                 Ok(presented) => return (presented, hidden_wait),
                 Err(error) => {
@@ -608,8 +629,7 @@ mod tests {
         assert!(!should_use_cpu(&ui_commands, 200, 100, true));
 
         let img = Arc::new(Bitmap::empty());
-        let transition_img =
-            crate::Image::transition(img.clone(), img, "ripple", 0.5, (0.5, 0.5));
+        let transition_img = crate::Image::transition(img.clone(), img, "ripple", 0.5, (0.5, 0.5));
         let Some(crate::style::Picture::Transition(frame)) = transition_img.picture else {
             panic!("expected transition");
         };

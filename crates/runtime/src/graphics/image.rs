@@ -522,7 +522,8 @@ impl Loader {
             return;
         }
 
-        let mut unheld: Vec<(u64, PathBuf, Option<(u32, u32)>, usize)> = Vec::new();
+        type ThumbnailEviction = (u64, PathBuf, Option<(u32, u32)>, usize);
+        let mut unheld: Vec<ThumbnailEviction> = Vec::new();
 
         for (path, covers) in &self.entries {
             for (cover, entry) in covers {
@@ -769,7 +770,11 @@ mod tests {
         let total_full = FULL_QUEUED + 3;
         for i in 1..=total_full {
             let name = format!("full-{i}.png");
-            loader.insert_entry(PathBuf::from(&name), None, test_entry(Slot::Loading, i as u64));
+            loader.insert_entry(
+                PathBuf::from(&name),
+                None,
+                test_entry(Slot::Loading, i as u64),
+            );
             loader.waiting.push(job(&name, None));
         }
 
