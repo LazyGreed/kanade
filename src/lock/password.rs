@@ -9,13 +9,12 @@ use std::thread;
 use std::time::Duration;
 
 use kanade_runtime::MutexExt;
-use kanade_runtime::service::Service;
 use zeroize::Zeroizing;
 
 use crate::clock::{self, Note};
 use crate::config::{self, Config};
 
-use super::who::Who;
+use super::who;
 use super::{HEARD, awake, locker, requests, say};
 
 // the PAM service the password is checked with unless `lock.pam_service` names another
@@ -199,7 +198,9 @@ pub(super) fn cancel() {
 pub(super) fn checked(check: u64, password: Zeroizing<String>) {
     // the account shown, by the uid, not whatever the environment names
     let accepted = panic::catch_unwind(AssertUnwindSafe(|| {
-        let login = Who::read().login.clone();
+        let Some(login) = who::verified_login() else {
+            return false;
+        };
         let service = service();
 
         // the config reloads while locked: a name that is no file name in PAM's directories, or

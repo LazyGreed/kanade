@@ -24,6 +24,9 @@ pub struct Who {
 
     // their picture (`face`)
     pub(super) face: Option<PathBuf>,
+
+    // true only when `login` was resolved from the process UID via NSS, never an env fallback
+    pub(super) verified: bool,
 }
 
 impl Service for Who {
@@ -34,6 +37,7 @@ impl Service for Who {
             name: login.clone(),
             login,
             face: None,
+            verified: false,
         }
     }
 
@@ -84,11 +88,13 @@ pub(super) fn look_up() {
 pub(super) fn who() -> Who {
     // by the uid, through NSS, so a user from LDAP, sssd or systemd-homed is found as one in /etc/passwd
     let entry = uid().and_then(|uid| wake::query_within("getent", &["passwd", &uid], LOOKUP).ok());
-    let login = entry
+    let resolved = entry
         .as_deref()
         .and_then(|entry| entry.split(':').next())
         .filter(|login| !login.is_empty())
-        .map_or_else(login, str::to_owned);
+        .map(str::to_owned);
+    let verified = resolved.is_some();
+    let login = resolved.unwrap_or_else(login);
     let name = entry
         .as_deref()
         .and_then(named)
@@ -98,7 +104,27 @@ pub(super) fn who() -> Who {
         name,
         face: face(&login),
         login,
+        verified,
     }
+}
+
+// UID-verified login for PAM authentication; never returns an unverified environment fallback.
+pub(super) fn verified_login() -> Option<String> {
+    {
+        let current = Who::read();
+        if current.verified {
+            return Some(current.login.clone());
+        }
+    }
+    let fresh = who();
+    if !fresh.verified {
+        return None;
+    }
+    let login = fresh.login.clone();
+    if *Who::read() != fresh {
+        *Who::write() = fresh;
+    }
+    Some(login)
 }
 
 // the login, as the environment names it; else the uid, so the initial is never empty

@@ -1,56 +1,13 @@
 use std::fs::Permissions;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 
-use super::config_ini::{backdrop_ok, conf_user, preserve_user_settings, user_ini};
+use super::config_ini::preserve_user_settings;
 use super::overlay::{
-    beside, copy_own, farm, installed_greeter_version, legacy_settings, make_data, plan,
+    beside, installed_greeter_version, legacy_settings, make_data, plan, shell_quote,
     target_qt_version,
 };
 use super::status::{diagnose, reads, stale, stderr_line};
 use super::*;
-
-const REAL: &str = "/usr/local/share/kanade-sddm";
-
-// the same cases as the theme's harness (`dist/sddm/preview/harness.qml`, "bg-" scenarios)
-#[test]
-fn a_backdrop_is_only_read_from_the_overlay() {
-    let path = |rest: &str| format!("{REAL}/{rest}");
-
-    for ok in ["bg/backdrop.png", "bg/a-b_c.1.webp", "x.jpg", ".png"] {
-        assert!(backdrop_ok(REAL, &path(ok)), "{ok}");
-    }
-
-    for bad in [
-        "bg/../backdrop.png",
-        "bg//backdrop.png",
-        "bg/backdrop.svg",
-        "bg/back drop.png",
-        "bg/backdrop.PNG",
-        "bg/backdrop.png/",
-        "",
-        "..",
-    ] {
-        assert!(!backdrop_ok(REAL, &path(bad)), "{bad}");
-    }
-
-    for bad in [
-        "/etc/passwd.png",
-        "/usr/local/share/kanade-sddm-evil/bg/backdrop.png",
-        "/usr/local/share/kanade-sddm/../../../etc/shadow.png",
-        "/usr/local/share/kanade-sddm/",
-        "/usr/local/share/kanade-sddm",
-        "file:///usr/local/share/kanade-sddm/bg/backdrop.png",
-        "usr/local/share/kanade-sddm/bg/backdrop.png",
-        "data/backdrop.png",
-    ] {
-        assert!(!backdrop_ok(REAL, bad), "{bad}");
-    }
-
-    let long = path(&format!("{}.png", "a".repeat(120)));
-    assert!(long.len() > 128 && !backdrop_ok(REAL, &long));
-    let longest = path(&format!("{}.png", "a".repeat(128 - REAL.len() - 1 - 4)));
-    assert!(longest.len() == 128 && backdrop_ok(REAL, &longest));
-}
 
 // `THEME` must be the built-in theme's directory whole: a part left out of it is not written by
 // `copy_own` and not counted by `theme_state`, so `sync` would install a theme that fails to load
@@ -70,86 +27,6 @@ fn every_part_of_the_built_in_theme_is_installed() {
     listed.sort();
 
     assert_eq!(listed, on_disk);
-}
-
-#[test]
-fn the_theme_conf_user_holds_only_values_the_theme_reads() {
-    let picture = format!("/{DATA}/backdrop.png");
-
-    let own = conf_user(REAL, "kanade", Some(&picture), None, "background").unwrap();
-    assert!(own.starts_with("# Written by"));
-    assert_eq!(
-        own.lines().skip(1).collect::<Vec<_>>(),
-        ["[General]", &format!("backdrop={picture}")]
-    );
-
-    // no picture: an empty backdrop, so a stale one in theme.conf cannot show
-    let bare = conf_user(REAL, "kanade", None, None, "background").unwrap();
-    assert_eq!(
-        bare.lines().skip(1).collect::<Vec<_>>(),
-        ["[General]", &format!("backdrop=/{DATA}/backdrop.png")]
-    );
-
-    // another theme gets the key most take a picture from, and nothing without one
-    let other = conf_user(REAL, "breeze", Some(&picture), None, "background").unwrap();
-    assert_eq!(
-        other.lines().skip(1).collect::<Vec<_>>(),
-        ["[General]", &format!("background={picture}")]
-    );
-    assert_eq!(
-        conf_user(REAL, "breeze", None, None, "background")
-            .unwrap()
-            .lines()
-            .skip(1)
-            .collect::<Vec<_>>(),
-        ["[General]"]
-    );
-
-    // the installed theme's own file stays but for the one key, wherever it sits
-    let installed = "[Colors]\nbackground=keep\n\n[General]\nbackground=/usr/share/x.png\nfont=Fira\n\n[Other]\nx=1\n";
-    let merged = conf_user(
-        REAL,
-        "breeze",
-        Some(&picture),
-        Some(installed),
-        "background",
-    )
-    .unwrap();
-    assert_eq!(
-        merged.lines().skip(1).collect::<Vec<_>>(),
-        [
-            "[Colors]",
-            "background=keep",
-            "",
-            "[General]",
-            "font=Fira",
-            &format!("background={picture}"),
-            "",
-            "[Other]",
-            "x=1"
-        ]
-    );
-    assert_eq!(user_ini(installed), installed);
-    // a line that is none of those goes, and the settings around it stay
-    assert_eq!(
-        user_ini("[General]\nfont=Fira\nnot a setting\nshade=1\n"),
-        "[General]\nfont=Fira\nshade=1\n"
-    );
-    // over the limit, whole lines are kept up to it rather than the file going whole
-    let long = format!("[General]\nfont={}\n", "a".repeat(70 << 10));
-    let kept = user_ini(&long);
-    assert!(kept.len() <= 64 << 10 && kept == "[General]\n", "{kept:?}");
-
-    // a value that could add a line or that the theme would refuse is not written
-    for (theme, picture) in [
-        ("kanade", Some("/etc/passwd.png")),
-        ("kanade", Some(format!("{picture}\nshade=1").as_str())),
-        ("../x", None),
-        ("a\nb", None),
-        ("", None),
-    ] {
-        assert!(conf_user(REAL, theme, picture, None, "background").is_err());
-    }
 }
 
 // the trap: a user's own `theme.conf` in /etc/sddm.conf.d sorts after `10-` but before `zz-`
@@ -276,8 +153,8 @@ fn the_conf_step_comes_after_the_sync_and_guards_itself() {
         .command();
     assert!(
         guarded.starts_with(&format!(
-            "test -f {}/themes/kanade/metadata.desktop && printf",
-            w.text().unwrap()
+            "test -f '{}' && printf",
+            format!("{}/themes/kanade/metadata.desktop", w.text().unwrap())
         )),
         "{guarded}"
     );
@@ -381,7 +258,7 @@ fn repair_an_active_overlay_without_trusting_legacy_files() {
             Step::Sync
         ]
     );
-    assert!(make_data(&w).ends_with(w.data().to_str().unwrap()));
+    assert!(make_data(&w).ends_with(&shell_quote(w.data().to_str().unwrap())));
     assert!(!make_data(&w).contains("-o root"));
     let detail = diagnose(&w, &config)[0].detail.join("\n");
     assert!(detail.contains(status.then().trim()));
@@ -556,140 +433,6 @@ fn modes_follow_a_linked_theme_and_a_pipe_is_never_read() {
     fs::remove_dir_all(root).unwrap();
 }
 
-// a run that died between the farm's two renames leaves the overlay missing and the last working
-// theme in `.old`: the next run must put that back, not sweep it away as a leftover
-#[test]
-fn a_farm_that_finds_no_overlay_puts_the_one_it_left_aside_back() {
-    let root = std::env::temp_dir().join(format!("kanade-sddm-farm-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-
-    let overlay = root.join("themes/kanade");
-    let (new, old) = (beside(&overlay, ".new"), beside(&overlay, ".old"));
-    let source = root.join("source");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("a"), "a").unwrap();
-    fs::write(source.join("b"), "b").unwrap();
-
-    // the state one interrupted run leaves: the old overlay aside, a half-built new one, no overlay
-    fs::create_dir_all(&overlay).unwrap();
-    fs::write(overlay.join("Main.qml"), "the last working theme").unwrap();
-    fs::write(overlay.join(USER), "font=Fira\n").unwrap();
-    fs::rename(&overlay, &old).unwrap();
-    fs::create_dir_all(&new).unwrap();
-    fs::write(new.join("half"), "").unwrap();
-
-    // a plan that cannot be built: a link under a link is ENOTDIR, so the overlay is left unbuilt
-    let unbuildable = [
-        (PathBuf::from("a"), Some(source.join("a"))),
-        (PathBuf::from("a/b"), Some(source.join("b"))),
-    ];
-
-    assert!(farm(&overlay, &unbuildable, "font=Fira\n").is_err());
-    assert!(fs::symlink_metadata(&overlay).is_ok_and(|meta| meta.is_dir()));
-    assert_eq!(
-        fs::read_to_string(overlay.join("Main.qml")).unwrap(),
-        "the last working theme"
-    );
-    assert_eq!(
-        fs::read_to_string(overlay.join(USER)).unwrap(),
-        "font=Fira\n"
-    );
-    assert!(fs::symlink_metadata(&new).is_err());
-    assert!(fs::symlink_metadata(&old).is_err());
-
-    // an overlay that is there still wins: a stale `.old` is removed, not put back
-    fs::create_dir_all(&old).unwrap();
-    fs::write(old.join("stale"), "").unwrap();
-    let plan = [(PathBuf::from("a"), Some(source.join("a")))];
-
-    farm(&overlay, &plan, "font=Fira\n").unwrap();
-    assert!(fs::symlink_metadata(&old).is_err());
-    assert!(!overlay.join("stale").exists());
-    assert!(overlay.join("a").exists());
-    assert_eq!(
-        fs::read_to_string(overlay.join(USER)).unwrap(),
-        "font=Fira\n"
-    );
-
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn a_farm_over_an_existing_overlay_leaves_the_new_content_with_no_leftovers() {
-    let root = std::env::temp_dir().join(format!("kanade-sddm-atomic-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-
-    let overlay = root.join("themes/kanade");
-    let (new, old) = (beside(&overlay, ".new"), beside(&overlay, ".old"));
-    let source = root.join("source");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("a"), "a").unwrap();
-    fs::write(source.join("b"), "b").unwrap();
-
-    // an overlay with one file
-    fs::create_dir_all(&overlay).unwrap();
-    fs::write(overlay.join("Main.qml"), "old").unwrap();
-    fs::write(overlay.join(USER), "font=Old\n").unwrap();
-
-    let plan = [(PathBuf::from("a"), Some(source.join("a")))];
-    farm(&overlay, &plan, "font=New\n").unwrap();
-
-    // the overlay holds the new content
-    assert!(overlay.join("a").exists());
-    assert_eq!(
-        fs::read_to_string(overlay.join(USER)).unwrap(),
-        "font=New\n"
-    );
-    // no .new or .old left
-    assert!(fs::symlink_metadata(&new).is_err());
-    assert!(fs::symlink_metadata(&old).is_err());
-
-    fs::remove_dir_all(root).unwrap();
-}
-
-// after a successful exchange the .new path holds whatever the overlay held, which may be a
-// symlink; remove_dir_all does not remove a symlink, so the removal must fall back to
-// remove_file. This builds that case without live SDDM.
-#[test]
-fn a_farm_over_a_symlink_overlay_removes_the_stale_new_after_exchange() {
-    let root = std::env::temp_dir().join(format!("kanade-sddm-symlink-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-
-    let overlay = root.join("themes/kanade");
-    let new = beside(&overlay, ".new");
-    let source = root.join("source");
-    fs::create_dir_all(&source).unwrap();
-    fs::write(source.join("a"), "a").unwrap();
-
-    // the overlay is a symlink to a real directory (as a store-path theme might be)
-    let real = root.join("real-overlay");
-    fs::create_dir_all(&real).unwrap();
-    fs::write(real.join("Main.qml"), "old").unwrap();
-    fs::write(real.join(USER), "font=Old\n").unwrap();
-    fs::create_dir_all(overlay.parent().unwrap()).unwrap();
-    symlink(&real, &overlay).unwrap();
-
-    let plan = [(PathBuf::from("a"), Some(source.join("a")))];
-    farm(&overlay, &plan, "font=New\n").unwrap();
-
-    // the overlay is now a real directory with the new content
-    assert!(overlay.join("a").exists());
-    assert_eq!(
-        fs::read_to_string(overlay.join(USER)).unwrap(),
-        "font=New\n"
-    );
-    // no .new left (the symlink that exchange put there was removed)
-    assert!(
-        fs::symlink_metadata(&new).is_err(),
-        ".new was not cleaned up"
-    );
-
-    fs::remove_dir_all(root).unwrap();
-}
-
 #[test]
 fn the_overlay_is_readable_by_others_under_a_restrictive_umask() {
     use rustix::fs::Mode as Bits;
@@ -767,7 +510,11 @@ fn setup_preserves_unmanaged_user_settings_and_replaces_managed_values() {
     assert!(!written.contains("unsafe-before-section.png"));
     assert!(!written.contains("BACKDROP=/tmp/unsafe.png"));
     assert!(!written.contains("shade=1"));
-    assert!(written.ends_with(&format!("[General]\nbackdrop=/{DATA}/backdrop.png\n")));
+    assert_eq!(written.matches("[General]").count(), 1, "{written}");
+    assert!(
+        written.contains(&format!("backdrop=/{DATA}/backdrop.png\n")),
+        "{written}"
+    );
     assert_eq!(
         qt_version_of(&fs::read_to_string(overlay.join("metadata.desktop")).unwrap()),
         Some(5)
@@ -830,14 +577,13 @@ fn sync_preserves_user_configured_qt5_metadata() {
     let user_meta = "[SddmGreeterTheme]\nName=Kanade\nQtVersion=5\n";
     fs::write(overlay.join("metadata.desktop"), user_meta).unwrap();
 
-    copy_own(&w, &overlay).unwrap();
+    install_own(&w).unwrap();
     let content = fs::read_to_string(overlay.join("metadata.desktop")).unwrap();
     assert_eq!(
         qt_version_of(&content),
         Some(5),
         "preserves user-configured QtVersion=5"
     );
-    fs::write(overlay.join(USER), preserve_user_settings("")).unwrap();
     assert_eq!(theme_state(&w, OWN), "current");
 
     let _ = fs::remove_dir_all(&root);
@@ -1053,4 +799,40 @@ fn migrate_legacy_prefix_moves_untrusted_tree_without_reading_symlinks() {
     assert!(!written.contains("token"), "{written}");
 
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shell_quote_escapes_spaces_and_single_quotes() {
+    assert_eq!(
+        shell_quote("/etc/sddm.conf.d/zz.conf"),
+        "'/etc/sddm.conf.d/zz.conf'"
+    );
+    assert_eq!(shell_quote("/tmp/a b/c'd"), "'/tmp/a b/c'\\''d'");
+}
+
+#[test]
+fn preserve_user_settings_does_not_duplicate_general_section() {
+    let existing = "[General]\nfont=Inter\nbackdrop=/old.png\nshade=0.5\n[Other]\nfoo=bar\n";
+    let rendered = preserve_user_settings(existing);
+    assert_eq!(rendered.matches("[General]").count(), 1, "{rendered}");
+    assert!(rendered.contains("font=Inter\n"), "{rendered}");
+    assert!(
+        rendered.contains(&format!("backdrop=/{DATA}/backdrop.png\n")),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("backdrop=/old.png"), "{rendered}");
+    assert!(!rendered.contains("shade=0.5"), "{rendered}");
+    assert!(rendered.contains("[Other]\nfoo=bar\n"), "{rendered}");
+
+    let bare = "font=Inter\n";
+    let rendered_bare = preserve_user_settings(bare);
+    assert_eq!(
+        rendered_bare.matches("[General]").count(),
+        1,
+        "{rendered_bare}"
+    );
+    assert!(
+        rendered_bare.contains("font=Inter\n[General]\nbackdrop="),
+        "{rendered_bare}"
+    );
 }

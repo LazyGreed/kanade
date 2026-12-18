@@ -11,6 +11,8 @@ use std::process::ExitCode;
 use toml::Value;
 
 use super::class::{self, Class, plain};
+use super::overlay::shell_quote;
+use super::picture::MOST_BYTES;
 use super::{
     Config, OWN, USER, Wanted, Where, apply, cli, config, fail, gather, largest_output, locked,
     modes, owned, plain_target, pointed, pointing, source_of, theme_ok, theme_state,
@@ -303,6 +305,10 @@ pub fn info(name: &str) -> ExitCode {
  * as the user's own part, a key, is already written
  */
 fn bring(w: &Where, config: &Config) -> Result<String, String> {
+    locked(w, || bring_locked(w, config))
+}
+
+fn bring_locked(w: &Where, config: &Config) -> Result<String, String> {
     let theme = Wanted::of(config)?.theme;
     if theme != OWN {
         return Err(String::from(
@@ -319,7 +325,7 @@ fn bring(w: &Where, config: &Config) -> Result<String, String> {
     {
         return Ok(status.then());
     }
-    let mut text = locked(w, || apply(w, config, source_of, largest_output))?;
+    let mut text = apply(w, config, source_of, largest_output)?;
     text.push_str(&pointing(w, &theme)?);
     Ok(text)
 }
@@ -356,25 +362,58 @@ fn choose(name: &str) -> Result<(Config, String), String> {
  * `None`, or rollback could delete a real picture.
  */
 fn snapshot_picture(picture: &Path) -> Result<Option<Vec<u8>>, String> {
-    let shown = picture.display();
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt;
 
-    match fs::symlink_metadata(picture) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("{shown}: {error}")),
-        Ok(meta) if !meta.is_file() => Err(format!(
+    let shown = plain(&picture.display().to_string());
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(picture)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            return Err(format!(
+                "{shown} is not a plain file, so Kanade cannot keep it as it is for a failed theme change; \
+                 remove it, or make it a file of at most {} MiB, and try again",
+                MOST_BYTES >> 20
+            ));
+        }
+        Err(error) => return Err(format!("{shown}: {error}")),
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("{shown}: {error}"))?;
+    if !meta.is_file() {
+        return Err(format!(
             "{shown} is not a plain file, so Kanade cannot keep it as it is for a failed theme change; \
              remove it, or make it a file of at most {} MiB, and try again",
-            16
-        )),
-        Ok(meta) if meta.len() > 16 << 20 => Err(format!(
+            MOST_BYTES >> 20
+        ));
+    }
+    if meta.len() > MOST_BYTES as u64 {
+        return Err(format!(
             "{shown} is over {} MiB, so Kanade cannot keep it as it is for a failed theme change; \
              make it smaller, or remove it, and try again",
-            16
-        )),
-        Ok(_) => fs::read(picture)
-            .map(Some)
-            .map_err(|error| format!("{shown}: {error}")),
+            MOST_BYTES >> 20
+        ));
     }
+
+    let mut bytes = Vec::new();
+    file.take(MOST_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("{shown}: {error}"))?;
+    if bytes.len() > MOST_BYTES {
+        return Err(format!(
+            "{shown} is over {} MiB, so Kanade cannot keep it as it is for a failed theme change; \
+             make it smaller, or remove it, and try again",
+            MOST_BYTES >> 20
+        ));
+    }
+    Ok(Some(bytes))
 }
 
 fn restore_picture(picture: &Path, saved: Option<&[u8]>) -> Result<(), String> {
@@ -427,45 +466,49 @@ fn use_text(w: &Where, name: &str) -> Result<String, String> {
         ));
     }
 
-    // the picture is kept before anything is written, and a picture Kanade cannot keep stops the
-    // change here: a rollback that treated a file it could not snapshot as "no picture" would
-    // remove the user's file
-    let before_theme = settings_theme();
-    let before_picture = snapshot_picture(&w.picture())
-        .map_err(|error| format!("{error}; nothing was changed, sddm.theme is as it was"))?;
-    // the setting is written first, as the overlay is built from the files' answer; a failure to
-    // build it puts the settings file's own value and any modified picture back exactly
-    let (config, mut text) = choose(name)?;
+    locked(w, || {
+        // the picture is kept before anything is written, and a picture Kanade cannot keep stops the
+        // change here: a rollback that treated a file it could not snapshot as "no picture" would
+        // remove the user's file
+        let before_theme = settings_theme();
+        let before_picture = snapshot_picture(&w.picture())
+            .map_err(|error| format!("{error}; nothing was changed, sddm.theme is as it was"))?;
+        // the setting is written first, as the overlay is built from the files' answer; a failure to
+        // build it puts the settings file's own value and any modified picture back exactly
+        let (config, mut text) = choose(name)?;
 
-    match bring(w, &config) {
-        Ok(brought) => text.push_str(&brought),
-        Err(error) => {
-            let put_theme =
-                crate::settings::set(&["sddm", "theme"], before_theme.clone().map(Value::String));
-            let put_picture = restore_picture(&w.picture(), before_picture.as_deref());
+        match bring_locked(w, &config) {
+            Ok(brought) => text.push_str(&brought),
+            Err(error) => {
+                let put_theme = crate::settings::set(
+                    &["sddm", "theme"],
+                    before_theme.clone().map(Value::String),
+                );
+                let put_picture = restore_picture(&w.picture(), before_picture.as_deref());
 
-            let theme_msg = match put_theme {
-                Ok(()) => "sddm.theme in the settings file is as it was",
-                Err(again) => {
-                    return Err(format!(
-                        "{error} (and sddm.theme could not be put back: {again})"
-                    ));
-                }
-            };
-            let picture_msg = match put_picture {
-                Ok(()) => "the picture is as it was",
-                Err(again) => {
-                    return Err(format!(
-                        "{error} ({theme_msg}; and the picture could not be put back: {again})"
-                    ));
-                }
-            };
+                let theme_msg = match put_theme {
+                    Ok(()) => "sddm.theme in the settings file is as it was",
+                    Err(again) => {
+                        return Err(format!(
+                            "{error} (and sddm.theme could not be put back: {again})"
+                        ));
+                    }
+                };
+                let picture_msg = match put_picture {
+                    Ok(()) => "the picture is as it was",
+                    Err(again) => {
+                        return Err(format!(
+                            "{error} ({theme_msg}; and the picture could not be put back: {again})"
+                        ));
+                    }
+                };
 
-            return Err(format!("{error} ({theme_msg}; {picture_msg})"));
+                return Err(format!("{error} ({theme_msg}; {picture_msg})"));
+            }
         }
-    }
 
-    Ok(text)
+        Ok(text)
+    })
 }
 
 pub fn use_theme(name: &str) -> ExitCode {
@@ -529,7 +572,7 @@ fn disable_text(w: &Where, config: &Config) -> Result<String, String> {
         let _ = writeln!(
             text,
             "as root (Kanade never runs these), so SDDM stops reading the overlay:\n  rm {}",
-            plain(&ours.display().to_string())
+            shell_quote(&plain(&ours.display().to_string()))
         );
     } else {
         let _ = writeln!(
@@ -541,7 +584,7 @@ fn disable_text(w: &Where, config: &Config) -> Result<String, String> {
     let _ = writeln!(
         text,
         "to remove the root-owned themes as root: `rm -r {}`",
-        plain(&w.prefix().join("themes").display().to_string())
+        shell_quote(&plain(&w.prefix().join("themes").display().to_string()))
     );
 
     Ok(text)

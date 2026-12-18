@@ -10,7 +10,6 @@ mod scan;
 mod script;
 mod terminal;
 mod ui;
-pub mod umbriel;
 
 fn main() {
     std::process::exit(app::run());

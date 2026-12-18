@@ -172,14 +172,16 @@ fn luminance_range(pixmap: &Pixmap, x: f32, y: f32, width: f32, half_height: f32
             }
         })
     });
-    let left = (x - width / 2.0).floor() as u32;
-    let right = ((x + width / 2.0).ceil() as u32).min(pixmap.width());
-    let top = (y - half_height).floor() as u32;
-    let bottom = ((y + half_height).ceil() as u32).min(pixmap.height());
+    let left = (x - width / 2.0).floor().max(0.0) as u32;
+    let right = ((x + width / 2.0).ceil().max(0.0) as u32).min(pixmap.width());
+    let top = (y - half_height).floor().max(0.0) as u32;
+    let bottom = ((y + half_height).ceil().max(0.0) as u32).min(pixmap.height());
     let (mut low, mut high) = (1.0_f32, 0.0_f32);
     for row in top..bottom {
         for col in left..right {
-            let p = pixmap.pixel(col, row).unwrap();
+            let Some(p) = pixmap.pixel(col, row) else {
+                continue;
+            };
             let luma = 0.2126 * LINEAR[p.red() as usize]
                 + 0.7152 * LINEAR[p.green() as usize]
                 + 0.0722 * LINEAR[p.blue() as usize];

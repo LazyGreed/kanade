@@ -53,24 +53,25 @@ impl Font {
 
     pub(crate) fn family<'a>(&'a self, fallbacks: &'a [Font], text: &str) -> Family<'a> {
         let weight = self.file.weight;
-        let mut faces = vec![self.face(weight)];
+        let mut faces = Vec::with_capacity(1 + if text.is_ascii() { 0 } else { fallbacks.len() });
+        if let Some(face) = self.face(weight) {
+            faces.push(face);
+        }
         if !text.is_ascii() {
-            faces.extend(fallbacks.iter().map(|font| font.face(weight)));
+            faces.extend(fallbacks.iter().filter_map(|font| font.face(weight)));
         }
         Family(faces)
     }
 
-    fn face(&self, weight: f32) -> Face<'_> {
-        // parsed when read, so it parses
-        let mut face = Face::from_slice(&self.data, self.file.face())
-            .unwrap_or_else(|| unreachable!("a font read parses"));
+    fn face(&self, weight: f32) -> Option<Face<'_>> {
+        let mut face = Face::from_slice(&self.data, self.file.face())?;
 
         face.set_variations(&[Variation {
             tag: Tag::from_bytes(b"wght"),
             value: weight,
         }]);
 
-        face
+        Some(face)
     }
 }
 
@@ -99,7 +100,16 @@ impl Family<'_> {
      * shift as it ticks
      */
     pub(crate) fn shape(&self, text: &str, size: f32, tabular: bool) -> Line {
-        let face = &self.0[0];
+        let Some(face) = self.0.first() else {
+            return Line {
+                glyphs: Vec::new(),
+                width: 0.0,
+                size,
+                ascender: 0.0,
+                descender: 0.0,
+                cap: size * 0.7,
+            };
+        };
         let scale = size / face.units_per_em() as f32;
         let features = if tabular {
             vec![Feature::new(Tag::from_bytes(b"tnum"), 1, ..)]
@@ -177,7 +187,9 @@ impl Family<'_> {
         };
 
         for glyph in &line.glyphs {
-            let face = &self.0[glyph.face];
+            let Some(face) = self.0.get(glyph.face) else {
+                continue;
+            };
             outline.scale = line.size / face.units_per_em() as f32;
             outline.x = x + glyph.x;
             outline.y = baseline - glyph.y;

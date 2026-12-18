@@ -38,7 +38,11 @@ pub fn follow() {
         "type='signal',sender='{LOGIND}',path='{PATH}',interface='{PROPERTIES}',\
          member='PropertiesChanged',arg0='{MANAGER}'"
     );
-    let rule = MatchRule::try_from(rule.as_str()).expect("valid logind match rule");
+    let Ok(rule) = MatchRule::try_from(rule.as_str()) else {
+        eprintln!("kanade: invalid logind match rule");
+        set(None);
+        return;
+    };
     let signals = Bus::system().signals_matching_with_reconnect(rule.into_owned());
 
     read();

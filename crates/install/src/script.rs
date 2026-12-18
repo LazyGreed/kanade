@@ -142,27 +142,77 @@ impl Run {
     }
 }
 
+impl Drop for Run {
+    fn drop(&mut self) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn read_pty(mut reader: Box<dyn Read + Send>, lines: Arc<Mutex<LineBuf>>) {
     let mut buf = [0u8; 4096];
+    let mut pending = Vec::new();
+    let mut stripper = AnsiStripper::default();
+    let push_text = |text: &str, stripper: &mut AnsiStripper| {
+        let clean = stripper.push(text);
+        if !clean.is_empty()
+            && let Ok(mut lines) = lines.lock()
+        {
+            lines.push(&clean);
+        }
+    };
     loop {
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let text = String::from_utf8_lossy(&buf[..n]);
-                let clean = strip_ansi(&text);
-                if let Ok(mut lines) = lines.lock() {
-                    lines.push(&clean);
+                pending.extend_from_slice(&buf[..n]);
+                loop {
+                    match std::str::from_utf8(&pending) {
+                        Ok(valid) => {
+                            push_text(valid, &mut stripper);
+                            pending.clear();
+                            break;
+                        }
+                        Err(err) => {
+                            let valid_up_to = err.valid_up_to();
+                            if valid_up_to > 0 {
+                                let valid = std::str::from_utf8(&pending[..valid_up_to])
+                                    .unwrap_or_default();
+                                push_text(valid, &mut stripper);
+                            }
+                            if let Some(bad_len) = err.error_len() {
+                                push_text("\u{FFFD}", &mut stripper);
+                                pending.drain(..valid_up_to + bad_len);
+                            } else {
+                                pending.drain(..valid_up_to);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+    if !pending.is_empty() {
+        let tail = String::from_utf8_lossy(&pending);
+        push_text(&tail, &mut stripper);
     }
 }
 
 fn key_bytes(code: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
     match code {
         KeyCode::Char(ch) if modifiers.contains(KeyModifiers::CONTROL) => {
-            let byte = (ch as u8) & 0x1f;
-            if byte == 0 { Vec::new() } else { vec![byte] }
+            if ch.is_ascii_alphabetic() || ch == '@' || matches!(ch, '['..='_') {
+                vec![(ch.to_ascii_uppercase() as u8) & 0x1f]
+            } else {
+                Vec::new()
+            }
         }
         KeyCode::Char(ch) => ch.to_string().into_bytes(),
         KeyCode::Enter => vec![b'\r'],
@@ -227,44 +277,74 @@ impl LineBuf {
     }
 }
 
-fn strip_ansi(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            match chars.peek() {
-                Some('[') => {
-                    chars.next();
-                    for next in chars.by_ref() {
-                        if next.is_ascii_alphabetic() {
-                            break;
-                        }
+#[derive(Default)]
+enum AnsiState {
+    #[default]
+    Normal,
+    Esc,
+    Csi,
+    Osc,
+    OscEsc,
+}
+
+#[derive(Default)]
+struct AnsiStripper {
+    state: AnsiState,
+}
+
+impl AnsiStripper {
+    fn push(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match self.state {
+                AnsiState::Normal => {
+                    if ch == '\u{1b}' {
+                        self.state = AnsiState::Esc;
+                    } else {
+                        out.push(ch);
                     }
                 }
-                Some(']') => {
-                    chars.next();
-                    while let Some(next) = chars.next() {
-                        if next == '\u{7}' {
-                            break;
-                        }
-                        if next == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
+                AnsiState::Esc => match ch {
+                    '[' => self.state = AnsiState::Csi,
+                    ']' => self.state = AnsiState::Osc,
+                    _ => self.state = AnsiState::Normal,
+                },
+                AnsiState::Csi => {
+                    if ('\u{40}'..='\u{7e}').contains(&ch) {
+                        self.state = AnsiState::Normal;
                     }
                 }
-                _ => {}
+                AnsiState::Osc => {
+                    if ch == '\u{7}' {
+                        self.state = AnsiState::Normal;
+                    } else if ch == '\u{1b}' {
+                        self.state = AnsiState::OscEsc;
+                    }
+                }
+                AnsiState::OscEsc => {
+                    if ch == '\\' {
+                        self.state = AnsiState::Normal;
+                    } else if ch == '\u{1b}' {
+                        self.state = AnsiState::OscEsc;
+                    } else {
+                        self.state = AnsiState::Osc;
+                    }
+                }
             }
-            continue;
         }
-        out.push(ch);
+        out
     }
-    out
+}
+
+#[cfg(test)]
+fn strip_ansi(text: &str) -> String {
+    AnsiStripper::default().push(text)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::LineBuf;
+    use super::{AnsiStripper, LineBuf, key_bytes, strip_ansi};
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn pty_crlf_keeps_the_line() {
@@ -281,5 +361,43 @@ mod tests {
                 "bare".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn key_bytes_restricts_ctrl_masking() {
+        assert_eq!(
+            key_bytes(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            vec![0x03]
+        );
+        assert_eq!(
+            key_bytes(KeyCode::Char('C'), KeyModifiers::CONTROL),
+            vec![0x03]
+        );
+        assert_eq!(
+            key_bytes(KeyCode::Char('@'), KeyModifiers::CONTROL),
+            vec![0x00]
+        );
+        assert_eq!(
+            key_bytes(KeyCode::Char('['), KeyModifiers::CONTROL),
+            vec![0x1b]
+        );
+        assert_eq!(
+            key_bytes(KeyCode::Char('_'), KeyModifiers::CONTROL),
+            vec![0x1f]
+        );
+        assert!(key_bytes(KeyCode::Char('1'), KeyModifiers::CONTROL).is_empty());
+        assert!(key_bytes(KeyCode::Char('é'), KeyModifiers::CONTROL).is_empty());
+    }
+
+    #[test]
+    fn strip_ansi_handles_csi_final_bytes_and_split_chunks() {
+        assert_eq!(strip_ansi("\x1b[31mred\x1b[0m"), "red");
+        assert_eq!(strip_ansi("a\x1b[3~b\x1b[1@c"), "abc");
+        assert_eq!(strip_ansi("\x1b]0;title\x07ok"), "ok");
+        assert_eq!(strip_ansi("\x1b]0;title\x1b\\ok"), "ok");
+
+        let mut stripper = AnsiStripper::default();
+        assert_eq!(stripper.push("hello \x1b["), "hello ");
+        assert_eq!(stripper.push("31;1mworld"), "world");
     }
 }
