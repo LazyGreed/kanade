@@ -4,8 +4,9 @@
 //! written whole to a temporary file beside it and renamed over it, so a reader never sees half of
 //! one; the reload watch follows the rename.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -90,6 +91,31 @@ pub fn set_all(edits: Vec<Entry>, expected: &[Entry]) -> Result<Vec<Replaced>, R
     set_in(&file, &below, edits, expected)
 }
 
+fn lock_file(file: &Path) -> Result<File, Refusal> {
+    let dir = file
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)
+        .map_err(|error| Refusal::failed(format!("{}: {error}", dir.display())))?;
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_else(|| std::borrow::Cow::Borrowed("settings.toml"));
+    let lock_path = dir.join(format!(".{name}.lock"));
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(|error| Refusal::failed(format!("{}: {error}", lock_path.display())))?;
+    lock.lock()
+        .map_err(|error| Refusal::failed(format!("{}: {error}", lock_path.display())))?;
+    Ok(lock)
+}
+
 // `set_all` on the file at `file`, over `below`, the layers under it
 fn set_in(
     file: &Path,
@@ -98,6 +124,7 @@ fn set_in(
     expected: &[Entry],
 ) -> Result<Vec<Replaced>, Refusal> {
     let _writing = WRITING.locked();
+    let _flock = lock_file(file)?;
     let text = read(file)?;
 
     holds(&text, expected).map_err(|why| Refusal { why, stale: true })?;
@@ -106,6 +133,7 @@ fn set_in(
 
 fn set_pinned_in(file: &Path, below: &Config, id: &str, pinned: bool) -> Result<(), Refusal> {
     let _writing = WRITING.locked();
+    let _flock = lock_file(file)?;
     let text = read(file)?;
     let table = config::settings_table(&text).map_err(Refusal::failed)?;
     let mut current = below.clone();
@@ -801,5 +829,32 @@ mod tests {
         assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 1);
 
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn set_in_creates_and_uses_advisory_lockfile() {
+        let dir =
+            std::env::temp_dir().join(format!("kanade-settings-flock-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.toml");
+        let below = Config::default();
+
+        assert!(
+            set_in(
+                &file,
+                &below,
+                vec![(
+                    vec![String::from("clock")],
+                    Some(Value::String(String::from("12h"))),
+                )],
+                &[],
+            )
+            .is_ok()
+        );
+        assert!(dir.join(".settings.toml.lock").is_file());
+        assert!(fs::read_to_string(&file).unwrap().contains("12h"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1183,12 +1183,39 @@ pub struct State {
     resets: HashMap<&'static str, u64>,
 }
 
-pub fn preset_values(name: &str) -> [(&'static str, Current); 9] {
-    let (ms, style, scale) = match name {
-        "fade" => (125.0, "fade", 1.0),
-        "quick" => (150.0, "popin", 0.75),
-        "smooth" => (250.0, "zoom", 0.5),
-        _ => unreachable!("only preset segments can be selected"),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationPreset {
+    Fade,
+    Quick,
+    Smooth,
+}
+
+impl AnimationPreset {
+    pub const ALL: [Self; 3] = [Self::Fade, Self::Quick, Self::Smooth];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Fade => "fade",
+            Self::Quick => "quick",
+            Self::Smooth => "smooth",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "fade" => Some(Self::Fade),
+            "quick" => Some(Self::Quick),
+            "smooth" => Some(Self::Smooth),
+            _ => None,
+        }
+    }
+}
+
+pub fn preset_values(preset: AnimationPreset) -> [(&'static str, Current); 9] {
+    let (ms, style, scale) = match preset {
+        AnimationPreset::Fade => (125.0, "fade", 1.0),
+        AnimationPreset::Quick => (150.0, "popin", 0.75),
+        AnimationPreset::Smooth => (250.0, "zoom", 0.5),
     };
     [
         ("animation.windows_in.style", Current::Text(style.into())),
@@ -1217,14 +1244,14 @@ pub fn preset_values(name: &str) -> [(&'static str, Current); 9] {
 }
 
 impl State {
-    pub fn matches_preset(&self, name: &str) -> bool {
-        preset_values(name).iter().all(|(path, expected)| {
-            self.current(item(path).expect("animation preset field")) == *expected
+    pub fn matches_preset(&self, preset: AnimationPreset) -> bool {
+        preset_values(preset).iter().all(|(path, expected)| {
+            item(path).is_some_and(|field| self.current(field) == *expected)
         })
     }
 
-    pub fn stage_preset(&mut self, name: &str) {
-        let fields = preset_values(name);
+    pub fn stage_preset(&mut self, preset: AnimationPreset) {
+        let fields = preset_values(preset);
         if !self.editable() || self.is_saving() || fields.iter().any(|(path, _)| self.is_busy(path))
         {
             return;
@@ -1233,7 +1260,9 @@ impl State {
             let raw = match value {
                 Current::Text(text) => format!("\"{text}\""),
                 Current::Number(number) => number.to_string(),
-                _ => unreachable!("animation presets set only text and numbers"),
+                Current::Flag(flag) => flag.to_string(),
+                Current::Foreign(raw) => raw,
+                Current::Empty => continue,
             };
             self.stage(path, vec![(path, Some(raw))]);
         }
@@ -2104,14 +2133,14 @@ mod tests {
 
     #[test]
     fn native_presets_stage_independent_edits_and_leave_other_settings_alone() {
-        for name in ["fade", "quick", "smooth"] {
+        for preset in AnimationPreset::ALL {
             let mut state = State {
                 loaded: true,
                 ..State::default()
             };
-            state.stage_preset(name);
-            assert!(state.matches_preset(name));
-            for (path, value) in preset_values(name) {
+            state.stage_preset(preset);
+            assert!(state.matches_preset(preset));
+            for (path, value) in preset_values(preset) {
                 match (&item(path).unwrap().control, value) {
                     (Control::Number(spec), Current::Number(n)) => {
                         assert!((spec.least..=spec.most).contains(&n))
@@ -2125,7 +2154,7 @@ mod tests {
             }
             let path = "animation.workspaces.duration_ms";
             state.stage(path, vec![(path, Some("320".into()))]);
-            assert!(!state.matches_preset(name));
+            assert!(!state.matches_preset(preset));
             let (changes, _) = state.flush().unwrap();
             assert_eq!(changes.len(), 9);
             let mut config = String::from(
@@ -2158,7 +2187,7 @@ mod tests {
         let down = "input.touchpad.gestures.three_finger.down";
         state.stage(up, vec![(up, Some("\"overview\"".into()))]);
         state.busy.push("animation.windows_in.scale");
-        state.stage_preset("quick");
+        state.stage_preset(AnimationPreset::Quick);
         assert_eq!(state.staged.len(), 1);
         assert_eq!(
             state.current(item(up).unwrap()),
@@ -2169,10 +2198,10 @@ mod tests {
             Current::Text("workspaces".into())
         );
         state.busy.clear();
-        state.stage_preset("smooth");
+        state.stage_preset(AnimationPreset::Smooth);
         state.discard();
         assert!(!state.has_staged());
-        assert!(!state.matches_preset("smooth"));
+        assert!(!state.matches_preset(AnimationPreset::Smooth));
         assert_eq!(
             state.current(item(up).unwrap()),
             Current::Text("workspaces".into())

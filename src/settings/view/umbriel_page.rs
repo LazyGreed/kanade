@@ -158,13 +158,13 @@ static PRESETS: crate::config::Choices =
 
 fn animation_preset(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let state = &settings.umbriel;
-    let selected = PRESETS
-        .names
+    let selected = umbriel::AnimationPreset::ALL
         .iter()
         .copied()
-        .find(|name| state.matches_preset(name))
+        .find(|&preset| state.matches_preset(preset))
+        .map(umbriel::AnimationPreset::name)
         .unwrap_or("");
-    let fields = umbriel::preset_values(PRESETS.names[0]);
+    let fields = umbriel::preset_values(umbriel::AnimationPreset::Fade);
     let control = segmented(
         "umbriel animation preset".into(),
         &PRESETS,
@@ -174,7 +174,11 @@ fn animation_preset(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
         state.editable()
             && !state.is_saving()
             && fields.iter().all(|(path, _)| !state.is_busy(path)),
-        |name| Settings::write().umbriel.stage_preset(name),
+        |name| {
+            if let Some(preset) = umbriel::AnimationPreset::from_name(name) {
+                Settings::write().umbriel.stage_preset(preset);
+            }
+        },
     );
     let label = Label {
         node: "umbriel-animation-preset",
@@ -658,9 +662,16 @@ fn bind_row(
 
         Box::new(
             Column::new(children![
-                rebind_field(chord, id, WIDE, "New chord, like Mod+B", roles, move |text| {
-                    umbriel::rebind(old.clone(), text);
-                }),
+                rebind_field(
+                    chord,
+                    id,
+                    WIDE,
+                    "New chord, like Mod+B",
+                    roles,
+                    move |text| {
+                        umbriel::rebind(old.clone(), text);
+                    }
+                ),
                 Text::new("Enter stages the change")
                     .size(theme::text::LABEL_SMALL)
                     .color(roles.graphite)
@@ -711,13 +722,61 @@ macro_rules! bind_slot_table {
 
 const REBIND_SLOTS: [&str; 260] = bind_slot_table!(
     "umbriel-rebind-",
-    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
-    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+    "00",
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15",
+    "16",
+    "17",
+    "18",
+    "19",
+    "20",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25"
 );
 const BIND_SLOTS: [&str; 260] = bind_slot_table!(
     "umbriel-bind-",
-    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
-    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+    "00",
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15",
+    "16",
+    "17",
+    "18",
+    "19",
+    "20",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25"
 );
 const REBIND_OVERFLOW: &str = "umbriel-rebind-overflow";
 const BIND_OVERFLOW: &str = "umbriel-bind-overflow";

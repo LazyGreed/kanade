@@ -17,15 +17,15 @@ fn swatches(palette: theme::ThemeRoles) -> Vec<Swatch> {
     }
     theme_pack::FIELDS
         .iter()
-        .map(|&(key, id)| {
+        .filter_map(|&(key, id)| {
             let color = match key {
                 ACCENT => palette.primary,
                 "appearance.surface" => palette.surface,
                 "appearance.foreground" => palette.on_surface,
                 "appearance.gradient_end" => palette.track(),
-                _ => unreachable!(),
+                _ => return None,
             };
-            (key, id, color)
+            Some((key, id, color))
         })
         .collect()
 }
@@ -59,7 +59,7 @@ pub(super) fn controls(
             .iter()
             .map(|&swatch| {
                 let (key, _, color) = swatch;
-                let label = setting(key).unwrap().label;
+                let label = setting(key).map_or(key, |s| s.label);
                 let hex = swatch_hex(color);
                 let caption = Text::new(format!("{label} {hex}"))
                     .size(theme::text::LABEL)

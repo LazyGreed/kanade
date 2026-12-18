@@ -362,7 +362,9 @@ pub(super) fn studio(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget
     items.extend(wallpaper::controls(a, settings, roles));
     items.extend(style::controls(&preview, settings, roles));
     for &(key, id) in theme_pack::FIELDS {
-        let setting = setting(key).unwrap();
+        let Some(setting) = setting(key) else {
+            continue;
+        };
         let value = setting.kind.value(&preview);
         items.push(Box::new(section_heading(setting.label, roles)));
         items.push(color_editor(

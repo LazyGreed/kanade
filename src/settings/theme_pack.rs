@@ -215,13 +215,16 @@ struct LocalGallery {
 
 impl Service for Gallery {
     fn new() -> Self {
-        let dusk: Table = include_str!("../../examples/community/dusk.toml")
-            .parse()
-            .expect("bundled Dusk theme");
-        let mut bundled = vec![Draft {
-            name: dusk["name"].as_str().unwrap().into(),
-            appearance: dusk["appearance"].as_table().unwrap().clone(),
-        }];
+        let mut bundled = Vec::new();
+        if let Ok(dusk) = include_str!("../../examples/community/dusk.toml").parse::<Table>()
+            && let Some(name) = dusk.get("name").and_then(Value::as_str)
+            && let Some(appearance) = dusk.get("appearance").and_then(Value::as_table)
+        {
+            bundled.push(Draft {
+                name: name.into(),
+                appearance: appearance.clone(),
+            });
+        }
         for (name, profile, tone) in [
             ("Notebook", "notebook", "light"),
             ("Glass", "glass", "dark"),
@@ -406,8 +409,12 @@ pub(super) fn begin(draft: Draft) {
     let (preview, _) = draft.preview(&settings.read);
     TextInput::set_text(FONT_SEARCH, "");
     for &(key, id) in NUMBERS {
-        let value = config::setting(key).unwrap().kind.value(&preview).unwrap();
-        TextInput::set_text(id, &value.to_string());
+        if let Some(value) = config::setting(key)
+            .ok()
+            .and_then(|setting| setting.kind.value(&preview))
+        {
+            TextInput::set_text(id, &value.to_string());
+        }
     }
     for &(key, id) in FIELDS {
         let value = config::setting(key)

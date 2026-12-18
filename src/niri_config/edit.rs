@@ -582,24 +582,21 @@ fn search(
                     }
             })
     };
-    let mut ordinal = 0;
-
     if depth >= found.deepest.0 {
         found.deepest = (depth, parent, disabled);
     }
 
-    for node in nodes.iter().filter(|node| node.name().value() == want) {
+    for (this_ordinal, node) in nodes
+        .iter()
+        .filter(|node| node.name().value() == want)
+        .enumerate()
+    {
         // the block a caller picked, by its place among the file's own; a block still to make is none
-        if let (0, Some(block)) = (depth, pick) {
-            ordinal += 1;
-
-            if *block != Block::Nth(ordinal - 1) {
-                continue;
-            }
+        if let (0, Some(block)) = (depth, pick)
+            && *block != Block::Nth(this_ordinal)
+        {
+            continue;
         }
-
-        let this_ordinal = ordinal;
-        ordinal += 1;
 
         if pick.is_none() {
             match want_index {
@@ -810,8 +807,20 @@ pub fn binds(text: &str) -> Result<Vec<Bind>, String> {
         .iter()
         .filter(|node| node.name().value() == "binds")
     {
-        let scope = span!(node.span());
+        let span = span!(node.span());
         let nodes = node.children().map(KdlDocument::nodes).unwrap_or_default();
+        let close = span.end.saturating_sub(1);
+        let open = text[span.start..close]
+            .rfind('{')
+            .filter(|_| nodes.is_empty())
+            .map_or_else(
+                || {
+                    node.children()
+                        .map_or(close, |children| span!(children.span()).start)
+                },
+                |at| span.start + at + 1,
+            );
+        let scope = open..close;
 
         for bind in nodes {
             let action = bind
@@ -873,15 +882,6 @@ fn slashdashed(
 
     names.extend(slashdashed_pairs(&text[cursor..scope.end]));
     names
-}
-
-// the names after a `/-` in text of only trivia and nodes under `/-`
-#[cfg(test)]
-fn slashdashed_in(gap: &str) -> Vec<String> {
-    slashdashed_pairs(gap)
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect()
 }
 
 // the same with each node's first argument, when that is a string (`/-output "DP-1" { ... }`)
@@ -1045,11 +1045,7 @@ fn decode(raw: &str) -> Option<String> {
 fn name_at(text: &str, at: usize) -> (String, usize) {
     if let Some(end) = quoted(text, at) {
         let raw = &text[at..end];
-        let name = raw
-            .trim_start_matches('r')
-            .trim_matches('#')
-            .trim_matches('"')
-            .to_owned();
+        let name = decode(raw).unwrap_or_else(|| raw.to_owned());
 
         return (name, end);
     }
@@ -1596,6 +1592,10 @@ fn apply_at(
     segments: &[&str],
     op: &Op,
 ) -> Result<Option<String>, String> {
+    if segments.is_empty() {
+        return Err(String::from("empty path"));
+    }
+
     let (bom, text) = unbom(text);
 
     addressable(segments, block.is_some())?;
@@ -1737,18 +1737,13 @@ fn apply_at(
 
                     vec![(argument.clone(), new)]
                 }
-                (arguments, value) if !arguments.is_empty() => {
+                (arguments, value) => {
                     let new = value.v1();
                     let span = arguments[0].start..arguments[arguments.len() - 1].end;
                     if text[span.clone()] == new {
                         return Ok(None);
                     }
                     vec![(span, new)]
-                }
-                _ => {
-                    return Err(format!(
-                        "{path}: takes several values; not a single setting"
-                    ));
                 }
             }
         }
@@ -1766,7 +1761,8 @@ fn apply_at(
                 ));
             }
 
-            if segments[1] == new.as_str() || text[leaf.span.start..leaf.name_end] == new.clone() {
+            if segments[1] == new.as_str() || &text[leaf.span.start..leaf.name_end] == new.as_str()
+            {
                 return Ok(None);
             }
 
@@ -2000,6 +1996,37 @@ fn props_are(have: &[(String, KdlValue)], want: &[(String, Value)]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // the names after a `/-` in text of only trivia and nodes under `/-`
+    fn slashdashed_in(gap: &str) -> Vec<String> {
+        slashdashed_pairs(gap)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    #[test]
+    fn slashdashed_quoted_and_raw_names_decode_accurately() {
+        assert_eq!(slashdashed_in(r#"/- "a\"b" 1"#), vec![r#"a"b"#]);
+        assert_eq!(
+            slashdashed_in(r###"/- r##""#x#""## 1"###),
+            vec![r##""#x#""##]
+        );
+    }
+
+    #[test]
+    fn binds_ignores_slashdash_outside_braces() {
+        let text = "binds /-\"header-flag\" {\n    Mod+Return { spawn \"kitty\"; }\n}\n";
+        let found = binds(text).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].chord, "Mod+Return");
+        assert!(!found[0].disabled);
+    }
+
+    #[test]
+    fn empty_segments_returns_error_instead_of_panicking() {
+        assert!(apply("layout { gaps 4; }\n", &[], &Op::Remove).is_err());
+    }
 
     fn set(text: &str, path: &str, value: &str) -> Result<Option<String>, String> {
         apply(

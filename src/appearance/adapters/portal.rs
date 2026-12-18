@@ -30,8 +30,11 @@ const NOT_FOUND: i32 = 5;
 pub(super) type Look = [[Option<String>; 3]; 2];
 
 pub(super) fn look() -> Look {
+    let Some(home) = config_home() else {
+        return Default::default();
+    };
     DIRS.map(|dir| {
-        let root = config_home().join(dir);
+        let root = home.join(dir);
         ["settings.ini", "kanade.css", "gtk.css"].map(|name| read(&root.join(name)))
     })
 }

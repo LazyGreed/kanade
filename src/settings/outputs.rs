@@ -1132,7 +1132,9 @@ impl Controller {
             });
         }
 
-        let session = self.session.as_mut().unwrap();
+        let Some(session) = self.session.as_mut() else {
+            return Err(String::from("No active output trial session"));
+        };
         let result = if !session.positions.is_empty() {
             match edit {
                 Edit::Position(x, y) => {

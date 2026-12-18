@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{SyncState, atomic_write, config_home, data_home, save_state};
+use super::{QtMajor, SyncState, atomic_write, config_home, data_home, save_state};
 use crate::appearance::pywalfox;
 use crate::clock;
 use crate::look::Tone;
@@ -40,11 +40,17 @@ const GTK_DIRS: [&str; 2] = ["gtk-3.0", "gtk-4.0"];
 const GTK_IMPORT: &str = "@import url(\"kanade.css\"); /* Kanade appearance sync */";
 
 pub(super) fn apply_apps(scheme: &Scheme, tone: Tone, overrides: &str) -> io::Result<()> {
-    apps::sync(&config_home(), apps::Themes::new(scheme, tone, overrides))
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
+    apps::sync(&home, apps::Themes::new(scheme, tone, overrides))
 }
 
 pub(super) fn restore_apps() -> io::Result<()> {
-    apps::sync(&config_home(), apps::Themes::default())
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
+    apps::sync(&home, apps::Themes::default())
 }
 
 // Material colors and optional Kanade finish metadata in both modes.
@@ -74,9 +80,12 @@ pub(super) struct SavedGtkCss {
 }
 
 pub(super) fn apply_gtk(scheme: &Scheme, tone: Tone, state: &mut SyncState) -> io::Result<()> {
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
     let css = render(GTK, scheme.roles(tone))?;
     for dir in GTK_DIRS {
-        let root = config_home().join(dir);
+        let root = home.join(dir);
         write_generated(&root.join("kanade.css"), &css)?;
 
         let path = root.join("gtk.css");
@@ -112,8 +121,11 @@ pub(super) fn apply_gtk(scheme: &Scheme, tone: Tone, state: &mut SyncState) -> i
 }
 
 pub(super) fn restore_gtk(state: &mut SyncState) -> io::Result<()> {
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
     for dir in GTK_DIRS {
-        let root = config_home().join(dir);
+        let root = home.join(dir);
         let path = root.join("gtk.css");
         let saved = state.gtk_css.get(dir);
         let text = match fs::symlink_metadata(&path) {
@@ -163,32 +175,43 @@ fn link_import(root: &Path, target: &Path) -> io::Result<String> {
 }
 
 // the qt*ct color scheme for this tone, its path for `color_scheme_path`
-pub(super) fn apply_qt(major: u8, scheme: &Scheme, tone: Tone) -> io::Result<PathBuf> {
-    let path = qt_path(major);
+pub(super) fn apply_qt(major: QtMajor, scheme: &Scheme, tone: Tone) -> io::Result<Option<PathBuf>> {
+    let Some(path) = qt_path(major) else {
+        return Ok(None);
+    };
     write_generated(&path, &render(QT, scheme.roles(tone))?)?;
-    Ok(path)
+    Ok(Some(path))
 }
 
-pub(super) fn restore_qt(major: u8) -> io::Result<()> {
-    remove_generated(&qt_path(major)).map(drop)
+pub(super) fn restore_qt(major: QtMajor) -> io::Result<()> {
+    let Some(path) = qt_path(major) else {
+        return Ok(());
+    };
+    remove_generated(&path).map(drop)
 }
 
-fn qt_path(major: u8) -> PathBuf {
-    config_home().join(format!("qt{major}ct/colors/kanade.conf"))
+fn qt_path(major: QtMajor) -> Option<PathBuf> {
+    config_home().map(|home| home.join(format!("qt{major}ct/colors/kanade.conf")))
 }
 
 // the KDE color scheme for this tone; KDE apps outside Plasma use Breeze over qt*ct's palette
 // unless a scheme is chosen
 pub(super) fn apply_kde(scheme: &Scheme, tone: Tone) -> io::Result<()> {
-    write_generated(&kde_path(), &render(KDE, scheme.roles(tone))?).map(drop)
+    let Some(path) = kde_path() else {
+        return Ok(());
+    };
+    write_generated(&path, &render(KDE, scheme.roles(tone))?).map(drop)
 }
 
 pub(super) fn restore_kde() -> io::Result<()> {
-    remove_generated(&kde_path()).map(drop)
+    let Some(path) = kde_path() else {
+        return Ok(());
+    };
+    remove_generated(&path).map(drop)
 }
 
-fn kde_path() -> PathBuf {
-    data_home().join(format!("color-schemes/{KDE_SCHEME}.colors"))
+fn kde_path() -> Option<PathBuf> {
+    data_home().map(|home| home.join(format!("color-schemes/{KDE_SCHEME}.colors")))
 }
 
 // niri's focus ring, border and tab colors, through a file config.kdl includes; niri reloads both
@@ -498,8 +521,8 @@ fn last_line(text: &str, line: &str, present: bool) -> String {
 }
 
 // a style that draws the qt*ct palette, for one that ignores it (Kvantum draws its own theme)
-pub(super) fn palette_style(major: u8) -> &'static str {
-    if major == 6 && darkly_installed() {
+pub(super) fn palette_style(major: QtMajor) -> &'static str {
+    if major == QtMajor::Qt6 && darkly_installed() {
         "Darkly"
     } else {
         "Fusion"
@@ -529,7 +552,9 @@ pub(super) fn apply_pywalfox(scheme: &Scheme, tone: Tone, state: &mut SyncState)
         "wallpaper": scheme.wallpaper,
         "colors": palette,
     });
-    let path = pywalfox::colors_path();
+    let Some(path) = pywalfox::colors_path() else {
+        return Ok(());
+    };
     let bytes = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
     if fs::read(&path).ok().as_deref() != Some(bytes.as_slice()) {
         atomic_write(&path, &bytes)?;
@@ -575,7 +600,10 @@ pub(super) fn restore_pywalfox(state: &mut SyncState) -> io::Result<()> {
     }
     state.pywalfox_manifest = None;
     save_state(state).map_err(io::Error::other)?;
-    match fs::remove_file(pywalfox::colors_path()) {
+    let Some(path) = pywalfox::colors_path() else {
+        return Ok(());
+    };
+    match fs::remove_file(path) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }

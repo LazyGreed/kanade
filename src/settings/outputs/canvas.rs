@@ -155,7 +155,6 @@ impl CanvasFit {
     }
 
     /// Maps canvas point (cx, cy) to logical coordinates (x, y).
-    #[allow(dead_code)]
     pub fn to_logical(self, cx: f32, cy: f32) -> (i32, i32) {
         let lx = ((cx - self.offset_x) / self.scale).round() as i32;
         let ly = ((cy - self.offset_y) / self.scale).round() as i32;

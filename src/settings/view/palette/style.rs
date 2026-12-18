@@ -75,12 +75,14 @@ fn number(
     settings: &Settings,
     roles: &Palette,
 ) -> Box<dyn Widget> {
-    let setting = setting(key).unwrap();
-    let (range, value, step, unit) = match &setting.kind {
-        Kind::Pixels(range, field) => (range, (field.get)(preview), 1, "px"),
-        Kind::Percent(range, field) => (range, (field.get)(preview), 5, "%"),
-        Kind::Count(count, field) => (&count.range, (field.get)(preview), 15, count.unit),
-        _ => unreachable!(),
+    let Some(setting) = setting(key) else {
+        return Box::new(Rectangle::new().width(0.0).height(0.0));
+    };
+    let (range, value, step, unit) = match setting.kind {
+        Kind::Pixels(range, ref field) => (range, (field.get)(preview), 1, "px"),
+        Kind::Percent(range, ref field) => (range, (field.get)(preview), 5, "%"),
+        Kind::Count(count, ref field) => (count.range, (field.get)(preview), 15, count.unit),
+        _ => return Box::new(Rectangle::new().width(0.0).height(0.0)),
     };
     let adjust = |caption: &'static str, next: u32| {
         let next = next.clamp(range.least, range.most);
@@ -158,34 +160,36 @@ pub(super) fn controls(
                 "Set the radius to 0 to follow the corner style.".into(),
                 roles,
             ));
-            let Kind::Choice(options, field) = &setting("appearance.shape").unwrap().kind else {
-                unreachable!()
-            };
-            items.push(segmented(
-                "theme appearance.shape".into(),
-                options,
-                (field.get)(preview),
-                settings,
-                roles,
-                true,
-                |name| set("appearance.shape", Value::String(name.into())),
-            ));
+            if let Some(shape) = setting("appearance.shape")
+                && let Kind::Choice(ref options, ref field) = shape.kind
+            {
+                items.push(segmented(
+                    "theme appearance.shape".into(),
+                    options,
+                    (field.get)(preview),
+                    settings,
+                    roles,
+                    true,
+                    |name| set("appearance.shape", Value::String(name.into())),
+                ));
+            }
         }
         if key == "appearance.opacity" {
             items.push(Box::new(section_heading("Finish and shadows", roles)));
             items.push(readonly("Paper removes the shadow. Mono and Blur show depth where supported. Changing finish or corner style selects Custom.".into(), roles));
-            let Kind::Choice(options, field) = &setting("appearance.finish").unwrap().kind else {
-                unreachable!()
-            };
-            items.push(cards(
-                "theme appearance.finish".into(),
-                options,
-                (field.get)(preview),
-                settings,
-                roles,
-                |name| previews::finish_preview(name, a),
-                |name| set("appearance.finish", Value::String(name.into())),
-            ));
+            if let Some(finish) = setting("appearance.finish")
+                && let Kind::Choice(ref options, ref field) = finish.kind
+            {
+                items.push(cards(
+                    "theme appearance.finish".into(),
+                    options,
+                    (field.get)(preview),
+                    settings,
+                    roles,
+                    |name| previews::finish_preview(name, a),
+                    |name| set("appearance.finish", Value::String(name.into())),
+                ));
+            }
             let enabled = a.blur_enabled;
             items.push(Box::new(
                 Row::new(vec![

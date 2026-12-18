@@ -8,10 +8,13 @@
 //! config has its own ring and its own pinned original even when others share its file name and
 //! this directory, and numbering never mixes. A backup of another key is refused by name.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::atomic::{self, Mode};
 
@@ -167,18 +170,46 @@ impl Ring {
     }
 
     pub fn record(&self, last: &Last) -> io::Result<()> {
-        let text = format!(
-            "config={}\nafter={}\nbefore={}\n",
-            last.config.display(),
-            last.after,
-            last.before
-        );
+        #[derive(Serialize)]
+        struct StoredLast<'a> {
+            config_bytes: &'a [u8],
+            after: &'a str,
+            before: &'a str,
+        }
 
-        atomic::write(&self.last_file(), text.as_bytes(), Mode::Private)
+        let bytes = serde_json::to_vec(&StoredLast {
+            config_bytes: last.config.as_os_str().as_bytes(),
+            after: &last.after,
+            before: &last.before,
+        })
+        .map_err(io::Error::other)?;
+
+        atomic::write(&self.last_file(), &bytes, Mode::Private)
     }
 
     pub fn last(&self) -> Option<Last> {
+        #[derive(Deserialize)]
+        struct StoredLast {
+            config_bytes: Option<Vec<u8>>,
+            config: Option<String>,
+            after: String,
+            before: String,
+        }
+
         let text = fs::read_to_string(self.last_file()).ok()?;
+        if let Ok(stored) = serde_json::from_str::<StoredLast>(&text) {
+            let config = if let Some(bytes) = stored.config_bytes {
+                PathBuf::from(OsString::from_vec(bytes))
+            } else {
+                PathBuf::from(stored.config?)
+            };
+            return Some(Last {
+                config,
+                after: stored.after,
+                before: stored.before,
+            });
+        }
+
         let field = |key: &str| {
             text.lines()
                 .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
@@ -309,6 +340,41 @@ mod tests {
         assert_eq!(ring_target.name, ring_link.name);
         assert_eq!(ring_target.orig(), ring_link.orig());
         assert_eq!(ring_target.last_file(), ring_link.last_file());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn last_round_trips_newline_paths_and_reads_legacy_format() {
+        let base = dir("last-json-legacy");
+        let state = base.join("state");
+        let cfg = base.join("line1\nline2.kdl");
+        fs::create_dir_all(&state).unwrap();
+        let ring = Ring::new(&state, &cfg);
+
+        let want = Last {
+            config: cfg.clone(),
+            after: String::from("abc123"),
+            before: String::from("config.bak"),
+        };
+        ring.record(&want).unwrap();
+        assert_eq!(ring.last(), Some(want.clone()));
+
+        // Legacy key=value format remains readable.
+        let legacy_cfg = base.join("plain.kdl");
+        let legacy = format!(
+            "config={}\nafter=def456\nbefore=old.bak\n",
+            legacy_cfg.display()
+        );
+        fs::write(ring.last_file(), legacy).unwrap();
+        assert_eq!(
+            ring.last(),
+            Some(Last {
+                config: legacy_cfg,
+                after: String::from("def456"),
+                before: String::from("old.bak"),
+            })
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -333,19 +333,45 @@ pub fn user_config_table() -> toml::Table {
     let home = env::var("HOME").ok();
     let mut problems = Vec::new();
     let paths = files(home.as_deref(), false, &mut problems);
+    merge_config_paths(&paths)
+}
+
+pub(super) fn merge_config_paths(paths: &[PathBuf]) -> toml::Table {
     let mut merged = toml::Table::new();
 
     for path in paths {
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = fs::read_to_string(path) else {
             continue;
         };
-        let table = settings_table(&text)
-            .or_else(|_| text.parse::<toml::Table>())
-            .unwrap_or_default();
-        merge_tables(&mut merged, table);
+        if let Ok(table) = settings_table(&text) {
+            merge_tables(&mut merged, table);
+        }
     }
 
     merged
+}
+
+#[cfg(test)]
+mod runtime_tests {
+    use super::*;
+
+    #[test]
+    fn merge_config_paths_skips_future_schema_version_files() {
+        let dir = env::temp_dir().join(format!("kanade-runtime-schema-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let valid = dir.join("01-base.toml");
+        let future = dir.join("02-future.toml");
+        fs::write(&valid, "clock = \"12h\"\n").unwrap();
+        fs::write(&future, "schema_version = 999\nclock = \"24h\"\n").unwrap();
+
+        let merged = merge_config_paths(&[valid, future]);
+        assert_eq!(merged.get("clock").and_then(Value::as_str), Some("12h"));
+        assert!(!merged.contains_key("schema_version"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
 
 // KANADE_REDUCED_MOTION set and not empty wins over the files: 0 is off, anything else on

@@ -110,9 +110,8 @@ pub(super) fn apply(
         icons: &icons,
     };
     for which in GtkConfig::ALL {
-        if let Err(error) =
-            apply_gtk_config_with_save(which, &which.path(), &gtk, &mut state, save_state)
-        {
+        let Some(path) = which.path() else { continue };
+        if let Err(error) = apply_gtk_config_with_save(which, &path, &gtk, &mut state, save_state) {
             eprintln!(
                 "kanade: could not update the {} settings: {error}",
                 which.dir()
@@ -124,7 +123,7 @@ pub(super) fn apply(
         eprintln!("kanade: could not write GTK colors: {error}");
     }
 
-    for major in [5, 6] {
+    for major in QtMajor::ALL {
         if let Some(newer) = take_pending(requests) {
             return Helper::Superseded(newer);
         }
@@ -134,7 +133,8 @@ pub(super) fn apply(
 
         let generated = colors::apply_qt(major, scheme, tone)
             .inspect_err(|error| eprintln!("kanade: could not write qt{major}ct colors: {error}"))
-            .ok();
+            .ok()
+            .flatten();
         let style = generated.is_some().then(|| colors::palette_style(major));
         match generated.or_else(|| qt_palette(major, tone)) {
             Some(palette) => {
@@ -233,7 +233,7 @@ pub(super) fn disable(requests: &Receiver<Request>) -> Helper<()> {
         eprintln!("kanade: could not remove GTK colors: {error}");
     }
 
-    for major in [5, 6] {
+    for major in QtMajor::ALL {
         if let Some(newer) = take_pending(requests) {
             return Helper::Superseded(newer);
         }
@@ -478,7 +478,7 @@ pub(super) fn gtk_theme_names() -> Vec<String> {
 }
 
 pub(super) fn config_exists(relative: &str) -> bool {
-    config_home().join(relative).is_file()
+    config_home().is_some_and(|home| home.join(relative).is_file())
 }
 
 // the two GTK settings files Kanade manages; each keeps its own saved state
@@ -498,8 +498,8 @@ impl GtkConfig {
         }
     }
 
-    pub(super) fn path(self) -> PathBuf {
-        config_home().join(self.dir()).join("settings.ini")
+    pub(super) fn path(self) -> Option<PathBuf> {
+        config_home().map(|home| home.join(self.dir()).join("settings.ini"))
     }
 
     pub(super) fn slot(self, state: &mut SyncState) -> &mut Option<SavedGtkConfig> {
@@ -644,7 +644,10 @@ pub(super) fn apply_gtk_config_with_save(
 }
 
 pub(super) fn restore_gtk_config(which: GtkConfig, state: &mut SyncState) -> io::Result<()> {
-    restore_gtk_config_with_save(which, &which.path(), state, save_state)
+    let Some(path) = which.path() else {
+        return Ok(());
+    };
+    restore_gtk_config_with_save(which, &path, state, save_state)
 }
 
 pub(super) fn restore_gtk_config_with_save(

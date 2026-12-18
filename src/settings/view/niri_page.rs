@@ -571,9 +571,16 @@ fn bind_row(
 
         Box::new(
             Column::new(children![
-                rebind_field(&chord, id, WIDE, "New chord, like Mod+B", roles, move |text| {
-                    niri::rebind(old.clone(), text);
-                }),
+                rebind_field(
+                    &chord,
+                    id,
+                    WIDE,
+                    "New chord, like Mod+B",
+                    roles,
+                    move |text| {
+                        niri::rebind(old.clone(), text);
+                    }
+                ),
                 Text::new("Enter stages the change")
                     .size(theme::text::LABEL_SMALL)
                     .color(roles.graphite)
@@ -624,13 +631,61 @@ macro_rules! bind_slot_table {
 
 const REBIND_SLOTS: [&str; 260] = bind_slot_table!(
     "niri-rebind-",
-    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
-    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+    "00",
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15",
+    "16",
+    "17",
+    "18",
+    "19",
+    "20",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25"
 );
 const BIND_SLOTS: [&str; 260] = bind_slot_table!(
     "niri-bind-",
-    "00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12", "13", "14",
-    "15", "16", "17", "18", "19", "20", "21", "22", "23", "24", "25"
+    "00",
+    "01",
+    "02",
+    "03",
+    "04",
+    "05",
+    "06",
+    "07",
+    "08",
+    "09",
+    "10",
+    "11",
+    "12",
+    "13",
+    "14",
+    "15",
+    "16",
+    "17",
+    "18",
+    "19",
+    "20",
+    "21",
+    "22",
+    "23",
+    "24",
+    "25"
 );
 const REBIND_OVERFLOW: &str = "niri-rebind-overflow";
 const BIND_OVERFLOW: &str = "niri-bind-overflow";
