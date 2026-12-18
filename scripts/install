@@ -354,7 +354,7 @@ main() {
     config="${XDG_CONFIG_HOME:-$HOME/.config}"
     data="${XDG_DATA_HOME:-$HOME/.local/share}"
     # where the unit's ExecStart expects the binary, whatever CARGO_HOME or CARGO_INSTALL_ROOT say
-    root="$HOME/.cargo"
+    root="$HOME/.local"
 
     if [ "$uninstall" = 1 ]; then
         # niri's binds spawn kanade, the lock one included; without it they do nothing
@@ -522,8 +522,8 @@ main() {
     # the niri binds run `kanade`, so it has to be on the session's PATH, which niri-session takes
     # from the login shell
     case ":$PATH:" in
-        *":$HOME/.cargo/bin:"*) ;;
-        *) echo "warning: ~/.cargo/bin is not in PATH, add to ~/.profile: export PATH=\"\$HOME/.cargo/bin:\$PATH\"" >&2 ;;
+        *":$HOME/.local/bin:"*) ;;
+        *) echo "warning: ~/.local/bin is not in PATH, add to ~/.profile: export PATH=\"\$HOME/.local/bin:\$PATH\"" >&2 ;;
     esac
 
     # only one notification daemon can own the bus name, so the other one has to go

@@ -14,7 +14,7 @@ curl -fsSL https://raw.githubusercontent.com/LazyGreed/kanade/main/scripts/insta
 
 This installs Kanade and its dependencies, skips the desktop packages and leaves your niri config alone. The installer copies the [Umbriel config](../../dist/umbriel/config.toml) if yours is missing, even with `--shell-only`.
 
-The installer builds `main` in `~/.local/share/kanade/src` by default. It installs `~/.cargo/bin/kanade`, shell completions, the icon and a systemd user unit. It enables the unit and restarts it immediately if `niri.service` is active. Keep `~/.cargo/bin` on your session's `PATH` so keybindings can run `kanade`.
+The installer builds `main` in `~/.local/share/kanade/src` by default. It installs `~/.local/bin/kanade`, shell completions, the icon and a systemd user unit. It enables the unit and restarts it immediately if `niri.service` is active. Keep `~/.local/bin` on your session's `PATH` so keybindings can run `kanade`.
 
 - With [niri-session](Niri.md#startup), `niri.service` starts Kanade. Remove any duplicate `spawn-at-startup "kanade"` entry. If you start niri directly, see [direct startup](Niri.md#direct-startup).
 - **Umbriel** starts Kanade through `autostart` under `[general]`. Add `"kanade"` once to that list if you keep your own config, then start a new session. Install [Umbriel](Umbriel.md) separately.
@@ -53,7 +53,7 @@ From the repository root on Arch, install the build and runtime dependencies. Ru
 ```sh
 sudo pacman -S --needed git base-devel rust pkgconf clang wayland libxkbcommon \
   fontconfig freetype2 expat vulkan-icd-loader libpulse pipewire pam systemd dbus util-linux
-cargo install --locked --root "$HOME/.cargo" --path .
+cargo install --locked --root "$HOME/.local" --path .
 install -Dm644 dist/kanade.png ~/.local/share/icons/hicolor/256x256/apps/kanade.png
 ```
 

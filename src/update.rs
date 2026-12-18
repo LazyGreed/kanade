@@ -1,6 +1,6 @@
 //! `kanade update` builds main with Cargo, then refreshes the user unit.
 //! A failed build leaves the installed binary as it was. The unit always runs
-//! `$HOME/.cargo/bin/kanade`, independent of `CARGO_HOME`.
+//! `$HOME/.local/bin/kanade`, independent of `CARGO_HOME`.
 
 use std::fs::{self, OpenOptions};
 use std::io::Read;
@@ -125,9 +125,13 @@ fn fail(text: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn binary_in(home: &str) -> PathBuf {
+    PathBuf::from(home).join(".local/bin/kanade")
+}
+
 fn binary() -> Result<PathBuf, String> {
     let home = std::env::var("HOME").map_err(|_| "failed: HOME is not set".to_string())?;
-    Ok(PathBuf::from(home).join(".cargo/bin/kanade"))
+    Ok(binary_in(&home))
 }
 
 fn unit_path() -> Result<PathBuf, String> {
@@ -349,6 +353,16 @@ mod tests {
             s.bytes()
                 .enumerate()
                 .all(|(i, b)| i == 8 || b.is_ascii_digit())
+        );
+    }
+
+    #[test]
+    fn binary_targets_local_bin_and_cargo_root() {
+        let dest = binary_in("/home/tester");
+        assert_eq!(dest, PathBuf::from("/home/tester/.local/bin/kanade"));
+        assert_eq!(
+            dest.parent().and_then(Path::parent),
+            Some(Path::new("/home/tester/.local"))
         );
     }
 }

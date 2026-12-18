@@ -54,7 +54,7 @@ package() {
     install -Dm755 target/release/kanade-install "$pkgdir/usr/bin/kanade-install"
 
     install -Dm644 dist/kanade.service "$pkgdir/usr/lib/systemd/user/kanade.service"
-    sed -i 's|^ExecStart=%h/\.cargo/bin/kanade$|ExecStart=/usr/bin/kanade|' \
+    sed -i 's|^ExecStart=%h/\.local/bin/kanade$|ExecStart=/usr/bin/kanade|' \
         "$pkgdir/usr/lib/systemd/user/kanade.service"
     install -Dm644 dist/kanade.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/kanade.png"
     # the installer TUI finds this from /usr/bin at ../share/kanade/install.sh

@@ -4,7 +4,7 @@ Install Umbriel separately, then follow [Installation](Installation.md) for Kana
 
 ## Startup
 
-The installer copies the [sample config](../../dist/umbriel/config.toml) if yours is missing. Otherwise add `"kanade"` once to `autostart` under `[general]`. Make sure Umbriel can find `~/.cargo/bin` on `PATH`, then log in again. Leave the [niri user service](Niri.md#startup) to niri.
+The installer copies the [sample config](../../dist/umbriel/config.toml) if yours is missing. Otherwise add `"kanade"` once to `autostart` under `[general]`. Make sure Umbriel can find `~/.local/bin` on `PATH`, then log in again. Leave the [niri user service](Niri.md#startup) to niri.
 
 The supplied config enables blur behind Kanade and optionally includes `kanade.toml`. If you use `appearance.sync`, change colors in Kanade's Appearance settings. Kanade rewrites that include.
 

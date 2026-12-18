@@ -15,7 +15,7 @@ kanade api v1 capabilities
 kanade doctor
 ```
 
-The service runs `~/.cargo/bin/kanade` and restarts it after an exit. **Keep the service running while locked.** If niri shows a red screen after repeated crashes, [check the log and recover the lock screen](Installation.md#recover-a-failed-niri-service) from another TTY.
+The service runs `~/.local/bin/kanade` and restarts it after an exit. **Keep the service running while locked.** If niri shows a red screen after repeated crashes, [check the log and recover the lock screen](Installation.md#recover-a-failed-niri-service) from another TTY.
 
 ### Direct startup
 
@@ -39,7 +39,7 @@ binds {
 }
 ```
 
-Try **Mod+Space** first. If `kanade launcher toggle` works in a terminal but the shortcut fails, check that `~/.cargo/bin` is on niri’s `PATH` at login. Run `kanade keys open` to see [shortcuts](Keyboard.md) and check [PAM](Keyboard.md#idle-and-locking) before relying on the lock shortcut.
+Try **Mod+Space** first. If `kanade launcher toggle` works in a terminal but the shortcut fails, check that `~/.local/bin` is on niri’s `PATH` at login. Run `kanade keys open` to see [shortcuts](Keyboard.md) and check [PAM](Keyboard.md#idle-and-locking) before relying on the lock shortcut.
 
 ## Layer rules
 

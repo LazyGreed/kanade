@@ -23,7 +23,7 @@ Keep `bin/kanade-install` and [`share/kanade/install.sh`](../scripts/install) un
 
 Both packages include the [systemd user unit](../dist/kanade.service) for [niri](../docs/wiki/Niri.md#startup) and patch `ExecStart` to the packaged binary (`/usr/bin/kanade` on Arch, `$out/bin/kanade` on Nix). Neither package enables the unit.
 
-If you install manually from the release archive or a local build, the shipped unit still points to `%h/.cargo/bin/kanade`. Run `systemctl --user edit kanade.service`, clear the inherited `ExecStart` first, then give the absolute path to your binary:
+If you install manually from the release archive or a local build, the shipped unit still points to `%h/.local/bin/kanade`. Run `systemctl --user edit kanade.service`, clear the inherited `ExecStart` first, then give the absolute path to your binary:
 
 ```ini
 [Service]

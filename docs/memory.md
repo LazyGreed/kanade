@@ -23,7 +23,7 @@ UNIT=kanade.service scripts/memory sample controls
 The script opens Controls, Media, Notifications, Launcher, Tray, Clipboard, Calendar and Weather in turn. It then collapses the Island, opens and closes Settings, locks the session and waits for you to unlock it.
 
 ```sh
-UNIT=kanade.service KANADE="$HOME/.cargo/bin/kanade" scripts/memory
+UNIT=kanade.service KANADE="$HOME/.local/bin/kanade" scripts/memory
 ```
 
 `UNIT` picks the process to measure. `KANADE` picks the CLI that drives it (default `target/debug/kanade`). Changing only the CLI still measures the same running build.

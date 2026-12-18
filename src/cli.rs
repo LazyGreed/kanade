@@ -395,7 +395,7 @@ umbriel-config rules apply|remove <id>
         "update",
         "Build and install main with Cargo, without a running shell",
         "update
-  builds main with cargo install --locked and replaces ~/.cargo/bin/kanade
+  builds main with cargo install --locked and replaces ~/.local/bin/kanade
   a failed build leaves the installed binary as it was
   refreshes the user unit, keeping the old one when it differs
   restarts kanade.service when it is running",

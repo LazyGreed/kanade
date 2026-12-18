@@ -74,10 +74,10 @@ pub fn scan() -> Scan {
         ));
     }
 
-    if cargo_bin_on_path() {
-        lines.push("~/.cargo/bin: on PATH".to_string());
+    if local_bin_on_path() {
+        lines.push("~/.local/bin: on PATH".to_string());
     } else {
-        lines.push("~/.cargo/bin: not on PATH".to_string());
+        lines.push("~/.local/bin: not on PATH".to_string());
     }
 
     lines.push(notification_line());
@@ -190,15 +190,19 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn cargo_bin_on_path() -> bool {
+fn path_contains_local_bin(path: &str, home: &str) -> bool {
     // the same containment test as scripts/install, not a canonicalized path
+    format!(":{path}:").contains(&format!(":{home}/.local/bin:"))
+}
+
+fn local_bin_on_path() -> bool {
     let Ok(path) = env::var("PATH") else {
         return false;
     };
     let Ok(home) = env::var("HOME") else {
         return false;
     };
-    format!(":{path}:").contains(&format!(":{home}/.cargo/bin:"))
+    path_contains_local_bin(&path, &home)
 }
 
 pub fn quit_code(scan: &Scan) -> i32 {
@@ -219,7 +223,7 @@ fn scan_refusals(has_pacman: bool) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_PACMAN, scan_refusals};
+    use super::{NO_PACMAN, path_contains_local_bin, scan_refusals};
 
     #[test]
     fn allows_hosts_when_pacman_is_present() {
@@ -229,5 +233,17 @@ mod tests {
     #[test]
     fn refuses_when_pacman_is_missing() {
         assert_eq!(scan_refusals(false), vec![NO_PACMAN.to_string()]);
+    }
+
+    #[test]
+    fn detects_local_bin_on_path() {
+        assert!(path_contains_local_bin(
+            "/usr/bin:/home/k/.local/bin:/bin",
+            "/home/k"
+        ));
+        assert!(!path_contains_local_bin(
+            "/usr/bin:/home/k/.cargo/bin:/bin",
+            "/home/k"
+        ));
     }
 }
