@@ -583,76 +583,6 @@ impl Body {
     }
 }
 
-/// Tactile press-scale spring: compresses cleanly toward `PRESS_COMPRESS` on pointer down
-/// (critically damped for immediate grounded feel) and rebounds to `1.0` on release with
-/// subtle elastic pop, preserving velocity across mid-flight interrupts.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Press {
-    scale: Spring<1>,
-}
-
-#[allow(dead_code)]
-impl Press {
-    pub fn new(mode: Mode) -> Self {
-        Self {
-            scale: Spring::new([1.0], mode),
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn set_mode(&mut self, mode: Mode, now: Instant) {
-        if self.scale.mode() != mode {
-            let target = if mode == Mode::Reduced {
-                [1.0]
-            } else {
-                self.scale.target()
-            };
-            self.scale.damp(CRITICAL);
-            self.scale.aim(target, Duration::ZERO, mode, now);
-        }
-    }
-
-    pub fn press(&mut self, now: Instant) {
-        if self.scale.mode() == Mode::Reduced {
-            return;
-        }
-        self.scale.damp(CRITICAL);
-        self.scale.to(
-            [super::timings::PRESS_COMPRESS],
-            super::timings::PRESS_DOWN,
-            now,
-        );
-    }
-
-    pub fn release(&mut self, now: Instant) {
-        if self.scale.mode() == Mode::Reduced {
-            return;
-        }
-        self.scale.damp(super::timings::PRESS_RELEASE_DAMPING);
-        self.scale.to([1.0], super::timings::PRESS_RELEASE, now);
-    }
-
-    pub fn scale(&self, now: Instant) -> f32 {
-        if self.scale.mode() == Mode::Reduced {
-            1.0
-        } else {
-            self.scale.at(now)[0]
-        }
-    }
-
-    pub fn velocity(&self, now: Instant) -> f32 {
-        if self.scale.mode() == Mode::Reduced {
-            0.0
-        } else {
-            self.scale.velocity(now)[0]
-        }
-    }
-
-    pub fn settled(&self, now: Instant) -> bool {
-        self.scale.mode() == Mode::Reduced || self.scale.settled(now)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1126,39 +1056,5 @@ mod tests {
         );
         assert!(body.settled(start + ms(700)));
         assert_eq!(body.at(start + ms(700)), target);
-    }
-
-    #[test]
-    fn press_compresses_tactilely_and_rebounds_with_velocity_preservation() {
-        let start = Instant::now();
-        let mut press = Press::new(Mode::Spring);
-        assert!(press.settled(start));
-        assert_eq!(press.scale(start), 1.0);
-
-        press.press(start);
-        let mid_down = start + ms(25);
-        let down_scale = press.scale(mid_down);
-        let down_vel = press.velocity(mid_down);
-        assert!(down_scale < 1.0 && down_scale > super::super::timings::PRESS_COMPRESS);
-        assert!(down_vel < 0.0);
-
-        // Release mid-compression: position and velocity must be preserved at handoff.
-        press.release(mid_down);
-        assert!((press.scale(mid_down) - down_scale).abs() < 1e-6);
-        assert!((press.velocity(mid_down) - down_vel).abs() < 1e-5);
-
-        let mut peak = 0.0_f32;
-        for elapsed in 1..=600 {
-            peak = peak.max(press.scale(mid_down + ms(elapsed)));
-        }
-        assert!(peak > 1.0, "release should rebound slightly past 1.0");
-        assert!(press.settled(mid_down + ms(600)));
-        assert_eq!(press.scale(mid_down + ms(600)), 1.0);
-
-        // Reduced motion never scales.
-        let mut reduced = Press::new(Mode::Reduced);
-        reduced.press(start);
-        assert_eq!(reduced.scale(start + ms(25)), 1.0);
-        assert!(reduced.settled(start + ms(25)));
     }
 }

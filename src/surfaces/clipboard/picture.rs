@@ -24,7 +24,7 @@ impl Edit {
         }
     }
     pub(super) fn cycle(self, forward: bool) -> Self {
-        let i = Self::ALL.iter().position(|&mode| mode == self).unwrap();
+        let i = Self::ALL.iter().position(|&mode| mode == self).unwrap_or(0);
         Self::ALL[(i + if forward { 1 } else { Self::ALL.len() - 1 }) % Self::ALL.len()]
     }
 }

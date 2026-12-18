@@ -34,7 +34,6 @@ pub struct StackDepth {
 }
 
 // discrete macOS stack depth styling for a banner at `index` (0 is frontmost)
-#[allow(dead_code)]
 pub fn stack_depth(index: usize) -> StackDepth {
     stack_depth_interpolated(index as f32)
 }

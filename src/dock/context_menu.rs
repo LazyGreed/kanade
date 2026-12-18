@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use kanade_runtime::MutexExt;
 
 use crate::island::geometry::Rect;
 use crate::look::Edge;
@@ -50,6 +53,78 @@ static CLOSE_TICK: AtomicU64 = AtomicU64::new(0);
 
 const GRACE: Duration = Duration::from_millis(180);
 
+struct PendingPreview {
+    ticket: u64,
+    monitor: String,
+    item: Item,
+    at: Rect,
+    edge: Edge,
+}
+
+static PENDING_PREVIEW: Mutex<Option<PendingPreview>> = Mutex::new(None);
+static PREVIEW_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
+    crate::reactor::schedule("dock-preview-dwell", crate::reactor::Next::Wait, || {
+        let Some(pending) = PENDING_PREVIEW.locked().take() else {
+            return crate::reactor::Next::Wait;
+        };
+        if ASKED.load(Ordering::SeqCst) != pending.ticket || !OVER_ICON.load(Ordering::Acquire) {
+            return crate::reactor::Next::Wait;
+        }
+        thread::spawn(move || {
+            let ids: Vec<WindowId> = pending.item.windows.iter().map(|w| w.id).collect();
+            let windows = windows::titled(&ids).unwrap_or_else(|error| {
+                eprintln!("dock: no window titles: {error}");
+                ids.iter()
+                    .map(|id| Titled {
+                        id: *id,
+                        title: String::new(),
+                    })
+                    .collect()
+            });
+            if windows.is_empty() || !OVER_ICON.load(Ordering::Acquire) {
+                return;
+            }
+            publish(
+                pending.ticket,
+                Open {
+                    monitor: pending.monitor,
+                    item: pending.item,
+                    windows,
+                    at: pending.at,
+                    edge: pending.edge,
+                    selected: None,
+                    offset: 0,
+                    scroll: 0.0,
+                    windows_only: true,
+                    opened: Instant::now(),
+                    panel: false,
+                },
+            );
+        });
+        crate::reactor::Next::Wait
+    })
+});
+
+static PENDING_CLOSE: Mutex<Option<u64>> = Mutex::new(None);
+static CLOSE_WAKE: LazyLock<crate::reactor::WakeHandle> = LazyLock::new(|| {
+    crate::reactor::schedule("dock-preview-close", crate::reactor::Next::Wait, || {
+        let Some(ticket) = PENDING_CLOSE.locked().take() else {
+            return crate::reactor::Next::Wait;
+        };
+        let mut menu = Menu::write();
+        if CLOSE_TICK.load(Ordering::Acquire) == ticket
+            && !OVER_ICON.load(Ordering::Acquire)
+            && !OVER_PANEL.load(Ordering::Acquire)
+            && menu.open.as_ref().is_some_and(|open| open.windows_only)
+        {
+            menu.open = None;
+        } else {
+            menu.quiet();
+        }
+        crate::reactor::Next::Wait
+    })
+});
+
 #[derive(Default)]
 struct Menu {
     open: Option<Open>,
@@ -94,7 +169,7 @@ impl Service for Menu {
 }
 
 pub fn open(monitor: &str, item: &Item, at: Rect, edge: Edge) {
-    CLOSE_TICK.fetch_add(1, Ordering::Relaxed);
+    CLOSE_TICK.fetch_add(1, Ordering::Release);
     let (monitor, item) = (monitor.to_owned(), item.clone());
     let ticket = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
 
@@ -149,8 +224,8 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
             return;
         }
         if open.monitor == monitor && open.item == *item {
-            OVER_ICON.store(true, Ordering::Relaxed);
-            CLOSE_TICK.fetch_add(1, Ordering::Relaxed);
+            OVER_ICON.store(true, Ordering::Release);
+            CLOSE_TICK.fetch_add(1, Ordering::Release);
             return;
         }
         // The new icon has its own dwell. Don't leave the previous app's actions under it.
@@ -162,52 +237,21 @@ pub fn preview(monitor: &str, item: &Item, at: Rect, edge: Edge) {
         }
     }
 
-    OVER_ICON.store(true, Ordering::Relaxed);
-    CLOSE_TICK.fetch_add(1, Ordering::Relaxed);
-    let (monitor, item) = (monitor.to_owned(), item.clone());
+    OVER_ICON.store(true, Ordering::Release);
+    CLOSE_TICK.fetch_add(1, Ordering::Release);
     let ticket = ASKED.fetch_add(1, Ordering::SeqCst) + 1;
-
-    thread::spawn(move || {
-        let ids: Vec<WindowId> = item.windows.iter().map(|window| window.id).collect();
-        thread::sleep(PREVIEW_DWELL);
-        if ASKED.load(Ordering::SeqCst) != ticket || !OVER_ICON.load(Ordering::Relaxed) {
-            return;
-        }
-        let windows = windows::titled(&ids).unwrap_or_else(|error| {
-            eprintln!("dock: no window titles: {error}");
-            ids.iter()
-                .map(|id| Titled {
-                    id: *id,
-                    title: String::new(),
-                })
-                .collect()
-        });
-
-        if windows.is_empty() || !OVER_ICON.load(Ordering::Relaxed) {
-            return;
-        }
-
-        publish(
-            ticket,
-            Open {
-                monitor,
-                item,
-                windows,
-                at,
-                edge,
-                selected: None,
-                offset: 0,
-                scroll: 0.0,
-                windows_only: true,
-                opened: std::time::Instant::now(),
-                panel: false,
-            },
-        );
+    *PENDING_PREVIEW.locked() = Some(PendingPreview {
+        ticket,
+        monitor: monitor.to_owned(),
+        item: item.clone(),
+        at,
+        edge,
     });
+    PREVIEW_WAKE.wake_at(Instant::now() + PREVIEW_DWELL);
 }
 
 pub fn leave_icon() {
-    OVER_ICON.store(false, Ordering::Relaxed);
+    OVER_ICON.store(false, Ordering::Release);
     schedule_close();
 }
 
@@ -258,7 +302,7 @@ fn tooltip_label(item: &Item) -> String {
 }
 
 fn hover_panel(inside: bool) {
-    OVER_PANEL.store(inside, Ordering::Relaxed);
+    OVER_PANEL.store(inside, Ordering::Release);
 
     let mut menu = Menu::write();
     match menu.open.as_mut() {
@@ -273,25 +317,9 @@ fn hover_panel(inside: bool) {
 }
 
 fn schedule_close() {
-    let ticket = CLOSE_TICK.fetch_add(1, Ordering::Relaxed) + 1;
-
-    thread::spawn(move || {
-        thread::sleep(GRACE);
-
-        if CLOSE_TICK.load(Ordering::Relaxed) != ticket {
-            return;
-        }
-        if OVER_ICON.load(Ordering::Relaxed) || OVER_PANEL.load(Ordering::Relaxed) {
-            return;
-        }
-
-        let mut menu = Menu::write();
-        if menu.open.as_ref().is_some_and(|open| open.windows_only) {
-            menu.open = None;
-        } else {
-            menu.quiet();
-        }
-    });
+    let ticket = CLOSE_TICK.fetch_add(1, Ordering::Release) + 1;
+    *PENDING_CLOSE.locked() = Some(ticket);
+    CLOSE_WAKE.wake_at(Instant::now() + GRACE);
 }
 
 // shows the menu its titles were asked for, unless it was closed or another was asked since.
@@ -883,16 +911,18 @@ fn rows(
             _ => None,
         };
         let row = action_row(
-            index,
-            &label,
-            closable,
-            focused,
-            open.selected == Some(index),
+            RowContext {
+                index,
+                label: &label,
+                closable,
+                focused,
+                selected: open.selected == Some(index),
+                row_height,
+                width,
+                roles,
+                monitor: open.monitor.clone(),
+            },
             thumbnail,
-            row_height,
-            width,
-            roles,
-            open.monitor.clone(),
         )
         .semantics(|| {
             let item = match entry {
@@ -933,19 +963,30 @@ fn rows(
     rows
 }
 
-#[allow(clippy::too_many_arguments)]
-fn action_row(
+struct RowContext<'a> {
     index: usize,
-    label: &str,
+    label: &'a str,
     closable: bool,
     focused: bool,
     selected: bool,
-    thumbnail: Option<Rectangle>,
     row_height: f32,
     width: f32,
     roles: ThemeRoles,
     monitor: String,
-) -> Rectangle {
+}
+
+fn action_row(ctx: RowContext<'_>, thumbnail: Option<Rectangle>) -> Rectangle {
+    let RowContext {
+        index,
+        label,
+        closable,
+        focused,
+        selected,
+        row_height,
+        width,
+        roles,
+        monitor,
+    } = ctx;
     let color = if selected {
         roles.on_primary
     } else {

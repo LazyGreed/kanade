@@ -367,7 +367,8 @@ pub(super) fn hover(monitor: &str, inside: bool) {
             if pointer.shown(config.island.motion, now) <= 0.02 {
                 // hidden at rest: require brief edge-dwell hysteresis to suppress accidental brushes
                 pointer.entered = Some(now);
-                action = HoverTimer::Schedule(now + REVEAL_DWELL, TimerKind::Reveal { entered: now });
+                action =
+                    HoverTimer::Schedule(now + REVEAL_DWELL, TimerKind::Reveal { entered: now });
             } else {
                 // returning during hide delay or mid-hide: cancel hide immediately with zero dwell
                 pointer.entered = None;
@@ -525,16 +526,18 @@ fn fire_hover_timer(monitor: &str, kind: TimerKind) {
 
                     let now = Instant::now();
                     let config = config::get();
-                    let pointer = pointers.by.get_mut(monitor).expect("dwelling found it");
-
-                    pointer.entered = None;
-                    pointer.retime(now);
-                    pointer.shown.damp(config.island.damping.max(0.78));
-                    pointer.shown.to(
-                        [100.0],
-                        config::scale_animation(SHOW, config.animation_speed),
-                        now,
-                    );
+                    if let Some(pointer) = pointers.by.get_mut(monitor) {
+                        pointer.entered = None;
+                        pointer.retime(now);
+                        pointer.shown.damp(config.island.damping.max(0.78));
+                        pointer.shown.to(
+                            [100.0],
+                            config::scale_animation(SHOW, config.animation_speed),
+                            now,
+                        );
+                    } else {
+                        pointers.quiet();
+                    }
                 } else {
                     pointers.quiet();
                 }
@@ -556,14 +559,18 @@ fn fire_hover_timer(monitor: &str, kind: TimerKind) {
 
                     let now = Instant::now();
                     let animation_speed = config::get().animation_speed;
-                    let pointer = pointers.by.get_mut(monitor).expect("latest found it");
-
-                    // going, it never passes the edge and swings back into view
-                    pointer.retime(now);
-                    pointer.shown.damp(CRITICAL);
-                    pointer
-                        .shown
-                        .to([0.0], config::scale_animation(HIDE, animation_speed), now);
+                    if let Some(pointer) = pointers.by.get_mut(monitor) {
+                        // going, it never passes the edge and swings back into view
+                        pointer.retime(now);
+                        pointer.shown.damp(CRITICAL);
+                        pointer.shown.to(
+                            [0.0],
+                            config::scale_animation(HIDE, animation_speed),
+                            now,
+                        );
+                    } else {
+                        pointers.quiet();
+                    }
                 } else {
                     pointers.quiet();
                 }

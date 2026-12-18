@@ -61,12 +61,13 @@ impl Motion {
                 } else {
                     target
                 };
+                let idx = self.entries.len();
                 self.entries.push(Entry {
                     control,
                     spring: Spring::new([initial], timings.motion),
                     seen: true,
                 });
-                self.entries.last_mut().unwrap()
+                &mut self.entries[idx]
             }
         };
         entry.seen = true;

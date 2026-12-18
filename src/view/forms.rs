@@ -265,9 +265,11 @@ pub(super) fn small_form(
         (Presentation::Compact, Some(Detail::Media(shown))) => {
             Some(media_compact(Change::of(shown, track, now), now))
         }
-        (Presentation::Peek, Some(Detail::Media(shown))) => {
-            Some(media_peek(Change::of(shown, track, now), now, shared_art))
-        }
+        (Presentation::Peek, Some(Detail::Media(shown))) => Some(media_peek(
+            Change::of_without_spectrum(shown, track, now),
+            now,
+            shared_art,
+        )),
         (Presentation::Compact, Some(Detail::Notification(toast))) => {
             Some(toast_compact(toast, critical(content)))
         }

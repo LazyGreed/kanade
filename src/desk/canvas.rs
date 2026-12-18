@@ -59,8 +59,15 @@ fn reorder(order: &mut Vec<String>, selected: &Selection, front: bool) {
     order.sort_by_key(|name| selected.contains(name.as_str()) == front);
 }
 
+#[derive(Clone, Copy)]
+enum PersistAction {
+    Grid,
+    Front,
+    Back,
+}
+
 // Serialize the read-modify-write with startup and changes from other outputs.
-fn refresh(change: Option<(String, Action, Selection)>) {
+fn refresh(change: Option<(String, PersistAction, Selection)>) {
     static FILE: Mutex<()> = Mutex::new(());
     let _guard = FILE.locked();
     let home = std::env::var("HOME").ok();
@@ -77,11 +84,9 @@ fn refresh(change: Option<(String, Action, Selection)>) {
         if let Some((name, action, selected)) = change {
             let (grid, order) = prefs.entry(name).or_default();
             match action {
-                Action::Grid => *grid = !*grid,
-                Action::Front | Action::Back => {
-                    reorder(order, &selected, matches!(action, Action::Front))
-                }
-                _ => unreachable!(),
+                PersistAction::Grid => *grid = !*grid,
+                PersistAction::Front => reorder(order, &selected, true),
+                PersistAction::Back => reorder(order, &selected, false),
             }
             atomic::write(&path, &serde_json::to_vec(&prefs)?, Mode::Private)?;
         }
@@ -155,9 +160,17 @@ impl Editor {
                 Canvas::write().selection.remove(monitor);
             }
             Action::Front | Action::Back if self.selected.is_empty() => {}
-            _ => {
+            Action::Grid => {
                 let selected = self.selected.clone();
-                thread::spawn(move || refresh(Some((name, action, selected))));
+                thread::spawn(move || refresh(Some((name, PersistAction::Grid, selected))));
+            }
+            Action::Front => {
+                let selected = self.selected.clone();
+                thread::spawn(move || refresh(Some((name, PersistAction::Front, selected))));
+            }
+            Action::Back => {
+                let selected = self.selected.clone();
+                thread::spawn(move || refresh(Some((name, PersistAction::Back, selected))));
             }
         }
     }
@@ -211,7 +224,7 @@ impl Editor {
                 ),
             ])
             .collect();
-        let columns = ((output.0 / 108.0) as usize).clamp(1, buttons.len());
+        let columns = ((output.0 / 108.0) as usize).clamp(1, buttons.len().max(1));
         let pitch = (output.0 / columns as f32).min(108.0);
         let rows = buttons.len().div_ceil(columns);
         let top = (output.1 - rows as f32 * 40.0 - 4.0).max(0.0);

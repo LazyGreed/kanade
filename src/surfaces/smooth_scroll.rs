@@ -49,13 +49,11 @@ fn step(
     let (target, max) = clamp_bounds(target, most);
     let mut states = STATES.locked();
 
-    let snap = mode == Mode::Reduced
-        || response.is_zero()
-        || states
-            .get(key)
-            .is_none_or(|state| now.saturating_duration_since(state.last_at) > STALE_GAP);
+    let stale_or_missing = states
+        .get(key)
+        .is_none_or(|state| now.saturating_duration_since(state.last_at) > STALE_GAP);
 
-    if snap {
+    if mode == Mode::Reduced || response.is_zero() || stale_or_missing {
         states.insert(
             key,
             State {
@@ -67,7 +65,9 @@ fn step(
         return (target, false);
     }
 
-    let state = states.get_mut(key).expect("state checked above");
+    let Some(state) = states.get_mut(key) else {
+        return (target, false);
+    };
     // Start from the last displayed pose so the first input frame already moves.
     if state.spring.target() != [target] {
         state.spring.follow_bounded(target, response, state.last_at);

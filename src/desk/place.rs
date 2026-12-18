@@ -791,9 +791,12 @@ fn finish(monitor: &str, released: bool) {
             places.back(monitor);
             return;
         }
+        let Some(at) = places.moving(monitor).cloned() else {
+            return;
+        };
         places.pending.insert(monitor.to_owned());
-        let at = places.moving(monitor).unwrap();
-        (at.clone(), at.edits(monitor))
+        let edits = at.edits(monitor);
+        (at, edits)
     };
     let name = monitor.to_owned();
     thread::spawn(move || match settings::file::set_all(edits, &[]) {
