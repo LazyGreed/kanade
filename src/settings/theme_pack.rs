@@ -316,18 +316,16 @@ impl Gallery {
         let mut local = Vec::new();
         let mut skipped = 0;
         for path in files.iter().take(FILES) {
-            // Pin the entry without opening a device or FIFO if it changed after enumeration.
-            // The shared, size-limited theme validator accepts paths only.
+            // Open directly with O_NOFOLLOW | O_NONBLOCK | O_NOCTTY so symlinks are rejected
+            // and FIFOs/devices cannot block; `Draft::load_file` checks fstat before reading.
             let file = OpenOptions::new()
                 .read(true)
-                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
                 .open(path);
-            let draft = file.ok().and_then(|file| {
-                if !file.metadata().ok()?.is_file() {
-                    return None;
-                }
-                Draft::load(&format!("/proc/self/fd/{}", file.as_raw_fd())).ok()
-            });
+            let label = path.to_string_lossy();
+            let draft = file
+                .ok()
+                .and_then(|file| Draft::load_file(file, &label).ok());
             match draft {
                 Some(draft) => local.push(draft),
                 None => skipped += 1,

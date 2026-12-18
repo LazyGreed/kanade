@@ -181,7 +181,7 @@ impl WakeHandle {
 /// A single-threaded timer/nudge scheduler backed by a min-heap and condvar.
 pub struct Reactor {
     shared: Arc<Shared>,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    _thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Reactor {
@@ -214,7 +214,7 @@ impl Reactor {
 
         Self {
             shared,
-            thread: Mutex::new(handle),
+            _thread: Mutex::new(handle),
         }
     }
 
@@ -279,7 +279,7 @@ impl Reactor {
             state.heap.clear();
             self.shared.wake.notify_all();
         }
-        if let Some(handle) = self.thread.locked().take() {
+        if let Some(handle) = self._thread.locked().take() {
             let _ = handle.join();
         }
     }
@@ -337,7 +337,7 @@ fn run_loop(shared: &Shared) {
             }
         };
 
-        let outcome = panic::catch_unwind(AssertUnwindSafe(|| task()));
+        let outcome = panic::catch_unwind(AssertUnwindSafe(&mut task));
 
         let mut panicked_payload = None;
         let next = match outcome {
@@ -735,7 +735,9 @@ mod tests {
 
     #[test]
     fn worker_pool_config_has_tls_headroom() {
-        assert!(WORKER_STACK_SIZE >= 512 * 1024);
-        assert!(WORKER_POOL_SIZE >= 4);
+        const {
+            assert!(WORKER_STACK_SIZE >= 512 * 1024);
+            assert!(WORKER_POOL_SIZE >= 4);
+        }
     }
 }

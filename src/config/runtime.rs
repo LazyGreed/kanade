@@ -351,6 +351,16 @@ pub(super) fn merge_config_paths(paths: &[PathBuf]) -> toml::Table {
     merged
 }
 
+// KANADE_REDUCED_MOTION set and not empty wins over the files: 0 is off, anything else on
+pub(super) fn motion(reduced: Option<&OsStr>) -> Option<Mode> {
+    match reduced {
+        Some(value) if value.is_empty() => None,
+        Some(value) if value == "0" => Some(Mode::Spring),
+        Some(_) => Some(Mode::Reduced),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod runtime_tests {
     use super::*;
@@ -371,15 +381,5 @@ mod runtime_tests {
         assert!(!merged.contains_key("schema_version"));
 
         let _ = fs::remove_dir_all(&dir);
-    }
-}
-
-// KANADE_REDUCED_MOTION set and not empty wins over the files: 0 is off, anything else on
-pub(super) fn motion(reduced: Option<&OsStr>) -> Option<Mode> {
-    match reduced {
-        Some(value) if value.is_empty() => None,
-        Some(value) if value == "0" => Some(Mode::Spring),
-        Some(_) => Some(Mode::Reduced),
-        None => None,
     }
 }

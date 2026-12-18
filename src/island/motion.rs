@@ -196,6 +196,7 @@ impl<const N: usize> Spring<N> {
         self.sample_in(mode, now).0
     }
 
+    #[cfg(test)]
     pub fn velocity(&self, now: Instant) -> [f32; N] {
         self.velocity_in(self.mode, now)
     }

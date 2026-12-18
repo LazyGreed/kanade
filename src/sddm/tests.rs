@@ -153,8 +153,8 @@ fn the_conf_step_comes_after_the_sync_and_guards_itself() {
         .command();
     assert!(
         guarded.starts_with(&format!(
-            "test -f '{}' && printf",
-            format!("{}/themes/kanade/metadata.desktop", w.text().unwrap())
+            "test -f '{}/themes/kanade/metadata.desktop' && printf",
+            w.text().unwrap()
         )),
         "{guarded}"
     );
