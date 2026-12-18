@@ -2,7 +2,7 @@
 
 Kanade needs [niri](Niri.md) or [Umbriel](Umbriel.md) and a Vulkan driver. If you already use either compositor, choose `--shell-only`. For a new Arch desktop, start with [Fresh niri desktop](#fresh-niri-desktop).
 
-On Arch and derivatives, run the [installer](../../scripts/install) as your regular user. It tries `paru`, then `yay`, then `sudo pacman -S --needed --noconfirm paru`. If your repositories lack `paru`, install a helper first or [build manually](#manual-build).
+On Arch and derivatives, run the [installer](../../scripts/install) as your regular user. It uses `paru` or `yay` from `PATH`; if neither is installed, it exits with setup instructions. You can also [build manually](#manual-build).
 
 Stop any other notification daemon and remove its autostart entry before starting Kanade. If mako runs as a user service, for example, run `systemctl --user disable --now mako.service`. Only one daemon can receive desktop notifications.
 
@@ -39,9 +39,9 @@ Pass options after `sh -s --`. From a checkout, run `scripts/install` with the s
 | --- | --- |
 | `--ref REF` | Build a branch or tag instead of `main`. Only available outside a checkout. |
 | `--no-niri` | Skip automatic niri installation and its default config. |
-| `--niri` | Install niri and awww even with `--shell-only`. Supply a missing niri config unless `--no-niri` is set. |
+| `--niri` | Install niri and awww even with `--shell-only`. Supply a missing niri config (overriding `--no-niri`), except with `--shell-only`. |
 | `--optional` | Add tools for clipboard history, recording, wallpaper colors and night light. Enable and start Bluetooth, UPower and power-profiles-daemon. Install NetworkManager without enabling it. |
-| `--sddm` | Install niri, awww, SDDM and the [login theme](SDDM.md). Supply a missing niri config even with `--no-niri`. |
+| `--sddm` | Install niri, awww, SDDM and the [login theme](SDDM.md). Supply a missing niri config even with `--no-niri`, except with `--shell-only`. |
 | `--sddm-greeter keep` or `--sddm-greeter niri` | With `--sddm`, leave the greeter configuration alone or run it on niri. The default is niri on hybrid NVIDIA systems and keep elsewhere. |
 
 If SDDM is disabled, `--sddm` can disable your current display manager and replace its service link. It enables SDDM for the next boot without starting it now.

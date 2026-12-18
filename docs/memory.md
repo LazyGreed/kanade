@@ -37,9 +37,9 @@ When comparing builds, record the revision, monitor layout, GPU driver, enabled 
 | Columns | What they measure |
 | --- | --- |
 | `rss`, `pss`, `anon`, `swap`, `file` | Renderer resident memory, its proportional share of resident pages, anonymous memory, swapped pages and file-backed PSS. Read `anon` alongside `swap`. |
-| `gpu`, `gpu-res` | Total and resident GPU buffers reported by DRM clients. RSS can miss these buffers. A zero can mean the driver lacks these counters. |
+| `gpu`, `gpu-res` | Total and resident GPU buffers reported by DRM clients. RSS can miss these buffers. At rest or on CPU-rendered frames (<= 524,288 drawn px via `tiny-skia`/`wl_shm`), Kanade tears down Vulkan so `0.0` MiB is expected (`KANADE_FORCE_GPU=1` bypasses CPU routing); a zero during GPU rendering can also mean the driver lacks these counters. |
 | `cgroup`, `peak` | Current and peak memory charged to the whole unit. A dash means the peak is unavailable. |
 | Second `anon`, `cache`, `shmem`, `slab-r` | The unit’s anonymous memory, file cache excluding shared memory, shared memory and reclaimable kernel slab. |
 | `others` | Combined PSS of other readable processes in the unit, including the Umbriel recovery parent when present. |
 
-If a unit runs `kanade-recover`, the sampler follows its renderer child. If the renderer changes mid-sample, wait for the shell to settle and try again.
+Idle background sources share a single reactor and supervised source threads use 512 KiB stacks, keeping idle `anon` low. If a unit runs `kanade-recover`, the sampler follows its renderer child. If the renderer changes mid-sample, wait for the shell to settle and try again.

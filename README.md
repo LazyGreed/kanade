@@ -22,6 +22,7 @@ Kanade also runs the [Dock](docs/wiki/Dock.md), [notification server](docs/wiki/
 - During a recording, open Capture and choose **Add marker**. Use [Markers](docs/wiki/Recording.md) to rename it before stopping. Kanade saves the labels in a `.vtt` file beside the video.
 - With one `foot` terminal open, run `kanade scene template-save work foot.desktop`. After signing in again, preview the [workspace template](docs/wiki/Presets.md#reusable-workspace-templates) with `kanade scene template work`. Add `--apply` to launch or move the terminal.
 - Save a [desktop snapshot](docs/wiki/Snapshots.md#move-a-profile-to-another-machine) with `kanade snapshot save work`, then export it with `kanade snapshot export work "$HOME/work.json"`. Keep the file private.
+- Check [Performance](docs/wiki/Performance.md#hybrid-cpugpu-rendering-and-idle-memory) and [memory sampling](docs/memory.md): small and idle surfaces render on CPU (`tiny-skia` + `wl_shm`, `<= 524,288` drawn px) with full idle Vulkan teardown (`KANADE_FORCE_GPU=1` to override), backed by a shared source reactor and 512 KiB supervised stacks.
 
 ## More things to try
 

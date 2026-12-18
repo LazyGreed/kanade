@@ -60,6 +60,13 @@ jobs:
           install -Dm644 LICENSE "$out/$shell/share/licenses/kanade/LICENSE"
           install -Dm644 NOTICE "$out/$shell/share/licenses/kanade/NOTICE"
           install -Dm644 THIRD_PARTY_NOTICES.md "$out/$shell/share/licenses/kanade/THIRD_PARTY_NOTICES.md"
+          mkdir -p \
+            "$out/$shell/share/bash-completion/completions" \
+            "$out/$shell/share/fish/vendor_completions.d" \
+            "$out/$shell/share/zsh/site-functions"
+          target/release/kanade completions bash > "$out/$shell/share/bash-completion/completions/kanade"
+          target/release/kanade completions fish > "$out/$shell/share/fish/vendor_completions.d/kanade.fish"
+          target/release/kanade completions zsh > "$out/$shell/share/zsh/site-functions/_kanade"
           tar -C "$out" -czf "$out/$shell.tar.gz" "$shell"
 
           install -Dm755 target/release/kanade-install "$out/$installer/bin/kanade-install"
