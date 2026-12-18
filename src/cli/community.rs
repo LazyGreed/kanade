@@ -85,8 +85,13 @@ impl crate::settings::theme_pack::Draft {
         if appearance.contains_key("app_overrides") {
             return Err("Remove appearance.app_overrides before importing a theme.".into());
         }
+        let name = document
+            .get("name")
+            .and_then(Value::as_str)
+            .ok_or("expected a theme name")?
+            .to_owned();
         Ok(Self {
-            name: document["name"].as_str().unwrap().to_owned(),
+            name,
             appearance: appearance.clone(),
         })
     }
@@ -117,7 +122,10 @@ impl<'a> Pack<'a> {
                 .as_table()
                 .ok_or_else(|| format!("widget {number}: expected a table"))?;
             let args = widget_arguments(widget).map_err(|why| format!("widget {number}: {why}"))?;
-            let id = widget["id"].as_str().unwrap();
+            let id = widget
+                .get("id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("widget {number}: expected widget.id"))?;
             if widgets.iter().any(|(previous, _)| *previous == id) {
                 return Err(format!("duplicate widget ID {id}"));
             }

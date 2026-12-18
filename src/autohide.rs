@@ -34,16 +34,7 @@ const HIDDEN_EPSILON: f32 = 2.0;
 // reveal spring damping floor for crisp macOS-style glide without excessive bounce
 const REVEAL_MIN_DAMPING: f32 = 0.78;
 
-// smooth macOS-style cubic ease-out curve (0..=1 -> 0..=1)
-#[allow(dead_code)]
-pub fn ease_out_cubic(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    let inv = 1.0 - t;
-    1.0 - inv * inv * inv
-}
-
 // symmetric sine ease-in-out curve (0..=1 -> 0..=1)
-#[allow(dead_code)]
 pub fn ease_in_out_sine(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     0.5 * (1.0 - (t * std::f32::consts::PI).cos())
@@ -627,21 +618,15 @@ mod tests {
 
     #[test]
     fn easing_curves_are_bounded_and_monotonic() {
-        assert_eq!(ease_out_cubic(0.0), 0.0);
-        assert_eq!(ease_out_cubic(1.0), 1.0);
         assert_eq!(ease_in_out_sine(0.0), 0.0);
         assert!((ease_in_out_sine(0.5) - 0.5).abs() < 1e-5);
         assert!((ease_in_out_sine(1.0) - 1.0).abs() < 1e-5);
 
-        let mut prev_cubic = 0.0;
         let mut prev_sine = 0.0;
         for i in 1..=20 {
             let t = i as f32 / 20.0;
-            let c = ease_out_cubic(t);
             let s = ease_in_out_sine(t);
-            assert!(c >= prev_cubic && c <= 1.0);
             assert!(s >= prev_sine && s <= 1.0);
-            prev_cubic = c;
             prev_sine = s;
         }
     }

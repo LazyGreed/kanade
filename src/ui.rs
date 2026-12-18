@@ -237,14 +237,18 @@ fn window(window: &Window) -> Json {
 
 // shaped as an accessibility node is: an id, a parent, a role, a label, a value, states and bounds
 fn node(node: &Node, nodes: &[Node]) -> Json {
-    let mut said = json!({
-        "id": node.id,
-        "parent": node.parent.and_then(|parent| nodes.get(parent)).map(|parent| &parent.id),
-        "role": node.role.name(),
-        "bounds": node.bounds,
-    });
-
-    let fields = said.as_object_mut().expect("an object");
+    let mut fields = serde_json::Map::new();
+    fields.insert(String::from("id"), json!(node.id));
+    fields.insert(
+        String::from("parent"),
+        json!(
+            node.parent
+                .and_then(|parent| nodes.get(parent))
+                .map(|parent| &parent.id)
+        ),
+    );
+    fields.insert(String::from("role"), json!(node.role.name()));
+    fields.insert(String::from("bounds"), json!(node.bounds));
 
     if let Some(label) = &node.label {
         fields.insert(String::from("label"), json!(label));
@@ -272,7 +276,7 @@ fn node(node: &Node, nodes: &[Node]) -> Json {
         fields.insert(String::from("checked"), json!(checked));
     }
 
-    said
+    Json::Object(fields)
 }
 
 #[cfg(test)]

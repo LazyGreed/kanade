@@ -25,13 +25,18 @@ enum Source {
 }
 
 fn read(path: &Path) -> Result<String, String> {
-    if !path.is_file() {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
         return Err(format!("{}: expected a regular file", path.display()));
     }
-    File::open(path)
-        .map_err(|e| e.to_string())
-        .and_then(read_bounded)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    read_bounded(file).map_err(|error| format!("{}: {error}", path.display()))
 }
 
 pub(super) fn read_bounded(file: File) -> Result<String, String> {
@@ -180,12 +185,23 @@ fn settings() -> Result<(PathBuf, Option<String>), String> {
 }
 
 fn existing(path: &Path) -> Result<Option<String>, String> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_file() => read(path).map(Some),
-        Ok(_) => Err("expected a regular settings file, not a link or directory".into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error.to_string()),
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err("expected a regular settings file, not a link or directory".into());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("expected a regular settings file, not a link or directory".into());
     }
+    read_bounded(file).map(Some)
 }
 
 // Publish a complete file without replacing an existing destination, even in a race.

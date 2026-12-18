@@ -3,8 +3,12 @@
 //! run in this process, shell or none; a write goes to the settings file as the Settings window's
 //! does (`settings::set`), never to the user's own files, and the shell's reload watch follows it.
 
-use std::fs;
+use std::fs::OpenOptions;
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+
+const VALIDATE_LIMIT: u64 = 1024 * 1024;
 
 use serde_json::{Map, Value as Json, json};
 use toml::Value;
@@ -29,15 +33,21 @@ pub fn schema() -> String {
                     break;
                 }
 
-                at = at
+                let Some(section) = at
                     .entry(key)
                     .or_insert_with(|| json!({ "type": "object", "additionalProperties": false }))
                     .as_object_mut()
-                    .expect("a section is an object")
+                else {
+                    break;
+                };
+                let Some(props) = section
                     .entry("properties")
                     .or_insert_with(|| json!({}))
                     .as_object_mut()
-                    .expect("properties are an object");
+                else {
+                    break;
+                };
+                at = props;
             }
         }
 
@@ -285,7 +295,25 @@ fn after(setting: &Setting) -> Result<String, String> {
 
 // what is wrong in a file read alone, as `file:line: what`, none for a file that applies whole
 pub fn validate(file: &Path) -> Result<Vec<String>, String> {
-    let text = fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let handle = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    let meta = handle
+        .metadata()
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: expected a regular file", file.display()));
+    }
+    let mut text = String::new();
+    handle
+        .take(VALIDATE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if text.len() as u64 > VALIDATE_LIMIT {
+        return Err(format!("{}: config exceeds 1 MiB", file.display()));
+    }
 
     Ok(config::check(&text)
         .into_iter()
@@ -388,5 +416,27 @@ mod tests {
             Value::from(300)
         );
         assert!(parse(key("timings.hover"), "fast").is_err());
+    }
+
+    #[test]
+    fn validate_rejects_symlinks_and_oversized_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = std::env::temp_dir().join(format!("kanade-keys-p0-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real = dir.join("ok.toml");
+        std::fs::write(&real, "appearance.scale = 100\n").unwrap();
+        let link = dir.join("link.toml");
+        symlink(&real, &link).unwrap();
+        assert!(validate(&link).is_err());
+
+        let huge = dir.join("huge.toml");
+        std::fs::write(&huge, vec![b' '; (VALIDATE_LIMIT as usize) + 16]).unwrap();
+        let err = validate(&huge).unwrap_err();
+        assert!(err.contains("exceeds 1 MiB"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

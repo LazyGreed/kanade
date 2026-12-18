@@ -204,20 +204,6 @@ fn source_check(line: &str) -> Option<Check> {
     }
 }
 
-#[test]
-fn source_checks_distinguish_a_stop_from_panic_history_and_notes() {
-    let stopped = "source bluetooth scan stopped: exhausted 3 restarts after repeated panics";
-    assert_eq!(source_check(stopped), Some(Check::warn(stopped.to_owned())));
-    for line in [
-        "source media panicked once: stopped: bad sample",
-        "source media panicked 2 times, last: bad sample",
-    ] {
-        assert_eq!(source_check(line), Some(Check::info(line.to_owned())));
-    }
-    assert_eq!(source_check("source battery: no hardware"), None);
-    assert_eq!(source_check("module media stopped: disabled"), None);
-}
-
 // from the first line of its status, like "kanade 0.1.0, protocol 4, pid 1234"
 fn shell_status(first: &str) -> (Check, Option<u32>) {
     let said = first
@@ -1167,28 +1153,6 @@ fn umbriel_blur_status(text: &str, active: bool) -> Check {
     check
 }
 
-#[test]
-fn umbriel_blur_warns_on_partial_coverage() {
-    let full = crate::umbriel_config::rules::preset("blur-kanade")
-        .unwrap()
-        .toml_body;
-    assert_eq!(umbriel_blur_status(full, true).verdict, Verdict::Ok);
-    let text = format!("{full}\n[[layer_rule]]\nmatch.namespace = '^kanade-dock$'\nblur = false\n");
-    let inactive = umbriel_blur_status(&text, false);
-    assert_eq!(inactive.verdict, Verdict::Info);
-    assert!(inactive.render().starts_with("info "));
-    let partial = umbriel_blur_status(&text, true);
-    assert_eq!(partial.verdict, Verdict::Warn);
-    assert!(partial.text.ends_with("partial 4/5"));
-    assert!(
-        partial
-            .detail
-            .iter()
-            .any(|s| s == "blur-dock: custom (off)")
-    );
-    assert!(partial.detail.iter().any(|s| s == "blur-island: managed"));
-}
-
 /*
  * whether Umbriel's own layer rule blurs behind Kanade's panes: with `blur-kanade` the pane's
  * translucent fill shows Umbriel's blur, without it the pane draws an opaque wallpaper tint.
@@ -1436,6 +1400,43 @@ fn holder(name: &str, holder: Option<String>, running: bool) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_checks_distinguish_a_stop_from_panic_history_and_notes() {
+        let stopped = "source bluetooth scan stopped: exhausted 3 restarts after repeated panics";
+        assert_eq!(source_check(stopped), Some(Check::warn(stopped.to_owned())));
+        for line in [
+            "source media panicked once: stopped: bad sample",
+            "source media panicked 2 times, last: bad sample",
+        ] {
+            assert_eq!(source_check(line), Some(Check::info(line.to_owned())));
+        }
+        assert_eq!(source_check("source battery: no hardware"), None);
+        assert_eq!(source_check("module media stopped: disabled"), None);
+    }
+
+    #[test]
+    fn umbriel_blur_warns_on_partial_coverage() {
+        let full = crate::umbriel_config::rules::preset("blur-kanade")
+            .unwrap()
+            .toml_body;
+        assert_eq!(umbriel_blur_status(full, true).verdict, Verdict::Ok);
+        let text =
+            format!("{full}\n[[layer_rule]]\nmatch.namespace = '^kanade-dock$'\nblur = false\n");
+        let inactive = umbriel_blur_status(&text, false);
+        assert_eq!(inactive.verdict, Verdict::Info);
+        assert!(inactive.render().starts_with("info "));
+        let partial = umbriel_blur_status(&text, true);
+        assert_eq!(partial.verdict, Verdict::Warn);
+        assert!(partial.text.ends_with("partial 4/5"));
+        assert!(
+            partial
+                .detail
+                .iter()
+                .any(|s| s == "blur-dock: custom (off)")
+        );
+        assert!(partial.detail.iter().any(|s| s == "blur-island: managed"));
+    }
 
     #[test]
     fn capture_diagnostics_only_require_gstreamer_for_tracked_windows() {

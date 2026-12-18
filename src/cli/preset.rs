@@ -1,7 +1,9 @@
 //! Local presets only carry global visual preferences. New settings stay private by default.
 
-use std::fs::File;
-use std::io::{Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
 
 use toml::{Table, Value};
 
@@ -125,9 +127,10 @@ fn check_size(text: &str) -> Result<(), String> {
 
 pub(super) fn save(path: &str, text: &str) -> Result<(), String> {
     check_size(text)?;
-    File::create_new(path)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map_err(|error| format!("{path}: {error}"))
+    let target = Path::new(path);
+    let staged = crate::atomic::stage(target, text.as_bytes(), crate::atomic::Mode::Private)
+        .map_err(|error| format!("{path}: {error}"))?;
+    fs::hard_link(staged.path(), target).map_err(|error| format!("{path}: {error}"))
 }
 
 pub(super) fn read(input: impl Read) -> Result<Table, String> {
@@ -142,10 +145,18 @@ pub(super) fn read(input: impl Read) -> Result<Table, String> {
 }
 
 pub(super) fn load(path: &str) -> Result<Table, String> {
-    if !std::path::Path::new(path).is_file() {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+        .map_err(|error| format!("{path}: {error}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|error| format!("{path}: {error}"))?;
+    if !meta.is_file() {
         return Err(format!("{path}: expected a local file"));
     }
-    read(File::open(path).map_err(|error| format!("{path}: {error}"))?)
+    read(file)
 }
 
 pub(super) fn inspect(path: &str) -> Result<String, String> {
@@ -160,7 +171,8 @@ pub(super) fn preview(path: &str) -> Result<String, String> {
 
 fn preview_changes(document: &Table, current: &Config) -> Result<String, String> {
     let appearance = checked(document)?;
-    let mut report = format!("Preset {}\n", document["name"]);
+    let name = document.get("name").ok_or("missing preset name")?;
+    let mut report = format!("Preset {name}\n");
     for (key, value) in appearance {
         let setting = config::setting(&format!("appearance.{key}"))?;
         let action = if setting.kind.value(current).as_ref() == Some(value) {
@@ -199,7 +211,8 @@ pub(super) fn apply(document: &Table) -> Result<String, String> {
     } else {
         ""
     };
-    Ok(format!("Applied preset {}.{note}\n", document["name"]))
+    let name = document.get("name").ok_or("missing preset name")?;
+    Ok(format!("Applied preset {name}.{note}\n"))
 }
 
 #[cfg(test)]
@@ -329,5 +342,29 @@ mod tests {
         }
         assert!(read(vec![b' '; LIMIT + 1].as_slice()).is_err());
         assert!(read(b"name =".as_slice()).is_err());
+    }
+
+    #[test]
+    fn load_rejects_symlinks_and_save_is_private_no_clobber() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("kanade-preset-p0-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let file = dir.join("theme.toml");
+        let text = "version = 1\nname = \"ok\"\n[appearance]\nscale = 100\n";
+        save(file.to_str().unwrap(), text).unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(save(file.to_str().unwrap(), text).is_err());
+
+        let link = dir.join("link.toml");
+        symlink(&file, &link).unwrap();
+        assert!(load(link.to_str().unwrap()).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

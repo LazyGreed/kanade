@@ -124,7 +124,10 @@ pub fn start() {
             .spawn(|| {
                 let state = match bring_up() {
                     Ok(()) => SERVING,
-                    Err(_) => UNAVAILABLE,
+                    Err(why) => {
+                        eprintln!("kanade: atspi bridge unavailable: {why}");
+                        UNAVAILABLE
+                    }
                 };
 
                 STATE.store(state, Ordering::Relaxed);
@@ -171,14 +174,14 @@ fn run() -> Result<(), String> {
         .map(ToString::to_string)
         .ok_or_else(|| String::from("the accessibility bus gave no name"))?;
 
-    let root = path(ROOT);
+    let root = OwnedObjectPath::try_from(String::from(ROOT)).map_err(|e| e.to_string())?;
     let shared = Shared::new(
         connection.clone(),
         name,
         root.clone(),
         address,
         Source::default(),
-    );
+    )?;
 
     let object_server = connection.object_server();
 
@@ -254,7 +257,7 @@ fn bus_address() -> Result<String, String> {
 }
 
 fn path(path: &str) -> OwnedObjectPath {
-    OwnedObjectPath::try_from(String::from(path)).expect("a valid object path")
+    OwnedObjectPath::try_from(String::from(path)).unwrap_or_default()
 }
 
 fn node_path(slot: usize) -> OwnedObjectPath {
@@ -364,7 +367,9 @@ impl State {
         let mut evicted: Vec<usize> = self
             .defunct_since
             .iter()
-            .filter_map(|(&slot, &since)| (now.saturating_duration_since(since) >= ttl).then_some(slot))
+            .filter_map(|(&slot, &since)| {
+                (now.saturating_duration_since(since) >= ttl).then_some(slot)
+            })
             .collect();
 
         for &slot in &evicted {
@@ -436,7 +441,7 @@ impl Shared {
         root: OwnedObjectPath,
         address: String,
         source: Source,
-    ) -> Arc<Self> {
+    ) -> Result<Arc<Self>, String> {
         let (requests, receiver) = mpsc::channel();
         let shared = Arc::new(Self {
             connection,
@@ -456,7 +461,7 @@ impl Shared {
         // lock: neither may run on zbus's executor, which is where an interface method runs
         let weak = Arc::downgrade(&shared);
 
-        let _ = thread::Builder::new()
+        thread::Builder::new()
             .name(String::from("atspi tree"))
             .spawn(move || {
                 while receiver.recv().is_ok() {
@@ -466,9 +471,10 @@ impl Shared {
 
                     shared.work();
                 }
-            });
+            })
+            .map_err(|error| format!("cannot start atspi tree thread: {error}"))?;
 
-        shared
+        Ok(shared)
     }
 
     // one fetch, off the executor: the answer is dropped if the session locked while it was made
@@ -609,8 +615,11 @@ impl Shared {
 
         // the new entries are published only once their objects exist, so a reference a client
         // reads from the cache always resolves
+        let mut failed = Vec::new();
         for slot in pending {
-            self.export(slot);
+            if !self.export(slot) {
+                failed.push(slot);
+            }
         }
 
         let evicted = {
@@ -619,13 +628,33 @@ impl Shared {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+            for slot in &failed {
+                if let Some(key) = state.keys.remove(slot) {
+                    state.slots.remove(&key);
+                }
+            }
+
             if (self.source.locked)() {
                 state.truncate();
                 return;
             }
             let now = Instant::now();
-            state.entries = slotted;
-            state.by_slot = by_slot;
+            if failed.is_empty() {
+                state.entries = slotted;
+                state.by_slot = by_slot;
+            } else {
+                let mut filtered = Vec::with_capacity(slotted.len());
+                let mut filtered_by_slot = HashMap::with_capacity(by_slot.len());
+                for entry in slotted {
+                    if failed.contains(&entry.slot) {
+                        continue;
+                    }
+                    filtered_by_slot.insert(entry.slot, filtered.len());
+                    filtered.push(entry);
+                }
+                state.entries = filtered;
+                state.by_slot = filtered_by_slot;
+            }
             state.fetched = Some(now);
             state.prune_defunct(now, MAX_DEFUNCT_SLOTS, DEFUNCT_TTL)
         };
@@ -650,35 +679,47 @@ impl Shared {
 
     // one node's object on the bus, once; a path is never reused for another node, so a reference
     // a client holds stays the node it named, or turns defunct
-    fn export(self: &Arc<Self>, slot: usize) {
+    fn export(self: &Arc<Self>, slot: usize) -> bool {
         if slot == 0 {
-            return;
+            return true;
         }
 
         let path = node_path(slot);
         let object_server = self.connection.object_server();
 
-        let _ = object_server.at(
-            path.clone(),
-            NodeAccessible {
-                shared: self.clone(),
-                slot,
-            },
-        );
-        let _ = object_server.at(
-            path.clone(),
-            NodeComponent {
-                shared: self.clone(),
-                slot,
-            },
-        );
-        let _ = object_server.at(
-            path,
-            NodeAction {
-                shared: self.clone(),
-                slot,
-            },
-        );
+        let ok = object_server
+            .at(
+                path.clone(),
+                NodeAccessible {
+                    shared: self.clone(),
+                    slot,
+                },
+            )
+            .and_then(|_| {
+                object_server.at(
+                    path.clone(),
+                    NodeComponent {
+                        shared: self.clone(),
+                        slot,
+                    },
+                )
+            })
+            .and_then(|_| {
+                object_server.at(
+                    path,
+                    NodeAction {
+                        shared: self.clone(),
+                        slot,
+                    },
+                )
+            });
+
+        if let Err(error) = ok {
+            eprintln!("kanade: atspi export slot {slot} failed: {error}");
+            self.unexport(slot);
+            return false;
+        }
+        true
     }
 
     fn entry(&self, slot: usize) -> Entry {
@@ -799,7 +840,7 @@ impl Shared {
 fn describe() -> Vec<TreeWindow> {
     let arguments = vec![String::from("ui"), String::from("describe")];
 
-    match crate::cli::call(&arguments) {
+    match crate::cli::call_within(&arguments, WAIT) {
         Ok(crate::cli::Reply::Done(json)) => windows(&json),
         _ => Vec::new(),
     }
@@ -1783,6 +1824,7 @@ mod tests {
                 act: |_| panic!("unexpected shell action"),
             },
         )
+        .unwrap()
     }
 
     #[test]
@@ -1905,7 +1947,8 @@ mod tests {
                     true
                 },
             },
-        );
+        )
+        .unwrap();
         shared.rebuild(vec![window(vec![node("search", None, Role::TextInput)])]);
         let slot = shared.state.lock().unwrap().entries[2].slot;
         let component = NodeComponent {
@@ -2170,10 +2213,11 @@ mod tests {
             let evicted = state.prune_defunct(now, 1, DEFUNCT_TTL);
             assert_eq!(evicted.len(), 2);
             assert!(state.keys.contains_key(&live_slot));
-            assert!(state.slots.contains_key(&Key::Node(
-                String::from("kanade"),
-                String::from("live"),
-            )));
+            assert!(
+                state
+                    .slots
+                    .contains_key(&Key::Node(String::from("kanade"), String::from("live"),))
+            );
             evicted
         };
         for slot in &evicted {
@@ -2208,13 +2252,22 @@ mod tests {
         // Advancing past DEFUNCT_TTL prunes the remaining defunct slot as well.
         let remaining = {
             let mut state = shared.state.lock().unwrap();
-            state.prune_defunct(Instant::now() + DEFUNCT_TTL + Duration::from_secs(1), 1, DEFUNCT_TTL)
+            state.prune_defunct(
+                Instant::now() + DEFUNCT_TTL + Duration::from_secs(1),
+                1,
+                DEFUNCT_TTL,
+            )
         };
         assert_eq!(remaining.len(), 1);
         assert!([old1_slot, old2_slot, old3_slot].contains(&remaining[0]));
         shared.unexport(remaining[0]);
         assert!(
-            !shared.state.lock().unwrap().keys.contains_key(&remaining[0])
+            !shared
+                .state
+                .lock()
+                .unwrap()
+                .keys
+                .contains_key(&remaining[0])
         );
     }
 
@@ -2321,7 +2374,8 @@ mod tests {
                 locked: || CHECKS.fetch_add(1, Ordering::SeqCst) >= 2,
                 act: |_| panic!("unexpected shell action"),
             },
-        );
+        )
+        .unwrap();
         shared.work();
 
         let state = shared.state.lock().unwrap();
@@ -2350,7 +2404,8 @@ mod tests {
                 locked: mock_locked,
                 act: |_| panic!("unexpected shell action"),
             },
-        );
+        )
+        .unwrap();
 
         // cold: nothing is built, and the first read waits for one fetch
         shared.ensure();

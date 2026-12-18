@@ -184,7 +184,10 @@ fn command(script: &str) -> io::Result<Command> {
 }
 
 fn collect(child: &mut Child, deadline: Instant) -> io::Result<Vec<u8>> {
-    let mut stdout = child.stdout.take().expect("piped producer stdout");
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("missing piped producer stdout"))?;
     fcntl_setfl(&stdout, fcntl_getfl(&stdout)? | OFlags::NONBLOCK)?;
     let mut data = Vec::new();
     let mut bytes = [0; 1024];

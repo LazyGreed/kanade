@@ -7,9 +7,12 @@
 //! with the reason, and a refused file is never written over.
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+const LIMIT: u64 = 1024 * 1024;
 
 use serde::{Deserialize, Serialize};
 
@@ -144,7 +147,7 @@ impl Store {
         Ok(Store(templates.into_values().collect()))
     }
 
-    pub fn text(&self) -> String {
+    pub fn text(&self) -> Result<String, String> {
         let file = File {
             version: VERSION,
             gesture: self
@@ -166,7 +169,7 @@ impl Store {
                 .collect(),
         };
 
-        toml::to_string(&file).unwrap_or_default()
+        toml::to_string(&file).map_err(|error| format!("cannot encode gestures: {error}"))
     }
 }
 
@@ -200,19 +203,41 @@ fn file() -> Result<PathBuf, String> {
 
 // the recorded gestures; none when there is no file yet, the reason when it does not read
 pub fn load() -> Result<Store, String> {
-    let file = file()?;
+    load_from(&file()?)
+}
 
-    match fs::read_to_string(&file) {
-        Ok(text) => Store::parse(&text).map_err(|why| format!("{}: {why}", file.display())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Store::default()),
-        Err(error) => Err(format!("{}: {error}", file.display())),
+fn load_from(file: &Path) -> Result<Store, String> {
+    let handle = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(file)
+    {
+        Ok(handle) => handle,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Store::default()),
+        Err(error) => return Err(format!("{}: {error}", file.display())),
+    };
+    let meta = handle
+        .metadata()
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: expected a regular file", file.display()));
     }
+    let mut text = String::new();
+    handle
+        .take(LIMIT + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if text.len() as u64 > LIMIT {
+        return Err(format!("{}: gestures file exceeds 1 MiB", file.display()));
+    }
+    Store::parse(&text).map_err(|why| format!("{}: {why}", file.display()))
 }
 
 pub fn save(store: &Store) -> Result<(), String> {
     let file = file()?;
+    let text = store.text()?;
 
-    atomic::write(&file, store.text().as_bytes(), Mode::Private)
+    atomic::write(&file, text.as_bytes(), Mode::Private)
         .map_err(|error| format!("{}: {error}", file.display()))
 }
 
@@ -249,7 +274,7 @@ mod tests {
     #[test]
     fn a_store_survives_the_file() {
         let store = recorded();
-        let read = Store::parse(&store.text()).unwrap();
+        let read = Store::parse(&store.text().unwrap()).unwrap();
 
         assert_eq!(read.names().collect::<Vec<_>>(), ["arc", "swipe"]);
 
@@ -301,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_file_that_does_not_read_is_refused_whole() {
-        let good = recorded().text();
+        let good = recorded().text().unwrap();
         let one_stroke: String = {
             let flat = vec!["0.0"; 2 * SAMPLES].join(", ");
             format!("version = 1\n[[gesture]]\nname = \"a\"\nstrokes = [[{flat}]]\n")
@@ -323,5 +348,28 @@ mod tests {
         // named twice
         let twice = format!("{one_stroke}{}", one_stroke.replace("version = 1\n", ""));
         assert!(Store::parse(&twice).is_err());
+    }
+
+    #[test]
+    fn load_rejects_symlinks_and_oversized_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir =
+            std::env::temp_dir().join(format!("kanade-gesture-store-p0-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let real = dir.join("real.toml");
+        std::fs::write(&real, recorded().text().unwrap()).unwrap();
+        let link = dir.join("link.toml");
+        symlink(&real, &link).unwrap();
+        assert!(load_from(&link).is_err());
+
+        let huge = dir.join("huge.toml");
+        std::fs::write(&huge, vec![b' '; (LIMIT as usize) + 16]).unwrap();
+        let err = load_from(&huge).unwrap_err();
+        assert!(err.contains("exceeds 1 MiB"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

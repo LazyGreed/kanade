@@ -1,7 +1,7 @@
 //! Local window placements and reusable app templates. Never persist titles or launch commands.
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Read;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -354,12 +354,24 @@ pub(super) fn run(args: &[&str]) -> Result<String, String> {
         atomic::write(&file, bytes.as_bytes(), Mode::Private).map_err(|e| e.to_string())?;
         return Ok(format!("Saved {kind} {name} to {}\n", file.display()));
     }
-    if !file.is_file() {
-        return Err(format!("missing {kind} {name}"));
+    let input = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(&file)
+    {
+        Ok(input) => input,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("missing {kind} {name}"));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if !input.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err(format!("expected a regular {kind} file"));
     }
     let mut bytes = Vec::new();
-    File::open(&file)
-        .and_then(|input| input.take(LIMIT + 1).read_to_end(&mut bytes))
+    input
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
         return Err("scene exceeds 256 KiB".into());

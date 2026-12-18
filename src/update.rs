@@ -2,7 +2,9 @@
 //! A failed build leaves the installed binary as it was. The unit always runs
 //! `$HOME/.cargo/bin/kanade`, independent of `CARGO_HOME`.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -25,10 +27,9 @@ pub fn run() -> ExitCode {
         Err(why) => return fail(&why),
     };
     // Cargo builds in its own checkout and installs only after compilation succeeds.
-    let root = dest
-        .parent()
-        .and_then(Path::parent)
-        .expect("binary under .cargo/bin");
+    let Some(root) = dest.parent().and_then(Path::parent) else {
+        return fail("invalid binary path");
+    };
     let status = Command::new("cargo")
         .args([
             "install",
@@ -143,33 +144,68 @@ enum Unit {
 }
 
 fn install_unit(path: &Path, bytes: &[u8]) -> Result<Unit, String> {
-    let existing = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
+    const UNIT_LIMIT: u64 = 256 * 1024;
+    let existing = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
+    {
+        Ok(file) => {
+            let meta = file.metadata().map_err(|error| error.to_string())?;
+            if !meta.is_file() {
+                return Err(format!(
+                    "refusing to overwrite non-regular unit path {}",
+                    path.display()
+                ));
+            }
+            let mut have = Vec::new();
+            file.take(UNIT_LIMIT + 1)
+                .read_to_end(&mut have)
+                .map_err(|error| error.to_string())?;
+            if have.len() as u64 > UNIT_LIMIT {
+                return Err(format!(
+                    "existing unit file {} exceeds 256 KiB",
+                    path.display()
+                ));
+            }
+            Some(have)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
             return Err(format!(
                 "refusing to overwrite symlinked unit file {}",
                 path.display()
             ));
         }
-        Ok(meta) if !meta.is_file() => {
-            return Err(format!(
-                "refusing to overwrite non-regular unit path {}",
-                path.display()
-            ));
-        }
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.to_string()),
     };
 
-    if existing && fs::read(path).is_ok_and(|have| have == bytes) {
+    if existing.as_deref() == Some(bytes) {
         return Ok(Unit::Unchanged);
     }
 
-    let backup = if existing {
+    let backup = if let Some(have) = existing {
         let stamp = stamp();
-        let backup = path.with_file_name(format!("kanade.service.bak.{stamp}"));
-        fs::copy(path, &backup).map_err(|error| error.to_string())?;
-        Some(backup)
+        let mut chosen = None;
+        for attempt in 0u32..1000 {
+            let name = if attempt == 0 {
+                format!("kanade.service.bak.{stamp}")
+            } else {
+                format!("kanade.service.bak.{stamp}.{attempt}")
+            };
+            let candidate = path.with_file_name(name);
+            let staged = atomic::stage(&candidate, &have, Mode::Exactly(0o644))
+                .map_err(|error| error.to_string())?;
+            match fs::hard_link(staged.path(), &candidate) {
+                Ok(()) => {
+                    chosen = Some(candidate);
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Some(chosen.ok_or_else(|| String::from("could not allocate unit backup path"))?)
     } else {
         None
     };
@@ -185,19 +221,13 @@ fn install_unit(path: &Path, bytes: &[u8]) -> Result<Unit, String> {
 }
 
 fn stamp() -> String {
-    let output = Command::new("date").arg("+%Y%m%d-%H%M%S").output();
-    match output {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout);
-            let text = text.trim();
-            if text.is_empty() {
-                "now".to_owned()
-            } else {
-                text.to_owned()
-            }
-        }
-        _ => "now".to_owned(),
-    }
+    let secs = crate::clock::unix_seconds();
+    crate::clock::local_time(secs)
+        .or_else(|| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0).map(|dt| dt.naive_utc())
+        })
+        .map(|dt| dt.format("%Y%m%d-%H%M%S").to_string())
+        .unwrap_or_else(|| "now".to_owned())
 }
 
 fn reload_unit() -> Result<(), String> {
@@ -308,5 +338,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn stamp_is_formatted_without_shelling_out() {
+        let s = stamp();
+        assert_eq!(s.len(), 15, "expected YYYYMMDD-HHMMSS, got {s:?}");
+        assert_eq!(s.as_bytes()[8], b'-');
+        assert!(
+            s.bytes()
+                .enumerate()
+                .all(|(i, b)| i == 8 || b.is_ascii_digit())
+        );
     }
 }
