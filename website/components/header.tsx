@@ -26,17 +26,20 @@ function Appearance() {
   return (
     <div className="appearance">
       <button
+        type="button"
         className="icon"
         ref={trigger}
         aria-label="Appearance"
+        aria-haspopup="true"
         title="Appearance"
         popoverTarget="appearance"
       >
-        <Icon size={21} />
+        <Icon size={21} aria-hidden="true" />
       </button>
       <div popover="auto" ref={menu} id="appearance" role="group" aria-label="Appearance">
         {themes.map(([name, Glyph]) => (
           <button
+            type="button"
             key={name}
             aria-pressed={selected === name}
             onClick={() => {
@@ -45,19 +48,19 @@ function Appearance() {
               trigger.current?.focus();
             }}
           >
-            <Glyph size={18} />
+            <Glyph size={18} aria-hidden="true" />
             {name[0].toUpperCase() + name.slice(1)}
-            {name === selected && <Check className="ml-auto" size={16} />}
+            {name === selected && <Check className="ml-auto" size={16} aria-hidden="true" />}
           </button>
         ))}
       </div>
     </div>
   );
 }
-function Navigation() {
+function Navigation({ label = "Main" }: { label?: string }) {
   const path = usePathname();
   return (
-    <nav aria-label="Main">
+    <nav aria-label={label}>
       <Link aria-current={path === "/" ? "page" : undefined} href="/">
         Overview
       </Link>
@@ -65,7 +68,7 @@ function Navigation() {
         Documentation
       </Link>
       <a href={repo}>
-        GitHub <ArrowUpRight size={16} />
+        GitHub <ArrowUpRight size={16} aria-hidden="true" />
       </a>
     </nav>
   );
@@ -79,7 +82,7 @@ export default function Header() {
       if (y > 48 || y < 16) header.current?.classList.toggle("compact", y > 48);
     };
     update();
-    window.addEventListener("scroll", update);
+    window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
   }, []);
   return (
@@ -91,16 +94,17 @@ export default function Header() {
           </svg>
           Kanade
         </Link>
-        <Navigation />
+        <Navigation label="Main" />
         <div className="flex items-center ml-auto">
           <Search />
           <Appearance />
           <button
+            type="button"
             className="icon menu-trigger"
             aria-label="Open navigation"
             onClick={() => menu.current?.showModal()}
           >
-            <Menu size={22} />
+            <Menu size={22} aria-hidden="true" />
           </button>
         </div>
         <dialog
@@ -113,10 +117,10 @@ export default function Header() {
           }}
         >
           <div>
-            <button className="icon ml-auto" aria-label="Close menu">
-              <X />
+            <button type="button" className="icon ml-auto" aria-label="Close menu">
+              <X aria-hidden="true" />
             </button>
-            <Navigation />
+            <Navigation label="Mobile navigation" />
           </div>
         </dialog>
       </div>

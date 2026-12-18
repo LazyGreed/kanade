@@ -1,5 +1,14 @@
 import Link from "next/link";
-import { ArrowRight, ArrowUpRight, BookOpen, Command, Layers, Terminal, Scan } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  Command,
+  Cpu,
+  Layers,
+  Terminal,
+  Scan,
+} from "lucide-react";
 import Preview from "@/components/preview";
 import { CodeBlock, Pre } from "fumadocs-ui/components/codeblock";
 import "./overview.css";
@@ -9,18 +18,18 @@ const features = [
     Layers,
     "Island",
     "Hover over the countdown to reveal Pause. Click the Island to open the timer or switch to playback controls.",
-    "/docs/cli/#surfaces",
+    "/docs/island/",
   ],
   [
     Command,
     "Launcher",
-    "Open an app or search the web. Type reboot and press Enter to start a 60-second countdown you can cancel.",
-    "/docs/keyboard/#keys-in-kanades-surfaces",
+    "Open apps, search local files, or run ask: actions with the offline local assistant before confirming.",
+    "/docs/launcher/",
   ],
   [
     Scan,
     "Capture",
-    "Record a window or draw a box around part of the screen. Redact private text before sharing a screenshot.",
+    "Record a window or area with .vtt chapter markers, or redact private text before sharing a screenshot.",
     "/docs/capture/",
   ],
   [
@@ -28,6 +37,12 @@ const features = [
     "Live Activities",
     "Follow a build on the Island. Add an Abort button to stop the build from there.",
     "/docs/live-activities/",
+  ],
+  [
+    Cpu,
+    "Hybrid Renderer",
+    "Paints compact surfaces on the CPU with tiny-skia and wl_shm, switches to Vulkan when needed, and tears down GPU state at rest.",
+    "/docs/performance/",
   ],
 ] as const;
 export default function Overview() {
@@ -48,10 +63,10 @@ export default function Overview() {
           </p>
           <div className="actions">
             <Link className="primary" href="/docs/installation/">
-              Install Kanade <ArrowRight size={19} />
+              Install Kanade <ArrowRight size={19} aria-hidden="true" />
             </Link>
             <Link href="/docs/">
-              <BookOpen size={18} />
+              <BookOpen size={18} aria-hidden="true" />
               Documentation
             </Link>
           </div>
@@ -64,16 +79,16 @@ export default function Overview() {
             <span>01</span> / Shell overview
           </p>
           <Link href="/docs/">
-            All guides <ArrowRight size={17} />
+            All guides <ArrowRight size={17} aria-hidden="true" />
           </Link>
         </div>
         <h2 id="features">Inside Kanade</h2>
         {features.map(([Icon, name, description, path]) => (
           <Link className="feature" href={path} key={name}>
-            <Icon size={26} strokeWidth={1.65} />
+            <Icon size={26} strokeWidth={1.65} aria-hidden="true" />
             <h3>{name}</h3>
             <p>{description}</p>
-            <ArrowUpRight size={22} />
+            <ArrowUpRight size={22} aria-hidden="true" />
           </Link>
         ))}
       </section>
@@ -83,7 +98,7 @@ export default function Overview() {
             <span>02</span> / Quick start
           </p>
           <Link href="/docs/installation/">
-            Installation guide <ArrowRight size={17} />
+            Installation guide <ArrowRight size={17} aria-hidden="true" />
           </Link>
         </div>
         <div className="try">

@@ -42,11 +42,14 @@ function matches(index: Section[], query: string) {
 export default function Search() {
   const dialog = useRef<HTMLDialogElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const loading = useRef(false);
   const [index, setIndex] = useState<Section[]>([]);
   const [query, setQuery] = useState("");
   const [failed, setFailed] = useState(false);
   const results = matches(index, query);
   async function load() {
+    if (loading.current) return;
+    loading.current = true;
     setFailed(false);
     try {
       const response = await fetch("/search.json");
@@ -54,6 +57,8 @@ export default function Search() {
       setIndex(await response.json());
     } catch {
       setFailed(true);
+    } finally {
+      loading.current = false;
     }
   }
   useEffect(() => {
@@ -73,6 +78,7 @@ export default function Search() {
   return (
     <>
       <button
+        type="button"
         id="open-search"
         className="search-trigger"
         aria-label="Search documentation"
@@ -83,7 +89,7 @@ export default function Search() {
           if (!index.length) load();
         }}
       >
-        <Lens size={18} />
+        <Lens size={18} aria-hidden="true" />
         <span>Search</span>
         <kbd>Ctrl K</kbd>
       </button>
@@ -117,7 +123,7 @@ export default function Search() {
       >
         <div>
           <div className="flex items-center gap-3 py-2 pl-5 pr-2 border-b border-rules">
-            <Lens size={20} />
+            <Lens size={20} aria-hidden="true" />
             <input
               type="search"
               autoComplete="off"
@@ -129,27 +135,29 @@ export default function Search() {
               className="min-w-0 flex-1 py-2"
             />
             <button
+              type="button"
               className="icon"
               aria-label="Close search"
               onClick={() => dialog.current?.close()}
             >
-              <X size={19} />
+              <X size={19} aria-hidden="true" />
             </button>
           </div>
-          <div className="search-results" key={query}>
-            {failed ? (
+          <div className="search-results">
+            {failed && query.trim() ? (
               <p role="alert">
                 Couldn’t load the index.{" "}
-                <button className="underline" onClick={load}>
+                <button type="button" className="underline" onClick={load}>
                   Retry
                 </button>
               </p>
-            ) : !index.length ? (
+            ) : query.trim() && !index.length ? (
               <p role="status">Loading index…</p>
             ) : !results.length ? (
               <p role="status">
                 No results.{" "}
                 <button
+                  type="button"
                   className="underline"
                   onClick={() => {
                     setQuery("");
@@ -169,7 +177,7 @@ export default function Search() {
                     </strong>
                     {body && <small>{body}</small>}
                   </span>
-                  <ArrowRight size={18} />
+                  <ArrowRight size={18} aria-hidden="true" />
                 </Link>
               ))
             )}

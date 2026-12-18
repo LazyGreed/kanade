@@ -23,7 +23,7 @@ export async function generateMetadata(props: Props) {
   const doc = await current(props);
   return {
     title: doc.title + " — Documentation",
-    description: wiki(doc).sections[0].body.slice(0, 160),
+    description: wiki(doc).sections.find((s) => s.body.trim())?.body.slice(0, 160) ?? "",
   };
 }
 const renderer = unified().use(rehypeReact, {
@@ -66,8 +66,8 @@ export default async function Guide(props: Props) {
   const n = pages.indexOf(doc);
   const prev = pages[n - 1],
     next = pages[n + 1];
-  const sidebar = (
-    <nav aria-label="Guides" className="guides">
+  const renderSidebar = (label: string) => (
+    <nav aria-label={label} className="guides">
       {groups.map((g) => (
         <div key={g.name}>
           <p className="label">{g.name}</p>
@@ -86,12 +86,12 @@ export default async function Guide(props: Props) {
   );
   return (
     <main className="wrap doc-grid" id="main">
-      <aside className="side">{sidebar}</aside>
+      <aside className="side">{renderSidebar("Guides")}</aside>
       <details className="small-side" key={doc.slug}>
         <summary>
-          Documentation <ChevronDown size={17} />
+          Documentation <ChevronDown size={17} aria-hidden="true" />
         </summary>
-        {sidebar}
+        {renderSidebar("Mobile guides")}
       </details>
       <article>
         <div className="label text-cobalt-deep">
@@ -101,7 +101,7 @@ export default async function Guide(props: Props) {
         {toc.length > 1 && (
           <details className="inline-toc" key={doc.slug}>
             <summary>On this page</summary>
-            <nav aria-label="On this page">
+            <nav aria-label="On this page (mobile)">
               {toc.map((i) => (
                 <a key={i.url} href={i.url}>
                   {i.title}
@@ -117,14 +117,14 @@ export default async function Guide(props: Props) {
         <nav className="pager" aria-label="Adjacent guides">
           {prev && (
             <Link href={prev.href} rel="prev">
-              <ArrowLeft size={18} />
+              <ArrowLeft size={18} aria-hidden="true" />
               {prev.title}
             </Link>
           )}
           {next && (
             <Link href={next.href} rel="next" className="ml-auto">
               {next.title}
-              <ArrowRight size={18} />
+              <ArrowRight size={18} aria-hidden="true" />
             </Link>
           )}
         </nav>

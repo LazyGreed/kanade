@@ -34,19 +34,24 @@ function Countdown() {
   }
   return (
     <>
-      <Timer size={19} />
+      <Timer size={19} aria-hidden="true" />
       <span>{format(seconds)}</span>
       <button
+        type="button"
         aria-label={running ? "Pause timer" : "Start timer"}
         onClick={() => {
           if (seconds === 0) reset();
           else setEnd(running ? 0 : Date.now() + seconds * 1000);
         }}
       >
-        {running ? <Pause size={17} fill="currentColor" /> : <Play size={17} fill="currentColor" />}
+        {running ? (
+          <Pause size={17} fill="currentColor" aria-hidden="true" />
+        ) : (
+          <Play size={17} fill="currentColor" aria-hidden="true" />
+        )}
       </button>
-      <button aria-label="Reset timer" onClick={reset}>
-        <RotateCcw size={18} />
+      <button type="button" aria-label="Reset timer" onClick={reset}>
+        <RotateCcw size={18} aria-hidden="true" />
       </button>
     </>
   );
@@ -76,25 +81,31 @@ export default function Preview() {
           {mode === "Timer" ? (
             <Countdown />
           ) : (
-            <button aria-label="Preview a 25-minute timer" onClick={() => setMode("Timer")}>
+            <button
+              type="button"
+              aria-label="Preview a 25-minute timer"
+              onClick={() => setMode("Timer")}
+            >
               {mode === "Clock" ? (
                 <>
                   <span>
                     {now ? digits(now.getHours()) + ":" + digits(now.getMinutes()) : "--:--"}
                   </span>
-                  <Wifi size={18} />
-                  <Volume2 size={18} />
-                  <BatteryFull size={22} />
+                  <Wifi size={18} aria-hidden="true" />
+                  <Volume2 size={18} aria-hidden="true" />
+                  <BatteryFull size={22} aria-hidden="true" />
                 </>
               ) : (
                 <>
-                  <CalendarDays size={18} />
+                  <CalendarDays size={18} aria-hidden="true" />
                   <span>
-                    {now?.toLocaleDateString("en", {
-                      weekday: "short",
-                      day: "numeric",
-                      month: "short",
-                    })}
+                    {now
+                      ? now.toLocaleDateString("en", {
+                          weekday: "short",
+                          day: "numeric",
+                          month: "short",
+                        })
+                      : "---, -- ---"}
                   </span>
                 </>
               )}
@@ -108,7 +119,7 @@ export default function Preview() {
         </span>
         <div role="group" aria-label="Island preview">
           {modes.map((m) => (
-            <button key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
+            <button type="button" key={m} aria-pressed={mode === m} onClick={() => setMode(m)}>
               {m}
             </button>
           ))}

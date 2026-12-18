@@ -30,7 +30,8 @@ const routes = new Map(
 function check(path, href) {
   const url = new URL(href, "https://site.invalid" + path);
   const base = "https://github.com/LazyGreed/kanade/blob/main/";
-  if (url.href.startsWith(base)) assert.ok(existsSync("../" + url.href.slice(base.length)), href);
+  if (url.href.startsWith(base))
+    assert.ok(existsSync("../" + url.pathname.slice("/LazyGreed/kanade/blob/main/".length)), href);
   if (url.origin !== "https://site.invalid") return;
   const page = routes.get(url.pathname);
   assert.ok(page, path + " links to missing " + href);
