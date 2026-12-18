@@ -117,67 +117,6 @@ pub(super) fn lock_preview(config: &Config, roles: &Palette) -> Box<dyn Widget> 
     )
 }
 
-#[test]
-fn lock_layout_and_widgets_invalidate_cached_pixels() {
-    let mut cfg = Config {
-        lock_clock_layout: "classic",
-        lock_widgets: "none",
-        ..Default::default()
-    };
-    let mut previous = lock_bitmap(&cfg).unwrap();
-    for (layout, widgets) in [
-        ("stacked", "none"),
-        ("compact", "none"),
-        ("compact", "both"),
-    ] {
-        cfg.lock_clock_layout = layout;
-        cfg.lock_widgets = widgets;
-        let next = lock_bitmap(&cfg).unwrap();
-        assert!(!Arc::ptr_eq(&previous, &next));
-        assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
-        previous = next;
-    }
-    cfg.lock_placement = "right";
-    assert!(!Arc::ptr_eq(&previous, &lock_bitmap(&cfg).unwrap()));
-}
-
-#[test]
-fn lock_preview_reuses_pixels_until_visible_settings_change() {
-    let mut cfg = Config::default();
-    let first = lock_bitmap(&cfg).unwrap();
-    assert!(Arc::ptr_eq(&first, &lock_bitmap(&cfg).unwrap()));
-    let mut previous = first;
-    for mode in [LockMedia::Off, LockMedia::Details, LockMedia::Controls] {
-        cfg.lock_media = mode;
-        let next = lock_bitmap(&cfg).unwrap();
-        assert!(previous.pixels != next.pixels);
-        previous = next;
-    }
-    for (depth, animated, spectrum) in [
-        (true, false, false),
-        (true, true, false),
-        (true, true, true),
-    ] {
-        cfg.lock_depth = depth;
-        cfg.lock_animated = animated;
-        cfg.lock_spectrum = spectrum;
-        let next = lock_bitmap(&cfg).unwrap();
-        assert!(previous.pixels != next.pixels);
-        assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
-        previous = next;
-    }
-    for mode in [
-        LockBackdrop::Wallpaper,
-        LockBackdrop::Dimmed,
-        LockBackdrop::Solid,
-    ] {
-        cfg.lock_backdrop = mode;
-        let next = lock_bitmap(&cfg).unwrap();
-        assert!(previous.pixels != next.pixels);
-        previous = next;
-    }
-}
-
 fn block(x: f32, y: f32, w: f32, h: f32, color: Color) -> Rectangle {
     Rectangle::new()
         .width(w)
@@ -219,26 +158,6 @@ fn landscapes() -> [Arc<Bitmap>; 2] {
             .get_or_insert_with(|| [landscape(Tone::Light), landscape(Tone::Dark)])
             .clone()
     })
-}
-
-#[test]
-fn releasing_previews_drops_cached_pixels_and_allows_reopening() {
-    let cfg = Config::default();
-    let lock = Arc::downgrade(&lock_bitmap(&cfg).unwrap());
-    let pair = landscapes().each_ref().map(Arc::downgrade);
-    assert!(lock.upgrade().is_some());
-    for (cached, current) in pair.iter().zip(landscapes()) {
-        assert!(Arc::ptr_eq(&cached.upgrade().unwrap(), &current));
-    }
-
-    release_previews();
-    assert!(lock.upgrade().is_none());
-    assert!(pair.iter().all(|bitmap| bitmap.upgrade().is_none()));
-    release_previews();
-
-    assert!(lock_bitmap(&cfg).is_some());
-    let [light, dark] = landscapes();
-    assert!(light.pixels != dark.pixels);
 }
 
 #[derive(Default)]
@@ -351,114 +270,6 @@ pub(super) fn transition_preview(settings: &Settings, roles: &Palette) -> Box<dy
     )
 }
 
-#[test]
-fn transition_tracks_duration_replay_choice_and_reduced_motion() {
-    use std::time::Duration;
-    let start = Instant::now();
-    let mut player = Playback::default();
-    let mut choice = Transition {
-        kind: "ripple",
-        duration: Duration::from_millis(600),
-    };
-    assert_eq!(player.frame(choice, start, false), ("ripple", 0.0));
-    let half = start + choice.duration / 2;
-    assert_eq!(player.frame(choice, half, false), ("ripple", 0.5));
-    assert_eq!(player.frame(choice, half, true).1, 1.0);
-    assert_eq!(player.frame(choice, start + choice.duration, false).1, 1.0);
-    player.replay();
-    assert!(player.reverse);
-    assert_eq!(player.frame(choice, start, false).1, 0.0);
-    choice.kind = "outline";
-    assert_eq!(player.frame(choice, half, false), ("outline", 0.0));
-    choice.duration = Duration::ZERO;
-    assert_eq!(player.frame(choice, half, false).1, 1.0);
-}
-
-#[test]
-fn replay_keeps_one_native_effect_for_the_entire_run() {
-    use std::time::Duration;
-    let mut player = Playback::default();
-    let start = Instant::now();
-    for &kind in Transition::KINDS {
-        let choice = Transition {
-            kind,
-            duration: Duration::from_secs(1),
-        };
-        player.replay();
-        let (selected, progress) = player.frame(choice, start, false);
-        assert_eq!(progress, 0.0);
-        assert_ne!(selected, "random");
-        if kind == "random" {
-            assert_ne!(selected, "simple");
-        }
-        assert!(Transition::KINDS.contains(&selected));
-        if kind != "random" {
-            assert_eq!(selected, kind);
-        }
-        assert_eq!(
-            player.frame(choice, start + choice.duration / 2, false),
-            (selected, 0.5)
-        );
-    }
-}
-
-#[test]
-fn chooser_exposes_all_transitions_and_replay() {
-    let setting = crate::config::setting("wallpaper.transition").unwrap();
-    let crate::config::Kind::Choice(options, _) = &setting.kind else {
-        panic!()
-    };
-    assert_eq!(options.names.len(), 14);
-    assert_eq!(options.names, Transition::KINDS);
-    for kind in ["liquid", "ink", "pixelate", "burn", "depth"] {
-        assert!(options.names.contains(&kind));
-    }
-    let mut settings = Settings::default();
-    let roles = Palette::notebook(Tone::Dark);
-    for &kind in options.names {
-        ring::begin();
-        settings.read.transition.kind = kind;
-        let (widget, beside) = control(&settings, setting, &roles);
-        assert!(!beside);
-        assert_eq!(fixed(widget.width()), content());
-        assert!(ring::has_stop("choice wallpaper.transition"));
-        assert!(ring::has_stop("replay wallpaper.transition"));
-    }
-}
-
-#[test]
-fn studio_preview_uses_resolved_corners_and_custom_spacing() {
-    let mut config = Config::default();
-    config.appearance.profile = crate::look::Profile::Studio;
-    config.appearance.shape = Corners::Square;
-    config.appearance.spacing = 80;
-    config.refresh_tone(43_200);
-    let _output = theme::Output::for_test(config.clone());
-    let (radius, _, gap) = finish_metrics(&config.appearance);
-    assert_eq!(radius, 10.0);
-    assert_eq!(radius, theme::panel_radius(48.0));
-    assert_eq!(gap, 19.2);
-    assert_eq!(gap, theme::space::scaled(24.0));
-}
-
-#[test]
-fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
-    let mut a = Config::default().appearance;
-    a.finish = Finish::Paper;
-    a.shape = Corners::Square;
-    assert_eq!(finish_metrics(&a), (0.0, 1.0, 24.0));
-    a.radius = 48;
-    a.opacity = 50;
-    a.spacing = 120;
-    assert_eq!(finish_metrics(&a), (48.0, 0.5, 28.8));
-    a.finish = Finish::Blur;
-    a.blur_enabled = true;
-    let opacity = finish_metrics(&a).1;
-    assert!(opacity == 0.5 || opacity == crate::pane::BLUR_FILL * 0.5);
-    a.high_contrast = true;
-    assert_eq!(finish_metrics(&a), (48.0, 1.0, 28.8));
-}
-
 pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
     let p = Palette::preview(Tone::named(option));
     let mut layers = children![
@@ -487,142 +298,7 @@ pub(super) fn tone_preview(option: &str) -> Box<dyn Widget> {
     Box::new(Stack::new(layers).width(116.0).height(54.0))
 }
 
-#[cfg(test)]
-#[test]
-fn finish_picker_and_live_shell_follow_tone() {
-    use crate::config::{self, Kind};
-    // Installing a live config affects every thread, so isolate this test from the suite.
-    const CHILD: &str = "KANADE_TEST_PAPER_TONE";
-    if std::env::var_os(CHILD).is_none() {
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "settings::view::previews::finish_picker_and_live_shell_follow_tone",
-            ])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
-        return;
-    }
-    let Kind::Choice(options, _) = &config::setting("appearance.finish").unwrap().kind else {
-        panic!()
-    };
-    assert_eq!(humanize(options, options.names[0]), "Mono");
-    let mut cfg = config::Config::default();
-    cfg.appearance.finish = Finish::Paper;
-    for tone in [Tone::Light, Tone::Dark] {
-        cfg.appearance.tone = tone;
-        let preview = finish_preview("paper", &cfg.appearance);
-        assert_eq!(fixed(preview.width()), 116.0);
-        assert_eq!(fixed(preview.height()), 54.0);
-        let expected = crate::appearance::island_roles(Finish::Paper, tone);
-        assert_eq!(expected, Palette::notebook(tone).shell());
-        config::install(cfg.clone());
-        assert_eq!(theme::island(), expected);
-        assert_eq!(theme::pane_rim(), expected.outline);
-        assert_eq!(theme::panel_radius(32.0), 0.0);
-        assert!(theme::contrast(theme::signals().critical, expected.track()) >= 4.5);
-    }
-    check_lock_sample();
-    let overrides = "[output.external.appearance]\nshape='balanced'\nfinish='mono'\naccent='custom'\ncustom_accent='#fe4521'\ntone='dark'".parse::<toml::Table>().unwrap();
-    assert!(config::apply_table(&mut cfg, &overrides).is_empty());
-    cfg.appearance.high_contrast = true;
-    let contrast = "[output.bright.appearance]\nfinish='blur'\ntone='light'"
-        .parse::<toml::Table>()
-        .unwrap();
-    assert!(config::apply_table(&mut cfg, &contrast).is_empty());
-    let mut desktop = cfg.clone();
-    desktop.appearance.opacity = 50;
-    desktop.appearance.blur_enabled = true;
-    config::install(desktop);
-    let active = config::get();
-    assert_eq!(finish_metrics(&active.appearance).1, 1.0);
-    assert_eq!(finish_sample(Finish::Blur, &active.appearance).1, 1.0);
-    config::install(cfg);
-    {
-        let _output = theme::Output::enter("bright");
-        let bright = config::on("bright");
-        assert_eq!(bright.appearance.finish, Finish::Paper);
-        let roles = theme::island();
-        let frame = crate::lock::preview(&bright, &bright.appearance, roles, (640, 800)).unwrap();
-        let plate = roles.surface_container;
-        let at = (671 * 640 + 190) * 4;
-        assert_eq!(
-            &frame.rgba[at..at + 4],
-            &[plate.red(), plate.green(), plate.blue(), 255]
-        );
-    }
-    {
-        let _output = theme::Output::enter("external");
-        assert_eq!(theme::finish(), Finish::Mono);
-        assert_eq!(theme::panel_radius(32.0), 10.0);
-        assert_eq!(theme::body_radius(16.0), 10.0);
-        let roles = theme::island();
-        assert_ne!(roles.primary, roles.on_surface);
-        assert!(theme::contrast(roles.primary, roles.on_primary) >= 7.0);
-        let external = config::on("external");
-        assert_eq!(external.appearance.shape, Corners::Balanced);
-        let frame =
-            crate::lock::preview(&external, &external.appearance, roles, (640, 800)).unwrap();
-        let at = (380 * 640 + 320) * 4;
-        assert_eq!(
-            &frame.rgba[at..at + 3],
-            &[
-                roles.primary.red(),
-                roles.primary.green(),
-                roles.primary.blue()
-            ]
-        );
-    }
-    assert_eq!(theme::finish(), Finish::Paper);
-    assert_eq!(theme::panel_radius(32.0), 0.0);
-    assert_eq!(theme::body_radius(16.0), 16.0);
-}
-
 // Called in the isolated process above because the shell reads its installed appearance.
-#[cfg(test)]
-fn check_lock_sample() {
-    use crate::look::{Accent, Profile};
-    let file = Config {
-        lock_backdrop: LockBackdrop::Solid,
-        ..Default::default()
-    };
-    let mut live = file.clone();
-    live.appearance.profile = Profile::Notebook;
-    live.appearance.finish = Finish::Paper;
-    live.appearance.shape = Corners::Square;
-    live.appearance.tone = Tone::Light;
-    crate::config::install(live.clone());
-    let mut last = lock_bitmap(&file).unwrap();
-    let expected =
-        crate::lock::preview(&live, &live.appearance, theme::island(), (960, 600)).unwrap();
-    assert!(*last.pixels == expected.rgba);
-    let mut changed = |cfg: &Config| {
-        crate::config::install(cfg.clone());
-        let next = lock_bitmap(&file).unwrap();
-        assert!(last.pixels != next.pixels);
-        assert!(Arc::ptr_eq(&next, &lock_bitmap(&file).unwrap()));
-        last = next;
-    };
-    live.appearance.profile = Profile::Custom;
-    live.appearance.shape = Corners::Rounded;
-    changed(&live);
-    live.appearance.shape = Corners::Balanced;
-    changed(&live);
-    for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
-        live.appearance.finish = finish;
-        live.appearance.accent = Accent::Wallpaper;
-        changed(&live);
-        live.appearance.accent = Accent::Custom;
-        for hex in ["#008822", "#880022"] {
-            live.appearance.custom_accent = Some(hex.into());
-            changed(&live);
-            let roles = theme::island();
-            assert!(theme::contrast(roles.primary, roles.on_primary) >= 4.5);
-        }
-    }
-}
 
 fn finish_metrics(a: &Appearance) -> (f32, f32, f32) {
     (
@@ -829,181 +505,10 @@ impl StudioPreview {
     }
 }
 
-#[test]
-fn studio_type_geometry_and_shadow_follow_the_draft() {
-    let mut a = Appearance::default();
-    a.font = Some("Noto Sans".into());
-    a.scale = 150;
-    a.spacing = 120;
-    a.radius = 48;
-    a.finish = Finish::Paper;
-    let preview = StudioPreview::new(&a);
-    assert_eq!(preview.font, "Noto Sans");
-    assert_eq!(preview.scale, 1.5);
-    assert_eq!(preview.radius, 48.0);
-    assert_eq!(preview.gap, theme::space::scaled_for(16.0, &a));
-    assert!(!preview.shadow);
-    a.finish = Finish::Blur;
-    assert!(StudioPreview::new(&a).shadow);
-}
-
-#[test]
-fn studio_gradient_matches_cardinal_pane_directions() {
-    let mut a = Appearance::default();
-    a.surface = Some("#000000".into());
-    a.gradient_end = Some("#333333".into());
-    for (angle, x, y) in [
-        (0, 1.0, 0.0),
-        (90, 0.0, 1.0),
-        (180, -1.0, 0.0),
-        (270, 0.0, -1.0),
-    ] {
-        a.gradient_angle = angle;
-        let values = StudioPreview::new(&a).pane_values(320.0, 96.0);
-        let [dx, dy, _, _] = values[11];
-        assert!(
-            (dx * 320.0 - x).abs() < 1e-6 && (dy * 96.0 - y).abs() < 1e-6,
-            "{angle}°"
-        );
-    }
-}
-
-#[test]
-fn studio_resolves_unsafe_gradient_and_respects_high_contrast() {
-    let mut a = Appearance::default();
-    a.surface = Some("#000000".into());
-    a.foreground = Some("#ffffff".into());
-    a.gradient_end = a.foreground.clone();
-    a.opacity = 50;
-    let preview = StudioPreview::new(&a);
-    assert_ne!(preview.end, Color::from("#ffffff"));
-    assert!(theme::contrast(preview.shell.on_surface, preview.end) >= 4.5);
-    assert_eq!(
-        preview.opacity,
-        crate::pane::fill_opacity(&a, preview.shell)
-    );
-    a.high_contrast = true;
-    let high = StudioPreview::new(&a);
-    assert_eq!(high.end, high.shell.surface);
-    assert_eq!(high.opacity, 1.0);
-    assert_eq!(fixed(high.island(&"x".repeat(80)).width()), content());
-}
-
-#[test]
-fn studio_grain_uses_resolved_strength_and_stops_in_high_contrast() {
-    let mut a = Appearance::default();
-    a.surface = Some("#000000".into());
-    a.foreground = Some("#ffffff".into());
-    a.noise = 100;
-    let scene = StudioPreview::new(&a);
-    let values = scene.pane_values(320.0, 96.0);
-    let effects = theme::pane_effects(&a, scene.shell, scene.opacity).unwrap();
-    assert!(values[11][2] > 0.0);
-    assert!(values[11][2] <= effects.grain);
-    a.high_contrast = true;
-    let high = StudioPreview::new(&a).pane_values(320.0, 96.0);
-    assert_eq!(high[11][2], 0.0);
-    assert_eq!(high[4][3], 1.0);
-}
-
 fn finish_scene(finish: Finish, a: &Appearance) -> StudioPreview {
     let mut candidate = a.clone();
     candidate.finish = finish;
     StudioPreview::new(&candidate)
-}
-
-#[cfg(test)]
-fn finish_sample(finish: Finish, a: &Appearance) -> (theme::ThemeRoles, f32) {
-    let scene = finish_scene(finish, a);
-    (scene.shell, scene.opacity)
-}
-
-#[test]
-fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
-    use crate::look::Accent;
-
-    for (tone, other) in [(Tone::Light, Tone::Dark), (Tone::Dark, Tone::Light)] {
-        let mut cfg = Config::default();
-        cfg.island.motion = Mode::Reduced;
-        cfg.appearance.finish = Finish::Mono;
-        cfg.appearance.tone = other;
-        let _ambient = theme::Output::for_test(cfg.clone());
-        cfg.appearance.tone = tone;
-        cfg.appearance.custom_accent = Some("#fe4521".into());
-        for accent in [Accent::Finish, Accent::Custom] {
-            cfg.appearance.accent = accent;
-            for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
-                let (preview, _) = finish_sample(finish, &cfg.appearance);
-                let mut selected = cfg.clone();
-                selected.appearance.finish = finish;
-                let _output = theme::Output::for_test(selected);
-                assert_eq!(preview, theme::island(), "{finish:?} {tone:?} {accent:?}");
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn finish_preview_radius(finish: Finish, a: &Appearance) -> f32 {
-    finish_scene(finish, a).pane_values(98.0, 30.0)[0][0]
-}
-
-#[test]
-fn display_preview_corners_follow_shape_overrides_and_reset() {
-    let mut config = Config::default();
-    let table = "[appearance]\nshape='rounded'\n[output.external.appearance]\nshape='square'"
-        .parse()
-        .unwrap();
-    assert!(crate::config::apply_table(&mut config, &table).is_empty());
-    let external = config.on("external");
-    for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
-        assert_eq!(finish_preview_radius(finish, &external.appearance), 0.0);
-        assert_eq!(finish_preview_radius(finish, &config.appearance), 15.0);
-    }
-    config.outputs.remove("external");
-    let reset = config.on("external");
-    assert_eq!(finish_preview_radius(Finish::Mono, &reset.appearance), 15.0);
-}
-
-#[test]
-fn finish_cards_use_the_candidate_finish_and_shared_opacity() {
-    let mut cfg = Config::default();
-    cfg.island.motion = Mode::Reduced;
-    let a = &mut cfg.appearance;
-    a.finish = Finish::Mono;
-    a.opacity = 60;
-    a.blur_enabled = true;
-    a.shape = Corners::Finish;
-    for (finish, radius) in [
-        (Finish::Mono, 15.0),
-        (Finish::Paper, 0.0),
-        (Finish::Blur, 15.0),
-    ] {
-        let preview = finish_preview(finish.name(), a);
-        assert_eq!(
-            (fixed(preview.width()), fixed(preview.height())),
-            (116.0, 54.0)
-        );
-        assert_eq!(finish_preview_radius(finish, a), radius);
-        let (roles, alpha) = finish_sample(finish, a);
-        let mut selected = Config::default();
-        selected.island.motion = Mode::Reduced;
-        selected.appearance = a.clone();
-        selected.appearance.finish = finish;
-        let _output = theme::Output::for_test(selected);
-        assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
-    }
-    a.blur_enabled = false;
-    assert_eq!(finish_sample(Finish::Blur, a).1, 0.6);
-    a.opacity = 50;
-    a.tone = Tone::Dark;
-    a.gradient_end = Some("#ffffff".into());
-    a.noise = 100;
-    let (roles, alpha) = finish_sample(Finish::Paper, a);
-    assert!(alpha > 0.5);
-    cfg.appearance.finish = Finish::Paper;
-    let _output = theme::Output::for_test(cfg);
-    assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
 }
 
 pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
@@ -1033,4 +538,502 @@ pub(super) fn finish_preview(option: &str, a: &Appearance) -> Box<dyn Widget> {
         )));
     }
     Box::new(Stack::new(layers).width(116.0).height(54.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_layout_and_widgets_invalidate_cached_pixels() {
+        let mut cfg = Config {
+            lock_clock_layout: "classic",
+            lock_widgets: "none",
+            ..Default::default()
+        };
+        let mut previous = lock_bitmap(&cfg).unwrap();
+        for (layout, widgets) in [
+            ("stacked", "none"),
+            ("compact", "none"),
+            ("compact", "both"),
+        ] {
+            cfg.lock_clock_layout = layout;
+            cfg.lock_widgets = widgets;
+            let next = lock_bitmap(&cfg).unwrap();
+            assert!(!Arc::ptr_eq(&previous, &next));
+            assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
+            previous = next;
+        }
+        cfg.lock_placement = "right";
+        assert!(!Arc::ptr_eq(&previous, &lock_bitmap(&cfg).unwrap()));
+    }
+
+    #[test]
+    fn lock_preview_reuses_pixels_until_visible_settings_change() {
+        let mut cfg = Config::default();
+        let first = lock_bitmap(&cfg).unwrap();
+        assert!(Arc::ptr_eq(&first, &lock_bitmap(&cfg).unwrap()));
+        let mut previous = first;
+        for mode in [LockMedia::Off, LockMedia::Details, LockMedia::Controls] {
+            cfg.lock_media = mode;
+            let next = lock_bitmap(&cfg).unwrap();
+            assert!(previous.pixels != next.pixels);
+            previous = next;
+        }
+        for (depth, animated, spectrum) in [
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            cfg.lock_depth = depth;
+            cfg.lock_animated = animated;
+            cfg.lock_spectrum = spectrum;
+            let next = lock_bitmap(&cfg).unwrap();
+            assert!(previous.pixels != next.pixels);
+            assert!(Arc::ptr_eq(&next, &lock_bitmap(&cfg).unwrap()));
+            previous = next;
+        }
+        for mode in [
+            LockBackdrop::Wallpaper,
+            LockBackdrop::Dimmed,
+            LockBackdrop::Solid,
+        ] {
+            cfg.lock_backdrop = mode;
+            let next = lock_bitmap(&cfg).unwrap();
+            assert!(previous.pixels != next.pixels);
+            previous = next;
+        }
+    }
+
+    #[test]
+    fn releasing_previews_drops_cached_pixels_and_allows_reopening() {
+        let cfg = Config::default();
+        let lock = Arc::downgrade(&lock_bitmap(&cfg).unwrap());
+        let pair = landscapes().each_ref().map(Arc::downgrade);
+        assert!(lock.upgrade().is_some());
+        for (cached, current) in pair.iter().zip(landscapes()) {
+            assert!(Arc::ptr_eq(&cached.upgrade().unwrap(), &current));
+        }
+
+        release_previews();
+        assert!(lock.upgrade().is_none());
+        assert!(pair.iter().all(|bitmap| bitmap.upgrade().is_none()));
+        release_previews();
+
+        assert!(lock_bitmap(&cfg).is_some());
+        let [light, dark] = landscapes();
+        assert!(light.pixels != dark.pixels);
+    }
+
+    #[test]
+    fn transition_tracks_duration_replay_choice_and_reduced_motion() {
+        use std::time::Duration;
+        let start = Instant::now();
+        let mut player = Playback::default();
+        let mut choice = Transition {
+            kind: "ripple",
+            duration: Duration::from_millis(600),
+        };
+        assert_eq!(player.frame(choice, start, false), ("ripple", 0.0));
+        let half = start + choice.duration / 2;
+        assert_eq!(player.frame(choice, half, false), ("ripple", 0.5));
+        assert_eq!(player.frame(choice, half, true).1, 1.0);
+        assert_eq!(player.frame(choice, start + choice.duration, false).1, 1.0);
+        player.replay();
+        assert!(player.reverse);
+        assert_eq!(player.frame(choice, start, false).1, 0.0);
+        choice.kind = "outline";
+        assert_eq!(player.frame(choice, half, false), ("outline", 0.0));
+        choice.duration = Duration::ZERO;
+        assert_eq!(player.frame(choice, half, false).1, 1.0);
+    }
+
+    #[test]
+    fn replay_keeps_one_native_effect_for_the_entire_run() {
+        use std::time::Duration;
+        let mut player = Playback::default();
+        let start = Instant::now();
+        for &kind in Transition::KINDS {
+            let choice = Transition {
+                kind,
+                duration: Duration::from_secs(1),
+            };
+            player.replay();
+            let (selected, progress) = player.frame(choice, start, false);
+            assert_eq!(progress, 0.0);
+            assert_ne!(selected, "random");
+            if kind == "random" {
+                assert_ne!(selected, "simple");
+            }
+            assert!(Transition::KINDS.contains(&selected));
+            if kind != "random" {
+                assert_eq!(selected, kind);
+            }
+            assert_eq!(
+                player.frame(choice, start + choice.duration / 2, false),
+                (selected, 0.5)
+            );
+        }
+    }
+
+    #[test]
+    fn chooser_exposes_all_transitions_and_replay() {
+        let setting = crate::config::setting("wallpaper.transition").unwrap();
+        let crate::config::Kind::Choice(options, _) = &setting.kind else {
+            panic!()
+        };
+        assert_eq!(options.names.len(), 14);
+        assert_eq!(options.names, Transition::KINDS);
+        for kind in ["liquid", "ink", "pixelate", "burn", "depth"] {
+            assert!(options.names.contains(&kind));
+        }
+        let mut settings = Settings::default();
+        let roles = Palette::notebook(Tone::Dark);
+        for &kind in options.names {
+            ring::begin();
+            settings.read.transition.kind = kind;
+            let (widget, beside) = control(&settings, setting, &roles);
+            assert!(!beside);
+            assert_eq!(fixed(widget.width()), content());
+            assert!(ring::has_stop("choice wallpaper.transition"));
+            assert!(ring::has_stop("replay wallpaper.transition"));
+        }
+    }
+
+    #[test]
+    fn studio_preview_uses_resolved_corners_and_custom_spacing() {
+        let mut config = Config::default();
+        config.appearance.profile = crate::look::Profile::Studio;
+        config.appearance.shape = Corners::Square;
+        config.appearance.spacing = 80;
+        config.refresh_tone(43_200);
+        let _output = theme::Output::for_test(config.clone());
+        let (radius, _, gap) = finish_metrics(&config.appearance);
+        assert_eq!(radius, 10.0);
+        assert_eq!(radius, theme::panel_radius(48.0));
+        assert_eq!(gap, 19.2);
+        assert_eq!(gap, theme::space::scaled(24.0));
+    }
+
+    #[test]
+    fn custom_finish_uses_auto_shape_then_explicit_geometry_and_opacity() {
+        let mut a = Config::default().appearance;
+        a.finish = Finish::Paper;
+        a.shape = Corners::Square;
+        assert_eq!(finish_metrics(&a), (0.0, 1.0, 24.0));
+        a.radius = 48;
+        a.opacity = 50;
+        a.spacing = 120;
+        assert_eq!(finish_metrics(&a), (48.0, 0.5, 28.8));
+        a.finish = Finish::Blur;
+        a.blur_enabled = true;
+        let opacity = finish_metrics(&a).1;
+        assert!(opacity == 0.5 || opacity == crate::pane::BLUR_FILL * 0.5);
+        a.high_contrast = true;
+        assert_eq!(finish_metrics(&a), (48.0, 1.0, 28.8));
+    }
+
+    #[test]
+    fn finish_picker_and_live_shell_follow_tone() {
+        use crate::config::{self, Kind};
+        // Installing a live config affects every thread, so isolate this test from the suite.
+        const CHILD: &str = "KANADE_TEST_PAPER_TONE";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "settings::view::previews::finish_picker_and_live_shell_follow_tone",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let Kind::Choice(options, _) = &config::setting("appearance.finish").unwrap().kind else {
+            panic!()
+        };
+        assert_eq!(humanize(options, options.names[0]), "Mono");
+        let mut cfg = config::Config::default();
+        cfg.appearance.finish = Finish::Paper;
+        for tone in [Tone::Light, Tone::Dark] {
+            cfg.appearance.tone = tone;
+            let preview = finish_preview("paper", &cfg.appearance);
+            assert_eq!(fixed(preview.width()), 116.0);
+            assert_eq!(fixed(preview.height()), 54.0);
+            let expected = crate::appearance::island_roles(Finish::Paper, tone);
+            assert_eq!(expected, Palette::notebook(tone).shell());
+            config::install(cfg.clone());
+            assert_eq!(theme::island(), expected);
+            assert_eq!(theme::pane_rim(), expected.outline);
+            assert_eq!(theme::panel_radius(32.0), 0.0);
+            assert!(theme::contrast(theme::signals().critical, expected.track()) >= 4.5);
+        }
+        check_lock_sample();
+        let overrides = "[output.external.appearance]\nshape='balanced'\nfinish='mono'\naccent='custom'\ncustom_accent='#fe4521'\ntone='dark'".parse::<toml::Table>().unwrap();
+        assert!(config::apply_table(&mut cfg, &overrides).is_empty());
+        cfg.appearance.high_contrast = true;
+        let contrast = "[output.bright.appearance]\nfinish='blur'\ntone='light'"
+            .parse::<toml::Table>()
+            .unwrap();
+        assert!(config::apply_table(&mut cfg, &contrast).is_empty());
+        let mut desktop = cfg.clone();
+        desktop.appearance.opacity = 50;
+        desktop.appearance.blur_enabled = true;
+        config::install(desktop);
+        let active = config::get();
+        assert_eq!(finish_metrics(&active.appearance).1, 1.0);
+        assert_eq!(finish_sample(Finish::Blur, &active.appearance).1, 1.0);
+        config::install(cfg);
+        {
+            let _output = theme::Output::enter("bright");
+            let bright = config::on("bright");
+            assert_eq!(bright.appearance.finish, Finish::Paper);
+            let roles = theme::island();
+            let frame =
+                crate::lock::preview(&bright, &bright.appearance, roles, (640, 800)).unwrap();
+            let plate = roles.surface_container;
+            let at = (671 * 640 + 190) * 4;
+            assert_eq!(
+                &frame.rgba[at..at + 4],
+                &[plate.red(), plate.green(), plate.blue(), 255]
+            );
+        }
+        {
+            let _output = theme::Output::enter("external");
+            assert_eq!(theme::finish(), Finish::Mono);
+            assert_eq!(theme::panel_radius(32.0), 10.0);
+            assert_eq!(theme::body_radius(16.0), 10.0);
+            let roles = theme::island();
+            assert_ne!(roles.primary, roles.on_surface);
+            assert!(theme::contrast(roles.primary, roles.on_primary) >= 7.0);
+            let external = config::on("external");
+            assert_eq!(external.appearance.shape, Corners::Balanced);
+            let frame =
+                crate::lock::preview(&external, &external.appearance, roles, (640, 800)).unwrap();
+            let at = (380 * 640 + 320) * 4;
+            assert_eq!(
+                &frame.rgba[at..at + 3],
+                &[
+                    roles.primary.red(),
+                    roles.primary.green(),
+                    roles.primary.blue()
+                ]
+            );
+        }
+        assert_eq!(theme::finish(), Finish::Paper);
+        assert_eq!(theme::panel_radius(32.0), 0.0);
+        assert_eq!(theme::body_radius(16.0), 16.0);
+    }
+
+    fn check_lock_sample() {
+        use crate::look::{Accent, Profile};
+        let file = Config {
+            lock_backdrop: LockBackdrop::Solid,
+            ..Default::default()
+        };
+        let mut live = file.clone();
+        live.appearance.profile = Profile::Notebook;
+        live.appearance.finish = Finish::Paper;
+        live.appearance.shape = Corners::Square;
+        live.appearance.tone = Tone::Light;
+        crate::config::install(live.clone());
+        let mut last = lock_bitmap(&file).unwrap();
+        let expected =
+            crate::lock::preview(&live, &live.appearance, theme::island(), (960, 600)).unwrap();
+        assert!(*last.pixels == expected.rgba);
+        let mut changed = |cfg: &Config| {
+            crate::config::install(cfg.clone());
+            let next = lock_bitmap(&file).unwrap();
+            assert!(last.pixels != next.pixels);
+            assert!(Arc::ptr_eq(&next, &lock_bitmap(&file).unwrap()));
+            last = next;
+        };
+        live.appearance.profile = Profile::Custom;
+        live.appearance.shape = Corners::Rounded;
+        changed(&live);
+        live.appearance.shape = Corners::Balanced;
+        changed(&live);
+        for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
+            live.appearance.finish = finish;
+            live.appearance.accent = Accent::Wallpaper;
+            changed(&live);
+            live.appearance.accent = Accent::Custom;
+            for hex in ["#008822", "#880022"] {
+                live.appearance.custom_accent = Some(hex.into());
+                changed(&live);
+                let roles = theme::island();
+                assert!(theme::contrast(roles.primary, roles.on_primary) >= 4.5);
+            }
+        }
+    }
+
+    #[test]
+    fn studio_type_geometry_and_shadow_follow_the_draft() {
+        let mut a = Appearance::default();
+        a.font = Some("Noto Sans".into());
+        a.scale = 150;
+        a.spacing = 120;
+        a.radius = 48;
+        a.finish = Finish::Paper;
+        let preview = StudioPreview::new(&a);
+        assert_eq!(preview.font, "Noto Sans");
+        assert_eq!(preview.scale, 1.5);
+        assert_eq!(preview.radius, 48.0);
+        assert_eq!(preview.gap, theme::space::scaled_for(16.0, &a));
+        assert!(!preview.shadow);
+        a.finish = Finish::Blur;
+        assert!(StudioPreview::new(&a).shadow);
+    }
+
+    #[test]
+    fn studio_gradient_matches_cardinal_pane_directions() {
+        let mut a = Appearance::default();
+        a.surface = Some("#000000".into());
+        a.gradient_end = Some("#333333".into());
+        for (angle, x, y) in [
+            (0, 1.0, 0.0),
+            (90, 0.0, 1.0),
+            (180, -1.0, 0.0),
+            (270, 0.0, -1.0),
+        ] {
+            a.gradient_angle = angle;
+            let values = StudioPreview::new(&a).pane_values(320.0, 96.0);
+            let [dx, dy, _, _] = values[11];
+            assert!(
+                (dx * 320.0 - x).abs() < 1e-6 && (dy * 96.0 - y).abs() < 1e-6,
+                "{angle}°"
+            );
+        }
+    }
+
+    #[test]
+    fn studio_resolves_unsafe_gradient_and_respects_high_contrast() {
+        let mut a = Appearance::default();
+        a.surface = Some("#000000".into());
+        a.foreground = Some("#ffffff".into());
+        a.gradient_end = a.foreground.clone();
+        a.opacity = 50;
+        let preview = StudioPreview::new(&a);
+        assert_ne!(preview.end, Color::from("#ffffff"));
+        assert!(theme::contrast(preview.shell.on_surface, preview.end) >= 4.5);
+        assert_eq!(
+            preview.opacity,
+            crate::pane::fill_opacity(&a, preview.shell)
+        );
+        a.high_contrast = true;
+        let high = StudioPreview::new(&a);
+        assert_eq!(high.end, high.shell.surface);
+        assert_eq!(high.opacity, 1.0);
+        assert_eq!(fixed(high.island(&"x".repeat(80)).width()), content());
+    }
+
+    #[test]
+    fn studio_grain_uses_resolved_strength_and_stops_in_high_contrast() {
+        let mut a = Appearance::default();
+        a.surface = Some("#000000".into());
+        a.foreground = Some("#ffffff".into());
+        a.noise = 100;
+        let scene = StudioPreview::new(&a);
+        let values = scene.pane_values(320.0, 96.0);
+        let effects = theme::pane_effects(&a, scene.shell, scene.opacity).unwrap();
+        assert!(values[11][2] > 0.0);
+        assert!(values[11][2] <= effects.grain);
+        a.high_contrast = true;
+        let high = StudioPreview::new(&a).pane_values(320.0, 96.0);
+        assert_eq!(high[11][2], 0.0);
+        assert_eq!(high[4][3], 1.0);
+    }
+
+    fn finish_sample(finish: Finish, a: &Appearance) -> (theme::ThemeRoles, f32) {
+        let scene = finish_scene(finish, a);
+        (scene.shell, scene.opacity)
+    }
+
+    #[test]
+    fn finish_preview_matches_settled_shell_for_requested_tone_and_accent() {
+        use crate::look::Accent;
+
+        for (tone, other) in [(Tone::Light, Tone::Dark), (Tone::Dark, Tone::Light)] {
+            let mut cfg = Config::default();
+            cfg.island.motion = Mode::Reduced;
+            cfg.appearance.finish = Finish::Mono;
+            cfg.appearance.tone = other;
+            let _ambient = theme::Output::for_test(cfg.clone());
+            cfg.appearance.tone = tone;
+            cfg.appearance.custom_accent = Some("#fe4521".into());
+            for accent in [Accent::Finish, Accent::Custom] {
+                cfg.appearance.accent = accent;
+                for finish in [Finish::Mono, Finish::Paper, Finish::Blur] {
+                    let (preview, _) = finish_sample(finish, &cfg.appearance);
+                    let mut selected = cfg.clone();
+                    selected.appearance.finish = finish;
+                    let _output = theme::Output::for_test(selected);
+                    assert_eq!(preview, theme::island(), "{finish:?} {tone:?} {accent:?}");
+                }
+            }
+        }
+    }
+
+    fn finish_preview_radius(finish: Finish, a: &Appearance) -> f32 {
+        finish_scene(finish, a).pane_values(98.0, 30.0)[0][0]
+    }
+
+    #[test]
+    fn display_preview_corners_follow_shape_overrides_and_reset() {
+        let mut config = Config::default();
+        let table = "[appearance]\nshape='rounded'\n[output.external.appearance]\nshape='square'"
+            .parse()
+            .unwrap();
+        assert!(crate::config::apply_table(&mut config, &table).is_empty());
+        let external = config.on("external");
+        for finish in [Finish::Mono, Finish::Blur, Finish::Paper] {
+            assert_eq!(finish_preview_radius(finish, &external.appearance), 0.0);
+            assert_eq!(finish_preview_radius(finish, &config.appearance), 15.0);
+        }
+        config.outputs.remove("external");
+        let reset = config.on("external");
+        assert_eq!(finish_preview_radius(Finish::Mono, &reset.appearance), 15.0);
+    }
+
+    #[test]
+    fn finish_cards_use_the_candidate_finish_and_shared_opacity() {
+        let mut cfg = Config::default();
+        cfg.island.motion = Mode::Reduced;
+        let a = &mut cfg.appearance;
+        a.finish = Finish::Mono;
+        a.opacity = 60;
+        a.blur_enabled = true;
+        a.shape = Corners::Finish;
+        for (finish, radius) in [
+            (Finish::Mono, 15.0),
+            (Finish::Paper, 0.0),
+            (Finish::Blur, 15.0),
+        ] {
+            let preview = finish_preview(finish.name(), a);
+            assert_eq!(
+                (fixed(preview.width()), fixed(preview.height())),
+                (116.0, 54.0)
+            );
+            assert_eq!(finish_preview_radius(finish, a), radius);
+            let (roles, alpha) = finish_sample(finish, a);
+            let mut selected = Config::default();
+            selected.island.motion = Mode::Reduced;
+            selected.appearance = a.clone();
+            selected.appearance.finish = finish;
+            let _output = theme::Output::for_test(selected);
+            assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
+        }
+        a.blur_enabled = false;
+        assert_eq!(finish_sample(Finish::Blur, a).1, 0.6);
+        a.opacity = 50;
+        a.tone = Tone::Dark;
+        a.gradient_end = Some("#ffffff".into());
+        a.noise = 100;
+        let (roles, alpha) = finish_sample(Finish::Paper, a);
+        assert!(alpha > 0.5);
+        cfg.appearance.finish = Finish::Paper;
+        let _output = theme::Output::for_test(cfg);
+        assert_eq!(theme::faded(roles.surface, alpha), crate::pane::body_fill());
+    }
 }

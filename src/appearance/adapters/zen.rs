@@ -192,7 +192,9 @@ pub(super) fn restore_saved_zen_map(
             }
         }
 
-        let saved = profiles.get(&stored_path).expect("path came from state");
+        let Some(saved) = profiles.get(&stored_path) else {
+            continue;
+        };
         match restore_zen_profile(&profile, saved, remove_override) {
             Ok(true) => {
                 profiles.remove(&stored_path);
@@ -341,7 +343,10 @@ pub(super) fn zen_profile_running(profile: &Path) -> bool {
 }
 
 pub(super) fn zen_roots() -> Vec<PathBuf> {
-    let mut roots = vec![config_home().join("zen")];
+    let mut roots: Vec<PathBuf> = config_home()
+        .map(|dir| dir.join("zen"))
+        .into_iter()
+        .collect();
     if let Some(home) = home_dir() {
         roots.push(home.join(".zen"));
     }

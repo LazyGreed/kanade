@@ -1,6 +1,43 @@
 use super::*;
 
-pub(super) fn qt_palette(major: u8, tone: Tone) -> Option<PathBuf> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum QtMajor {
+    Qt5,
+    Qt6,
+}
+
+impl QtMajor {
+    pub(super) const ALL: [Self; 2] = [Self::Qt5, Self::Qt6];
+
+    pub(super) const fn number(self) -> u8 {
+        match self {
+            Self::Qt5 => 5,
+            Self::Qt6 => 6,
+        }
+    }
+
+    pub(super) fn slot(self, state: &mut SyncState) -> &mut Option<SavedQtConfig> {
+        match self {
+            Self::Qt5 => &mut state.qt5ct,
+            Self::Qt6 => &mut state.qt6ct,
+        }
+    }
+
+    pub(super) fn saved(self, state: &SyncState) -> Option<&SavedQtConfig> {
+        match self {
+            Self::Qt5 => state.qt5ct.as_ref(),
+            Self::Qt6 => state.qt6ct.as_ref(),
+        }
+    }
+}
+
+impl std::fmt::Display for QtMajor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.number())
+    }
+}
+
+pub(super) fn qt_palette(major: QtMajor, tone: Tone) -> Option<PathBuf> {
     let file = match tone {
         Tone::Dark => "darker.conf",
         Tone::Light => "simple.conf",
@@ -15,14 +52,17 @@ pub(super) fn qt_palette(major: u8, tone: Tone) -> Option<PathBuf> {
 const QT_STANDARD_DIALOGS: &str = "xdgdesktopportal";
 
 pub(super) fn apply_qt_config(
-    major: u8,
+    major: QtMajor,
     tone: Tone,
     palette: &Path,
     palette_style: Option<&str>,
     icons: &IconThemes,
     state: &mut SyncState,
 ) -> io::Result<()> {
-    let path = config_home().join(format!("qt{major}ct/qt{major}ct.conf"));
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
+    let path = home.join(format!("qt{major}ct/qt{major}ct.conf"));
     apply_qt_config_at(
         &path,
         major,
@@ -38,7 +78,7 @@ pub(super) fn apply_qt_config(
 #[allow(clippy::too_many_arguments)]
 fn apply_qt_config_at(
     path: &Path,
-    major: u8,
+    major: QtMajor,
     tone: Tone,
     palette: &Path,
     palette_style: Option<&str>,
@@ -64,23 +104,26 @@ fn apply_qt_config_at(
     let icon_theme = ini_value(&original, "Appearance", "icon_theme");
     let cursor_theme = ini_value(&original, "Appearance", "cursor_theme");
     let font = ini_value(&original, "General", "font");
-    let mut saved = saved_qt_clone(state, major).unwrap_or_else(|| SavedQtConfig {
-        scheme: SavedValue {
-            before: scheme.clone(),
-            applied: scheme.clone().unwrap_or_else(|| scheme_path.clone()),
-            pending: None,
-        },
-        custom_palette: SavedValue {
-            before: custom.clone(),
-            applied: custom.clone().unwrap_or_else(|| String::from("true")),
-            pending: None,
-        },
-        style: None,
-        standard_dialogs: None,
-        icon_theme: None,
-        cursor_theme: None,
-        font: None,
-    });
+    let mut saved = major
+        .saved(state)
+        .cloned()
+        .unwrap_or_else(|| SavedQtConfig {
+            scheme: SavedValue {
+                before: scheme.clone(),
+                applied: scheme.clone().unwrap_or_else(|| scheme_path.clone()),
+                pending: None,
+            },
+            custom_palette: SavedValue {
+                before: custom.clone(),
+                applied: custom.clone().unwrap_or_else(|| String::from("true")),
+                pending: None,
+            },
+            style: None,
+            standard_dialogs: None,
+            icon_theme: None,
+            cursor_theme: None,
+            font: None,
+        });
     begin_saved_update(&mut saved.scheme, scheme, &scheme_path);
     begin_saved_update(&mut saved.custom_palette, custom, "true");
     let manage_standard_dialogs = matches!(
@@ -154,93 +197,46 @@ fn apply_qt_config_at(
 
     updated = ini_set(&updated, "Appearance", "color_scheme_path", &scheme_path);
     updated = ini_set(&updated, "Appearance", "custom_palette", "true");
-    set_qt_state(state, major, Some(saved));
+    *major.slot(state) = Some(saved);
     save(state).map_err(io::Error::other)?;
 
     if updated != original {
         atomic_write(path, updated.as_bytes())?;
     }
-    let saved = match major {
-        5 => state.qt5ct.as_mut(),
-        6 => state.qt6ct.as_mut(),
-        _ => None,
+    if let Some(saved) = major.slot(state).as_mut() {
+        commit_saved_update(&mut saved.scheme, &scheme_path);
+        commit_saved_update(&mut saved.custom_palette, "true");
+        if let Some(standard_dialogs) = saved.standard_dialogs.as_mut() {
+            commit_saved_update(standard_dialogs, QT_STANDARD_DIALOGS);
+        }
+        if let Some(style) = saved.style.as_mut()
+            && let Some(target) = ini_value(&updated, "Appearance", "style")
+        {
+            commit_saved_update(style, &target);
+        }
+        icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
+        if let Some(font) = saved.font.as_mut() {
+            commit_saved_update(font, font_target);
+        }
     }
-    .expect("Qt state was saved");
-    commit_saved_update(&mut saved.scheme, &scheme_path);
-    commit_saved_update(&mut saved.custom_palette, "true");
-    if let Some(standard_dialogs) = saved.standard_dialogs.as_mut() {
-        commit_saved_update(standard_dialogs, QT_STANDARD_DIALOGS);
-    }
-    if let Some(style) = saved.style.as_mut()
-        && let Some(target) = ini_value(&updated, "Appearance", "style")
-    {
-        commit_saved_update(style, &target);
-    }
-    icons.commit(&mut saved.icon_theme, &mut saved.cursor_theme);
-    commit_saved_update(saved.font.as_mut().expect("Qt font was saved"), font_target);
     save(state).map_err(io::Error::other)
 }
 
-pub(super) fn clone_saved_value(value: &SavedValue) -> SavedValue {
-    SavedValue {
-        before: value.before.clone(),
-        applied: value.applied.clone(),
-        pending: value.pending.clone(),
-    }
-}
-
-pub(super) fn saved_qt_clone(state: &SyncState, major: u8) -> Option<SavedQtConfig> {
-    qt_state(state, major).map(|saved| SavedQtConfig {
-        scheme: SavedValue {
-            before: saved.scheme.before.clone(),
-            applied: saved.scheme.applied.clone(),
-            pending: saved.scheme.pending.clone(),
-        },
-        custom_palette: SavedValue {
-            before: saved.custom_palette.before.clone(),
-            applied: saved.custom_palette.applied.clone(),
-            pending: saved.custom_palette.pending.clone(),
-        },
-        style: saved.style.as_ref().map(|style| SavedValue {
-            before: style.before.clone(),
-            applied: style.applied.clone(),
-            pending: style.pending.clone(),
-        }),
-        standard_dialogs: saved.standard_dialogs.as_ref().map(clone_saved_value),
-        icon_theme: saved.icon_theme.as_ref().map(clone_saved_value),
-        cursor_theme: saved.cursor_theme.as_ref().map(clone_saved_value),
-        font: saved.font.as_ref().map(clone_saved_value),
-    })
-}
-
-pub(super) fn qt_state(state: &SyncState, major: u8) -> Option<&SavedQtConfig> {
-    match major {
-        5 => state.qt5ct.as_ref(),
-        6 => state.qt6ct.as_ref(),
-        _ => None,
-    }
-}
-
-pub(super) fn set_qt_state(state: &mut SyncState, major: u8, saved: Option<SavedQtConfig>) {
-    match major {
-        5 => state.qt5ct = saved,
-        6 => state.qt6ct = saved,
-        _ => {}
-    }
-}
-
-pub(super) fn restore_qt_config(major: u8, state: &mut SyncState) -> io::Result<()> {
-    let path = config_home().join(format!("qt{major}ct/qt{major}ct.conf"));
+pub(super) fn restore_qt_config(major: QtMajor, state: &mut SyncState) -> io::Result<()> {
+    let Some(home) = config_home() else {
+        return Ok(());
+    };
+    let path = home.join(format!("qt{major}ct/qt{major}ct.conf"));
     restore_qt_config_at(&path, major, state, save_state)
 }
 
 fn restore_qt_config_at(
     path: &Path,
-    major: u8,
+    major: QtMajor,
     state: &mut SyncState,
     save: impl Fn(&SyncState) -> Result<(), String>,
 ) -> io::Result<()> {
-    let Some(saved) = saved_qt_clone(state, major) else {
+    let Some(saved) = major.saved(state).cloned() else {
         return Ok(());
     };
     let metadata = match fs::symlink_metadata(path) {
@@ -296,12 +292,14 @@ fn restore_qt_config_at(
 }
 
 // KDE apps read [UiSettings] ColorScheme from their own config, falling back to kdeglobals
-pub(super) fn kdeglobals() -> PathBuf {
-    config_home().join("kdeglobals")
+pub(super) fn kdeglobals() -> Option<PathBuf> {
+    config_home().map(|dir| dir.join("kdeglobals"))
 }
 
 pub(super) fn apply_kde_config(state: &mut SyncState) -> io::Result<()> {
-    let path = kdeglobals();
+    let Some(path) = kdeglobals() else {
+        return Ok(());
+    };
     let original = match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(io::Error::new(
@@ -327,8 +325,9 @@ pub(super) fn apply_kde_config(state: &mut SyncState) -> io::Result<()> {
     if updated != original {
         atomic_write(&path, updated.as_bytes())?;
     }
-    let saved = state.kde_scheme.as_mut().expect("KDE state was saved");
-    commit_saved_update(saved, colors::KDE_SCHEME);
+    if let Some(saved) = state.kde_scheme.as_mut() {
+        commit_saved_update(saved, colors::KDE_SCHEME);
+    }
     save_state(state).map_err(io::Error::other)
 }
 
@@ -336,7 +335,9 @@ pub(super) fn restore_kde_config(state: &mut SyncState) -> io::Result<()> {
     let Some(saved) = &state.kde_scheme else {
         return Ok(());
     };
-    let path = kdeglobals();
+    let Some(path) = kdeglobals() else {
+        return Ok(());
+    };
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(io::Error::new(
@@ -390,9 +391,16 @@ mod tests {
         let icons = IconThemes::default();
         let mut state = SyncState::default();
 
-        apply_qt_config_at(&path, 6, Tone::Dark, &palette, None, &icons, &mut state, |_| {
-            Ok(())
-        })
+        apply_qt_config_at(
+            &path,
+            QtMajor::Qt6,
+            Tone::Dark,
+            &palette,
+            None,
+            &icons,
+            &mut state,
+            |_| Ok(()),
+        )
         .unwrap();
         let after_dark = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -403,7 +411,7 @@ mod tests {
         // Second apply (tone switch) preserves original before=None.
         apply_qt_config_at(
             &path,
-            6,
+            QtMajor::Qt6,
             Tone::Light,
             &palette,
             None,
@@ -418,12 +426,9 @@ mod tests {
             Some("xdgdesktopportal")
         );
 
-        restore_qt_config_at(&path, 6, &mut state, |_| Ok(())).unwrap();
+        restore_qt_config_at(&path, QtMajor::Qt6, &mut state, |_| Ok(())).unwrap();
         let restored = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            ini_value(&restored, "Appearance", "standard_dialogs"),
-            None
-        );
+        assert_eq!(ini_value(&restored, "Appearance", "standard_dialogs"), None);
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -437,9 +442,16 @@ mod tests {
         let icons = IconThemes::default();
         let mut state = SyncState::default();
 
-        apply_qt_config_at(&path, 6, Tone::Dark, &palette, None, &icons, &mut state, |_| {
-            Ok(())
-        })
+        apply_qt_config_at(
+            &path,
+            QtMajor::Qt6,
+            Tone::Dark,
+            &palette,
+            None,
+            &icons,
+            &mut state,
+            |_| Ok(()),
+        )
         .unwrap();
         let applied = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -447,7 +459,7 @@ mod tests {
             Some("xdgdesktopportal")
         );
 
-        restore_qt_config_at(&path, 6, &mut state, |_| Ok(())).unwrap();
+        restore_qt_config_at(&path, QtMajor::Qt6, &mut state, |_| Ok(())).unwrap();
         let restored = fs::read_to_string(&path).unwrap();
         assert_eq!(
             ini_value(&restored, "Appearance", "standard_dialogs").as_deref(),
@@ -466,9 +478,16 @@ mod tests {
         let icons = IconThemes::default();
         let mut state = SyncState::default();
 
-        apply_qt_config_at(&path, 6, Tone::Dark, &palette, None, &icons, &mut state, |_| {
-            Ok(())
-        })
+        apply_qt_config_at(
+            &path,
+            QtMajor::Qt6,
+            Tone::Dark,
+            &palette,
+            None,
+            &icons,
+            &mut state,
+            |_| Ok(()),
+        )
         .unwrap();
         let applied = fs::read_to_string(&path).unwrap();
         assert_eq!(
@@ -477,7 +496,7 @@ mod tests {
         );
         assert!(state.qt6ct.as_ref().unwrap().standard_dialogs.is_none());
 
-        restore_qt_config_at(&path, 6, &mut state, |_| Ok(())).unwrap();
+        restore_qt_config_at(&path, QtMajor::Qt6, &mut state, |_| Ok(())).unwrap();
         let restored = fs::read_to_string(&path).unwrap();
         assert_eq!(
             ini_value(&restored, "Appearance", "standard_dialogs").as_deref(),
@@ -486,9 +505,16 @@ mod tests {
 
         // User switching to gtk3 while sync is active is also preserved on re-apply and restore.
         fs::write(&path, "[Appearance]\ncustom_palette=false\n").unwrap();
-        apply_qt_config_at(&path, 6, Tone::Dark, &palette, None, &icons, &mut state, |_| {
-            Ok(())
-        })
+        apply_qt_config_at(
+            &path,
+            QtMajor::Qt6,
+            Tone::Dark,
+            &palette,
+            None,
+            &icons,
+            &mut state,
+            |_| Ok(()),
+        )
         .unwrap();
         let edited = ini_set(
             &fs::read_to_string(&path).unwrap(),
@@ -499,7 +525,7 @@ mod tests {
         fs::write(&path, edited).unwrap();
         apply_qt_config_at(
             &path,
-            6,
+            QtMajor::Qt6,
             Tone::Light,
             &palette,
             None,
@@ -509,14 +535,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            ini_value(&fs::read_to_string(&path).unwrap(), "Appearance", "standard_dialogs")
-                .as_deref(),
+            ini_value(
+                &fs::read_to_string(&path).unwrap(),
+                "Appearance",
+                "standard_dialogs"
+            )
+            .as_deref(),
             Some("gtk3")
         );
-        restore_qt_config_at(&path, 6, &mut state, |_| Ok(())).unwrap();
+        restore_qt_config_at(&path, QtMajor::Qt6, &mut state, |_| Ok(())).unwrap();
         assert_eq!(
-            ini_value(&fs::read_to_string(&path).unwrap(), "Appearance", "standard_dialogs")
-                .as_deref(),
+            ini_value(
+                &fs::read_to_string(&path).unwrap(),
+                "Appearance",
+                "standard_dialogs"
+            )
+            .as_deref(),
             Some("gtk3")
         );
         fs::remove_dir_all(dir).unwrap();

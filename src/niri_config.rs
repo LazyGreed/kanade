@@ -49,8 +49,7 @@ use backup::{Last, Ring};
 pub use edit::OutputBlock;
 use edit::{Block, Hit};
 pub use edit::{Op, Value};
-#[allow(unused_imports)]
-pub use rules::{PRESETS, RuleInfo, RulePreset, RuleStatus, preset};
+pub use rules::{PRESETS, RuleInfo, RuleStatus, preset};
 
 /// How long `niri validate` may take; it takes about 10 ms.
 const VALIDATE: Duration = Duration::from_secs(10);

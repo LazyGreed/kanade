@@ -35,7 +35,7 @@ fn preset(name: &str) -> config::Largest {
             width: 720,
             height: 440,
         },
-        _ => unreachable!("unknown list size"),
+        _ => config::Largest::default(),
     }
 }
 
@@ -210,8 +210,8 @@ pub(super) fn layout(
         roles,
     ));
     rows.push(designer(size, appearance, roles));
-    let radius = config::setting("appearance.radius").unwrap();
     if !settings.searching()
+        && let Ok(radius) = config::setting("appearance.radius")
         && let Kind::Pixels(range, _) = &radius.kind
     {
         rows.push(Box::new(flow(

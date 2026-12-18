@@ -149,7 +149,9 @@ impl Rules {
         };
         let file = fs::OpenOptions::new()
             .read(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .custom_flags(
+                (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
+            )
             .open(&path);
         if let Err(error) = &file
             && error.kind() == io::ErrorKind::NotFound
@@ -687,6 +689,28 @@ impl WorkflowFile {
         })
     }
 
+    fn lock(path: &std::path::Path) -> io::Result<fs::File> {
+        let dir = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        fs::create_dir_all(dir)?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_else(|| std::borrow::Cow::Borrowed("workflows.toml"));
+        let lock_path = dir.join(format!(".{name}.lock"));
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .mode(0o600)
+            .open(lock_path)?;
+        file.lock()?;
+        Ok(file)
+    }
+
     pub(crate) fn save(
         &self,
         path: &std::path::Path,
@@ -714,7 +738,9 @@ impl WorkflowFile {
                 tables.push(Table::new());
                 tables.len() - 1
             });
-            let table = tables.get_mut(i).unwrap();
+            let table = tables
+                .get_mut(i)
+                .ok_or_else(|| io::Error::other("Rule no longer exists"))?;
             let encode = |action: Action| {
                 let steps: Vec<_> = action
                     .steps()
@@ -753,8 +779,10 @@ impl WorkflowFile {
                 if key == "priority" && priority == "normal" && !table.contains_key(key) {
                     continue;
                 }
-                if let Some(old) = table.get(key).and_then(Item::as_value) {
-                    *item.as_value_mut().unwrap().decor_mut() = old.decor().clone();
+                if let Some(old) = table.get(key).and_then(Item::as_value)
+                    && let Some(new_val) = item.as_value_mut()
+                {
+                    *new_val.decor_mut() = old.decor().clone();
                 }
                 table.insert(key, item);
             }
@@ -765,6 +793,7 @@ impl WorkflowFile {
         }
         let text = doc.to_string();
         let next = Self::parse(text.clone())?;
+        let _lock = Self::lock(path)?;
         let staged = crate::atomic::stage(path, text.as_bytes(), crate::atomic::Mode::Private)?;
         if Self::load(path)?.source != self.source {
             return Err(io::Error::other(
@@ -1145,6 +1174,32 @@ mod tests {
         std::os::unix::fs::symlink(&path, &link).unwrap();
         assert!(WorkflowFile::load(&link).is_err());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn read_contexts_rejects_symlink_with_nofollow() {
+        let dir = env::temp_dir().join(format!("kanade-contexts-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.toml");
+        let link = dir.join("contexts.toml");
+        fs::write(
+            &real,
+            "[battery]
+profile = 'glass'
+",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let opened = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                (rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW).bits() as i32,
+            )
+            .open(&link);
+        assert!(opened.is_err());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

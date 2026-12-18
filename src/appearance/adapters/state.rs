@@ -22,7 +22,7 @@ pub(super) struct SyncState {
     pub(super) colors: Option<Scheme>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct SavedValue {
     pub(super) before: Option<String>,
     pub(super) applied: String,
@@ -54,7 +54,7 @@ pub(super) struct SavedGtkConfig {
     pub(super) created: bool,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct SavedQtConfig {
     pub(super) scheme: SavedValue,
     pub(super) custom_palette: SavedValue,
@@ -89,36 +89,56 @@ impl StateLoadError {
 
 pub(super) static WORKER: OnceLock<Option<Sender<Request>>> = OnceLock::new();
 
-pub(super) fn config_home() -> PathBuf {
-    env_path("XDG_CONFIG_HOME")
-        .or_else(|| home_dir().map(|home| home.join(".config")))
-        .unwrap_or_else(|| PathBuf::from(".config"))
+fn resolve_xdg(
+    var: Option<&std::ffi::OsStr>,
+    default: &str,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    var.filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
+        .or_else(|| home.filter(|h| h.is_absolute()).map(|h| h.join(default)))
 }
 
-pub(super) fn state_path() -> PathBuf {
-    state_dir().join("appearance-sync.json")
+pub(super) fn config_home() -> Option<PathBuf> {
+    let home = home_dir();
+    resolve_xdg(
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+        ".config",
+        home.as_deref(),
+    )
 }
 
-pub(crate) fn state_dir() -> PathBuf {
-    env_path("XDG_STATE_HOME")
-        .or_else(|| home_dir().map(|home| home.join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from(".local/state"))
-        .join("kanade")
+pub(super) fn state_path() -> Option<PathBuf> {
+    state_dir().map(|dir| dir.join("appearance-sync.json"))
 }
 
-pub(super) fn data_home() -> PathBuf {
-    env_path("XDG_DATA_HOME")
-        .or_else(|| home_dir().map(|home| home.join(".local/share")))
-        .unwrap_or_else(|| PathBuf::from(".local/share"))
+pub(crate) fn state_dir() -> Option<PathBuf> {
+    let home = home_dir();
+    resolve_xdg(
+        env::var_os("XDG_STATE_HOME").as_deref(),
+        ".local/state",
+        home.as_deref(),
+    )
+    .map(|dir| dir.join("kanade"))
+}
+
+pub(super) fn data_home() -> Option<PathBuf> {
+    let home = home_dir();
+    resolve_xdg(
+        env::var_os("XDG_DATA_HOME").as_deref(),
+        ".local/share",
+        home.as_deref(),
+    )
 }
 
 pub(super) fn data_dirs() -> Vec<PathBuf> {
-    let mut dirs = vec![data_home()];
+    let mut dirs: Vec<PathBuf> = data_home().into_iter().collect();
     let configured = env::var_os("XDG_DATA_DIRS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/usr/local/share:/usr/share"));
     if env::var_os("XDG_DATA_DIRS").is_some() {
-        dirs.extend(env::split_paths(&configured));
+        dirs.extend(env::split_paths(&configured).filter(|dir| dir.is_absolute()));
     } else {
         dirs.extend([
             PathBuf::from("/usr/local/share"),
@@ -140,6 +160,7 @@ pub(super) fn env_path(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 pub(crate) fn home_dir() -> Option<PathBuf> {
@@ -147,7 +168,13 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 }
 
 pub(super) fn load_state() -> Result<SyncState, StateLoadError> {
-    load_state_at(&state_path())
+    let Some(path) = state_path() else {
+        return Err(StateLoadError {
+            kind: io::ErrorKind::NotFound,
+            message: String::from("neither XDG_STATE_HOME nor HOME is an absolute path"),
+        });
+    };
+    load_state_at(&path)
 }
 
 pub(super) fn load_state_at(path: &Path) -> Result<SyncState, StateLoadError> {
@@ -178,7 +205,9 @@ pub(super) fn load_state_at(path: &Path) -> Result<SyncState, StateLoadError> {
 }
 
 pub(super) fn save_state(state: &SyncState) -> Result<(), String> {
-    save_state_at(&state_path(), state)
+    let path = state_path()
+        .ok_or_else(|| String::from("neither XDG_STATE_HOME nor HOME is an absolute path"))?;
+    save_state_at(&path, state)
 }
 
 pub(super) fn save_state_at(path: &Path, state: &SyncState) -> Result<(), String> {
@@ -236,4 +265,42 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub(super) fn take_pending(requests: &Receiver<Request>) -> Option<Request> {
     // The worker folds sync intent and wallpaper updates independently, in queue order.
     requests.try_recv().ok()
+}
+
+#[cfg(test)]
+mod xdg_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn resolve_xdg_rejects_relative_paths_and_missing_home() {
+        assert_eq!(
+            resolve_xdg(Some(OsStr::new("relative/dir")), ".config", None),
+            None
+        );
+        assert_eq!(
+            resolve_xdg(
+                Some(OsStr::new("relative/dir")),
+                ".config",
+                Some(Path::new("relative/home"))
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_xdg(
+                Some(OsStr::new("relative/dir")),
+                ".config",
+                Some(Path::new("/home/user"))
+            ),
+            Some(PathBuf::from("/home/user/.config"))
+        );
+        assert_eq!(
+            resolve_xdg(
+                Some(OsStr::new("/custom/config")),
+                ".config",
+                Some(Path::new("/home/user"))
+            ),
+            Some(PathBuf::from("/custom/config"))
+        );
+    }
 }

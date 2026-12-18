@@ -35,12 +35,8 @@ pub(super) fn restore_ini_value_with_sections(
     };
 }
 
-pub(super) fn clear_qt_state(state: &mut SyncState, major: u8) {
-    match major {
-        5 => state.qt5ct = None,
-        6 => state.qt6ct = None,
-        _ => {}
-    }
+pub(super) fn clear_qt_state(state: &mut SyncState, major: QtMajor) {
+    *major.slot(state) = None;
 }
 
 #[derive(Clone, Copy)]

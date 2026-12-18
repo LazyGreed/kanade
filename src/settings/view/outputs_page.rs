@@ -285,29 +285,6 @@ fn preview_label(style: &crate::config::Appearance) -> String {
     )
 }
 
-#[test]
-fn display_preview_follows_overrides_and_reset() {
-    use crate::config::{Config, apply_table};
-
-    let mut config = Config::default();
-    let table = "[appearance]\nfinish='paper'\ntone='light'\nshape='square'\naccent='finish'\n\
-                 [output.external.appearance]\nfinish='mono'\ntone='dark'\naccent='wallpaper'"
-        .parse()
-        .unwrap();
-    assert!(apply_table(&mut config, &table).is_empty());
-    let inherited = preview_label(&config.on("internal").appearance);
-    assert_eq!(
-        inherited,
-        "paper finish, light tone, square shape, finish accent"
-    );
-    assert_eq!(
-        preview_label(&config.on("external").appearance),
-        "mono finish, dark tone, square shape, wallpaper accent"
-    );
-    config.outputs.remove("external");
-    assert_eq!(preview_label(&config.on("external").appearance), inherited);
-}
-
 const PROFILE_FIELDS: [&str; 3] = ["finish", "shape", "accent"];
 
 fn profile_edits(
@@ -407,59 +384,6 @@ fn profile_actions(
     flow(actions, content(), 10.0)
 }
 
-#[test]
-fn display_profile_buttons_offer_inheritance_only_for_local_profile_edits() {
-    let mut settings = Settings::default();
-    let _output = theme::Output::for_test(settings.read.clone());
-    let roles = Palette::notebook(settings.read.appearance.tone);
-    for (field, can_reset) in [("tone", false), ("shape", true)] {
-        settings.file = format!(
-            "[output.DP-1.appearance]\n{field}='{}'",
-            if can_reset { "square" } else { "light" }
-        )
-        .parse()
-        .unwrap();
-        ring::begin();
-        let _ = profile_actions("DP-1", &settings.read.appearance, &settings, &roles);
-        for title in ["Studio", "Notebook", "Glass"] {
-            assert!(ring::has_stop(&format!("output DP-1 profile {title}")));
-        }
-        assert_eq!(ring::has_stop("inherit output DP-1 profile"), can_reset);
-    }
-}
-
-#[test]
-fn display_profile_only_changes_three_local_choices() {
-    use crate::config::{Config, apply_table};
-    let mut config = Config::default();
-    let table = "[appearance]\nfinish='paper'\n[output.'DP.1'.appearance]\ntone='light'\ncustom_accent='#aa3344'\nopacity=80".parse().unwrap();
-    assert!(apply_table(&mut config, &table).is_empty());
-    let mut glass = Config::default();
-    glass.appearance.profile = crate::look::Profile::Glass;
-    glass.refresh_tone(0);
-    let edits = profile_edits("DP.1", Some(&glass.appearance));
-    let reset = profile_edits("DP.1", None);
-    assert_eq!(edits.len(), 3);
-    let mut fields = toml::Table::new();
-    for ((path, value), (clear, removed)) in edits.into_iter().zip(reset) {
-        assert_eq!(path, clear);
-        assert_eq!(&path[..3], ["output", "DP.1", "appearance"]);
-        assert!(removed.is_none());
-        fields.insert(path[3].clone(), value.unwrap());
-    }
-    let mut overlay: toml::Table = "[output.'DP.1'.appearance]".parse().unwrap();
-    overlay["output"]["DP.1"]["appearance"] = toml::Value::Table(fields);
-    assert!(apply_table(&mut config, &overlay).is_empty());
-    let display = config.on("DP.1");
-    assert_eq!(
-        preview_label(&display.appearance),
-        "blur finish, light tone, rounded shape, wallpaper accent"
-    );
-    assert_eq!(display.appearance.custom_accent.as_deref(), Some("#aa3344"));
-    assert_eq!(display.appearance.opacity, 80);
-    assert_eq!(config.on("other").appearance.finish.name(), "paper");
-}
-
 fn connected(settings: &Settings, target: &crate::niri_config::OutputId) -> bool {
     settings
         .outputs
@@ -475,52 +399,6 @@ fn output_setting(name: &str, key: &str) -> Option<(&'static crate::config::Sett
     let mut path = vec!["output".into(), name.into()];
     path.extend(key.split('.').map(String::from));
     Some((setting, path))
-}
-
-#[test]
-fn output_controls_keep_connector_literal_and_skip_unsupported_keys() {
-    assert_eq!(
-        output_setting("DP.1", "island.layout").unwrap().1,
-        ["output", "DP.1", "island", "layout"]
-    );
-    assert_eq!(
-        output_setting("DP.1", "appearance.radius").unwrap().1,
-        appearance_path("DP.1", "radius")
-    );
-    assert!(output_setting("DP.1", "unknown").is_none());
-    assert!(output_setting("DP.1", "island.priorities").is_none());
-    for key in ["appearance.motion", "animation.speed", "reduced_motion"] {
-        assert_eq!(
-            output_setting("DP.1", key).is_some(),
-            crate::config::setting(key).unwrap().tail.per_output
-        );
-    }
-}
-
-#[test]
-fn old_display_actions_expire_on_disconnect_or_replacement() {
-    let mut settings = Settings::default();
-    let output = outputs::Output {
-        name: "DP-1".into(),
-        make: None,
-        model: None,
-        serial: Some("123".into()),
-        modes: Vec::new(),
-        current: None,
-        vrr_supported: false,
-        vrr_enabled: false,
-        logical: None,
-    };
-    let target = output.id();
-    settings.outputs.monitors.push(Monitor {
-        output,
-        config: Default::default(),
-    });
-    assert!(connected(&settings, &target));
-    settings.outputs.monitors[0].output.serial = Some("456".into());
-    assert!(!connected(&settings, &target));
-    settings.outputs.monitors.clear();
-    assert!(!connected(&settings, &target));
 }
 
 fn island_sample(name: &str, config: &crate::config::Config, roles: &Palette) -> Box<dyn Widget> {
@@ -591,34 +469,6 @@ fn output_switch(
         _ => None,
     };
     (on, policy)
-}
-
-#[test]
-fn forced_motion_keeps_the_saved_switch_editable() {
-    let path = ["output", "DP.1", "reduced_motion"].map(String::from);
-    let mut settings = Settings {
-        file: "[output.'DP.1']\nreduced_motion = false".parse().unwrap(),
-        config: "[output.'DP.1']\nreduced_motion = true".parse().unwrap(),
-        ..Default::default()
-    };
-    assert_eq!(
-        output_switch(&settings, &path, true),
-        (false, Some("Forced on by policy"))
-    );
-    settings.file = "[output.'DP.1']\nreduced_motion = true".parse().unwrap();
-    assert_eq!(
-        output_switch(&settings, &path, false),
-        (true, Some("Forced off by policy"))
-    );
-    assert_eq!(output_switch(&settings, &path, true), (true, None));
-    settings.file.clear();
-    assert_eq!(
-        output_switch(&settings, &path, false),
-        (true, Some("Forced off by policy"))
-    );
-    settings.config.clear();
-    assert_eq!(output_switch(&settings, &path, true), (true, None));
-    assert_eq!(output_switch(&settings, &path, false), (false, None));
 }
 
 fn appearance(name: &str, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
@@ -1406,19 +1256,6 @@ fn preview_guides(mut layout: Vec<Rect>, index: usize) -> (Option<i32>, Option<i
     outputs::canvas::guides(moving, &layout)
 }
 
-#[test]
-fn preview_guides_skip_stale_indices_and_keep_snapped_edges() {
-    let left = Rect {
-        x: 0,
-        y: 0,
-        width: 100,
-        height: 80,
-    };
-    let right = Rect { x: 100, ..left };
-    assert_eq!(preview_guides(vec![left], 1), (None, None));
-    assert_eq!(preview_guides(vec![left, right], 1), (Some(100), Some(0)));
-}
-
 fn canvas_view(settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     let state = &settings.outputs;
     let canvas_w = content();
@@ -1623,7 +1460,9 @@ fn monitor_box(
     roles: &Palette,
 ) -> Rectangle {
     let output = &monitor.output;
-    let logical = output.logical.unwrap();
+    let Some(logical) = output.logical else {
+        return Rectangle::new().width(0.0).height(0.0);
+    };
 
     let connector = &output.name;
     let label = Text::new(connector.clone())
@@ -1830,4 +1669,172 @@ fn disconnected_view(
         .width(content())
         .gap(HEADING),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_preview_follows_overrides_and_reset() {
+        use crate::config::{Config, apply_table};
+
+        let mut config = Config::default();
+        let table = "[appearance]\nfinish='paper'\ntone='light'\nshape='square'\naccent='finish'\n\
+                     [output.external.appearance]\nfinish='mono'\ntone='dark'\naccent='wallpaper'"
+            .parse()
+            .unwrap();
+        assert!(apply_table(&mut config, &table).is_empty());
+        let inherited = preview_label(&config.on("internal").appearance);
+        assert_eq!(
+            inherited,
+            "paper finish, light tone, square shape, finish accent"
+        );
+        assert_eq!(
+            preview_label(&config.on("external").appearance),
+            "mono finish, dark tone, square shape, wallpaper accent"
+        );
+        config.outputs.remove("external");
+        assert_eq!(preview_label(&config.on("external").appearance), inherited);
+    }
+
+    #[test]
+    fn display_profile_buttons_offer_inheritance_only_for_local_profile_edits() {
+        let mut settings = Settings::default();
+        let _output = theme::Output::for_test(settings.read.clone());
+        let roles = Palette::notebook(settings.read.appearance.tone);
+        for (field, can_reset) in [("tone", false), ("shape", true)] {
+            settings.file = format!(
+                "[output.DP-1.appearance]\n{field}='{}'",
+                if can_reset { "square" } else { "light" }
+            )
+            .parse()
+            .unwrap();
+            ring::begin();
+            let _ = profile_actions("DP-1", &settings.read.appearance, &settings, &roles);
+            for title in ["Studio", "Notebook", "Glass"] {
+                assert!(ring::has_stop(&format!("output DP-1 profile {title}")));
+            }
+            assert_eq!(ring::has_stop("inherit output DP-1 profile"), can_reset);
+        }
+    }
+
+    #[test]
+    fn display_profile_only_changes_three_local_choices() {
+        use crate::config::{Config, apply_table};
+        let mut config = Config::default();
+        let table = "[appearance]\nfinish='paper'\n[output.'DP.1'.appearance]\ntone='light'\ncustom_accent='#aa3344'\nopacity=80".parse().unwrap();
+        assert!(apply_table(&mut config, &table).is_empty());
+        let mut glass = Config::default();
+        glass.appearance.profile = crate::look::Profile::Glass;
+        glass.refresh_tone(0);
+        let edits = profile_edits("DP.1", Some(&glass.appearance));
+        let reset = profile_edits("DP.1", None);
+        assert_eq!(edits.len(), 3);
+        let mut fields = toml::Table::new();
+        for ((path, value), (clear, removed)) in edits.into_iter().zip(reset) {
+            assert_eq!(path, clear);
+            assert_eq!(&path[..3], ["output", "DP.1", "appearance"]);
+            assert!(removed.is_none());
+            fields.insert(path[3].clone(), value.unwrap());
+        }
+        let mut overlay: toml::Table = "[output.'DP.1'.appearance]".parse().unwrap();
+        overlay["output"]["DP.1"]["appearance"] = toml::Value::Table(fields);
+        assert!(apply_table(&mut config, &overlay).is_empty());
+        let display = config.on("DP.1");
+        assert_eq!(
+            preview_label(&display.appearance),
+            "blur finish, light tone, rounded shape, wallpaper accent"
+        );
+        assert_eq!(display.appearance.custom_accent.as_deref(), Some("#aa3344"));
+        assert_eq!(display.appearance.opacity, 80);
+        assert_eq!(config.on("other").appearance.finish.name(), "paper");
+    }
+
+    #[test]
+    fn output_controls_keep_connector_literal_and_skip_unsupported_keys() {
+        assert_eq!(
+            output_setting("DP.1", "island.layout").unwrap().1,
+            ["output", "DP.1", "island", "layout"]
+        );
+        assert_eq!(
+            output_setting("DP.1", "appearance.radius").unwrap().1,
+            appearance_path("DP.1", "radius")
+        );
+        assert!(output_setting("DP.1", "unknown").is_none());
+        assert!(output_setting("DP.1", "island.priorities").is_none());
+        for key in ["appearance.motion", "animation.speed", "reduced_motion"] {
+            assert_eq!(
+                output_setting("DP.1", key).is_some(),
+                crate::config::setting(key).unwrap().tail.per_output
+            );
+        }
+    }
+
+    #[test]
+    fn old_display_actions_expire_on_disconnect_or_replacement() {
+        let mut settings = Settings::default();
+        let output = outputs::Output {
+            name: "DP-1".into(),
+            make: None,
+            model: None,
+            serial: Some("123".into()),
+            modes: Vec::new(),
+            current: None,
+            vrr_supported: false,
+            vrr_enabled: false,
+            logical: None,
+        };
+        let target = output.id();
+        settings.outputs.monitors.push(Monitor {
+            output,
+            config: Default::default(),
+        });
+        assert!(connected(&settings, &target));
+        settings.outputs.monitors[0].output.serial = Some("456".into());
+        assert!(!connected(&settings, &target));
+        settings.outputs.monitors.clear();
+        assert!(!connected(&settings, &target));
+    }
+
+    #[test]
+    fn forced_motion_keeps_the_saved_switch_editable() {
+        let path = ["output", "DP.1", "reduced_motion"].map(String::from);
+        let mut settings = Settings {
+            file: "[output.'DP.1']\nreduced_motion = false".parse().unwrap(),
+            config: "[output.'DP.1']\nreduced_motion = true".parse().unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(
+            output_switch(&settings, &path, true),
+            (false, Some("Forced on by policy"))
+        );
+        settings.file = "[output.'DP.1']\nreduced_motion = true".parse().unwrap();
+        assert_eq!(
+            output_switch(&settings, &path, false),
+            (true, Some("Forced off by policy"))
+        );
+        assert_eq!(output_switch(&settings, &path, true), (true, None));
+        settings.file.clear();
+        assert_eq!(
+            output_switch(&settings, &path, false),
+            (true, Some("Forced off by policy"))
+        );
+        settings.config.clear();
+        assert_eq!(output_switch(&settings, &path, true), (true, None));
+        assert_eq!(output_switch(&settings, &path, false), (false, None));
+    }
+
+    #[test]
+    fn preview_guides_skip_stale_indices_and_keep_snapped_edges() {
+        let left = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 80,
+        };
+        let right = Rect { x: 100, ..left };
+        assert_eq!(preview_guides(vec![left], 1), (None, None));
+        assert_eq!(preview_guides(vec![left, right], 1), (Some(100), Some(0)));
+    }
 }

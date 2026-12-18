@@ -225,14 +225,6 @@ pub(crate) fn section_view(
     Column::new(items).width(content()).gap(scaled(HEADING))
 }
 
-#[test]
-fn lock_search_preview_tracks_visual_controls_only() {
-    assert!(lock_preview_row(&Line::Key("lock.clock_size")));
-    assert!(lock_preview_row(&Line::Key("lock.avatar")));
-    assert!(!lock_preview_row(&Line::Key("lock.pam_service")));
-    assert!(!lock_preview_row(&Line::Key("lock.grace")));
-}
-
 fn lock_preview_row(row: &Line) -> bool {
     matches!(
         row,
@@ -411,16 +403,6 @@ pub(crate) fn flow(items: Vec<Box<dyn Widget>>, width: f32, gap: f32) -> Column 
     Column::new(lines).gap(scaled(6.0))
 }
 
-#[test]
-fn nine_choices_wrap_into_three_rows() {
-    let choices = (0..9)
-        .map(|_| Box::new(Rectangle::new().width(100.0).height(32.0)) as Box<dyn Widget>)
-        .collect();
-    let rows = flow(choices, 304.0, 2.0);
-    assert_eq!(fixed(Widget::width(&rows)), 304.0);
-    assert_eq!(fixed(Widget::height(&rows)), 108.0);
-}
-
 pub(crate) fn row_view(row: &Line, settings: &Settings, roles: &Palette) -> Box<dyn Widget> {
     row_view_detailed(row, None, settings, roles)
 }
@@ -446,7 +428,9 @@ pub(crate) fn row_view_detailed(
 
     match *row {
         Line::Key(key) => {
-            let setting = setting(key).expect("the layout's keys are the schema's");
+            let Some(setting) = setting(key) else {
+                return Box::new(Rectangle::new().width(0.0).height(0.0));
+            };
             let (control, beside) = control(settings, setting, roles);
             let control = match key {
                 "appearance.opacity"
@@ -477,8 +461,9 @@ pub(crate) fn row_view_detailed(
         Line::Umbriel(path) => umbriel_page::row(path, settings, roles),
         Line::UmbrielRule(id) => umbriel_page::rule_row(id, settings, roles),
         Line::Position { edge, align } => {
-            let edge = setting(edge).expect("the layout's keys are the schema's");
-            let align = setting(align).expect("the layout's keys are the schema's");
+            let (Some(edge), Some(align)) = (setting(edge), setting(align)) else {
+                return Box::new(Rectangle::new().width(0.0).height(0.0));
+            };
 
             let (title, description) = match edge.key {
                 "shell.edge" if settings.read.shell.mode == ShellMode::Separate => (
@@ -1773,16 +1758,6 @@ fn switch_pose(on: bool, position: f32, hover: f32, roles: &Palette) -> Rectangl
         )
 }
 
-#[test]
-fn switch_motion_keeps_track_geometry() {
-    let roles = Palette::for_tone(crate::look::Tone::Dark);
-    for position in [0.0, 0.5, 1.0] {
-        let track = switch_pose(true, position, position, &roles);
-        assert_eq!(fixed(Widget::width(&track)), 44.0);
-        assert_eq!(fixed(Widget::height(&track)), 24.0);
-    }
-}
-
 pub(crate) fn option_group(segments: Vec<Box<dyn Widget>>, roles: &Palette) -> Rectangle {
     const INSET: f32 = 2.0;
     let rows = flow(segments, content() - 2.0 * (INSET + HALO), 2.0);
@@ -2040,63 +2015,6 @@ impl Drawing {
             Some(bitmap) => rect.fill(Image::contain_bitmap(bitmap)),
             None => rect,
         }
-    }
-}
-
-#[test]
-fn closing_settings_releases_drawings_and_allows_rebuilding() {
-    let spring = Drawing::Spring {
-        damping: 100,
-        short: false,
-        guide: Color::RED,
-        curve: Color::BLUE,
-    };
-    let cached = Arc::downgrade(&spring.bitmap().unwrap());
-    assert!(cached.upgrade().is_some());
-
-    crate::settings::release_closed();
-    assert!(cached.upgrade().is_none());
-
-    let rebuilt = spring.bitmap().unwrap();
-    assert!(Arc::ptr_eq(&rebuilt, &spring.bitmap().unwrap()));
-}
-
-#[test]
-fn custom_damping_changes_the_preview() {
-    let curve = |damping| {
-        Drawing::Spring {
-            damping,
-            short: false,
-            guide: Color::RED,
-            curve: Color::BLUE,
-        }
-        .bitmap()
-        .unwrap()
-    };
-    assert!(curve(20).pixels != curve(100).pixels);
-}
-
-#[test]
-fn settings_drawings_keep_geometry_and_share_pixels() {
-    let chevron = Drawing::Chevron(Color::RED);
-    let bitmap = chevron.bitmap().unwrap();
-    assert!(Arc::ptr_eq(&bitmap, &chevron.bitmap().unwrap()));
-    assert_eq!((bitmap.width(), bitmap.height()), (28, 28));
-    let pixel = |x: usize, y: usize| &bitmap.pixels[4 * (28 * y + x)..][..4];
-    assert_eq!(pixel(14, 19), &[255, 0, 0, 255]);
-    assert_eq!(pixel(14, 10)[3], 0);
-    for (short, height) in [(true, 60), (false, 112)] {
-        let spring = Drawing::Spring {
-            damping: 100,
-            short,
-            guide: Color::RED,
-            curve: Color::BLUE,
-        }
-        .bitmap()
-        .unwrap();
-        assert_eq!((spring.width(), spring.height()), (192, height));
-        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
-        assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[2] > 0));
     }
 }
 
@@ -2758,5 +2676,95 @@ pub(crate) fn fixed(size: Size) -> f32 {
     match size {
         Size::Fixed(pixels) => pixels,
         Size::Parent => 0.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lock_search_preview_tracks_visual_controls_only() {
+        assert!(lock_preview_row(&Line::Key("lock.clock_size")));
+        assert!(lock_preview_row(&Line::Key("lock.avatar")));
+        assert!(!lock_preview_row(&Line::Key("lock.pam_service")));
+        assert!(!lock_preview_row(&Line::Key("lock.grace")));
+    }
+
+    #[test]
+    fn nine_choices_wrap_into_three_rows() {
+        let choices = (0..9)
+            .map(|_| Box::new(Rectangle::new().width(100.0).height(32.0)) as Box<dyn Widget>)
+            .collect();
+        let rows = flow(choices, 304.0, 2.0);
+        assert_eq!(fixed(Widget::width(&rows)), 304.0);
+        assert_eq!(fixed(Widget::height(&rows)), 108.0);
+    }
+
+    #[test]
+    fn switch_motion_keeps_track_geometry() {
+        let roles = Palette::for_tone(crate::look::Tone::Dark);
+        for position in [0.0, 0.5, 1.0] {
+            let track = switch_pose(true, position, position, &roles);
+            assert_eq!(fixed(Widget::width(&track)), 44.0);
+            assert_eq!(fixed(Widget::height(&track)), 24.0);
+        }
+    }
+
+    #[test]
+    fn closing_settings_releases_drawings_and_allows_rebuilding() {
+        let spring = Drawing::Spring {
+            damping: 100,
+            short: false,
+            guide: Color::RED,
+            curve: Color::BLUE,
+        };
+        let cached = Arc::downgrade(&spring.bitmap().unwrap());
+        assert!(cached.upgrade().is_some());
+
+        crate::settings::release_closed();
+        assert!(cached.upgrade().is_none());
+
+        let rebuilt = spring.bitmap().unwrap();
+        assert!(Arc::ptr_eq(&rebuilt, &spring.bitmap().unwrap()));
+    }
+
+    #[test]
+    fn custom_damping_changes_the_preview() {
+        let curve = |damping| {
+            Drawing::Spring {
+                damping,
+                short: false,
+                guide: Color::RED,
+                curve: Color::BLUE,
+            }
+            .bitmap()
+            .unwrap()
+        };
+        assert!(curve(20).pixels != curve(100).pixels);
+    }
+
+    #[test]
+    fn settings_drawings_keep_geometry_and_share_pixels() {
+        let chevron = Drawing::Chevron(Color::RED);
+        let bitmap = chevron.bitmap().unwrap();
+        assert!(Arc::ptr_eq(&bitmap, &chevron.bitmap().unwrap()));
+        assert_eq!((bitmap.width(), bitmap.height()), (28, 28));
+        let pixel = |x: usize, y: usize| &bitmap.pixels[4 * (28 * y + x)..][..4];
+        assert_eq!(pixel(14, 19), &[255, 0, 0, 255]);
+        assert_eq!(pixel(14, 10)[3], 0);
+        for (short, height) in [(true, 60), (false, 112)] {
+            let spring = Drawing::Spring {
+                damping: 100,
+                short,
+                guide: Color::RED,
+                curve: Color::BLUE,
+            }
+            .bitmap()
+            .unwrap();
+            assert_eq!((spring.width(), spring.height()), (192, height));
+            assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 0));
+            assert!(spring.pixels.as_chunks::<4>().0.iter().any(|p| p[2] > 0));
+        }
     }
 }

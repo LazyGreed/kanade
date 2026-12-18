@@ -581,74 +581,80 @@ pub(super) fn rows(settings: &Settings, roles: &Palette) -> Vec<Box<dyn Widget>>
     ]
 }
 
-#[test]
-fn presets_round_trip_and_reject_damaged_state() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("kanade-studio-presets-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    let path = dir.join("studio.json");
-    assert!(load_presets(&path).unwrap().is_empty());
-    let curves = vec![
-        ("Quiet".into(), Easing::Spring(0.95)),
-        ("Déclic".into(), Easing::Bezier(DEFAULT)),
-    ];
-    write_presets(&path, &curves).unwrap();
-    assert_eq!(load_presets(&path).unwrap(), curves);
-    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
-    for bad in [
-        r#"[["x",{"Spring":0.19}]]"#,
-        r#"[["x",{"Bezier":[0,0,1,1.1]}]]"#,
-        r#"[["x",{"Spring":1}],["x",{"Spring":0.5}]]"#,
-        r#"[[" ",{"Spring":1}]]"#,
-        "[",
-        &format!("[]{}", " ".repeat(MAX_BYTES as usize)),
-    ] {
-        std::fs::write(&path, bad).unwrap();
-        assert!(load_presets(&path).is_err());
-    }
-    std::fs::remove_file(path).unwrap();
-    std::fs::remove_dir(dir).unwrap();
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn full_library_allows_replacement_and_deletion() {
-    let mut curves = Vec::new();
-    let spring = Some(Easing::Spring(0.2));
-    for bad in ["", "two\nlines", "longer than sixteen"] {
-        assert!(change_preset(&mut curves, bad, spring).is_err());
+    #[test]
+    fn presets_round_trip_and_reject_damaged_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir =
+            std::env::temp_dir().join(format!("kanade-studio-presets-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("studio.json");
+        assert!(load_presets(&path).unwrap().is_empty());
+        let curves = vec![
+            ("Quiet".into(), Easing::Spring(0.95)),
+            ("Déclic".into(), Easing::Bezier(DEFAULT)),
+        ];
+        write_presets(&path, &curves).unwrap();
+        assert_eq!(load_presets(&path).unwrap(), curves);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        for bad in [
+            r#"[["x",{"Spring":0.19}]]"#,
+            r#"[["x",{"Bezier":[0,0,1,1.1]}]]"#,
+            r#"[["x",{"Spring":1}],["x",{"Spring":0.5}]]"#,
+            r#"[[" ",{"Spring":1}]]"#,
+            "[",
+            &format!("[]{}", " ".repeat(MAX_BYTES as usize)),
+        ] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(load_presets(&path).is_err());
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
-    assert!(change_preset(&mut curves, "bad", Some(Easing::Spring(f32::NAN))).is_err());
-    for i in 0..MAX_PRESETS {
-        change_preset(&mut curves, &i.to_string(), spring).unwrap();
-    }
-    assert!(change_preset(&mut curves, "extra", spring).is_err());
-    change_preset(&mut curves, "0", Some(Easing::Bezier(DEFAULT))).unwrap();
-    assert_eq!(curves[0].1, Easing::Bezier(DEFAULT));
-    change_preset(&mut curves, "0", None).unwrap();
-    assert_eq!(curves.len(), MAX_PRESETS - 1);
-}
 
-#[test]
-fn handle_drag_stays_on_one_control_and_cancel_restores_the_curve() {
-    let graph = Graph {
-        width: 400.0,
-        easing: Easing::Bezier(DEFAULT),
-        duration: Duration::from_millis(180),
-        ink: Color::BLACK,
-        guide: Color::TRANSPARENT,
-    };
-    let mut state = Studio {
-        handles: DEFAULT,
-        ..Studio::default()
-    };
-    let (x, y) = graph.point(DEFAULT[2], DEFAULT[3]);
-    graph.drag(&mut state, x, y);
-    graph.drag(&mut state, -10.0, HEIGHT + 10.0);
-    assert_eq!(state.handles, [DEFAULT[0], DEFAULT[1], 0.0, 0.0]);
-    Graph::end_drag(&mut state, false);
-    assert_eq!(state.handles, DEFAULT);
-    graph.drag(&mut state, graph.width, HEIGHT);
-    Graph::end_drag(&mut state, true);
-    assert_eq!(state.handles, [1.0, 0.0, DEFAULT[2], DEFAULT[3]]);
-    assert!(state.drag.is_none());
+    #[test]
+    fn full_library_allows_replacement_and_deletion() {
+        let mut curves = Vec::new();
+        let spring = Some(Easing::Spring(0.2));
+        for bad in ["", "two\nlines", "longer than sixteen"] {
+            assert!(change_preset(&mut curves, bad, spring).is_err());
+        }
+        assert!(change_preset(&mut curves, "bad", Some(Easing::Spring(f32::NAN))).is_err());
+        for i in 0..MAX_PRESETS {
+            change_preset(&mut curves, &i.to_string(), spring).unwrap();
+        }
+        assert!(change_preset(&mut curves, "extra", spring).is_err());
+        change_preset(&mut curves, "0", Some(Easing::Bezier(DEFAULT))).unwrap();
+        assert_eq!(curves[0].1, Easing::Bezier(DEFAULT));
+        change_preset(&mut curves, "0", None).unwrap();
+        assert_eq!(curves.len(), MAX_PRESETS - 1);
+    }
+
+    #[test]
+    fn handle_drag_stays_on_one_control_and_cancel_restores_the_curve() {
+        let graph = Graph {
+            width: 400.0,
+            easing: Easing::Bezier(DEFAULT),
+            duration: Duration::from_millis(180),
+            ink: Color::BLACK,
+            guide: Color::TRANSPARENT,
+        };
+        let mut state = Studio {
+            handles: DEFAULT,
+            ..Studio::default()
+        };
+        let (x, y) = graph.point(DEFAULT[2], DEFAULT[3]);
+        graph.drag(&mut state, x, y);
+        graph.drag(&mut state, -10.0, HEIGHT + 10.0);
+        assert_eq!(state.handles, [DEFAULT[0], DEFAULT[1], 0.0, 0.0]);
+        Graph::end_drag(&mut state, false);
+        assert_eq!(state.handles, DEFAULT);
+        graph.drag(&mut state, graph.width, HEIGHT);
+        Graph::end_drag(&mut state, true);
+        assert_eq!(state.handles, [1.0, 0.0, DEFAULT[2], DEFAULT[3]]);
+        assert!(state.drag.is_none());
+    }
 }

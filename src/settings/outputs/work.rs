@@ -897,9 +897,9 @@ fn handle(job: Job) {
 
                     publish();
 
-                    // `edits` was read from the session before `keep`, which returns
-                    // Err when there is no session, so reaching Kept means edits is Some.
-                    let (name, edits) = edits.as_ref().unwrap();
+                    let Some((name, edits)) = edits.as_ref() else {
+                        return;
+                    };
                     let kept = controller(|control| control.resolve_keep_reload(&Real, loaded));
 
                     match kept {
