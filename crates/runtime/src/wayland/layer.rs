@@ -81,13 +81,13 @@ impl LayerShellHandler for WaylandState {
         configure: LayerSurfaceConfigure,
         _: u32,
     ) {
-        let Some(window) = self.window(layer_surface.wl_surface()) else {
+        let Some((window, shm)) = self.window_with_shm(layer_surface.wl_surface()) else {
             return;
         };
 
         let (width, height) = configure.new_size;
 
-        window.resize(width, height);
+        window.resize(width, height, shm);
         self.refresh_cursor(layer_surface.wl_surface());
     }
 
@@ -238,7 +238,9 @@ fn measure_thickness(settings: &Settings) -> i32 {
 
     let reserved = to_pixels(size);
 
-    i32::try_from(reserved).expect("failed to convert reserved space") + outside
+    i32::try_from(reserved)
+        .unwrap_or(i32::MAX)
+        .saturating_add(outside)
 }
 
 #[cfg(test)]

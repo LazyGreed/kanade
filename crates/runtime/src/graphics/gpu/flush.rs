@@ -39,7 +39,6 @@ pub(super) fn release_pool() {
 }
 
 impl Gpu {
-
     // vello always clears what it draws into, so it draws apart and the result is laid on top
     pub(super) fn paint(&mut self, scene: &mut Scene, canvas: &Texture, size: (u32, u32)) {
         // the same place in the frame usually gets the same scene as last frame

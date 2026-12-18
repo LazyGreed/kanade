@@ -15,7 +15,7 @@ use crate::graphics::path::Segment;
 use crate::graphics::renderer::Command;
 use crate::graphics::{Area, BezierPath, Cap, Color, Corners, Gradient, Transform, emoji};
 
-use super::sdf;
+use super::{blend, sdf};
 
 const MAX_GLYPHS: usize = 2048;
 const SMALL_IMAGE_PIXELS: usize = 256 * 256;
@@ -201,7 +201,14 @@ fn area_bounds(
         max_x = max_x.max(cx);
         max_y = max_y.max(cy);
     }
-    DirtyRect::from_clamped(min_x - pad, min_y - pad, max_x + pad, max_y + pad, width, height)
+    DirtyRect::from_clamped(
+        min_x - pad,
+        min_y - pad,
+        max_x + pad,
+        max_y + pad,
+        width,
+        height,
+    )
 }
 
 fn path_bounds(
@@ -242,7 +249,14 @@ fn path_bounds(
     if !min_x.is_finite() {
         return None;
     }
-    DirtyRect::from_clamped(min_x - pad, min_y - pad, max_x + pad, max_y + pad, width, height)
+    DirtyRect::from_clamped(
+        min_x - pad,
+        min_y - pad,
+        max_x + pad,
+        max_y + pad,
+        width,
+        height,
+    )
 }
 
 fn command_bounds(
@@ -301,7 +315,13 @@ fn command_bounds(
             if color.a == 0 {
                 return None;
             }
-            area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)
+            area_bounds(
+                *area,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )
         }
         Command::Border {
             area,
@@ -313,7 +333,13 @@ fn command_bounds(
             if *thickness <= 0.0 || color.a == 0 {
                 return None;
             }
-            area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)
+            area_bounds(
+                *area,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )
         }
         Command::Fill {
             path,
@@ -323,13 +349,23 @@ fn command_bounds(
             if color.a == 0 {
                 return None;
             }
-            path_bounds(path, shift_transform(*transform, offset), 1.0, width, height)
+            path_bounds(
+                path,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )
         }
         Command::Gradient {
+            path, transform, ..
+        } => path_bounds(
             path,
-            transform,
-            ..
-        } => path_bounds(path, shift_transform(*transform, offset), 1.0, width, height),
+            shift_transform(*transform, offset),
+            1.0,
+            width,
+            height,
+        ),
         Command::Stroke {
             path,
             transform,
@@ -341,7 +377,7 @@ fn command_bounds(
                 return None;
             }
             let t = shift_transform(*transform, offset);
-            let pad = (*thickness * transform_scale(t) * 0.5).ceil() + 2.0;
+            let pad = (*thickness * transform_scale(t) * 0.5 * 4.0).ceil() + 2.0;
             path_bounds(path, t, pad, width, height)
         }
         Command::Image {
@@ -383,13 +419,23 @@ fn command_bounds(
             if color.a == 0 {
                 return None;
             }
-            path_bounds(clip, shift_transform(*transform, offset), 1.0, width, height)
+            path_bounds(
+                clip,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )
         }
         Command::Shader {
-            area,
-            transform,
-            ..
-        } => area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height),
+            area, transform, ..
+        } => area_bounds(
+            *area,
+            shift_transform(*transform, offset),
+            1.0,
+            width,
+            height,
+        ),
         Command::Cut {
             path,
             transform,
@@ -398,7 +444,13 @@ fn command_bounds(
             if *strength <= 0.0 {
                 return None;
             }
-            path_bounds(path, shift_transform(*transform, offset), 1.0, width, height)
+            path_bounds(
+                path,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )
         }
         Command::Group { commands, opacity } => {
             if *opacity <= 0.0 {
@@ -412,14 +464,25 @@ fn command_bounds(
             commands,
             ..
         } => {
-            let clip_rect =
-                area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height)?;
+            let clip_rect = area_bounds(
+                *area,
+                shift_transform(*transform, offset),
+                1.0,
+                width,
+                height,
+            )?;
             let child_rect = commands_bounds(commands, width, height, offset)?;
             clip_rect.intersect(child_rect)
         }
         Command::Transition {
             area, transform, ..
-        } => area_bounds(*area, shift_transform(*transform, offset), 1.0, width, height),
+        } => area_bounds(
+            *area,
+            shift_transform(*transform, offset),
+            1.0,
+            width,
+            height,
+        ),
     }
 }
 
@@ -441,9 +504,9 @@ pub(crate) fn commands_bounds(
     acc
 }
 
+#[cfg(test)]
 pub(crate) fn drawn_physical_pixels(commands: &[Command], width: u32, height: u32) -> u64 {
-    commands_bounds(commands, width, height, (0.0, 0.0))
-        .map_or(0, DirtyRect::area_pixels)
+    commands_bounds(commands, width, height, (0.0, 0.0)).map_or(0, DirtyRect::area_pixels)
 }
 
 pub(crate) fn clear_rect(pixmap: &mut Pixmap, rect: DirtyRect) {
@@ -477,7 +540,15 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, offset: (f32, f32)) {
             color,
             x,
             y,
-        } => draw_glyph(pixmap, face, *id, *size, *color, *x - offset.0, *y - offset.1),
+        } => draw_glyph(
+            pixmap,
+            face,
+            *id,
+            *size,
+            *color,
+            *x - offset.0,
+            *y - offset.1,
+        ),
 
         Command::Rectangle {
             area,
@@ -605,7 +676,14 @@ fn paint_command(pixmap: &mut Pixmap, command: &Command, offset: (f32, f32)) {
                 else {
                     return;
                 };
-                sdf::render(kind, pixmap, values, *area, shifted, Some((mx0, my0, &mask)));
+                sdf::render(
+                    kind,
+                    pixmap,
+                    values,
+                    *area,
+                    shifted,
+                    Some((mx0, my0, &mask)),
+                );
             } else {
                 sdf::render(kind, pixmap, values, *area, shifted, None);
             }
@@ -676,10 +754,7 @@ fn build_scoped_path_mask(
     let rect = path_bounds(path, transform, 1.0, width, height)?;
     let skia_path = to_skia_path(path)?;
     let mut mask = Mask::new(rect.width(), rect.height())?;
-    let shifted = skia_transform(shift_transform(
-        transform,
-        (rect.x0 as f32, rect.y0 as f32),
-    ));
+    let shifted = skia_transform(shift_transform(transform, (rect.x0 as f32, rect.y0 as f32)));
     mask.fill_path(&skia_path, FillRule::Winding, true, shifted);
     Some((rect.x0, rect.y0, mask))
 }
@@ -696,10 +771,7 @@ fn build_scoped_area_mask(
     let path = area.trace(radius)?;
     let skia_path = to_skia_path(&path)?;
     let mut mask = Mask::new(rect.width(), rect.height())?;
-    let shifted = skia_transform(shift_transform(
-        transform,
-        (rect.x0 as f32, rect.y0 as f32),
-    ));
+    let shifted = skia_transform(shift_transform(transform, (rect.x0 as f32, rect.y0 as f32)));
     mask.fill_path(&skia_path, FillRule::Winding, true, shifted);
     Some(mask)
 }
@@ -707,7 +779,7 @@ fn build_scoped_area_mask(
 fn apply_mask_in_place(pixmap: &mut Pixmap, mask: &Mask) {
     let data = pixmap.data_mut();
     let mask_data = mask.data();
-    for (px, &m) in data.chunks_exact_mut(4).zip(mask_data) {
+    for (px, &m) in data.as_chunks_mut::<4>().0.iter_mut().zip(mask_data) {
         if m == 255 {
             continue;
         }
@@ -888,7 +960,10 @@ fn draw_gradient(
             anti_alias: true,
             ..Paint::default()
         },
-        None => solid_paint(stops.last().unwrap().1),
+        None => match stops.last() {
+            Some((_, color)) => solid_paint(*color),
+            None => return,
+        },
     };
 
     pixmap.fill_path(
@@ -926,13 +1001,7 @@ fn draw_stroke(
         ..Stroke::default()
     };
     let paint = solid_paint(color);
-    pixmap.stroke_path(
-        &skia_path,
-        &paint,
-        &stroke,
-        skia_transform(transform),
-        None,
-    );
+    pixmap.stroke_path(&skia_path, &paint, &stroke, skia_transform(transform), None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -980,8 +1049,8 @@ fn draw_glyph(
 
     let min_x = dst_x0.max(0);
     let min_y = dst_y0.max(0);
-    let max_x = (dst_x0 + gw).min(pw);
-    let max_y = (dst_y0 + gh).min(ph);
+    let max_x = dst_x0.saturating_add(gw).min(pw);
+    let max_y = dst_y0.saturating_add(gh).min(ph);
     if min_x >= max_x || min_y >= max_y {
         return;
     }
@@ -1014,21 +1083,7 @@ fn draw_glyph(
             let sb = (cb * sa + 127) / 255;
 
             let off = (dst_row + px as usize) * 4;
-            if sa >= 255 {
-                data[off] = sr as u8;
-                data[off + 1] = sg as u8;
-                data[off + 2] = sb as u8;
-                data[off + 3] = 255;
-            } else {
-                let inv_a = 255 - sa;
-                data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
-                data[off + 1] =
-                    (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
-                data[off + 2] =
-                    (sb + (u32::from(data[off + 2]) * inv_a + 127) / 255).min(255) as u8;
-                data[off + 3] =
-                    (sa + (u32::from(data[off + 3]) * inv_a + 127) / 255).min(255) as u8;
-            }
+            blend::source_over_premul(&mut data[off..off + 4], sr, sg, sb, sa);
         }
     }
 }
@@ -1061,12 +1116,14 @@ fn draw_image(
         };
         let src_data = src.data_mut();
         for (dst, px) in src_data
-            .chunks_exact_mut(4)
-            .zip(image.pixels.chunks_exact(4))
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(image.pixels.as_chunks::<4>().0)
         {
             let a = u16::from(px[3]);
             if a == 255 {
-                dst.copy_from_slice(px);
+                *dst = *px;
             } else if a == 0 {
                 dst.fill(0);
             } else {
@@ -1095,7 +1152,14 @@ fn draw_image(
             return;
         };
         let shifted = shift_transform(transform, (rect.x0 as f32, rect.y0 as f32));
-        layer.draw_pixmap(0, 0, src.as_ref(), &paint, skia_transform(shifted), Some(&mask));
+        layer.draw_pixmap(
+            0,
+            0,
+            src.as_ref(),
+            &paint,
+            skia_transform(shifted),
+            Some(&mask),
+        );
         let blit = PixmapPaint {
             opacity: 1.0,
             blend_mode: BlendMode::SourceOver,
@@ -1179,18 +1243,7 @@ fn draw_image(
                 continue;
             }
             let off = (row + px as usize) * 4;
-            if sa >= 255 {
-                dst[off] = sr.min(255) as u8;
-                dst[off + 1] = sg.min(255) as u8;
-                dst[off + 2] = sb.min(255) as u8;
-                dst[off + 3] = 255;
-            } else {
-                let inv_a = 255 - sa;
-                dst[off] = (sr + (u32::from(dst[off]) * inv_a + 127) / 255).min(255) as u8;
-                dst[off + 1] = (sg + (u32::from(dst[off + 1]) * inv_a + 127) / 255).min(255) as u8;
-                dst[off + 2] = (sb + (u32::from(dst[off + 2]) * inv_a + 127) / 255).min(255) as u8;
-                dst[off + 3] = (sa + (u32::from(dst[off + 3]) * inv_a + 127) / 255).min(255) as u8;
-            }
+            blend::source_over_premul(&mut dst[off..off + 4], sr, sg, sb, sa);
         }
     }
 }
@@ -1302,10 +1355,10 @@ fn draw_shadow(
 
     let pw = pixmap.width() as i32;
     let ph = pixmap.height() as i32;
-    let dst_x0 = (min_x.floor() as i32 - pad).max(0);
-    let dst_y0 = (min_y.floor() as i32 - pad).max(0);
-    let dst_x1 = (max_x.ceil() as i32 + pad).min(pw);
-    let dst_y1 = (max_y.ceil() as i32 + pad).min(ph);
+    let dst_x0 = (min_x.floor() as i32).saturating_sub(pad).max(0);
+    let dst_y0 = (min_y.floor() as i32).saturating_sub(pad).max(0);
+    let dst_x1 = (max_x.ceil() as i32).saturating_add(pad).min(pw);
+    let dst_y1 = (max_y.ceil() as i32).saturating_add(pad).min(ph);
     if dst_x0 >= dst_x1 || dst_y0 >= dst_y1 {
         return;
     }
@@ -1348,11 +1401,7 @@ fn draw_shadow(
             let sg = (cg * a * 255.0 + 0.5) as u32;
             let sb = (cb * a * 255.0 + 0.5) as u32;
             let off = (dst_row + px as usize) * 4;
-            let inv_a = 255 - sa.min(255);
-            data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 1] = (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 2] = (sb + (u32::from(data[off + 2]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 3] = (sa + (u32::from(data[off + 3]) * inv_a + 127) / 255).min(255) as u8;
+            blend::source_over_premul(&mut data[off..off + 4], sr, sg, sb, sa);
         }
     }
 }
@@ -1442,11 +1491,7 @@ fn draw_inner_shadow(
             let sg = (cg * a * 255.0 + 0.5) as u32;
             let sb = (cb * a * 255.0 + 0.5) as u32;
             let off = (dst_row + cx0 as usize + lx) * 4;
-            let inv_a = 255 - sa.min(255);
-            data[off] = (sr + (u32::from(data[off]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 1] = (sg + (u32::from(data[off + 1]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 2] = (sb + (u32::from(data[off + 2]) * inv_a + 127) / 255).min(255) as u8;
-            data[off + 3] = (sa + (u32::from(data[off + 3]) * inv_a + 127) / 255).min(255) as u8;
+            blend::source_over_premul(&mut data[off..off + 4], sr, sg, sb, sa);
         }
     }
 }

@@ -202,7 +202,16 @@ mod tests {
         assert_eq!(settled_budget(SETTLED_BYTES), (1, 0));
         assert_eq!(settled_budget(SETTLED_BYTES + 1), (0, SETTLED_BYTES));
         assert_eq!(settled_budget(hd), (0, SETTLED_BYTES));
-        for size in [0, 1, bar, panel, hd, SETTLED_BYTES, SETTLED_BYTES + 1, u64::MAX] {
+        for size in [
+            0,
+            1,
+            bar,
+            panel,
+            hd,
+            SETTLED_BYTES,
+            SETTLED_BYTES + 1,
+            u64::MAX,
+        ] {
             let (count, scratch) = settled_budget(size);
             assert!(count <= 1);
             assert!(count as u64 * size + scratch <= SETTLED_BYTES);

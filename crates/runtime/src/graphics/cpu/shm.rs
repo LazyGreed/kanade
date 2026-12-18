@@ -96,6 +96,7 @@ impl ShmSurface {
             let slot = pool
                 .new_slot(frame_bytes)
                 .map_err(|err| format!("failed to allocate wl_shm slot: {err}"))?;
+            self.pool_bytes = pool.len();
             self.slots.push(SlotState { slot, drawn: None });
             self.slots.len() - 1
         };
@@ -159,13 +160,7 @@ impl ShmSurface {
     }
 }
 
-fn copy_dirty_rect(
-    src: &[u8],
-    dst: &mut [u8],
-    width: usize,
-    rect: DirtyRect,
-    order: PixelOrder,
-) {
+fn copy_dirty_rect(src: &[u8], dst: &mut [u8], width: usize, rect: DirtyRect, order: PixelOrder) {
     let x0 = rect.x0 as usize;
     let x1 = rect.x1 as usize;
     let row_bytes = (x1 - x0) * 4;

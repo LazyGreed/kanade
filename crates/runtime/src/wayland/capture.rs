@@ -230,7 +230,11 @@ impl Grab {
             ));
         };
 
-        if width == 0 || height == 0 || raw.len() < span {
+        if width == 0
+            || height == 0
+            || width.checked_mul(4).is_none_or(|row| stride < row)
+            || raw.len() < span
+        {
             return Err(String::from(
                 "the shared-memory buffer does not hold the frame",
             ));

@@ -417,7 +417,7 @@ impl BufferSizes {
                 .saturating_add(1 << 18)
                 .min(MAX_BIN_DATA_LEN),
         );
-        let tiles = BufferSize::new(screen_tiles.saturating_mul(16).max(1 << 16));
+        let tiles = BufferSize::new(screen_tiles.saturating_mul(16).clamp(1 << 16, 1 << 22));
         let lines = BufferSize::new(1 << 16);
         let seg_counts = BufferSize::new(1 << 16);
         let segments = BufferSize::new(1 << 16);
@@ -540,6 +540,7 @@ mod tests {
         let huge = RenderConfig::new(&layout, u32::MAX, u32::MAX, &peniko::Color::BLACK);
         assert_eq!(huge.buffer_sizes.blend_spill.len(), 1 << 21);
         assert_eq!(huge.buffer_sizes.ptcl.len(), 1 << 22);
+        assert_eq!(huge.buffer_sizes.tiles.len(), 1 << 22);
         assert!(huge.buffer_sizes.tiles.size_in_bytes() > 0);
         assert_eq!(huge.buffer_sizes.ptcl.size_in_bytes(), (1 << 22) * 4);
     }

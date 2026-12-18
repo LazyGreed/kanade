@@ -16,6 +16,8 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1 as wlr_offer,
 };
 
+use crate::unpoisoned::MutexExt;
+
 use super::WaylandState;
 
 pub const LIMIT: usize = 16 << 20;
@@ -441,9 +443,7 @@ pub type Handler = fn(Option<String>, Vec<u8>);
 static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 
 pub fn set_handler(handler: Handler) {
-    if let Ok(mut lock) = HANDLER.lock() {
-        *lock = Some(handler);
-    }
+    *HANDLER.locked() = Some(handler);
 }
 
 pub fn on_selection(handler: Handler) {
@@ -454,7 +454,7 @@ fn send_selection(mime: Option<String>, bytes: Vec<u8>, generation: u64) {
     if SELECTION_SEQ.load(Ordering::SeqCst) != generation {
         return;
     }
-    let handler = HANDLER.lock().ok().and_then(|h| *h);
+    let handler = *HANDLER.locked();
     if let Some(handler) = handler {
         handler(mime, bytes);
     }

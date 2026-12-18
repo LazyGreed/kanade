@@ -1,8 +1,6 @@
 mod cap;
 mod color;
 pub mod continuous;
-// `render_to_pixmap` is used by headless parity tests.
-#[allow(dead_code)]
 pub(crate) mod cpu;
 pub(crate) mod emoji;
 pub mod font;

@@ -226,7 +226,10 @@ mod tests {
         let _ = teardown_device();
         assert!(!is_active());
         assert!(current().is_none());
-        assert!(!teardown_device(), "second teardown with no state is a no-op");
+        assert!(
+            !teardown_device(),
+            "second teardown with no state is a no-op"
+        );
 
         // Lazily creating the instance activates GPU state without requiring a live surface.
         let _first = instance();

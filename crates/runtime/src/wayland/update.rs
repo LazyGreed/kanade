@@ -114,17 +114,11 @@ impl OpenWindow {
     }
 
     fn hide(&mut self) {
-        if let Role::Layer { surface, settings } = &mut self.role {
-            layer::apply(surface, settings);
-        }
-
         // Present a 1x1 transparent frame to clear visual contents without unmapping.
         // Keeping the surface mapped with exclusive zone 0, empty input region, and size 1x1
         // completely avoids Smithay's unmap configure reset race (wrong configure serial).
-        if let Some(mut gpu) = self.gpu.take() {
-            gpu.release_images();
-            crate::graphics::drain();
-            drop(gpu);
+        if let Some(gpu) = self.gpu.take() {
+            let _ = gpu.retire_for_hidden_buffer();
             if matches!(self.clear_to_hidden(), Clear::Skipped) {
                 self.role.commit();
             }
@@ -132,10 +126,12 @@ impl OpenWindow {
             crate::memory::release_visit();
             crate::allocator::trim_heap();
         } else {
+            let had_cpu = self.cpu.is_some();
             if matches!(self.clear_to_hidden(), Clear::Skipped) {
                 self.role.commit();
             }
-            if self.cpu.take().is_some() {
+            self.cpu = None;
+            if had_cpu {
                 crate::allocator::trim_heap();
             }
         }
