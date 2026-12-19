@@ -9,7 +9,7 @@ kanade preset preview morning.toml
 kanade preset import morning.toml
 ```
 
-Export creates a new file and refuses to overwrite an existing one. Omit the filename to print TOML. Keep presets outside the Kanade config directory so the shell won't read them as configuration layers.
+Export creates a new file and refuses to overwrite an existing one. `inspect`, `preview`, and `import` also accept zero-code JSON look packs (`look.json`) and the tri-state `appearance.glass_tint` (`"clear"`, `"default"`, `"tinted"`) setting for `finish = "blur"`. Omit the filename to print TOML. Keep presets outside the Kanade config directory so the shell won't read them as configuration layers.
 
 ## Example `morning.toml`
 

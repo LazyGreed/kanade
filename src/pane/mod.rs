@@ -76,6 +76,7 @@ fn pane_layer(pane: Pane, tray: bool) -> Rectangle {
     let balance = roles.edge_balance();
     values[BODY_ROW + 2][3] = balance;
     if translucent {
+        values[FILL_ROW][3] *= blur::fill(a.glass_tint) / blur::FILL;
         (values[EDGE_ROW], values[DEPTH_ROW]) =
             glass::adapt(values[EDGE_ROW], values[DEPTH_ROW], balance);
     }
@@ -176,7 +177,7 @@ pub fn body_fill() -> Color {
 
 pub(crate) fn fill_opacity(a: &crate::config::Appearance, roles: theme::ThemeRoles) -> f32 {
     let base = if blur::translucent(a) {
-        blur::FILL
+        blur::fill(a.glass_tint)
     } else {
         1.0
     };

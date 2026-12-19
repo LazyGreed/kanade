@@ -956,7 +956,14 @@ fn agenda(
         // an empty day, not a failure or a wait, is marked with the calendar's own glyph
         let mut parts: Vec<Box<dyn Widget>> = Vec::new();
         if pending.is_none() && !partial && previews.is_empty() {
-            parts.push(Box::new(Icon::Calendar.on(24.0, quiet)));
+            let roles = theme::island();
+            parts.push(Box::new(crate::icon::dated_calendar(
+                24.0,
+                day.day(),
+                roles.primary,
+                roles.surface_container,
+                roles.on_surface,
+            )));
         }
         parts.push(Box::new(message));
 
@@ -1485,7 +1492,16 @@ fn state(monitor: &str, title: &str, detail: &str) -> Rectangle {
         .align_child(Center, Center)
         .child(
             Column::new(children![
-                Icon::Calendar.draw(28.0),
+                {
+                    let roles = theme::island();
+                    crate::icon::dated_calendar(
+                        28.0,
+                        clock::today().day(),
+                        roles.primary,
+                        roles.surface_container,
+                        roles.on_surface,
+                    )
+                },
                 Text::new(title)
                     .size(theme::text::BODY)
                     .color(theme::island().on_surface)

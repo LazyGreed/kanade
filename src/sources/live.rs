@@ -82,6 +82,22 @@ const PENDING: Duration = Duration::from_secs(10);
 // what a pending pill says; its key is empty, which no poster's is, so a press of it does nothing
 pub const WORKING: &str = "...";
 
+// Shell-owned Stop pill key and label for guarded (`--stop`) Live Activities (e.g. computer-use
+// agents). Regular `actions` cannot spoof "Stop" because it stays in `RESERVED`.
+pub const STOP_KEY: &str = "stop";
+pub const STOP_LABEL: &str = "Stop";
+
+pub fn stop_action() -> Action {
+    Action {
+        key: String::from(STOP_KEY),
+        label: String::from(STOP_LABEL),
+    }
+}
+
+pub fn is_stop_action(action: &Action) -> bool {
+    action.key == STOP_KEY && action.label == STOP_LABEL
+}
+
 // the labels the shell's own controls carry, which a poster's action never has (compared trimmed,
 // without regard to case), so a pill never passes for one of them
 const RESERVED: [&str; 5] = ["Cancel", "Now", "Dismiss", "Stop", "Confirm"];
@@ -109,6 +125,7 @@ pub enum Request {
     Start {
         id: String,
         title: String,
+        stop_pill: bool,
     },
 
     // in thousandths
@@ -203,9 +220,15 @@ impl Request {
             }
             ["plugin", "v1", "widget", args @ ..] => WidgetRequest::parse(args).map(Self::Widget),
             ["job", args @ ..] => jobs::parse(args),
+            ["start", key, "--stop", words @ ..] => Some(Request::Start {
+                id: id(key)?,
+                title: title(words)?,
+                stop_pill: true,
+            }),
             ["start", key, words @ ..] => Some(Request::Start {
                 id: id(key)?,
                 title: title(words)?,
+                stop_pill: false,
             }),
             ["progress", key, amount] => Some(Request::Progress {
                 id: id(key)?,
@@ -688,6 +711,17 @@ impl Board {
         Ok(post.then(|| self.live[id].job.clone()))
     }
 
+    // Attach the shell-owned Stop pill for `--stop` guarded Live Activities without relaxing
+    // `RESERVED` for regular client `actions`.
+    pub fn attach_stop(&mut self, id: &str, now: Instant) -> Result<Option<Job>, String> {
+        let post = self.alter(id, now, |entry| {
+            entry.pending = None;
+            entry.actions = vec![stop_action()];
+        })?;
+
+        Ok(post.then(|| self.live[id].job.clone()))
+    }
+
     /*
      * the pill `key` of the start `serial` of `id` pressed: queued for its program, the oldest of
      * `MAILBOX` waiting dropped for it, and shown as pending. Nothing for a press of an earlier
@@ -901,8 +935,15 @@ pub fn request(request: Request) -> Result<String, String> {
     let mut board = BOARD.locked();
 
     let (id, job) = match request {
-        Request::Start { id, title } => {
+        Request::Start {
+            id,
+            title,
+            stop_pill,
+        } => {
             let (job, evicted) = board.start(&id, title, now)?;
+            if stop_pill {
+                let _ = board.attach_stop(&id, now);
+            }
 
             // its place taken by a new one of the same share, so no press of its own arrives
             if let Some(oldest) = evicted {
@@ -1771,6 +1812,7 @@ mod tests {
             Some(Request::Start {
                 id: String::from("build"),
                 title: String::from("Building kanade"),
+                stop_pill: false,
             })
         );
         assert_eq!(Request::parse(&["start", "build"]), None);
@@ -2365,5 +2407,40 @@ mod tests {
         ] {
             assert!(crate::gesture::check(verb).is_err(), "{verb}");
         }
+    }
+
+    #[test]
+    fn start_with_stop_flag_attaches_shell_owned_stop_pill() {
+        assert_eq!(
+            Request::parse(&["start", "agent", "--stop", "Computer", "Use"]),
+            Some(Request::Start {
+                id: String::from("agent"),
+                title: String::from("Computer Use"),
+                stop_pill: true,
+            })
+        );
+        assert_eq!(
+            Request::parse(&["start", "build", "Compiling"]),
+            Some(Request::Start {
+                id: String::from("build"),
+                title: String::from("Compiling"),
+                stop_pill: false,
+            })
+        );
+
+        let now = Instant::now();
+        let mut board = Board::default();
+        board
+            .start("agent", String::from("Computer Use"), now)
+            .unwrap();
+        board.attach_stop("agent", now).unwrap();
+        let shown = &board.live["agent"].actions;
+        assert_eq!(shown.len(), 1);
+        assert!(is_stop_action(&shown[0]));
+
+        // Clicking the Stop pill queues STOP_KEY into the mailbox for `kanade activity wait`.
+        let serial = board.live["agent"].job.serial;
+        assert!(board.press("agent", serial, STOP_KEY, now));
+        assert_eq!(board.pressed("agent", now).unwrap(), STOP_KEY);
     }
 }
