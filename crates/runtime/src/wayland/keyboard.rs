@@ -94,6 +94,7 @@ impl KeyboardHandler for WaylandState {
     ) {
         // setting the selection needs the serial of the key that asked for it
         paste::hold_serial(serial);
+        self.record_keyboard_input(serial);
 
         self.deliver(to_key(&event, self.modifiers), self.modifiers);
     }
@@ -215,6 +216,7 @@ impl WaylandState {
         }
 
         self.copy_selection();
+        self.process_activation_requests();
 
         // a service the handler changed wakes its own readers, this window redraws for the rest
         self.request_frame_on(surface);

@@ -7,6 +7,7 @@
 //! The only `unsafe` is glibc's allocator tuning (`allocator.rs`) and
 //! handing the GPU libwayland's surface (`graphics/gpu/target.rs`).
 
+mod activation;
 mod allocator;
 mod animation;
 mod app;
@@ -39,6 +40,7 @@ pub mod service;
 pub mod ui;
 pub mod worker;
 
+pub use activation::request_activation_token;
 pub use allocator::limit as limit_allocator;
 pub use animation::request_frame;
 pub use app::App;

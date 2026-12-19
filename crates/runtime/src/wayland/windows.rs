@@ -258,6 +258,7 @@ impl WaylandState {
     pub fn close(&mut self, surface: &WlSurface) {
         // a window that is gone takes the keyboard with it, whether or not the compositor says so
         self.forget_focus(surface);
+        self.forget_input_surface(surface);
         super::redraw::take_input(surface.id());
 
         // The compositor can close the layer before reporting the output gone.

@@ -82,6 +82,46 @@ pub fn overview() -> bool {
     }
 }
 
+/// The selected compositor's window snapshot, without polling its IPC.
+pub fn windows() -> Vec<super::niri::StripWindow> {
+    use kanade_runtime::service::Service;
+
+    match active() {
+        Compositor::Umbriel => super::umbriel::Umbriel::read().seen.windows.clone(),
+        Compositor::Niri => super::niri::Niri::read().seen.windows.clone(),
+        Compositor::None if workspace_backend().is_some() => {
+            super::niri::Niri::read().seen.windows.clone()
+        }
+        Compositor::None => Vec::new(),
+    }
+}
+
+/// Focus an open window by its compositor handle. IPC may block; call on a worker thread.
+pub fn focus_window(id: u64) -> Result<(), String> {
+    match active() {
+        Compositor::Umbriel => {
+            let Some(hex) = super::umbriel::window_hex(id) else {
+                return Err(format!("umbriel has no window {id}"));
+            };
+            super::umbriel::request_action(&super::umbriel::focus_window_action(&hex))
+        }
+        Compositor::Niri => niri_focus_window(id),
+        Compositor::None if workspace_backend().is_some() => niri_focus_window(id),
+        Compositor::None => Ok(()),
+    }
+}
+
+fn niri_focus_window(id: u64) -> Result<(), String> {
+    let action = format!(r#"{{"Action":{{"FocusWindow":{{"id":{id}}}}}}}"#);
+    match super::niri::act(&action) {
+        Ok(super::niri::Acted::Done) => Ok(()),
+        Ok(super::niri::Acted::Unknown(why)) => {
+            Err(format!("compositor gave no clear answer: {why}"))
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// The selected compositor's focused output snapshot, without polling its IPC or reading the
 /// inactive backend.
 pub fn focused_output() -> Option<String> {
@@ -316,6 +356,15 @@ mod tests {
         assert_eq!(detected(false, true), Compositor::Niri);
         assert_eq!(detected(true, false), Compositor::Umbriel);
         assert_eq!(detected(true, true), Compositor::Umbriel);
+    }
+
+    #[test]
+    fn windows_snapshot_and_focus_window_handle_none_backend() {
+        // Without a live compositor socket, snapshot is empty and focus_window is a no-op.
+        if active() == Compositor::None && workspace_backend().is_none() {
+            assert!(windows().is_empty());
+            assert!(focus_window(42).is_ok());
+        }
     }
 
     #[test]

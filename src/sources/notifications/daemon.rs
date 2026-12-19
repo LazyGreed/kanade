@@ -1,6 +1,7 @@
 //! The notification daemon: Kanade owns `org.freedesktop.Notifications` and
 //! keeps the list, the history, that `notifications` follows.
 
+mod focus;
 mod history;
 mod image_hint;
 mod notification;
@@ -201,6 +202,18 @@ impl Notifications {
         Self::dispatch(id, version, CardAction::Click)
     }
 
+    /// Focus the sending app's already-open window for a banner without a default action,
+    /// leaving the notification in history.
+    pub(crate) fn focus_app_version(id: u32, version: u64) {
+        let target = Self::read()
+            .active()
+            .find(|n| n.id == id && n.version == version)
+            .map(focus::FocusTarget::from_notification);
+        if let Some(target) = target {
+            focus::focus_now(target);
+        }
+    }
+
     pub(crate) fn invoke_version(id: u32, version: u64, key: &str) -> bool {
         Self::dispatch(id, version, CardAction::Invoke(key))
     }
@@ -282,12 +295,20 @@ impl Notifications {
         })
     }
 
-    // the notification itself was clicked: its default action, or a dismiss when it has none
+    // the notification itself was clicked: its default action, or focus + dismiss when it has none
     fn run_click(&mut self, id: u32) {
         if self.list.iter().any(|n| n.id == id && n.has_default) {
             self.run_action(id, server::DEFAULT_ACTION);
         } else {
+            let target = self
+                .list
+                .iter()
+                .find(|n| n.id == id)
+                .map(focus::FocusTarget::from_notification);
             self.close(id, Reason::Dismissed);
+            if let Some(target) = target {
+                focus::focus_now(target);
+            }
         }
     }
 
@@ -324,19 +345,36 @@ impl Notifications {
         true
     }
 
-    // the spec closes a notification once an action ran, unless it asked to stay
+    // the spec closes a notification once an action ran, unless it asked to stay.
+    // Request a Wayland `xdg-activation-v1` token before emitting `ActionInvoked`, then emit
+    // `NotificationClosed` right after so clients never drop the notification before handling it.
     fn run_action(&mut self, id: u32, key: &str) {
         let Some(notification) = self.list.iter().find(|notification| notification.id == id) else {
             return;
         };
 
         let resident = notification.resident;
+        let is_default = key == server::DEFAULT_ACTION;
+        let target = is_default.then(|| focus::FocusTarget::from_notification(notification));
+        let key = key.to_owned();
+        let should_announce_closed = if !resident {
+            self.close_deferred(id)
+        } else {
+            false
+        };
 
-        server::announce_action(id, key);
-
-        if !resident {
-            self.close(id, Reason::Dismissed);
-        }
+        kanade_runtime::request_activation_token(move |token| {
+            if let Some(token) = token.filter(|t| !t.is_empty()) {
+                server::announce_activation_token(id, &token);
+            }
+            server::announce_action(id, &key);
+            if should_announce_closed {
+                server::announce_closed(id, Reason::Dismissed);
+            }
+            if let Some(target) = target {
+                focus::focus_after_action(target);
+            }
+        });
     }
 
     /*
@@ -416,6 +454,27 @@ impl Notifications {
         if before != self.list.len() {
             self.save_history();
         }
+    }
+
+    // Removes the card from local state immediately while letting the caller emit
+    // `NotificationClosed` after `ActivationToken` + `ActionInvoked`.
+    fn close_deferred(&mut self, id: u32) -> bool {
+        let Some(index) = self
+            .list
+            .iter()
+            .position(|notification| notification.id == id)
+        else {
+            return false;
+        };
+
+        if self.snoozed.remove(&id).is_some() {
+            self.save_snoozes();
+        }
+        let closed = self.list.remove(index);
+        image_hint::remove(&closed.image);
+        self.save_history();
+
+        !persistence::local(id)
     }
 
     fn remove(&mut self, id: u32, reason: Reason) {

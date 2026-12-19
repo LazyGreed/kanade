@@ -1,3 +1,4 @@
+mod activation;
 mod capture;
 mod compositor;
 pub(crate) mod data_control;
@@ -60,6 +61,7 @@ use wayland_client::{
     protocol::{wl_keyboard::WlKeyboard, wl_seat::WlSeat, wl_surface::WlSurface},
 };
 use wayland_protocols::wp::single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1;
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 use crate::ipc::IpcHandlers;
@@ -135,6 +137,12 @@ struct WaylandState {
     // idle followed per timeout `idle::watch` asks for, none without the compositor's idle notifier
     idle_notifier: Option<ExtIdleNotifierV1>,
     idle_notifications: Vec<(Duration, ExtIdleNotificationV1)>,
+
+    // xdg-activation-v1 for handing focus permission to apps activated from notifications
+    activation: Option<XdgActivationV1>,
+    last_input: Option<activation::InputOrigin>,
+    pending_activations: HashMap<u64, activation::PendingActivation>,
+    next_activation_id: u64,
 
     // the gpu draws through libwayland's own display, and cursors are set through it
     connection: Connection,
@@ -220,6 +228,7 @@ impl WaylandApp {
         let toplevel_manager = toplevels::bind(&globals, &qh);
 
         let idle_notifier = idle::bind(&globals, &qh);
+        let activation = activation::bind(&globals, &qh);
 
         let data_device_manager = DataDeviceManagerState::bind(&globals, &qh).ok();
         let data_control_manager = if data_control {
@@ -285,6 +294,11 @@ impl WaylandApp {
             idle_notifier,
             idle_notifications: Vec::new(),
 
+            activation,
+            last_input: None,
+            pending_activations: HashMap::new(),
+            next_activation_id: 1,
+
             connection: connection.clone(),
 
             pointer_device: None,
@@ -314,6 +328,7 @@ impl WaylandApp {
         socket::insert(&event_loop.handle(), handlers);
 
         wake::insert(&event_loop.handle());
+        crate::activation::set_active(true);
 
         capture::insert(&event_loop.handle(), capable);
 
@@ -341,6 +356,15 @@ impl WaylandApp {
                 break;
             }
         }
+        crate::activation::set_active(false);
+        runtime.state.drop_pending_activations();
+    }
+}
+
+impl Drop for WaylandRuntime {
+    fn drop(&mut self) {
+        crate::activation::set_active(false);
+        self.state.drop_pending_activations();
     }
 }
 
