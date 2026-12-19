@@ -15,6 +15,7 @@ const KEYS: &[&str] = &[
     "profile",
     "tone",
     "finish",
+    "glass_tint",
     "shape",
     "accent",
     "custom_accent",
@@ -140,8 +141,111 @@ pub(super) fn read(input: impl Read) -> Result<Table, String> {
         .read_to_string(&mut text)
         .map_err(|error| error.to_string())?;
     check_size(&text)?;
+    if text.trim_start().starts_with('{') {
+        return parse_look_json(&text);
+    }
     text.parse::<Table>()
         .map_err(|error| format!("invalid TOML: {}", error.message()))
+}
+
+// Parse a Cutefish-style zero-code JSON look pack (`look.json`) into a validated version-1
+// Kanade preset table. Unknown or non-visual fields are ignored; invalid types fail cleanly.
+fn parse_look_json(text: &str) -> Result<Table, String> {
+    let root: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("invalid JSON look pack: {error}"))?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| String::from("expected a JSON object in look pack"))?;
+
+    let name = obj
+        .get("name")
+        .or_else(|| obj.get("id"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| String::from("look pack missing string 'name'"))?;
+
+    let mut appearance = Table::new();
+
+    // Flat keys matching Kanade's preset vocabulary
+    for key in KEYS {
+        if let Some(val) = obj.get(*key) {
+            if let Some(t) = json_to_toml_scalar(val) {
+                appearance.insert((*key).to_owned(), t);
+            } else {
+                return Err(format!("look pack field '{key}' must be a scalar value"));
+            }
+        }
+    }
+
+    // Optional Cutefish-style nested `colors` and `glass` sections
+    if let Some(colors) = obj.get("colors").and_then(serde_json::Value::as_object) {
+        if let Some(accent) = colors.get("accent").and_then(serde_json::Value::as_str) {
+            appearance
+                .entry("accent".to_owned())
+                .or_insert_with(|| Value::String(String::from("custom")));
+            appearance
+                .entry("custom_accent".to_owned())
+                .or_insert_with(|| Value::String(accent.to_owned()));
+        }
+        if let Some(surface) = colors.get("surface").and_then(serde_json::Value::as_str) {
+            appearance
+                .entry("surface".to_owned())
+                .or_insert_with(|| Value::String(surface.to_owned()));
+        }
+        if let Some(fg) = colors
+            .get("foreground")
+            .or_else(|| colors.get("text"))
+            .and_then(serde_json::Value::as_str)
+        {
+            appearance
+                .entry("foreground".to_owned())
+                .or_insert_with(|| Value::String(fg.to_owned()));
+        }
+    }
+
+    if let Some(glass) = obj.get("glass").and_then(serde_json::Value::as_object) {
+        if let Some(tint) = glass.get("tint").and_then(serde_json::Value::as_str) {
+            appearance
+                .entry("glass_tint".to_owned())
+                .or_insert_with(|| Value::String(tint.to_owned()));
+            appearance
+                .entry("finish".to_owned())
+                .or_insert_with(|| Value::String(String::from("blur")));
+        }
+        if let Some(enabled) = glass.get("blur").and_then(serde_json::Value::as_bool) {
+            appearance
+                .entry("blur_enabled".to_owned())
+                .or_insert(Value::Boolean(enabled));
+        }
+    }
+
+    if let Some(scheme) = obj.get("scheme").and_then(serde_json::Value::as_str)
+        && matches!(scheme, "dark" | "light")
+    {
+        appearance
+            .entry("tone".to_owned())
+            .or_insert_with(|| Value::String(scheme.to_owned()));
+    }
+
+    if appearance.is_empty() {
+        appearance.insert("finish".to_owned(), Value::String(String::from("blur")));
+    }
+
+    let document = Table::from_iter([
+        ("version".to_owned(), Value::Integer(1)),
+        ("name".to_owned(), Value::String(name.to_owned())),
+        ("appearance".to_owned(), Value::Table(appearance)),
+    ]);
+    checked(&document)?;
+    Ok(document)
+}
+
+fn json_to_toml_scalar(value: &serde_json::Value) -> Option<Value> {
+    match value {
+        serde_json::Value::Bool(b) => Some(Value::Boolean(*b)),
+        serde_json::Value::Number(n) => n.as_i64().map(Value::Integer),
+        serde_json::Value::String(s) => Some(Value::String(s.clone())),
+        _ => None,
+    }
 }
 
 pub(super) fn load_file(file: File, label: &str) -> Result<Table, String> {
@@ -370,5 +474,30 @@ mod tests {
         assert!(load(link.to_str().unwrap()).is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn imports_cutefish_style_json_look_pack_and_rejects_oversized() {
+        let json = r##"{
+            "name": "Cutefish Frosted",
+            "scheme": "dark",
+            "glass": { "tint": "tinted", "blur": true },
+            "colors": { "accent": "#3b82f6", "surface": "#12141a", "foreground": "#f8fafc" }
+        }"##;
+        let doc = read(json.as_bytes()).expect("valid look.json must parse");
+        let app = checked(&doc).expect("mapped preset must validate");
+        assert_eq!(app["tone"].as_str(), Some("dark"));
+        assert_eq!(app["finish"].as_str(), Some("blur"));
+        assert_eq!(app["glass_tint"].as_str(), Some("tinted"));
+        assert_eq!(app["accent"].as_str(), Some("custom"));
+        assert_eq!(app["custom_accent"].as_str(), Some("#3b82f6"));
+
+        // Reject invalid glass_tint
+        let bad = r#"{"name": "Bad", "glass": {"tint": "nuclear"}}"#;
+        assert!(read(bad.as_bytes()).is_err());
+
+        // Reject oversized look pack
+        let huge = format!(r#"{{"name": "{}"}}"#, "a".repeat(LIMIT + 32));
+        assert!(read(huge.as_bytes()).is_err());
     }
 }

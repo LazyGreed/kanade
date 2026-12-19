@@ -18,7 +18,67 @@ const LOCK: u8 = b'L';
 const CLEAR: u8 = b'U';
 const TIMEOUT: Duration = Duration::from_secs(2);
 const STOP: Duration = Duration::from_secs(6);
+const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(8);
+const STABLE_UPTIME: Duration = Duration::from_secs(30);
+const FAST_CRASH_WINDOW: Duration = Duration::from_secs(5);
+const RAPID_CRASH_LIMIT: u32 = 5;
+
+struct RestartDecision {
+    delay: Duration,
+    restarts: u32,
+    crash_loop: bool,
+}
+
+struct RestartPolicy {
+    backoff: Duration,
+    restarts: u32,
+    rapid_crashes: u32,
+}
+
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        Self {
+            backoff: INITIAL_BACKOFF,
+            restarts: 0,
+            rapid_crashes: 0,
+        }
+    }
+}
+
+impl RestartPolicy {
+    fn record_exit(&mut self, uptime: Duration) -> RestartDecision {
+        if uptime >= STABLE_UPTIME {
+            self.backoff = INITIAL_BACKOFF;
+            self.restarts = 0;
+            self.rapid_crashes = 0;
+        }
+        self.restarts = self.restarts.saturating_add(1);
+
+        let crash_loop = if uptime < FAST_CRASH_WINDOW {
+            self.rapid_crashes = self.rapid_crashes.saturating_add(1);
+            self.rapid_crashes >= RAPID_CRASH_LIMIT
+        } else {
+            self.rapid_crashes = 0;
+            false
+        };
+
+        let delay = if crash_loop {
+            self.backoff = MAX_BACKOFF;
+            MAX_BACKOFF
+        } else {
+            let current = self.backoff;
+            self.backoff = (self.backoff * 2).min(MAX_BACKOFF);
+            current
+        };
+
+        RestartDecision {
+            delay,
+            restarts: self.restarts,
+            crash_loop,
+        }
+    }
+}
 
 struct Inherited {
     channel: Mutex<UnixStream>,
@@ -113,8 +173,7 @@ fn supervise(socket: &Path, owner: &Path, mut command: impl FnMut() -> Command) 
     let termination = clock::catch_termination()?;
     clock::name_recovery_parent()?;
     let mut locked = false;
-    let mut backoff = Duration::from_millis(250);
-    let mut restarts = 0u32;
+    let mut policy = RestartPolicy::default();
 
     loop {
         // Includes the first launch and every backoff boundary: a stop never launches a new shell.
@@ -150,20 +209,27 @@ fn supervise(socket: &Path, owner: &Path, mut command: impl FnMut() -> Command) 
             return Ok(());
         }
         let uptime = began.elapsed();
-        if uptime >= Duration::from_secs(30) {
-            backoff = Duration::from_millis(250);
-            restarts = 0;
-        }
         let status = child.wait()?;
-        restarts = restarts.saturating_add(1);
-        eprintln!(
-            "kanade: shell pid {} exited with {status} after {uptime:?}; restarting in {backoff:?} (attempt {restarts})",
-            child.id()
-        );
-        if stopping(&termination, &compositor, backoff)? {
+        let decision = policy.record_exit(uptime);
+        if decision.crash_loop {
+            eprintln!(
+                "kanade: shell pid {} exited with {status} after {uptime:?}; rapid crash loop detected ({} exits under {FAST_CRASH_WINDOW:?}), holding restart for {:?} (attempt {})",
+                child.id(),
+                policy.rapid_crashes,
+                decision.delay,
+                decision.restarts
+            );
+        } else {
+            eprintln!(
+                "kanade: shell pid {} exited with {status} after {uptime:?}; restarting in {:?} (attempt {})",
+                child.id(),
+                decision.delay,
+                decision.restarts
+            );
+        }
+        if stopping(&termination, &compositor, decision.delay)? {
             return Ok(());
         }
-        backoff = (backoff * 2).min(MAX_BACKOFF);
     }
 }
 
@@ -707,5 +773,43 @@ mod tests {
         assert!(children[1].1);
         world.stop_parent();
         world.no_children_alive();
+    }
+
+    #[test]
+    fn restart_policy_guards_rapid_crash_loops_and_resets_after_stable_uptime() {
+        let mut policy = RestartPolicy::default();
+
+        // Non-fast exits (<30s, >=5s) double backoff without tripping the rapid crash-loop guard.
+        let d1 = policy.record_exit(Duration::from_secs(10));
+        assert_eq!(d1.delay, INITIAL_BACKOFF);
+        assert_eq!(d1.restarts, 1);
+        assert!(!d1.crash_loop);
+
+        let d2 = policy.record_exit(Duration::from_secs(10));
+        assert_eq!(d2.delay, Duration::from_millis(500));
+        assert!(!d2.crash_loop);
+
+        // Stable uptime (>=30s) resets backoff, attempt counter, and rapid-crash counter.
+        let reset = policy.record_exit(Duration::from_secs(30));
+        assert_eq!(reset.delay, INITIAL_BACKOFF);
+        assert_eq!(reset.restarts, 1);
+        assert!(!reset.crash_loop);
+
+        // Five consecutive fast crashes (<5s) trip the crash-loop guard and clamp to MAX_BACKOFF.
+        let mut policy = RestartPolicy::default();
+        for expected_ms in [250, 500, 1000, 2000] {
+            let d = policy.record_exit(Duration::from_secs(1));
+            assert_eq!(d.delay, Duration::from_millis(expected_ms));
+            assert!(!d.crash_loop);
+        }
+        let tripped = policy.record_exit(Duration::from_secs(2));
+        assert_eq!(tripped.delay, MAX_BACKOFF);
+        assert_eq!(tripped.restarts, 5);
+        assert!(tripped.crash_loop);
+
+        // A non-fast exit clears the rapid crash counter.
+        let calmed = policy.record_exit(Duration::from_secs(6));
+        assert!(!calmed.crash_loop);
+        assert_eq!(calmed.delay, MAX_BACKOFF);
     }
 }

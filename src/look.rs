@@ -44,6 +44,20 @@ choice! {
 }
 
 choice! {
+    // how dense the frosted glass tint is under `appearance.finish = "blur"`: `appearance.glass_tint`
+    GlassTint {
+        // balanced frosted glass (75% fill)
+        Default = "default",
+
+        // clearer, more open backdrop behind blurred panes (62% fill)
+        Clear = "clear",
+
+        // deeper tint for stronger legibility over busy wallpapers (86% fill)
+        Tinted = "tinted",
+    }
+}
+
+choice! {
     // what the Island, Dock and Banners are made of: `appearance.finish`
     Finish {
         // opaque Nothing OS widgets in the wallpaper's neutral shades, following appearance.tone

@@ -196,12 +196,14 @@ pub(super) fn live(
         act: live::act,
     };
 
-    // always the neutral pill, whatever the program says: it cannot pass for a control of the shell
-    row.extend(
-        pills
-            .iter()
-            .map(|action| Box::new(capped_pill(action, &held, cap)) as Box<dyn Widget>),
-    );
+    // Neutral pill for client actions; critical pill only for the shell-owned `--stop` control.
+    row.extend(pills.iter().map(|action| {
+        if live::is_stop_action(action) {
+            Box::new(stop_pill(action, &held, cap)) as Box<dyn Widget>
+        } else {
+            Box::new(capped_pill(action, &held, cap)) as Box<dyn Widget>
+        }
+    }));
 
     if let Some(percent) = percent {
         row.push(Box::new(
@@ -242,6 +244,31 @@ fn noted(node: Rectangle, job: &Job) -> Rectangle {
     } else {
         node.semantics(|| Semantics::new(Role::Item, "detail").content(line))
     }
+}
+
+fn stop_pill(action: &Action, held: &Pills<'_>, cap: f32) -> Rectangle {
+    let critical = theme::signals().critical;
+    let width = pill_width(action).min(cap);
+    let subject = held.subject.to_owned();
+    let key = action.key.clone();
+    let label = action.label.clone();
+    let act = held.act;
+    Rectangle::new()
+        .width(width)
+        .height(26.0)
+        .radius(13.0)
+        .continuous()
+        .fill(theme::faded(critical, 0.22))
+        .border(1.0, theme::faded(critical, 0.55))
+        .align_child(Center, Center)
+        .child(
+            Text::new(&action.label)
+                .size(theme::text::LABEL_SMALL)
+                .color(critical)
+                .weight(theme::text::SEMIBOLD),
+        )
+        .semantics(move || Semantics::new(Role::Button, "activity.stop").label(label.clone()))
+        .on_click(move |_| act(&subject, &key))
 }
 
 #[cfg(test)]

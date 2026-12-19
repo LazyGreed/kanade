@@ -185,6 +185,8 @@ interaction_volume = 0
 tone = "dark"
 # "mono" uses wallpaper neutrals or gray with the selected accent. "paper" uses warm paper or charcoal with cobalt accents, independent of wallpaper and artwork. "blur" uses a wallpaper tint over compositor blur on niri 26.04 with ext_background_effect or Umbriel with the blur-kanade layer rule. Elsewhere the tint stays opaque, per output
 finish = "mono"
+# Adjusts frosted glass density when Finish is Blur: "clear" shows more backdrop, "default" balances contrast and translucency, and "tinted" deepens legibility., per output
+glass_tint = "default"
 # Manual uses Color tone. Schedule follows local switch times. Sun uses weather.location and falls back to Schedule without a location or daily sunrise and sunset.
 tone_mode = "manual"
 # Local time for light mode, 07:00 if empty
@@ -613,6 +615,7 @@ timeout = 10
 # clock = "24h"
 # appearance.tone = "dark"
 # appearance.finish = "mono"
+# appearance.glass_tint = "default"
 # appearance.shape = "finish"
 # appearance.opacity = 100
 # appearance.spacing = 100

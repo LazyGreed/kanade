@@ -59,6 +59,8 @@ kanade activity wait export --timeout 30
 
 Press Pause or Skip within 30 seconds. `wait` prints `pause` or `skip`, or exits 1 on timeout. Your script must handle that choice.
 
+For agent-controlled or cancellable runs, pass `--stop` to `start` (`kanade activity start agent --stop "Computer use"`) to attach a shell-owned critical **Stop** pill; clicking it queues `stop` for `wait` or `pressed`.
+
 To poll instead, use `kanade activity pressed export`. It returns the oldest waiting key or exits 1 if none is waiting. The queue holds four presses and drops the oldest when full.
 
 When the export finishes, clear the buttons and report the result.

@@ -231,6 +231,23 @@ pub const ISLAND: &[Setting] = &[
         },
     },
     Setting {
+        key: "appearance.glass_tint",
+        label: "Glass tint",
+        help: "Adjusts frosted glass density when Finish is Blur: \"clear\" shows more backdrop, \"default\" balances contrast and translucency, and \"tinted\" deepens legibility.",
+        kind: Kind::Choice(
+            Choices::named(GlassTint::NAMES),
+            Field {
+                get: |config| config.appearance.glass_tint.name(),
+                set: |config, name| config.appearance.glass_tint = GlassTint::named(name),
+            },
+        ),
+        tail: Tail {
+            hint: Some("Glass density for Blur finish"),
+            per_output: true,
+            ..Tail::DEFAULT
+        },
+    },
+    Setting {
         key: "appearance.tone_mode",
         label: "Automatic tone",
         help: "Manual uses Color tone. Schedule follows local switch times. Sun uses weather.location and falls back to Schedule without a location or daily sunrise and sunset.",

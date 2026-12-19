@@ -247,6 +247,7 @@ pub const PAGES: &[Page] = &[
                 rows: &[
                     Row::Key("appearance.profile"),
                     Row::Key("appearance.finish"),
+                    Row::Key("appearance.glass_tint"),
                     Row::Key("appearance.shape"),
                     Row::Key("appearance.radius"),
                     Row::Key("appearance.opacity"),

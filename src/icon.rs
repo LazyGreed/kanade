@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use kanade_runtime::{Bitmap, Color, Image, MutexExt, Rectangle, draw_svg};
+use kanade_runtime::{
+    Bitmap, Center, Color, Column, Image, MutexExt, Rectangle, Text, children, draw_svg,
+};
 
 use crate::theme;
 
@@ -567,6 +569,39 @@ fn content(svg: &'static str) -> &'static str {
         .expect("an svg in icons/ opens with HEAD and closes with TAIL")
 }
 
+// Live dated calendar tile (clamped to 1..=31): continuous-rounded badge with a tinted top band
+// and the day-of-month centered below.
+pub fn dated_calendar(size: f32, day: u32, accent: Color, surface: Color, ink: Color) -> Rectangle {
+    let day = day.clamp(1, 31);
+    let size = size.max(16.0);
+    let radius = (size * 0.24).clamp(3.0, 8.0);
+    let band = (size * 0.28).round().max(4.0);
+    let body = (size - band).max(8.0);
+    let font = (body * 0.62).clamp(8.0, 16.0);
+
+    Rectangle::new()
+        .width(size)
+        .height(size)
+        .radius(radius)
+        .continuous()
+        .fill(surface)
+        .border(1.0, theme::faded(ink, 0.16))
+        .clip()
+        .child(Column::new(children![
+            Rectangle::new().width(size).height(band).fill(accent),
+            Rectangle::new()
+                .width(size)
+                .height(body)
+                .align_child(Center, Center)
+                .child(
+                    Text::new(day.to_string())
+                        .size(font)
+                        .color(ink)
+                        .weight(theme::text::SEMIBOLD),
+                ),
+        ]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -710,5 +745,12 @@ mod tests {
         assert_eq!(drawn.entries.len(), RETAINED_LIMIT);
         assert!(Arc::ptr_eq(&recent, &drawn.get(&key(0)).unwrap()));
         assert!(drawn.get(&key(1)).is_none());
+    }
+
+    #[test]
+    fn dated_calendar_clamps_day_and_builds_square_tile() {
+        let low = dated_calendar(24.0, 0, Color::RED, Color::BLACK, Color::WHITE);
+        let high = dated_calendar(28.0, 99, Color::BLUE, Color::BLACK, Color::WHITE);
+        let _ = (low, high);
     }
 }

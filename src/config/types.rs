@@ -324,6 +324,9 @@ pub struct Appearance {
     // what the Island, Dock and Banners are made of
     pub finish: Finish,
 
+    // frosted glass density when `finish = "blur"`
+    pub glass_tint: GlassTint,
+
     // share the tone with supported desktop, GTK, Qt and Zen appearance adapters
     pub sync: bool,
 
@@ -383,6 +386,7 @@ impl Default for Appearance {
             high_contrast: false,
             requested: None,
             finish: Finish::default(),
+            glass_tint: GlassTint::default(),
             sync: false,
             font: None,
             accessibility: true,

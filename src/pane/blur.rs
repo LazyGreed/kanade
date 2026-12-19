@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use kanade_runtime::{InputArea, MutexExt};
 
 use super::Body;
-use crate::look::Finish;
+use crate::look::{Finish, GlassTint};
 use crate::sources::compositor::{self, Compositor};
 use crate::theme;
 use crate::umbriel_config::rules::{BlurRules, blur_rules};
@@ -24,6 +24,16 @@ use crate::umbriel_config::rules::{BlurRules, blur_rules};
 // how opaque a pane's fill is over the blur: frosted glass (~25% live backdrop) opaque enough
 // to hold WCAG contrast (7:1 primary, 4.5:1 secondary) over opposing black and white backdrops
 pub const FILL: f32 = 0.75;
+pub const FILL_CLEAR: f32 = 0.62;
+pub const FILL_TINTED: f32 = 0.86;
+
+pub const fn fill(tint: GlassTint) -> f32 {
+    match tint {
+        GlassTint::Clear => FILL_CLEAR,
+        GlassTint::Default => FILL,
+        GlassTint::Tinted => FILL_TINTED,
+    }
+}
 
 // The pane shader reaches full opacity at the first pixel eligible for blur.
 pub(super) const INSET: f32 = 0.5;
