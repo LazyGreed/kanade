@@ -1,6 +1,6 @@
 # Kanade theme for SDDM
 
-The login screen follows Kanade’s lock screen. See the [SDDM guide](../../docs/wiki/SDDM.md) to install it or check which theme SDDM loads.
+A liquid-glass login screen for SDDM with a sculpted hero clock, floating glass login card, luminous double-ring avatar bezel, integrated password submit button, floating bottom control dock, and a procedural aurora gradient fallback when no wallpaper is set. See the [SDDM guide](../../docs/wiki/SDDM.md) to install it or check which theme SDDM loads.
 
 ## Preview changes
 

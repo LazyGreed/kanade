@@ -1,9 +1,9 @@
 [SddmGreeterTheme]
 Name=Kanade
-Description=Kanade's login screen, drawn as its lock screen is
+Description=Kanade's liquid-glass login screen
 Author=0x1d1e
 Type=sddm-theme
-Version=0.1
+Version=0.2
 MainScript=Main.qml
 ConfigFile=theme.conf
 Theme-Id=kanade

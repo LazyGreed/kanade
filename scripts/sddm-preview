@@ -166,26 +166,41 @@ def environment(scratch, display=None, **extra):
 
 
 def expected(p):
-    """What the lock screen's numbers (crates/lock/src/paint.rs) put where, for a scale-1 probe."""
+    """What Kanade's liquid-glass SDDM layout puts where, for a scale-1 probe."""
     width, height = p["width"], p["height"]
     middle = width / 2
-    field_top = height * 0.92 - 20 - 20 - 36
-    name_height = p["name"]["ascent"] + p["name"]["descent"]
-    name_top = field_top - 20 - name_height
-    shaken = 0.0
+    card_width = min(344, max(240, width - 40))
+    field_width = min(284, card_width - 48)
+    field_height = 42
+    avatar_size = 84
+    name_row_height = max(p["name"]["ascent"] + p["name"]["descent"], 24)
+    card_height = 26 + avatar_size + 14 + name_row_height + 16 + field_height + 10 + 20 + 18
+    dock_top = height - 38 - 26
+    time_bottom = p["time"]["box"]["y"] + p["time"]["box"]["height"]
+    card_top = max(time_bottom + 24, dock_top - 34 - card_height)
+    avatar_top = card_top + 26
+    name_top = avatar_top + avatar_size + 14
+    field_top = name_top + name_row_height + 16
+    status_center = field_top + field_height + 10 + 10
     return {
         "middle": middle,
-        "date_top": height * 0.09,
+        "date_top": height * 0.085,
+        "card_width": card_width,
+        "card_top": card_top,
+        "field_width": field_width,
+        "field_height": field_height,
         "field_top": field_top,
         "name_top": name_top,
-        "avatar_top": name_top - 20 - 72,
-        "status_center": height * 0.92 - 20 + 10,
-        "shaken": shaken,
+        "name_row_height": name_row_height,
+        "avatar_top": avatar_top,
+        "avatar_size": avatar_size,
+        "status_center": status_center,
+        "shaken": 0.0,
     }
 
 
 def check(p, wrong_at):
-    """Failures of the geometry of probe `p` against the lock screen's numbers, within 1 px."""
+    """Failures of the geometry of probe `p` against the theme's layout invariants, within 1 px."""
     failed = []
 
     def near(what, got, want, slack=1.0):
@@ -197,74 +212,76 @@ def check(p, wrong_at):
         return failed
 
     palettes = {
-        "mono-dark": ("#1b1b1b", "#f1f1f1", "#303030", "#f1f1f1"),
-        "mono-light": ("#f1f1f1", "#1b1b1b", "#e2e2e2", "#1b1b1b"),
-        "paper-dark": ("#17191b", "#f1f1eb", "#202326", "#8896ff"),
-        "paper-light": ("#f7f7f2", "#17191b", "#efefe8", "#485bff"),
-        "blur-dark": ("#090d16", "#f1f2f4", "#c4131823", "#bdcbe8"),
-        "blur-light": ("#f0f2f6", "#0e0f13", "#c4e2e5ea", "#2b3342"),
+        "mono-dark": ("#0b0d14", "#f4f6fb", "#b8161a26", "#93c5fd"),
+        "mono-light": ("#eef0f4", "#14161a", "#d4e6e9ef", "#2563eb"),
+        "paper-dark": ("#121417", "#f4f4ee", "#b81d2128", "#8ea0ff"),
+        "paper-light": ("#f4f3ee", "#15171a", "#d8efefe8", "#485bff"),
+        "blur-dark": ("#080b14", "#f3f5fa", "#b8111827", "#9ec5ff"),
+        "blur-light": ("#edf1f7", "#0e1117", "#cce4e9f2", "#3563e9"),
     }
     paint = p["paint"]
     if name in palettes or name in ("idle", "garbage"):
         surface, clock, plate, caret = palettes.get(name, palettes["mono-dark"])
         want = dict(surface=surface, clock=clock, plate=plate, avatar=plate, caret=caret,
-                    pictured=name in palettes, scrim="#a0ffffff" if name.endswith("-light") else "#a0000000")
+                    pictured=name in palettes, scrim="#66ffffff" if name.endswith("-light") else "#6b000000")
         for key, value in want.items():
             if paint[key] != value:
                 failed.append(f"{name}: {key} {paint[key]} != {value}")
     near("field radius", paint["radius"], p["field"]["height"] / 2)
 
     if p["height"] < 450:
-        gap = max(10, round(20 * p["height"] / 450))
         time_bottom = p["time"]["box"]["y"] + p["time"]["box"]["height"]
-        avatar_top = p["avatar"]["y"]
-        if avatar_top < time_bottom + gap:
-            failed.append(f"{name}: avatar top {avatar_top} is not below clock bottom {time_bottom} by at least gap {gap}")
+        card_top = p["card"]["y"]
+        if card_top < time_bottom + 10:
+            failed.append(f"{name}: card top {card_top} is not below clock bottom {time_bottom} by at least 10")
         return failed
 
     e = expected(p)
     middle = e["middle"]
 
-    # the date's ascender top, and the time's capitals 8 px under the date's descender
+    # the date's ascender top, and the time's capitals 6 px under the date's descender
     near("date ascender top", p["date"]["baseline"] - p["date"]["ascent"], e["date_top"])
-    near("time cap top", p["time"]["baseline"] - p["time"]["cap"], p["date"]["baseline"] + p["date"]["descent"] + 8)
+    near("time cap top", p["time"]["baseline"] - p["time"]["cap"], p["date"]["baseline"] + p["date"]["descent"] + 6)
     near("date centered", p["date"]["box"]["x"] + p["date"]["box"]["width"] / 2, middle)
     near("time centered", p["time"]["box"]["x"] + p["time"]["box"]["width"] / 2, middle)
-    near("date size", p["date"]["size"], 24, 0)
-    near("clock size", paint["size"], 112, 0)
+    near("date size", p["date"]["size"], 19, 0)
+    near("clock size", paint["size"], 120, 0)
 
-    # the field: 240 by 36, 0.92 of the height up from the foot minus the status and a gap
+    # the floating liquid-glass login card and recessed password field
+    near("card top", p["card"]["y"], e["card_top"])
+    near("card width", p["card"]["width"], e["card_width"], 0)
     near("field top", p["field"]["y"], e["field_top"])
-    near("field width", p["field"]["width"], 240, 0)
-    near("field height", p["field"]["height"], 36, 0)
+    near("field width", p["field"]["width"], e["field_width"], 0)
+    near("field height", p["field"]["height"], e["field_height"], 0)
 
     shake_name = {"wrong-start": 0.0, "wrong-peak": 0.036, "wrong-mid": 0.15}.get(name)
     shaken = 0.0
     if shake_name is not None:
         shaken = 12 * math.sin(shake_name / 0.5 * 3.5 * math.tau) * (1 - shake_name / 0.5) ** 2
-    near("field left (with the shake)", p["field"]["x"], middle - 120 + shaken)
+    near("field left (with the shake)", p["field"]["x"], middle - e["field_width"] / 2 + shaken)
     near("shake", p["shaken"], shaken, 0.01)
 
-    # the name 20 px over the field, the avatar 20 px over that, 72 across
+    # the avatar and name inside the card
     near("avatar top", p["avatar"]["y"], e["avatar_top"])
-    near("avatar size", p["avatar"]["width"], 72, 0)
-    near("avatar left", p["avatar"]["x"], middle - 36)
-    near("name baseline", p["name"]["baseline"], e["name_top"] + p["name"]["ascent"])
+    near("avatar size", p["avatar"]["width"], e["avatar_size"], 0)
+    near("avatar left", p["avatar"]["x"], middle - e["avatar_size"] / 2)
+    name_height = p["name"]["ascent"] + p["name"]["descent"]
+    near("name baseline", p["name"]["baseline"], e["name_top"] + (e["name_row_height"] - name_height) / 2 + p["name"]["ascent"])
 
-    # the status row ends at 0.92 of the height; its text is centered in 20 px
+    # the status row inside the card
     if p["status"]["visible"]:
         near("status centered in its row", p["status"]["baseline"] - p["status"]["cap"] / 2, e["status_center"])
 
-    # dots: a character each as many as fit, with a caps lock arrow and layout label taking room
-    room = (22 if p["caps"] else 0) + (32 if p["layouts"] > 1 else 0)
-    fit = int(max(0, (240 - 36 - room - 7) / 11)) + 1
+    # dots: a character each as many as fit, with submit button, caps lock, and layout label taking room
+    room = 36 + (22 if p["caps"] else 0) + (32 if p["layouts"] > 1 else 0)
+    fit = int(max(0, (e["field_width"] - 36 - room - 7) / 11)) + 1
     near("dots", p["dots"], min(p["typed"], fit), 0)
 
     caret_x = p["field"]["x"] + 18 if p["dots"] == 0 else p["field"]["x"] + 18 + (p["dots"] - 1) * 11 + 7 + 3
     near("caret x", p["caret"]["box"]["x"], caret_x)
     near("caret height", p["caret"]["box"]["height"], 18, 0)
     near("caret width", p["caret"]["box"]["width"], 1.5, 0)
-    near("caret top", p["caret"]["box"]["y"], p["field"]["y"] + 9)
+    near("caret top", p["caret"]["box"]["y"], p["field"]["y"] + (e["field_height"] - 18) / 2)
 
     if p["typed"] == 0:
         near("placeholder x", p["placeholder"]["x"], p["field"]["x"] + 22)
@@ -305,8 +322,8 @@ def check(p, wrong_at):
         if mp is None:
             failed.append(f"{name}: manual is true but manualPill is missing")
         else:
-            near("manual pill width", mp["width"], 240, 0)
-            near("manual pill height", mp["height"], 36, 0)
+            near("manual pill width", mp["width"], e["field_width"], 0)
+            near("manual pill height", mp["height"], e["field_height"], 0)
             near("manual pill centered", mp["x"] + mp["width"] / 2, middle)
 
     # late-users: greeter built with empty users, then users filled in after reset; manual must
