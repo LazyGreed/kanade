@@ -35,6 +35,8 @@ impl PointerHandler for WaylandState {
         for surface in handled_on {
             self.request_frame_on(surface);
         }
+
+        self.process_activation_requests();
     }
 }
 
@@ -90,6 +92,11 @@ impl WaylandState {
             }
 
             PointerEventKind::Press { button, serial, .. } => {
+                self.record_pointer_input(*serial, &event.surface);
+                let Some(window) = self.window(&event.surface) else {
+                    return false;
+                };
+                let pointer = &mut window.pointer;
                 pointer.press();
 
                 // only the left button drags
@@ -102,7 +109,12 @@ impl WaylandState {
                 pointer.arm_file(*serial) || pointer.start_drag() || held
             }
 
-            PointerEventKind::Release { button, .. } => {
+            PointerEventKind::Release { button, serial, .. } => {
+                self.record_pointer_input(*serial, &event.surface);
+                let Some(window) = self.window(&event.surface) else {
+                    return false;
+                };
+                let pointer = &mut window.pointer;
                 // side buttons like back and forward have no runtime button yet
                 let Some(button) = to_button(*button) else {
                     return false;

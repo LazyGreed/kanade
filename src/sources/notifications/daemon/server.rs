@@ -304,6 +304,13 @@ fn send_information(method: &Method) {
     method.reply(&information);
 }
 
+// handed to the sender right before `ActionInvoked` so Wayland compositors let it raise its window
+pub fn announce_activation_token(id: u32, token: &str) {
+    let arguments = [Argument::from(id), Argument::from(token)];
+
+    Bus::session().emit(PATH, INTERFACE, "ActivationToken", &arguments);
+}
+
 // the sender hears which button was pressed, and does the rest itself
 pub fn announce_action(id: u32, key: &str) {
     let arguments = [Argument::from(id), Argument::from(key)];

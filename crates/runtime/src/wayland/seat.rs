@@ -143,6 +143,7 @@ impl SeatHandler for WaylandState {
         self.data_device = None;
         self.drop_data_control();
 
+        self.forget_input_seat(&seat);
         self.forget_ime_of(&seat);
         self.forget_idle();
         self.follow_idle();

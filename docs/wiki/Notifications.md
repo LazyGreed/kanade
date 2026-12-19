@@ -69,7 +69,7 @@ Use the app name shown on the card. Matching ignores case. The first matching [r
 
 ## Actions and replies
 
-Expand a stack to see each card's controls. A card shows up to three action buttons supplied by the app. Activating the card body runs its default action or dismisses the card if there is no default.
+Expand a stack to see each card's controls. A card shows up to three action buttons supplied by the app. Activating the card body sends a Wayland `xdg-activation-v1` token before running its default action (or dismisses the card if there is no default) and focuses the app's open window when it does not raise itself.
 
 When an app supplies a `value` hint, the card shows a progress bar and percentage. Updates replace the reading, including at 100%. A replacement without a value removes the bar.
 

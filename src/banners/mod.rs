@@ -1580,9 +1580,12 @@ fn card(placed: &motion::Placed, view: CardView<'_>) -> Rectangle {
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Item, "banner").content(banner.toast.summary.as_str()))
         .on_click(on_left(move || {
-            // the daemon runs the default action; without one the click only puts the Banner away
+            // the daemon runs the default action; without one the click focuses any open window
+            // of the sending app and puts the Banner away while keeping the notification in history
             if default {
                 Notifications::click_version(key.0, key.1);
+            } else {
+                Notifications::focus_app_version(key.0, key.1);
             }
 
             close(key);
