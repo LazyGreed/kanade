@@ -1,18 +1,20 @@
 import QtQuick 2.15
 
-// a quiet control: a glyph beside muted words, a faint wash under the pointer, a thin ring under
-// the keyboard
+// Interactive control chip inside the floating liquid-glass dock.
 Item {
     id: chip
 
     property string label: ""
     property string icon: ""
-    property real iconSize: 13
+    property real iconSize: 13.5
     property real gap: 6
     property string face: "sans-serif"
-    property color ink: "#f2f2f7"
-    property color muted: "#c2c4c7"
-    property color alarm: "#ff453a"
+    property color ink: "#f4f6fb"
+    property color muted: "#b8c0ce"
+    property color alarm: "#ff7b72"
+    property color accent: "#60a5fa"
+    property bool light: false
+    property bool still: false
 
     // the keyboard is on it, and it asks to be pressed again
     property bool focused: false
@@ -23,22 +25,26 @@ Item {
 
     signal activated()
 
-    // the ink the glyph and the words take alike, so the two never disagree
-    readonly property color told: armed ? alarm : ((area.containsMouse && active) || focused ? ink : muted)
-
-    // tall enough for the glyph and the words both
+    readonly property bool hovered: area.containsMouse && chip.active
+    readonly property color told: armed ? alarm : (hovered || focused ? ink : muted)
     readonly property real rowHeight: Math.max(words.implicitHeight, icon !== "" ? iconSize : 0)
 
-    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 22
+    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 24
     width: implicitWidth
-    height: 26
+    height: 30
 
     Rectangle {
         anchors.fill: parent
         radius: height / 2
-        color: area.containsMouse && chip.active ? Qt.rgba(1, 1, 1, 0.12) : "transparent"
-        border.width: chip.focused ? 1 : 0
-        border.color: chip.ink
+        color: chip.armed
+            ? Qt.rgba(chip.alarm.r, chip.alarm.g, chip.alarm.b, 0.22)
+            : (chip.hovered
+                ? (chip.light ? Qt.rgba(0, 0, 0, 0.08) : Qt.rgba(1, 1, 1, 0.14))
+                : (chip.focused
+                    ? Qt.rgba(chip.accent.r, chip.accent.g, chip.accent.b, 0.18)
+                    : "transparent"))
+        border.width: chip.armed || chip.focused ? 1 : 0
+        border.color: chip.armed ? chip.alarm : chip.accent
     }
 
     Row {
@@ -48,7 +54,6 @@ Item {
         height: chip.rowHeight
 
         Item {
-            // a hidden item takes no room in a Row, nor its gap
             visible: chip.icon !== ""
             width: chip.iconSize
             height: content.height

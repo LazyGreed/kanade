@@ -42,22 +42,130 @@ function bool(value, fallback) {
     return fallback
 }
 
-// Lock palette from src/lock/scene.rs, with the neutral tint for Blur.
+// Liquid-glass and atmospheric palette per finish (mono, paper, blur) and tone (dark, light).
 function palette(finish, tone) {
     var light = str(tone, "").toLowerCase() === "light"
     switch (str(finish, "").toLowerCase()) {
     case "paper":
         return light
-            ? { surface: "#f7f7f2", text: "#17191b", muted: "#656a67", plate: "#efefe8", rim: "#dcddd5", caret: "#485bff", critical: "#b3261e" }
-            : { surface: "#17191b", text: "#f1f1eb", muted: "#a9aeaa", plate: "#202326", rim: "#373c3b", caret: "#8896ff", critical: "#ff8174" }
+            ? {
+                light: true,
+                surface: "#f4f3ee",
+                text: "#15171a",
+                muted: "#585d63",
+                plate: "#d8efefe8",
+                card: "#c2f7f6f1",
+                dock: "#c8f4f3ec",
+                rim: "#4015171a",
+                sheenTop: "#99ffffff",
+                sheenBot: "#00ffffff",
+                caret: "#485bff",
+                accent: "#485bff",
+                accentInk: "#ffffff",
+                critical: "#c62828",
+                orb1: "#c7d2fe",
+                orb2: "#fde68a",
+                orb3: "#bae6fd"
+            }
+            : {
+                light: false,
+                surface: "#121417",
+                text: "#f4f4ee",
+                muted: "#a9b0b8",
+                plate: "#b81d2128",
+                card: "#a6181c22",
+                dock: "#b0181c22",
+                rim: "#3dffffff",
+                sheenTop: "#30ffffff",
+                sheenBot: "#00ffffff",
+                caret: "#8ea0ff",
+                accent: "#7c8fff",
+                accentInk: "#0c0f1a",
+                critical: "#ff7b72",
+                orb1: "#3b478f",
+                orb2: "#22577a",
+                orb3: "#5c3d7a"
+            }
     case "blur":
         return light
-            ? { surface: "#f0f2f6", text: "#0e0f13", muted: "#36383c", plate: "#c4e2e5ea", rim: "#591e1e32", caret: "#2b3342", critical: "#8b201b" }
-            : { surface: "#090d16", text: "#f1f2f4", muted: "#c1c4c9", plate: "#c4131823", rim: "#4affffff", caret: "#bdcbe8", critical: "#fc9c93" }
+            ? {
+                light: true,
+                surface: "#edf1f7",
+                text: "#0e1117",
+                muted: "#3d4451",
+                plate: "#cce4e9f2",
+                card: "#b8eef2f9",
+                dock: "#c4e8edf6",
+                rim: "#52ffffff",
+                sheenTop: "#b8ffffff",
+                sheenBot: "#14ffffff",
+                caret: "#3563e9",
+                accent: "#3563e9",
+                accentInk: "#ffffff",
+                critical: "#c02626",
+                orb1: "#93c5fd",
+                orb2: "#c4b5fd",
+                orb3: "#99f6e4"
+            }
+            : {
+                light: false,
+                surface: "#080b14",
+                text: "#f3f5fa",
+                muted: "#b9c2d3",
+                plate: "#b8111827",
+                card: "#9e0d1424",
+                dock: "#ad0e1526",
+                rim: "#48ffffff",
+                sheenTop: "#38ffffff",
+                sheenBot: "#00ffffff",
+                caret: "#9ec5ff",
+                accent: "#6ea8fe",
+                accentInk: "#07101f",
+                critical: "#ff7a70",
+                orb1: "#2d4cc8",
+                orb2: "#0e7490",
+                orb3: "#6d28d9"
+            }
     default:
         return light
-            ? { surface: "#f1f1f1", text: "#1b1b1b", muted: "#474747", plate: "#e2e2e2", rim: "#c6c6c6", caret: "#1b1b1b", critical: "#b3261e" }
-            : { surface: "#1b1b1b", text: "#f1f1f1", muted: "#c6c6c6", plate: "#303030", rim: "#5e5e5e", caret: "#f1f1f1", critical: "#ff8174" }
+            ? {
+                light: true,
+                surface: "#eef0f4",
+                text: "#14161a",
+                muted: "#4d535e",
+                plate: "#d4e6e9ef",
+                card: "#c2f4f6fa",
+                dock: "#c8eceff5",
+                rim: "#3814161a",
+                sheenTop: "#a8ffffff",
+                sheenBot: "#08ffffff",
+                caret: "#2563eb",
+                accent: "#2563eb",
+                accentInk: "#ffffff",
+                critical: "#c62828",
+                orb1: "#bfdbfe",
+                orb2: "#ddd6fe",
+                orb3: "#fbcfe8"
+            }
+            : {
+                light: false,
+                surface: "#0b0d14",
+                text: "#f4f6fb",
+                muted: "#b8c0ce",
+                plate: "#b8161a26",
+                card: "#9e121622",
+                dock: "#ad121622",
+                rim: "#42ffffff",
+                sheenTop: "#34ffffff",
+                sheenBot: "#00ffffff",
+                caret: "#93c5fd",
+                accent: "#60a5fa",
+                accentInk: "#08101e",
+                critical: "#ff7b72",
+                orb1: "#312e81",
+                orb2: "#155e75",
+                orb3: "#701a75"
+            }
     }
 }
 
@@ -137,7 +245,7 @@ function time(now, clock24) {
 }
 
 // how many of `typed` dots the field shows: as many as fit, `room` being what the caps lock
-// arrow and layout label take at its end
+// arrow, layout label, and submit button take at its end
 function fit(typed, width, inset, dot, pitch, room) {
     var space = width - inset * 2 - room
     var fits = Math.floor(Math.max(0, (space - dot * 2) / pitch)) + 1

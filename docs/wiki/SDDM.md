@@ -36,7 +36,7 @@ background = "path"
 background_path = "~/Pictures/login.png"
 ```
 
-For automatic updates, use `background = "wallpaper"` and `sync = true`. Sync starts off. If no wallpaper is available, you’ll see a solid background. If you chose `"path"` and the file is unreadable, `kanade sddm sync` reports an error.
+For automatic updates, use `background = "wallpaper"` and `sync = true`. Sync starts off. If no wallpaper is available, the greeter renders a layered atmospheric aurora gradient matched to your `finish` and `tone`. If you chose `"path"` and the file is unreadable, `kanade sddm sync` reports an error.
 
 Kanade applies `sddm.blur` and `sddm.dim`, removes metadata and limits the picture to 16 MiB. Pointing the theme directly at a large file bypasses that check and can stall the greeter.
 

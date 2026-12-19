@@ -3,25 +3,12 @@ import QtQuick.Window 2.15
 import "Sanitize.js" as S
 
 /*
- * Kanade's login screen, drawn as its lock screen is (crates/lock/src/paint.rs): the date over a
- * large time near the top; the signed-in user, a rounded field to type the password in and what became
- * of the last one near the bottom. Sizes are in logical pixels.
+ * Kanade's liquid-glass login screen: atmospheric backdrop with subtle legibility feathering
+ * (or a procedural multi-orb aurora mesh when no backdrop is set), sculpted top display clock,
+ * floating liquid-glass login card with luminous avatar bezel and tactile password field,
+ * and a floating glass control dock at the foot.
  *
- * It touches no SDDM global: everything comes from `host`, an object that has
- *   options           object: backdrop, face, shade, font, clock24, scale, session, finish, tone, surface (strings)
- *   users             [{name, realName, icon}]
- *   defaultUser       index of the user to start on
- *   sessions          [string], and defaultSession, the index to start on
- *   capsLock          bool
- *   layouts           [string] short labels, and layoutIndex
- *   info              string, a message from the login system
- *   canSuspend, canReboot, canPowerOff   bool
- *   now               Date, optional (a test fixes the clock)
- *   login(user, password, sessionIndex), suspend(), reboot(), powerOff(), cycleLayout()
- * Every screen gets one of these, each with its own live field: SDDM has no notion of which screen
- * a person types at, and keys go to the window under the pointer or the one last clicked.
- *   signals loginFailed(), loginSucceeded()
- * so a preview can mock it.
+ * It touches no SDDM global: everything comes from `host`, so a preview can mock it cleanly.
  */
 Item {
     id: root
@@ -80,6 +67,7 @@ Item {
     readonly property color text: colors.text
     readonly property color muted: colors.muted
     readonly property color critical: colors.critical
+    readonly property color accent: colors.accent
 
     readonly property bool busy: phase === "checking"
 
@@ -88,37 +76,50 @@ Item {
     readonly property string shown: manual ? manualUser.text : (user ? String(user.realName || user.name || "") : "")
     readonly property string sessionName: (sessionIndex >= 0 && sessionIndex < sessions.length) ? String(sessions[sessionIndex]) : ""
 
-    // manual username entry: always when the user list is empty, else toggled by the user chip.
-    // `manualEntry` is imperatively assigned by `reset()` and the chip; `manual` is derived from
-    // it and the user list, so the list filling in after construction clears it without losing the
-    // binding (assigning a `property bool` breaks its binding; a `readonly` one keeps it)
+    // manual username entry: always when the user list is empty, else toggled by the user chip
     property bool manualEntry: false
     readonly property bool manual: manualEntry || users.length === 0
 
     // the date and time, now
     property date now: new Date()
 
-    // the lock screen's numbers
-    readonly property real fieldWidth: 240
-    readonly property real fieldHeight: 36
-    readonly property real statusHeight: 20
-    readonly property real avatarSize: viewHeight < 450 ? Math.max(48, Math.round(72 * viewHeight / 450)) : 72
-    readonly property real gap: viewHeight < 450 ? Math.max(10, Math.round(20 * viewHeight / 450)) : 20
-    readonly property real dot: 3.5
-    readonly property real pitch: 11
-    readonly property real inset: fieldHeight / 2
-    readonly property real shakeAmplitude: 12
+    // entrance choreography (instant when `still` is true)
+    property real intro: still ? 1.0 : 0.0
 
-    // ---- layout, in the content's own logical pixels
+    // ---- responsive layout in logical pixels
     readonly property real viewWidth: width / ui
     readonly property real viewHeight: height / ui
     readonly property real middle: viewWidth / 2
-    readonly property real dateBaseline: (viewHeight < 450 ? viewHeight * 0.05 : viewHeight * 0.09) + dateLine.ascent
-    readonly property real statusTop: (viewHeight < 450 ? viewHeight * 0.94 : viewHeight * 0.92) - statusHeight
-    readonly property real fieldTop: statusTop - gap - fieldHeight
-    readonly property real nameHeight: nameLine.ascent + nameLine.descent
-    readonly property real nameTop: fieldTop - gap - nameHeight
-    readonly property real avatarTop: nameTop - gap - avatarSize
+    readonly property bool compact: viewHeight < 450
+
+    readonly property real cardWidth: Math.min(344, Math.max(240, viewWidth - 40))
+    readonly property real fieldWidth: Math.min(284, cardWidth - 48)
+    readonly property real fieldHeight: compact ? 36 : 42
+    readonly property real statusHeight: 20
+    readonly property real avatarSize: compact ? Math.max(46, Math.round(76 * viewHeight / 450)) : 84
+    readonly property real cardPadTop: compact ? 12 : 26
+    readonly property real cardPadBot: compact ? 10 : 18
+    readonly property real gapAvatarName: compact ? 8 : 14
+    readonly property real gapNameField: compact ? 10 : 16
+    readonly property real gapFieldStatus: compact ? 6 : 10
+    readonly property real dot: 3.5
+    readonly property real pitch: 11
+    readonly property real inset: 18
+    readonly property real submitReserve: 36
+    readonly property real shakeAmplitude: 12
+
+    readonly property real dateBaseline: (compact ? viewHeight * 0.04 : viewHeight * 0.085) + dateLine.ascent
+    readonly property real nameRowHeight: Math.max(nameLine.ascent + nameLine.descent, compact ? 20 : 24)
+    readonly property real cardHeight: cardPadTop + avatarSize + gapAvatarName + nameRowHeight + gapNameField + fieldHeight + gapFieldStatus + statusHeight + cardPadBot
+    readonly property real dockHeight: 38
+    readonly property real dockTop: viewHeight - dockHeight - (compact ? 8 : 26)
+    readonly property real cardTop: Math.max(timeLine.y + timeLine.height + (compact ? 10 : 24),
+                                             dockTop - (compact ? 12 : 34) - cardHeight)
+
+    readonly property real avatarTop: cardTop + cardPadTop
+    readonly property real nameTop: avatarTop + avatarSize + gapAvatarName
+    readonly property real fieldTop: nameTop + nameRowHeight + gapNameField
+    readonly property real statusTop: fieldTop + fieldHeight + gapFieldStatus
 
     // how far the field is shaken aside now
     readonly property real shaken: {
@@ -128,7 +129,7 @@ Item {
         return shakeAmplitude * Math.sin(t * 3.5 * 2 * Math.PI) * (1 - t) * (1 - t)
     }
 
-    // the chips under the column, in key order
+    // the chips in the floating dock, in key order
     readonly property var chips: {
         var list = []
         if (users.length >= 1)
@@ -146,9 +147,9 @@ Item {
         return list
     }
 
-    // the dots the field shows
+    // the dots the field shows (leaves room for submit button, caps lock, and layout label)
     readonly property int dots: S.fit(entry.text.length, fieldWidth, inset, dot, pitch,
-                                      (caps ? 22 : 0) + (layouts.length > 1 ? 32 : 0))
+                                      submitReserve + (caps ? 22 : 0) + (layouts.length > 1 ? 32 : 0))
 
     function pick(wanted) {
         var found = -1
@@ -158,8 +159,6 @@ Item {
         return found
     }
 
-    // SDDM's models fill in after the host is set, so the starting user and session are picked
-    // again as they arrive, until the person at the screen has chosen one
     property bool picked: false
 
     function pickUser() {
@@ -194,8 +193,6 @@ Item {
             entry.forceActiveFocus()
     }
 
-    // a login in flight blocks the submit of every instance in this engine (see Sanitize.js), and
-    // this one's own through `busy`; it lets go on an answer, or after the time PAM may take
     readonly property int patience: 30000
 
     function release() {
@@ -231,15 +228,12 @@ Item {
     }
 
     function succeeded() {
-        // PAM said yes: no second submit while the session starts
         phase = "checking"
         S.hold(Date.now())
         if (!still)
             giveUp.restart()
     }
 
-    // `byKey`: a chip pressed with the keys stays focused, so Restart can be confirmed with a second
-    // Enter and the session chip cycled with repeated ones; a click returns to the password
     function activate(key, byKey) {
         if (key === "user") {
             picked = true
@@ -287,14 +281,12 @@ Item {
             focusField()
     }
 
-    // the keys moving on to another chip leave nothing armed; going back to the field (a click does
-    // that too) keeps it, and Tab round to the field disarms in the key handler
     onRingChanged: {
         if (armed !== "" && ring > 0 && (ring > chips.length || chips[ring - 1].key !== armed))
             armed = ""
     }
 
-    // geometry for a test to read, in the root's pixels
+    // geometry for preview & regression tests, in the root's pixels
     function probe() {
         var box = function (item) {
             var p = item.mapToItem(root, 0, 0)
@@ -305,10 +297,12 @@ Item {
             date: { box: box(dateLine), baseline: dateLine.y + dateLine.baselineOffset, ascent: dateLine.ascent, descent: dateLine.descent, size: dateLine.size, text: dateLine.text },
             time: { box: box(timeLine), baseline: timeLine.y + timeLine.ascent, cap: timeLine.cap, text: timeLine.text },
             status: { box: box(statusLine), baseline: statusLine.y + statusLine.baselineOffset, cap: statusLine.cap, text: statusLine.text, visible: statusLine.visible },
+            card: box(loginCard),
+            dock: box(dockPill),
             field: box(field),
             paint: { surface: surface, clock: String(timeLine.ink), plate: String(field.fill),
-                     avatar: String(avatarItem.fill), radius: field.radius, caret: String(caret.color),
-                     scrim: String(scrim.tint), pictured: pictured, size: timeLine.size },
+                     card: String(loginCard.fill), avatar: String(avatarItem.fill), radius: field.radius,
+                     caret: String(caret.color), scrim: String(scrim.tint), pictured: pictured, size: timeLine.size },
             name: { box: box(nameLine), baseline: nameLine.y + nameLine.baselineOffset, ascent: nameLine.ascent, descent: nameLine.descent, text: nameLine.text },
             avatar: box(avatarItem),
             focus: entry.focus || manualUser.activeFocus, writable: !entry.readOnly, dots: dots, typed: entry.text.length, caps: caps, shaken: shaken,
@@ -320,7 +314,6 @@ Item {
         }
     }
 
-    // the host is set once loaded, so its signals are joined here
     property var joined: null
 
     function join() {
@@ -341,14 +334,33 @@ Item {
         focusField()
     }
     onUserIndexChanged: entry.forceActiveFocus()
+    onStillChanged: {
+        if (still) {
+            introAnim.stop()
+            intro = 1.0
+        }
+    }
+    onSurfaceChanged: auraCanvas.requestPaint()
+    onColorsChanged: auraCanvas.requestPaint()
 
     Component.onCompleted: {
         join()
         reset()
         focusField()
+        if (!still)
+            introAnim.start()
     }
 
-    // the field takes focus once shown, and after any press on the screen
+    NumberAnimation {
+        id: introAnim
+        target: root
+        property: "intro"
+        from: 0.0
+        to: 1.0
+        duration: 520
+        easing.type: Easing.OutCubic
+    }
+
     Timer {
         interval: 120
         running: !root.still
@@ -356,7 +368,6 @@ Item {
         onTriggered: root.focusField()
     }
 
-    // the clock changes on the minute
     Timer {
         id: minute
         running: !root.still
@@ -377,7 +388,6 @@ Item {
         duration: 500
     }
 
-    // no answer from the login system: let the person try again
     Timer {
         id: giveUp
         interval: root.patience
@@ -394,10 +404,56 @@ Item {
         onTriggered: root.armed = ""
     }
 
-    // ---- the backdrop
+    // ---- the atmospheric backdrop
     Rectangle {
         anchors.fill: parent
         color: root.surface
+    }
+
+    // Procedural multi-orb aurora mesh when no wallpaper is loaded
+    Canvas {
+        id: auraCanvas
+        anchors.fill: parent
+        visible: !root.pictured
+        renderTarget: Canvas.Image
+        canvasSize: Qt.size(480, 270)
+        smooth: true
+
+        onPaint: {
+            var ctx = getContext("2d")
+            var w = 480
+            var h = 270
+            ctx.reset()
+            ctx.fillStyle = root.surface
+            ctx.fillRect(0, 0, w, h)
+
+            var drawOrb = function (cx, cy, r, hexColor, peak) {
+                var rr = parseInt(hexColor.slice(1, 3), 16)
+                var gg = parseInt(hexColor.slice(3, 5), 16)
+                var bb = parseInt(hexColor.slice(5, 7), 16)
+                var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+                grad.addColorStop(0.0, "rgba(" + rr + "," + gg + "," + bb + "," + peak + ")")
+                grad.addColorStop(0.45, "rgba(" + rr + "," + gg + "," + bb + "," + (peak * 0.35) + ")")
+                grad.addColorStop(1.0, "rgba(" + rr + "," + gg + "," + bb + ",0)")
+                ctx.fillStyle = grad
+                ctx.fillRect(0, 0, w, h)
+            }
+
+            var boost = root.colors.light ? 0.52 : 0.62
+            drawOrb(w * 0.22, h * 0.20, w * 0.52, root.colors.orb1, boost)
+            drawOrb(w * 0.80, h * 0.34, w * 0.48, root.colors.orb2, boost * 0.85)
+            drawOrb(w * 0.48, h * 0.86, w * 0.56, root.colors.orb3, boost * 0.78)
+            drawOrb(w * 0.50, h * 0.12, w * 0.34, root.colors.accent, root.colors.light ? 0.16 : 0.22)
+
+            // Soft peripheral vignette to frame the focal stage
+            var vig = ctx.createRadialGradient(w * 0.5, h * 0.46, w * 0.22, w * 0.5, h * 0.5, w * 0.72)
+            vig.addColorStop(0.0, "rgba(0,0,0,0)")
+            vig.addColorStop(1.0, root.colors.light ? "rgba(15,23,42,0.08)" : "rgba(0,0,0,0.46)")
+            ctx.fillStyle = vig
+            ctx.fillRect(0, 0, w, h)
+        }
+
+        onVisibleChanged: if (visible) requestPaint()
     }
 
     Image {
@@ -416,25 +472,20 @@ Item {
     Rectangle {
         anchors.fill: parent
         visible: root.pictured
-        color: Qt.rgba(0, 0, 0, root.shade)
+        color: Qt.rgba(0, 0, 0, root.shade * 0.65)
     }
 
-    // Match kanade-lock's contrast bands, leaving the center of the wallpaper clear.
+    // Silky top & bottom legibility feather that keeps the wallpaper luminous in the center
     Rectangle {
         id: scrim
         anchors.fill: parent
         visible: root.pictured
-        readonly property color tint: S.str(root.cfg.tone, "").toLowerCase() === "light" ? "#a0ffffff" : "#a0000000"
-        readonly property real clockEnd: 0.09 + 168 / Math.max(1, root.viewHeight)
-        readonly property real nameStart: 0.92 - 126 / Math.max(1, root.viewHeight)
-        readonly property real fade: Math.min(0.12, (nameStart - clockEnd) / 2)
-        color: tint
-        gradient: fade > 0 ? bands : null
-        property Gradient bands: Gradient {
-            GradientStop { position: scrim.clockEnd; color: scrim.tint }
-            GradientStop { position: scrim.clockEnd + scrim.fade; color: "transparent" }
-            GradientStop { position: scrim.nameStart - scrim.fade; color: "transparent" }
-            GradientStop { position: scrim.nameStart; color: scrim.tint }
+        readonly property color tint: root.colors.light ? "#66ffffff" : "#6b000000"
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: scrim.tint }
+            GradientStop { position: 0.26; color: "transparent" }
+            GradientStop { position: 0.62; color: "transparent" }
+            GradientStop { position: 1.0; color: scrim.tint }
         }
     }
 
@@ -454,315 +505,410 @@ Item {
         scale: root.ui
         transformOrigin: Item.TopLeft
 
-        Line {
-            id: dateLine
-            text: S.date(root.now)
-            face: root.face
-            ink: root.text
-            size: root.viewHeight < 450 ? Math.max(14, Math.round(24 * root.viewHeight / 450)) : 24
-            weight: Font.DemiBold
-            base: root.dateBaseline
-            x: root.middle - width / 2
-        }
+        // ---- Sculpted Hero Clock
+        Item {
+            id: clockCluster
+            anchors.fill: parent
+            opacity: root.intro
+            y: -(1.0 - root.intro) * 14
 
-        TimeLine {
-            id: timeLine
-            text: S.time(root.now, root.clock24)
-            face: root.display
-            ink: root.text
-            size: root.viewHeight < 450 ? Math.min(112, Math.max(48, Math.round(root.viewHeight * 0.20))) : 112
-            weight: Font.DemiBold
-            base: root.dateBaseline + dateLine.descent + (root.viewHeight < 450 ? 4 : 8) + cap
-            x: root.middle - width / 2
-        }
+            Line {
+                id: dateLine
+                text: S.date(root.now)
+                face: root.face
+                ink: root.text
+                opacity: 0.88
+                size: root.compact ? Math.max(13, Math.round(19 * root.viewHeight / 450)) : 19
+                weight: Font.Medium
+                letterSpacing: 1.4
+                shadowOpacity: root.colors.light ? 0.12 : 0.34
+                base: root.dateBaseline
+                x: root.middle - width / 2
+            }
 
-        // the avatar, and the user switcher under a click on it or the name
-        Avatar {
-            id: avatarItem
-            fill: root.colors.plate
-            rim: root.colors.rim
-            width: root.avatarSize
-            height: root.avatarSize
-            x: root.middle - width / 2
-            y: root.avatarTop
-            face: root.face
-            ink: root.text
-            initial: root.manual ? (manualUser.text.length > 0 ? manualUser.text.charAt(0).toUpperCase() : "") : (root.shown.length > 0 ? root.shown.charAt(0).toUpperCase() : "")
-            sources: {
-                if (root.manual)
-                    return []
-                var list = []
-                if (root.facePath !== "" && root.userIndex === Math.max(0, Math.floor(Number(root.host ? root.host.defaultUser : 0))))
-                    list.push(Qt.resolvedUrl(root.facePath))
-                if (root.user && root.user.icon)
-                    list.push(String(root.user.icon).indexOf("/") === 0 ? "file://" + root.user.icon : String(root.user.icon))
-                return list
+            TimeLine {
+                id: timeLine
+                text: S.time(root.now, root.clock24)
+                face: root.display
+                ink: root.text
+                size: root.compact ? Math.min(120, Math.max(48, Math.round(root.viewHeight * 0.19))) : 120
+                weight: Font.Light
+                shadowOpacity: root.colors.light ? 0.14 : 0.36
+                breatheColon: !root.still
+                base: root.dateBaseline + dateLine.descent + (root.compact ? 4 : 6) + cap
+                x: root.middle - width / 2
             }
         }
 
-        Line {
-            id: nameLine
-            visible: !root.manual
-            text: root.shown
-            face: root.face
-            ink: root.text
-            size: 15
-            weight: Font.DemiBold
-            maxWidth: Math.min(480, root.viewWidth - 48)
-            base: root.nameTop + ascent
-            x: root.middle - width / 2
-        }
+        // ---- Floating Liquid Glass Login Card
+        Item {
+            id: cardStage
+            anchors.fill: parent
+            opacity: root.intro
+            y: (1.0 - root.intro) * 18
 
-        // a username field in the same place and typography as the name, for manual entry
-        Pill {
-            id: manualPill
-            fill: root.colors.plate
-            rim: root.colors.rim
-            visible: root.manual
-            x: root.middle - root.fieldWidth / 2
-            y: root.nameTop - (root.fieldHeight - root.nameHeight) / 2
-            width: root.fieldWidth
-            height: root.fieldHeight
+            Pill {
+                id: loginCard
+                x: root.middle - root.cardWidth / 2
+                y: root.cardTop
+                width: root.cardWidth
+                height: root.cardHeight
+                radius: root.compact ? 22 : 28
+                fill: root.colors.card
+                rim: root.colors.rim
+                sheenTop: root.colors.sheenTop
+                sheenBot: root.colors.sheenBot
+                blur: 24
+                drop: 12
+                darkness: root.colors.light ? 0.16 : 0.44
+                shadowSteps: 13
+            }
 
-            TextInput {
-                id: manualUser
-                x: root.inset
-                width: parent.width - root.inset * 2
-                height: parent.height
-                verticalAlignment: TextInput.AlignVCenter
-                color: root.text
-                font.family: root.face
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
-                clip: true
-                maximumLength: 256
-                visible: root.manual
-                inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
-
-                Keys.onReturnPressed: {
-                    entry.forceActiveFocus()
-                }
-                Keys.onEnterPressed: {
-                    entry.forceActiveFocus()
-                }
-                Keys.onTabPressed: {
-                    entry.forceActiveFocus()
-                }
-                Keys.onEscapePressed: {
-                    if (root.users.length > 0) {
-                        root.manualEntry = false
-                        root.focusField()
-                    }
+            // Luminous double-ring avatar
+            Avatar {
+                id: avatarItem
+                fill: root.colors.plate
+                rim: root.colors.rim
+                accent: root.accent
+                sheenTop: root.colors.sheenTop
+                sheenBot: root.colors.sheenBot
+                hovered: userArea.containsMouse
+                width: root.avatarSize
+                height: root.avatarSize
+                x: root.middle - width / 2
+                y: root.avatarTop
+                face: root.face
+                ink: root.text
+                initial: root.manual ? (manualUser.text.length > 0 ? manualUser.text.charAt(0).toUpperCase() : "") : (root.shown.length > 0 ? root.shown.charAt(0).toUpperCase() : "")
+                sources: {
+                    if (root.manual)
+                        return []
+                    var list = []
+                    if (root.facePath !== "" && root.userIndex === Math.max(0, Math.floor(Number(root.host ? root.host.defaultUser : 0))))
+                        list.push(Qt.resolvedUrl(root.facePath))
+                    if (root.user && root.user.icon)
+                        list.push(String(root.user.icon).indexOf("/") === 0 ? "file://" + root.user.icon : String(root.user.icon))
+                    return list
                 }
             }
 
             Line {
-                id: manualPlaceholder
-                visible: root.manual && manualUser.text.length === 0 && !manualUser.activeFocus
-                text: "Username"
+                id: nameLine
+                visible: !root.manual
+                text: root.shown
                 face: root.face
-                ink: root.muted
-                size: 14
-                maxWidth: root.fieldWidth - root.inset * 2
-                x: root.inset + 4
-                base: parent.height / 2 + cap / 2
+                ink: root.text
+                size: root.compact ? 15 : 18
+                weight: Font.DemiBold
+                letterSpacing: 0.2
+                maxWidth: root.cardWidth - 40
+                base: root.nameTop + (root.nameRowHeight - (ascent + descent)) / 2 + ascent
+                x: root.middle - width / 2
             }
-        }
 
-        MouseArea {
-            enabled: root.users.length >= 1 && !root.manual
-            x: Math.min(avatarItem.x, root.manual ? manualPill.x : nameLine.x)
-            y: avatarItem.y
-            width: Math.max(avatarItem.width, root.manual ? manualPill.width : nameLine.width)
-            height: (root.manual ? manualPill.y + manualPill.height : nameLine.y + nameLine.height) - avatarItem.y
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.activate("user", false)
-        }
+            // Username field in the same place as the name, for manual entry
+            Pill {
+                id: manualPill
+                fill: root.colors.plate
+                rim: root.colors.rim
+                sheenTop: root.colors.sheenTop
+                sheenBot: root.colors.sheenBot
+                glowColor: root.accent
+                glowStrength: manualUser.activeFocus ? 0.9 : 0
+                blur: 10
+                drop: 3
+                darkness: 0.20
+                visible: root.manual
+                x: root.middle - root.fieldWidth / 2
+                y: root.nameTop - (root.fieldHeight - root.nameRowHeight) / 2
+                width: root.fieldWidth
+                height: root.fieldHeight
 
-        // the field, shaken aside after a password is refused
-        Pill {
-            id: field
-            fill: root.colors.plate
-            rim: root.colors.rim
-            x: root.middle - root.fieldWidth / 2 + root.shaken
-            y: root.fieldTop
-            width: root.fieldWidth
-            height: root.fieldHeight
+                TextInput {
+                    id: manualUser
+                    x: root.inset
+                    width: parent.width - root.inset * 2
+                    height: parent.height
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: root.text
+                    font.family: root.face
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                    clip: true
+                    maximumLength: 256
+                    visible: root.manual
+                    inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
 
-            Repeater {
-                model: root.dots
+                    Keys.onReturnPressed: entry.forceActiveFocus()
+                    Keys.onEnterPressed: entry.forceActiveFocus()
+                    Keys.onTabPressed: entry.forceActiveFocus()
+                    Keys.onEscapePressed: {
+                        if (root.users.length > 0) {
+                            root.manualEntry = false
+                            root.focusField()
+                        }
+                    }
+                }
+
+                Line {
+                    id: manualPlaceholder
+                    visible: root.manual && manualUser.text.length === 0 && !manualUser.activeFocus
+                    text: "Username"
+                    face: root.face
+                    ink: root.muted
+                    size: 14
+                    maxWidth: root.fieldWidth - root.inset * 2
+                    x: root.inset + 4
+                    base: parent.height / 2 + cap / 2
+                }
+            }
+
+            MouseArea {
+                id: userArea
+                enabled: root.users.length >= 1 && !root.manual
+                hoverEnabled: true
+                x: Math.min(avatarItem.x, nameLine.x)
+                y: avatarItem.y
+                width: Math.max(avatarItem.width, nameLine.width)
+                height: (nameLine.y + nameLine.height) - avatarItem.y
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.activate("user", false)
+            }
+
+            // Recessed liquid-glass password field with animated focus/alarm halo and submit button
+            Pill {
+                id: field
+                fill: root.colors.plate
+                rim: root.colors.rim
+                sheenTop: root.colors.sheenTop
+                sheenBot: root.colors.sheenBot
+                glowColor: root.phase === "wrong" ? root.critical : root.accent
+                glowStrength: root.phase === "wrong" ? 0.95 : (root.ring === 0 && entry.activeFocus ? 0.82 : 0)
+                blur: 12
+                drop: 4
+                darkness: root.colors.light ? 0.14 : 0.26
+                x: root.middle - root.fieldWidth / 2 + root.shaken
+                y: root.fieldTop
+                width: root.fieldWidth
+                height: root.fieldHeight
+
+                Repeater {
+                    model: root.dots
+
+                    Rectangle {
+                        x: root.inset + index * root.pitch
+                        y: field.height / 2 - root.dot
+                        width: root.dot * 2
+                        height: root.dot * 2
+                        radius: root.dot
+                        color: root.text
+                    }
+                }
+
+                Line {
+                    id: placeholder
+                    visible: entry.text.length === 0
+                    text: "Enter password"
+                    face: root.face
+                    ink: root.muted
+                    opacity: 0.78
+                    size: 14
+                    maxWidth: root.fieldWidth - root.inset * 2 - root.submitReserve
+                    x: root.inset + 4
+                    base: field.height / 2 + cap / 2
+                }
 
                 Rectangle {
-                    x: root.inset + index * root.pitch
-                    y: field.height / 2 - root.dot
-                    width: root.dot * 2
-                    height: root.dot * 2
-                    radius: root.dot
-                    color: root.text
+                    id: caret
+                    width: 1.5
+                    height: 18
+                    x: root.dots === 0 ? root.inset : root.inset + (root.dots - 1) * root.pitch + root.dot * 2 + 3
+                    y: field.height / 2 - 9
+                    color: root.colors.caret
+                    visible: root.ring === 0 && !root.busy && entry.activeFocus && (root.still || blink.on)
                 }
-            }
 
-            Line {
-                id: placeholder
-                visible: entry.text.length === 0
-                text: "Enter password"
-                face: root.face
-                ink: root.muted
-                size: 14
-                maxWidth: root.fieldWidth - root.inset * 2
-                x: root.inset + 4
-                base: field.height / 2 + cap / 2
-            }
+                Timer {
+                    id: blink
+                    property bool on: true
+                    interval: 530
+                    repeat: true
+                    running: !root.still && root.ring === 0 && !root.busy && entry.activeFocus
+                    onTriggered: on = !on
+                    onRunningChanged: on = true
+                }
 
-            Rectangle {
-                id: caret
-                width: 1.5
-                height: 18
-                x: root.dots === 0 ? root.inset : root.inset + (root.dots - 1) * root.pitch + root.dot * 2 + 3
-                y: field.height / 2 - 9
-                color: root.colors.caret
-                visible: root.ring === 0 && !root.busy && entry.activeFocus && (root.still || blink.on)
-            }
+                // Integrated circular submit trigger at the right end of the password pill
+                Rectangle {
+                    id: submitBtn
+                    readonly property bool ready: entry.text.length > 0 || root.busy
+                    width: field.height - 10
+                    height: field.height - 10
+                    radius: height / 2
+                    x: field.width - width - 5
+                    y: 5
+                    color: ready
+                        ? root.accent
+                        : (submitArea.containsMouse
+                            ? (root.colors.light ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.16))
+                            : (root.colors.light ? Qt.rgba(0, 0, 0, 0.05) : Qt.rgba(1, 1, 1, 0.08)))
+                    opacity: root.busy ? 0.65 : 1.0
 
-            Timer {
-                id: blink
-                property bool on: true
-                interval: 530
-                repeat: true
-                running: !root.still && root.ring === 0 && !root.busy && entry.activeFocus
-                onTriggered: on = !on
-                onRunningChanged: on = true
-            }
+                    Glyph {
+                        anchors.centerIn: parent
+                        name: "arrow"
+                        size: 14
+                        ink: submitBtn.ready ? root.colors.accentInk : root.muted
+                    }
 
-            // Caps Lock, as macOS's arrow at the field's end, and the keyboard layout before it
-            CapsGlyph {
-                id: capsGlyph
-                visible: root.caps
-                size: 16
-                ink: root.muted
-                x: field.width - root.inset - width
-                y: field.height / 2 - height / 2
-            }
+                    MouseArea {
+                        id: submitArea
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: root.submit()
+                    }
+                }
 
-            Line {
-                id: layoutLine
-                visible: root.layouts.length > 1
-                text: root.layoutName
-                face: root.face
-                ink: root.muted
-                size: 12
-                weight: Font.DemiBold
-                maxWidth: 30
-                x: field.width - root.inset - (root.caps ? 22 : 0) - width
-                base: field.height / 2 + cap / 2
-            }
+                // Caps Lock indicator and keyboard layout badge neatly left of submit button
+                CapsGlyph {
+                    id: capsGlyph
+                    visible: root.caps
+                    size: 15
+                    ink: root.accent
+                    x: submitBtn.x - 8 - width
+                    y: field.height / 2 - height / 2
+                }
 
-            // what is typed lands here, whatever else the keys ring; it is never drawn
-            TextInput {
-                id: entry
-                opacity: 0
-                width: 1
-                height: 1
-                echoMode: TextInput.Password
-                maximumLength: 4096
-                readOnly: root.busy
-                focus: true
-                inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                Line {
+                    id: layoutLine
+                    visible: root.layouts.length > 1
+                    text: root.layoutName
+                    face: root.face
+                    ink: root.muted
+                    size: 12
+                    weight: Font.DemiBold
+                    maxWidth: 30
+                    x: submitBtn.x - 8 - (root.caps ? 22 : 0) - width
+                    base: field.height / 2 + cap / 2
+                }
 
-                Keys.onPressed: function (event) {
-                    var key = event.key
-                    if (key === Qt.Key_Tab || key === Qt.Key_Backtab) {
-                        var count = root.chips.length + 1
-                        var back = key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
-                        root.ring = (root.ring + (back ? count - 1 : 1)) % count
-                        if (root.ring === 0)
-                            root.armed = ""
-                        event.accepted = true
-                    } else if (root.ring > 0 && (key === Qt.Key_Left || key === Qt.Key_Right || key === Qt.Key_Up || key === Qt.Key_Down)) {
-                        var n = root.chips.length
-                        var step = (key === Qt.Key_Left || key === Qt.Key_Up) ? n - 1 : 1
-                        root.ring = (root.ring - 1 + step) % n + 1
-                        event.accepted = true
-                    } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
-                        if (root.ring > 0 && root.ring <= root.chips.length)
-                            root.activate(root.chips[root.ring - 1].key, true)
-                        else
-                            root.submit()
-                        event.accepted = true
-                    } else if (key === Qt.Key_Space && root.ring > 0) {
-                        if (root.ring <= root.chips.length)
-                            root.activate(root.chips[root.ring - 1].key, true)
-                        event.accepted = true
-                    } else if (key === Qt.Key_Escape) {
-                        if (root.ring > 0) {
+                // Hidden password input receiving keystrokes
+                TextInput {
+                    id: entry
+                    opacity: 0
+                    width: 1
+                    height: 1
+                    echoMode: TextInput.Password
+                    maximumLength: 4096
+                    readOnly: root.busy
+                    focus: true
+                    inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+
+                    Keys.onPressed: function (event) {
+                        var key = event.key
+                        if (key === Qt.Key_Tab || key === Qt.Key_Backtab) {
+                            var count = root.chips.length + 1
+                            var back = key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
+                            root.ring = (root.ring + (back ? count - 1 : 1)) % count
+                            if (root.ring === 0)
+                                root.armed = ""
+                            event.accepted = true
+                        } else if (root.ring > 0 && (key === Qt.Key_Left || key === Qt.Key_Right || key === Qt.Key_Up || key === Qt.Key_Down)) {
+                            var n = root.chips.length
+                            var step = (key === Qt.Key_Left || key === Qt.Key_Up) ? n - 1 : 1
+                            root.ring = (root.ring - 1 + step) % n + 1
+                            event.accepted = true
+                        } else if (key === Qt.Key_Return || key === Qt.Key_Enter) {
+                            if (root.ring > 0 && root.ring <= root.chips.length)
+                                root.activate(root.chips[root.ring - 1].key, true)
+                            else
+                                root.submit()
+                            event.accepted = true
+                        } else if (key === Qt.Key_Space && root.ring > 0) {
+                            if (root.ring <= root.chips.length)
+                                root.activate(root.chips[root.ring - 1].key, true)
+                            event.accepted = true
+                        } else if (key === Qt.Key_Escape) {
+                            if (root.ring > 0) {
+                                root.ring = 0
+                                root.armed = ""
+                            } else {
+                                entry.text = ""
+                            }
+                            event.accepted = true
+                        } else if (root.ring > 0 && event.text.length > 0) {
                             root.ring = 0
-                            root.armed = ""
-                        } else {
-                            entry.text = ""
                         }
-                        event.accepted = true
-                    } else if (root.ring > 0 && event.text.length > 0) {
-                        // typing while a chip rings goes back to the password
-                        root.ring = 0
                     }
                 }
             }
+
+            // Inline authentication feedback inside the card
+            Line {
+                id: statusLine
+                readonly property string said: root.phase === "wrong" ? "Wrong password"
+                    : root.phase === "checking" ? "Checking…" : root.info
+                visible: said !== ""
+                text: said
+                face: root.face
+                ink: root.phase === "wrong" ? root.critical : (root.phase === "checking" ? root.accent : root.muted)
+                size: 13
+                weight: Font.Medium
+                maxWidth: root.cardWidth - 36
+                x: root.middle - width / 2
+                base: root.statusTop + root.statusHeight / 2 + cap / 2
+            }
         }
 
-        Rectangle {
-            visible: root.pictured && statusLine.visible
-            color: root.colors.plate
-            radius: height / 2
-            width: statusLine.width + 24
-            height: 28
-            x: root.middle - width / 2
-            y: root.statusTop + (root.statusHeight - height) / 2
-        }
+        // ---- Floating Liquid Glass Control Dock
+        Item {
+            id: dockStage
+            anchors.fill: parent
+            opacity: root.intro
+            y: (1.0 - root.intro) * 14
 
-        // what became of the last password
-        Line {
-            id: statusLine
-            readonly property string said: root.phase === "wrong" ? "Wrong password"
-                : root.phase === "checking" ? "Checking…" : root.info
-            visible: said !== ""
-            text: said
-            face: root.face
-            ink: root.phase === "wrong" ? root.critical : root.muted
-            size: 14
-            weight: Font.Medium
-            maxWidth: Math.min(560, root.viewWidth - 48)
-            x: root.middle - width / 2
-            base: root.statusTop + root.statusHeight / 2 + cap / 2
-        }
+            Pill {
+                id: dockPill
+                visible: root.chips.length > 0 && chipRow.width > 0
+                x: root.middle - width / 2
+                y: root.dockTop
+                width: chipRow.width + 16
+                height: root.dockHeight
+                radius: height / 2
+                fill: root.colors.dock
+                rim: root.colors.rim
+                sheenTop: root.colors.sheenTop
+                sheenBot: root.colors.sheenBot
+                blur: 18
+                drop: 8
+                darkness: root.colors.light ? 0.14 : 0.36
+            }
 
-        Rectangle {
-            visible: root.pictured && chipRow.width > 0
-            color: root.colors.plate
-            radius: height / 2
-            anchors.fill: chipRow
-        }
+            Row {
+                id: chipRow
+                spacing: 4
+                x: root.middle - width / 2
+                y: root.dockTop + (root.dockHeight - 30) / 2
 
-        // the quiet controls below it
-        Row {
-            id: chipRow
-            spacing: 4
-            x: root.middle - width / 2
-            y: root.viewHeight * 0.92 + Math.min(24, (root.viewHeight * 0.08 - 26) / 2)
+                Repeater {
+                    model: root.chips
 
-            Repeater {
-                model: root.chips
-
-                Chip {
-                    label: modelData.label
-                    icon: modelData.icon
-                    active: modelData.active
-                    face: root.face
-                    ink: root.text
-                    muted: root.muted
-                    alarm: root.critical
-                    focused: root.ring === index + 1
-                    armed: (modelData.key === "reboot" || modelData.key === "poweroff") && root.armed === modelData.key
-                    onActivated: root.activate(modelData.key, false)
+                    Chip {
+                        label: modelData.label
+                        icon: modelData.icon
+                        active: modelData.active
+                        face: root.face
+                        ink: root.text
+                        muted: root.muted
+                        alarm: root.critical
+                        accent: root.accent
+                        light: root.colors.light
+                        still: root.still
+                        focused: root.ring === index + 1
+                        armed: (modelData.key === "reboot" || modelData.key === "poweroff") && root.armed === modelData.key
+                        onActivated: root.activate(modelData.key, false)
+                    }
                 }
             }
         }
