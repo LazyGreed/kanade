@@ -1109,6 +1109,19 @@ fn draw_image(
         return;
     };
 
+    // When downscaling past 1.5x (e.g. a 160-286px album cover drawn into a 26px media pill,
+    // or a 256px SVG icon drawn at 20px), single-tap bilinear undersamples the source footprint
+    // and shimmers/glitches during bass-pulse zoom animations. Integrate the exact source-space
+    // box footprint per destination pixel instead.
+    if let Some(inv) = transform.invert() {
+        let rx = 0.5 * (inv.sx.abs() + inv.kx.abs());
+        let ry = 0.5 * (inv.ky.abs() + inv.sy.abs());
+        if rx > 0.75 || ry > 0.75 {
+            draw_image_area_box(pixmap, image, inv, rx, ry, rect, &mask);
+            return;
+        }
+    }
+
     let pixel_count = iw as usize * ih as usize;
     if pixel_count <= SMALL_IMAGE_PIXELS {
         let Some(mut src) = Pixmap::new(iw, ih) else {
@@ -1239,6 +1252,108 @@ fn draw_image(
             let sa = ((p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11) * mf * 255.0
                 + 0.5) as u32;
 
+            if sa == 0 {
+                continue;
+            }
+            let off = (row + px as usize) * 4;
+            blend::source_over_premul(&mut dst[off..off + 4], sr, sg, sb, sa);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_image_area_box(
+    pixmap: &mut Pixmap,
+    image: &Arc<Bitmap>,
+    inv: Transform,
+    rx: f32,
+    ry: f32,
+    rect: DirtyRect,
+    mask: &Mask,
+) {
+    const MAX_TAPS_PER_AXIS: i32 = 16;
+
+    let iw = image.width();
+    let ih = image.height();
+    let iw_i = iw as i32;
+    let ih_i = ih as i32;
+    let iw_u = iw as usize;
+    let pw = pixmap.width() as usize;
+    let mw = mask.width() as usize;
+    let src = &image.pixels;
+    let mask_data = mask.data();
+    let dst = pixmap.data_mut();
+
+    let rx = rx.max(0.5);
+    let ry = ry.max(0.5);
+
+    for py in rect.y0..rect.y1 {
+        let py_f = py as f32 + 0.5;
+        let row = py as usize * pw;
+        let mrow = (py - rect.y0) as usize * mw;
+        for px in rect.x0..rect.x1 {
+            let m = mask_data[mrow + (px - rect.x0) as usize];
+            if m == 0 {
+                continue;
+            }
+            let (cx, cy) = inv.map(px as f32 + 0.5, py_f);
+            if !cx.is_finite() || !cy.is_finite() {
+                continue;
+            }
+            let fx0 = cx - rx;
+            let fx1 = cx + rx;
+            let fy0 = cy - ry;
+            let fy1 = cy + ry;
+            let ix0 = fx0.floor() as i32;
+            let ix1 = fx1.ceil() as i32;
+            let iy0 = fy0.floor() as i32;
+            let iy1 = fy1.ceil() as i32;
+            let span_x = (ix1 - ix0).max(1);
+            let span_y = (iy1 - iy0).max(1);
+            let step_x = (span_x + MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS;
+            let step_y = (span_y + MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS;
+
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+            let mut acc_a = 0.0_f32;
+            let mut total_w = 0.0_f32;
+
+            let mut iy = iy0;
+            while iy < iy1 {
+                let wy = (fy1.min((iy + 1) as f32) - fy0.max(iy as f32)).max(0.0);
+                if wy > 0.0 {
+                    let cy_clamped = iy.clamp(0, ih_i - 1) as usize;
+                    let src_row = cy_clamped * iw_u;
+                    let mut ix = ix0;
+                    while ix < ix1 {
+                        let wx = (fx1.min((ix + 1) as f32) - fx0.max(ix as f32)).max(0.0);
+                        if wx > 0.0 {
+                            let w = wx * wy;
+                            let cx_clamped = ix.clamp(0, iw_i - 1) as usize;
+                            let off = (src_row + cx_clamped) * 4;
+                            let a = f32::from(src[off + 3]) / 255.0;
+                            let wa = w * a;
+                            acc_r += f32::from(src[off]) * wa;
+                            acc_g += f32::from(src[off + 1]) * wa;
+                            acc_b += f32::from(src[off + 2]) * wa;
+                            acc_a += wa;
+                            total_w += w;
+                        }
+                        ix += step_x;
+                    }
+                }
+                iy += step_y;
+            }
+
+            if total_w <= 0.0 {
+                continue;
+            }
+            let norm = (f32::from(m) / 255.0) / total_w;
+            let sr = (acc_r * norm + 0.5) as u32;
+            let sg = (acc_g * norm + 0.5) as u32;
+            let sb = (acc_b * norm + 0.5) as u32;
+            let sa = (acc_a * 255.0 * norm + 0.5) as u32;
             if sa == 0 {
                 continue;
             }

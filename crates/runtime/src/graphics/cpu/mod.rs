@@ -872,4 +872,48 @@ mod tests {
 
         let _ = fs::remove_file(pane_path);
     }
+
+    #[test]
+    fn downscale_high_frequency_cover_averages_smoothly() {
+        // 286x160 1px checkerboard mimics a high-frequency album cover decoded at 2x ART
+        // and drawn into a 26x26 media island pill with bass-pulse zoom.
+        let (w, h) = (286u32, 160u32);
+        let mut pixels = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = if (x + y) % 2 == 0 { 255u8 } else { 0u8 };
+                let off = ((y * w + x) * 4) as usize;
+                pixels[off..off + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let cover = Arc::new(Bitmap::from_rgba(w, h, pixels));
+        let box_size = 26.0_f32;
+        let base_scale = box_size / h as f32;
+
+        for zoom in [1.0_f32, 1.05_f32] {
+            let s = base_scale * zoom;
+            let tx = (box_size - w as f32 * s) * 0.5;
+            let ty = (box_size - h as f32 * s) * 0.5;
+            let cmds = [Command::Image {
+                image: Arc::clone(&cover),
+                transform: Transform::from_row(s, 0.0, 0.0, s, tx, ty),
+                area: Area::new(0.0, 0.0, box_size, box_size),
+                radius: Corners::from(6.0),
+                clip_transform: Transform::IDENTITY,
+            }];
+            let buf = render_to_pixmap(26, 26, 1.0, &cmds).expect("rendered");
+            for y in 4..22 {
+                for x in 4..22 {
+                    let px = pixel(&buf, 26, x, y);
+                    assert_eq!(px[3], 255, "interior pixel ({x},{y}) must be opaque");
+                    for (c, ch) in px[..3].iter().enumerate() {
+                        assert!(
+                            (112..=144).contains(ch),
+                            "zoom={zoom} pixel ({x},{y}) channel {c}={ch} aliased away from mid-gray",
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
