@@ -166,27 +166,22 @@ def environment(scratch, display=None, **extra):
 
 
 def expected(p):
-    """What Kanade's liquid-glass SDDM layout puts where, for a scale-1 probe."""
+    """What Kanade's clean SilentSDDM / macOS layout puts where, for a scale-1 probe."""
     width, height = p["width"], p["height"]
     middle = width / 2
-    card_width = min(344, max(240, width - 40))
-    field_width = min(284, card_width - 48)
-    field_height = 42
-    avatar_size = 84
-    name_row_height = max(p["name"]["ascent"] + p["name"]["descent"], 24)
-    card_height = 26 + avatar_size + 14 + name_row_height + 16 + field_height + 10 + 20 + 18
-    dock_top = height - 38 - 26
+    field_width = min(264, max(200, width - 48))
+    field_height = 40
+    avatar_size = 68
+    name_row_height = max(p["name"]["ascent"] + p["name"]["descent"], 22)
+    footer_top = height - 48
+    status_top = footer_top - 28 - 20
+    field_top = status_top - 10 - field_height
+    name_top = field_top - 14 - name_row_height
     time_bottom = p["time"]["box"]["y"] + p["time"]["box"]["height"]
-    card_top = max(time_bottom + 24, dock_top - 34 - card_height)
-    avatar_top = card_top + 26
-    name_top = avatar_top + avatar_size + 14
-    field_top = name_top + name_row_height + 16
-    status_center = field_top + field_height + 10 + 10
+    avatar_top = max(time_bottom + 20, name_top - 12 - avatar_size)
     return {
         "middle": middle,
-        "date_top": height * 0.085,
-        "card_width": card_width,
-        "card_top": card_top,
+        "date_top": height * 0.11,
         "field_width": field_width,
         "field_height": field_height,
         "field_top": field_top,
@@ -194,7 +189,7 @@ def expected(p):
         "name_row_height": name_row_height,
         "avatar_top": avatar_top,
         "avatar_size": avatar_size,
-        "status_center": status_center,
+        "status_center": status_top + 10,
         "shaken": 0.0,
     }
 
@@ -212,18 +207,18 @@ def check(p, wrong_at):
         return failed
 
     palettes = {
-        "mono-dark": ("#0b0d14", "#f4f6fb", "#b8161a26", "#93c5fd"),
-        "mono-light": ("#eef0f4", "#14161a", "#d4e6e9ef", "#2563eb"),
-        "paper-dark": ("#121417", "#f4f4ee", "#b81d2128", "#8ea0ff"),
-        "paper-light": ("#f4f3ee", "#15171a", "#d8efefe8", "#485bff"),
-        "blur-dark": ("#080b14", "#f3f5fa", "#b8111827", "#9ec5ff"),
-        "blur-light": ("#edf1f7", "#0e1117", "#cce4e9f2", "#3563e9"),
+        "mono-dark": ("#0d0f14", "#f7f8fa", "#24ffffff", "#ffffff"),
+        "mono-light": ("#eff1f5", "#14161a", "#94ffffff", "#14161a"),
+        "paper-dark": ("#121417", "#f5f5f0", "#26ffffff", "#f5f5f0"),
+        "paper-light": ("#f3f2ec", "#141619", "#99ffffff", "#485bff"),
+        "blur-dark": ("#0a0d14", "#f7f8fb", "#24ffffff", "#ffffff"),
+        "blur-light": ("#ecf0f6", "#0f1218", "#8cffffff", "#2563eb"),
     }
     paint = p["paint"]
     if name in palettes or name in ("idle", "garbage"):
         surface, clock, plate, caret = palettes.get(name, palettes["mono-dark"])
         want = dict(surface=surface, clock=clock, plate=plate, avatar=plate, caret=caret,
-                    pictured=name in palettes, scrim="#66ffffff" if name.endswith("-light") else "#6b000000")
+                    pictured=name in palettes, scrim="#40ffffff" if name.endswith("-light") else "#3d000000")
         for key, value in want.items():
             if paint[key] != value:
                 failed.append(f"{name}: {key} {paint[key]} != {value}")
@@ -231,9 +226,9 @@ def check(p, wrong_at):
 
     if p["height"] < 450:
         time_bottom = p["time"]["box"]["y"] + p["time"]["box"]["height"]
-        card_top = p["card"]["y"]
-        if card_top < time_bottom + 10:
-            failed.append(f"{name}: card top {card_top} is not below clock bottom {time_bottom} by at least 10")
+        avatar_top = p["avatar"]["y"]
+        if avatar_top < time_bottom + 10:
+            failed.append(f"{name}: avatar top {avatar_top} is not below clock bottom {time_bottom} by at least 10")
         return failed
 
     e = expected(p)
@@ -244,12 +239,10 @@ def check(p, wrong_at):
     near("time cap top", p["time"]["baseline"] - p["time"]["cap"], p["date"]["baseline"] + p["date"]["descent"] + 6)
     near("date centered", p["date"]["box"]["x"] + p["date"]["box"]["width"] / 2, middle)
     near("time centered", p["time"]["box"]["x"] + p["time"]["box"]["width"] / 2, middle)
-    near("date size", p["date"]["size"], 19, 0)
-    near("clock size", paint["size"], 120, 0)
+    near("date size", p["date"]["size"], 18, 0)
+    near("clock size", paint["size"], 132, 0)
 
-    # the floating liquid-glass login card and recessed password field
-    near("card top", p["card"]["y"], e["card_top"])
-    near("card width", p["card"]["width"], e["card_width"], 0)
+    # bare floating frosted password pill
     near("field top", p["field"]["y"], e["field_top"])
     near("field width", p["field"]["width"], e["field_width"], 0)
     near("field height", p["field"]["height"], e["field_height"], 0)
@@ -261,19 +254,19 @@ def check(p, wrong_at):
     near("field left (with the shake)", p["field"]["x"], middle - e["field_width"] / 2 + shaken)
     near("shake", p["shaken"], shaken, 0.01)
 
-    # the avatar and name inside the card
+    # avatar and name floating directly above the password pill
     near("avatar top", p["avatar"]["y"], e["avatar_top"])
     near("avatar size", p["avatar"]["width"], e["avatar_size"], 0)
     near("avatar left", p["avatar"]["x"], middle - e["avatar_size"] / 2)
     name_height = p["name"]["ascent"] + p["name"]["descent"]
     near("name baseline", p["name"]["baseline"], e["name_top"] + (e["name_row_height"] - name_height) / 2 + p["name"]["ascent"])
 
-    # the status row inside the card
+    # status row below the field
     if p["status"]["visible"]:
         near("status centered in its row", p["status"]["baseline"] - p["status"]["cap"] / 2, e["status_center"])
 
     # dots: a character each as many as fit, with submit button, caps lock, and layout label taking room
-    room = 36 + (22 if p["caps"] else 0) + (32 if p["layouts"] > 1 else 0)
+    room = 34 + (22 if p["caps"] else 0) + (32 if p["layouts"] > 1 else 0)
     fit = int(max(0, (e["field_width"] - 36 - room - 7) / 11)) + 1
     near("dots", p["dots"], min(p["typed"], fit), 0)
 

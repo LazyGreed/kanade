@@ -1,26 +1,21 @@
 import QtQuick 2.15
 
-// Interactive control chip inside the floating liquid-glass dock.
+// Minimal borderless control chip: quiet at rest, translucent frosted pill on hover or keyboard focus,
+// crimson highlight when armed for Restart/Power Off confirmation.
 Item {
     id: chip
 
     property string label: ""
     property string icon: ""
-    property real iconSize: 13.5
+    property real iconSize: 13
     property real gap: 6
     property string face: "sans-serif"
-    property color ink: "#f4f6fb"
-    property color muted: "#b8c0ce"
+    property color ink: "#f7f8fa"
+    property color muted: "#cdd3dc"
     property color alarm: "#ff7b72"
-    property color accent: "#60a5fa"
     property bool light: false
-    property bool still: false
-
-    // the keyboard is on it, and it asks to be pressed again
     property bool focused: false
     property bool armed: false
-
-    // a chip that only tells (one session, say) takes no press
     property bool active: true
 
     signal activated()
@@ -29,7 +24,7 @@ Item {
     readonly property color told: armed ? alarm : (hovered || focused ? ink : muted)
     readonly property real rowHeight: Math.max(words.implicitHeight, icon !== "" ? iconSize : 0)
 
-    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 24
+    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 22
     width: implicitWidth
     height: 30
 
@@ -38,13 +33,11 @@ Item {
         radius: height / 2
         color: chip.armed
             ? Qt.rgba(chip.alarm.r, chip.alarm.g, chip.alarm.b, 0.22)
-            : (chip.hovered
-                ? (chip.light ? Qt.rgba(0, 0, 0, 0.08) : Qt.rgba(1, 1, 1, 0.14))
-                : (chip.focused
-                    ? Qt.rgba(chip.accent.r, chip.accent.g, chip.accent.b, 0.18)
-                    : "transparent"))
+            : (chip.hovered || chip.focused
+                ? (chip.light ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.16))
+                : "transparent")
         border.width: chip.armed || chip.focused ? 1 : 0
-        border.color: chip.armed ? chip.alarm : chip.accent
+        border.color: chip.armed ? chip.alarm : chip.ink
     }
 
     Row {
