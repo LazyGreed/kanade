@@ -1,22 +1,21 @@
 import QtQuick 2.15
 
-// Minimal borderless control chip: quiet at rest, translucent frosted pill on hover or keyboard focus,
-// crimson highlight when armed for Restart/Power Off confirmation.
 Item {
     id: chip
 
     property string label: ""
     property string icon: ""
     property real iconSize: 13
-    property real gap: 6
+    property real gap: 5
     property string face: "sans-serif"
-    property color ink: "#f7f8fa"
-    property color muted: "#cdd3dc"
-    property color alarm: "#ff7b72"
+    property color ink: "#f4f4f5"
+    property color muted: "#9aa0ae"
+    property color alarm: "#fb7185"
     property bool light: false
     property bool focused: false
     property bool armed: false
     property bool active: true
+    property Item backdropSource: null
 
     signal activated()
 
@@ -24,20 +23,20 @@ Item {
     readonly property color told: armed ? alarm : (hovered || focused ? ink : muted)
     readonly property real rowHeight: Math.max(words.implicitHeight, icon !== "" ? iconSize : 0)
 
-    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 22
+    implicitWidth: words.implicitWidth + (icon !== "" ? iconSize + gap : 0) + 16
     width: implicitWidth
-    height: 30
+    height: 28
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
+        radius: 6
         color: chip.armed
-            ? Qt.rgba(chip.alarm.r, chip.alarm.g, chip.alarm.b, 0.22)
+            ? Qt.rgba(chip.alarm.r, chip.alarm.g, chip.alarm.b, 0.16)
             : (chip.hovered || chip.focused
-                ? (chip.light ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.16))
+                ? (chip.light ? Qt.rgba(0, 0, 0, 0.08) : "#20232e")
                 : "transparent")
         border.width: chip.armed || chip.focused ? 1 : 0
-        border.color: chip.armed ? chip.alarm : chip.ink
+        border.color: chip.armed ? chip.alarm : "#3b4052"
     }
 
     Row {
@@ -71,7 +70,7 @@ Item {
                 text: chip.label
                 color: chip.told
                 font.family: chip.face
-                font.pixelSize: 13
+                font.pixelSize: 12
                 font.weight: Font.Medium
                 textFormat: Text.PlainText
             }
