@@ -3,39 +3,25 @@ import QtQuick.Window 2.15
 import "Sanitize.js" as S
 
 /*
- * Kanade's liquid-glass login screen: atmospheric backdrop with subtle legibility feathering
- * (or a procedural multi-orb aurora mesh when no backdrop is set), sculpted top display clock,
- * floating liquid-glass login card with luminous avatar bezel and tactile password field,
- * and a floating glass control dock at the foot.
- *
- * It touches no SDDM global: everything comes from `host`, so a preview can mock it cleanly.
+ * Kanade's clean SilentSDDM / macOS-inspired login screen: unobstructed wallpaper with whisper
+ * edge feathering (or a restrained studio gradient when no wallpaper is set), bold sculpted hero
+ * clock at the top, bare floating avatar + name + real-time frosted-glass password pill near the
+ * lower third (zero card box, zero glossy sheen), and quiet borderless controls at the foot.
  */
 Item {
     id: root
 
     property var host: null
-
-    // a test: no blink, no timers, no running animation; the shake is set by `shakeSince`
     property bool still: false
-
-    // what to say under the field: "" nothing, "wrong", "checking"
     property string phase: ""
-
-    // seconds since the last refusal; 0.5 and over is at rest
     property real shakeSince: 0.5
-
-    // the key ring: 0 is the field, 1 and up the chips in order
     property int ring: 0
-
-    // a power button asked once, to be asked again
     property string armed: ""
-
     property alias password: entry.text
-
     property int userIndex: 0
     property int sessionIndex: 0
 
-    // ---- what the host says, each with a default so any gap leaves a usable screen
+    // ---- host contract
     readonly property var cfg: (host && host.options) ? host.options : ({})
     readonly property var users: (host && host.users && host.users.length) ? host.users : []
     readonly property var sessions: (host && host.sessions && host.sessions.length) ? host.sessions : []
@@ -48,7 +34,7 @@ Item {
     readonly property bool canReboot: host ? host.canReboot === true : false
     readonly property bool canPowerOff: host ? host.canPowerOff === true : false
 
-    // ---- the config, checked
+    // ---- sanitized config
     readonly property real ui: S.num(cfg.scale, 1, 0.5, 4)
     readonly property real shade: S.num(cfg.shade, 0.33, 0, 1)
     readonly property bool clock24: S.bool(cfg.clock24, true)
@@ -57,7 +43,6 @@ Item {
     readonly property string backdropPath: S.backdrop(cfg.backdrop)
     readonly property string facePath: S.path(cfg.face)
 
-    // the families the system has; where Qt cannot say, the chain is left to its own fallback
     readonly property var installed: (typeof Qt.fontFamilies === "function") ? Qt.fontFamilies() : null
     readonly property string chosen: S.family(cfg.font)
     readonly property string face: installed ? S.pick([chosen, "Inter"], installed, "sans-serif") : (chosen !== "" ? chosen : "Inter")
@@ -76,14 +61,10 @@ Item {
     readonly property string shown: manual ? manualUser.text : (user ? String(user.realName || user.name || "") : "")
     readonly property string sessionName: (sessionIndex >= 0 && sessionIndex < sessions.length) ? String(sessions[sessionIndex]) : ""
 
-    // manual username entry: always when the user list is empty, else toggled by the user chip
     property bool manualEntry: false
     readonly property bool manual: manualEntry || users.length === 0
 
-    // the date and time, now
     property date now: new Date()
-
-    // entrance choreography (instant when `still` is true)
     property real intro: still ? 1.0 : 0.0
 
     // ---- responsive layout in logical pixels
@@ -92,36 +73,28 @@ Item {
     readonly property real middle: viewWidth / 2
     readonly property bool compact: viewHeight < 450
 
-    readonly property real cardWidth: Math.min(344, Math.max(240, viewWidth - 40))
-    readonly property real fieldWidth: Math.min(284, cardWidth - 48)
-    readonly property real fieldHeight: compact ? 36 : 42
+    readonly property real fieldWidth: Math.min(264, Math.max(200, viewWidth - 48))
+    readonly property real fieldHeight: compact ? 36 : 40
     readonly property real statusHeight: 20
-    readonly property real avatarSize: compact ? Math.max(46, Math.round(76 * viewHeight / 450)) : 84
-    readonly property real cardPadTop: compact ? 12 : 26
-    readonly property real cardPadBot: compact ? 10 : 18
-    readonly property real gapAvatarName: compact ? 8 : 14
-    readonly property real gapNameField: compact ? 10 : 16
+    readonly property real avatarSize: compact ? Math.max(44, Math.round(64 * viewHeight / 450)) : 68
+    readonly property real gapAvatarName: compact ? 8 : 12
+    readonly property real gapNameField: compact ? 10 : 14
     readonly property real gapFieldStatus: compact ? 6 : 10
     readonly property real dot: 3.5
     readonly property real pitch: 11
     readonly property real inset: 18
-    readonly property real submitReserve: 36
+    readonly property real submitReserve: 34
     readonly property real shakeAmplitude: 12
 
-    readonly property real dateBaseline: (compact ? viewHeight * 0.04 : viewHeight * 0.085) + dateLine.ascent
-    readonly property real nameRowHeight: Math.max(nameLine.ascent + nameLine.descent, compact ? 20 : 24)
-    readonly property real cardHeight: cardPadTop + avatarSize + gapAvatarName + nameRowHeight + gapNameField + fieldHeight + gapFieldStatus + statusHeight + cardPadBot
-    readonly property real dockHeight: 38
-    readonly property real dockTop: viewHeight - dockHeight - (compact ? 8 : 26)
-    readonly property real cardTop: Math.max(timeLine.y + timeLine.height + (compact ? 10 : 24),
-                                             dockTop - (compact ? 12 : 34) - cardHeight)
+    readonly property real dateBaseline: (compact ? viewHeight * 0.04 : viewHeight * 0.11) + dateLine.ascent
+    readonly property real nameRowHeight: Math.max(nameLine.ascent + nameLine.descent, compact ? 18 : 22)
+    readonly property real footerTop: viewHeight - (compact ? 36 : 48)
+    readonly property real statusTop: footerTop - (compact ? 10 : 28) - statusHeight
+    readonly property real fieldTop: statusTop - gapFieldStatus - fieldHeight
+    readonly property real nameTop: fieldTop - gapNameField - nameRowHeight
+    readonly property real avatarTop: Math.max(timeLine.y + timeLine.height + (compact ? 10 : 20),
+                                               nameTop - gapAvatarName - avatarSize)
 
-    readonly property real avatarTop: cardTop + cardPadTop
-    readonly property real nameTop: avatarTop + avatarSize + gapAvatarName
-    readonly property real fieldTop: nameTop + nameRowHeight + gapNameField
-    readonly property real statusTop: fieldTop + fieldHeight + gapFieldStatus
-
-    // how far the field is shaken aside now
     readonly property real shaken: {
         var t = shakeSince / 0.5
         if (t >= 1 || t < 0)
@@ -129,7 +102,6 @@ Item {
         return shakeAmplitude * Math.sin(t * 3.5 * 2 * Math.PI) * (1 - t) * (1 - t)
     }
 
-    // the chips in the floating dock, in key order
     readonly property var chips: {
         var list = []
         if (users.length >= 1)
@@ -147,7 +119,6 @@ Item {
         return list
     }
 
-    // the dots the field shows (leaves room for submit button, caps lock, and layout label)
     readonly property int dots: S.fit(entry.text.length, fieldWidth, inset, dot, pitch,
                                       submitReserve + (caps ? 22 : 0) + (layouts.length > 1 ? 32 : 0))
 
@@ -286,7 +257,6 @@ Item {
             armed = ""
     }
 
-    // geometry for preview & regression tests, in the root's pixels
     function probe() {
         var box = function (item) {
             var p = item.mapToItem(root, 0, 0)
@@ -297,11 +267,9 @@ Item {
             date: { box: box(dateLine), baseline: dateLine.y + dateLine.baselineOffset, ascent: dateLine.ascent, descent: dateLine.descent, size: dateLine.size, text: dateLine.text },
             time: { box: box(timeLine), baseline: timeLine.y + timeLine.ascent, cap: timeLine.cap, text: timeLine.text },
             status: { box: box(statusLine), baseline: statusLine.y + statusLine.baselineOffset, cap: statusLine.cap, text: statusLine.text, visible: statusLine.visible },
-            card: box(loginCard),
-            dock: box(dockPill),
             field: box(field),
             paint: { surface: surface, clock: String(timeLine.ink), plate: String(field.fill),
-                     card: String(loginCard.fill), avatar: String(avatarItem.fill), radius: field.radius,
+                     avatar: String(avatarItem.fill), radius: field.radius,
                      caret: String(caret.color), scrim: String(scrim.tint), pictured: pictured, size: timeLine.size },
             name: { box: box(nameLine), baseline: nameLine.y + nameLine.baselineOffset, ascent: nameLine.ascent, descent: nameLine.descent, text: nameLine.text },
             avatar: box(avatarItem),
@@ -357,7 +325,7 @@ Item {
         property: "intro"
         from: 0.0
         to: 1.0
-        duration: 520
+        duration: 460
         easing.type: Easing.OutCubic
     }
 
@@ -404,88 +372,84 @@ Item {
         onTriggered: root.armed = ""
     }
 
-    // ---- the atmospheric backdrop
-    Rectangle {
+    // ---- Background layer (captured by frosted pills for real-time Qt6 MultiEffect blur)
+    Item {
+        id: backdropLayer
         anchors.fill: parent
-        color: root.surface
-    }
 
-    // Procedural multi-orb aurora mesh when no wallpaper is loaded
-    Canvas {
-        id: auraCanvas
-        anchors.fill: parent
-        visible: !root.pictured
-        renderTarget: Canvas.Image
-        canvasSize: Qt.size(480, 270)
-        smooth: true
-
-        onPaint: {
-            var ctx = getContext("2d")
-            var w = 480
-            var h = 270
-            ctx.reset()
-            ctx.fillStyle = root.surface
-            ctx.fillRect(0, 0, w, h)
-
-            var drawOrb = function (cx, cy, r, hexColor, peak) {
-                var rr = parseInt(hexColor.slice(1, 3), 16)
-                var gg = parseInt(hexColor.slice(3, 5), 16)
-                var bb = parseInt(hexColor.slice(5, 7), 16)
-                var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
-                grad.addColorStop(0.0, "rgba(" + rr + "," + gg + "," + bb + "," + peak + ")")
-                grad.addColorStop(0.45, "rgba(" + rr + "," + gg + "," + bb + "," + (peak * 0.35) + ")")
-                grad.addColorStop(1.0, "rgba(" + rr + "," + gg + "," + bb + ",0)")
-                ctx.fillStyle = grad
-                ctx.fillRect(0, 0, w, h)
-            }
-
-            var boost = root.colors.light ? 0.52 : 0.62
-            drawOrb(w * 0.22, h * 0.20, w * 0.52, root.colors.orb1, boost)
-            drawOrb(w * 0.80, h * 0.34, w * 0.48, root.colors.orb2, boost * 0.85)
-            drawOrb(w * 0.48, h * 0.86, w * 0.56, root.colors.orb3, boost * 0.78)
-            drawOrb(w * 0.50, h * 0.12, w * 0.34, root.colors.accent, root.colors.light ? 0.16 : 0.22)
-
-            // Soft peripheral vignette to frame the focal stage
-            var vig = ctx.createRadialGradient(w * 0.5, h * 0.46, w * 0.22, w * 0.5, h * 0.5, w * 0.72)
-            vig.addColorStop(0.0, "rgba(0,0,0,0)")
-            vig.addColorStop(1.0, root.colors.light ? "rgba(15,23,42,0.08)" : "rgba(0,0,0,0.46)")
-            ctx.fillStyle = vig
-            ctx.fillRect(0, 0, w, h)
+        Rectangle {
+            anchors.fill: parent
+            color: root.surface
         }
 
-        onVisibleChanged: if (visible) requestPaint()
-    }
+        Canvas {
+            id: auraCanvas
+            anchors.fill: parent
+            visible: !root.pictured
+            renderTarget: Canvas.Image
+            canvasSize: Qt.size(480, 270)
+            smooth: true
 
-    Image {
-        id: backdrop
-        anchors.fill: parent
-        source: root.backdropPath === "" ? "" : (root.backdropPath.charAt(0) === "/" ? "file://" + root.backdropPath : Qt.resolvedUrl(root.backdropPath))
-        sourceSize.width: Screen.width
-        sourceSize.height: Screen.height
-        fillMode: Image.PreserveAspectCrop
-        smooth: true
-        cache: false
-        asynchronous: true
-        visible: status === Image.Ready
-    }
+            onPaint: {
+                var ctx = getContext("2d")
+                var w = 480
+                var h = 270
+                ctx.reset()
+                ctx.fillStyle = root.surface
+                ctx.fillRect(0, 0, w, h)
 
-    Rectangle {
-        anchors.fill: parent
-        visible: root.pictured
-        color: Qt.rgba(0, 0, 0, root.shade * 0.65)
-    }
+                var drawOrb = function (cx, cy, r, hexColor, peak) {
+                    var rr = parseInt(hexColor.slice(1, 3), 16)
+                    var gg = parseInt(hexColor.slice(3, 5), 16)
+                    var bb = parseInt(hexColor.slice(5, 7), 16)
+                    var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+                    grad.addColorStop(0.0, "rgba(" + rr + "," + gg + "," + bb + "," + peak + ")")
+                    grad.addColorStop(0.55, "rgba(" + rr + "," + gg + "," + bb + "," + (peak * 0.25) + ")")
+                    grad.addColorStop(1.0, "rgba(" + rr + "," + gg + "," + bb + ",0)")
+                    ctx.fillStyle = grad
+                    ctx.fillRect(0, 0, w, h)
+                }
 
-    // Silky top & bottom legibility feather that keeps the wallpaper luminous in the center
-    Rectangle {
-        id: scrim
-        anchors.fill: parent
-        visible: root.pictured
-        readonly property color tint: root.colors.light ? "#66ffffff" : "#6b000000"
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: scrim.tint }
-            GradientStop { position: 0.26; color: "transparent" }
-            GradientStop { position: 0.62; color: "transparent" }
-            GradientStop { position: 1.0; color: scrim.tint }
+                var boost = root.colors.light ? 0.55 : 0.65
+                drawOrb(w * 0.28, h * 0.24, w * 0.58, root.colors.orb1, boost)
+                drawOrb(w * 0.74, h * 0.72, w * 0.56, root.colors.orb2, boost * 0.9)
+            }
+
+            onVisibleChanged: if (visible) requestPaint()
+        }
+
+        Image {
+            id: backdrop
+            anchors.fill: parent
+            source: root.backdropPath === "" ? "" : (root.backdropPath.charAt(0) === "/" ? "file://" + root.backdropPath : Qt.resolvedUrl(root.backdropPath))
+            sourceSize.width: Screen.width
+            sourceSize.height: Screen.height
+            fillMode: Image.PreserveAspectCrop
+            smooth: true
+            cache: false
+            asynchronous: true
+            visible: status === Image.Ready
+        }
+
+        // Whisper tint only—preserves wallpaper vibrance instead of muddying it
+        Rectangle {
+            anchors.fill: parent
+            visible: root.pictured
+            color: Qt.rgba(0, 0, 0, root.shade * 0.25)
+        }
+
+        // Subtle edge feathering for top clock and bottom controls; center stays crystal clear
+        Rectangle {
+            id: scrim
+            anchors.fill: parent
+            visible: root.pictured
+            readonly property color tint: root.colors.light ? "#40ffffff" : "#3d000000"
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: scrim.tint }
+                GradientStop { position: 0.20; color: "transparent" }
+                GradientStop { position: 0.78; color: "transparent" }
+                GradientStop { position: 1.0; color: scrim.tint }
+            }
         }
     }
 
@@ -497,7 +461,7 @@ Item {
         }
     }
 
-    // ---- the screen, whole on every output
+    // ---- Foreground stage
     Item {
         id: view
         width: root.viewWidth
@@ -505,23 +469,22 @@ Item {
         scale: root.ui
         transformOrigin: Item.TopLeft
 
-        // ---- Sculpted Hero Clock
+        // ---- Bold Hero Clock
         Item {
-            id: clockCluster
             anchors.fill: parent
             opacity: root.intro
-            y: -(1.0 - root.intro) * 14
+            y: -(1.0 - root.intro) * 10
 
             Line {
                 id: dateLine
                 text: S.date(root.now)
                 face: root.face
                 ink: root.text
-                opacity: 0.88
-                size: root.compact ? Math.max(13, Math.round(19 * root.viewHeight / 450)) : 19
+                opacity: 0.90
+                size: root.compact ? Math.max(13, Math.round(18 * root.viewHeight / 450)) : 18
                 weight: Font.Medium
-                letterSpacing: 1.4
-                shadowOpacity: root.colors.light ? 0.12 : 0.34
+                letterSpacing: 0.6
+                shadowOpacity: root.colors.light ? 0.10 : 0.28
                 base: root.dateBaseline
                 x: root.middle - width / 2
             }
@@ -531,47 +494,26 @@ Item {
                 text: S.time(root.now, root.clock24)
                 face: root.display
                 ink: root.text
-                size: root.compact ? Math.min(120, Math.max(48, Math.round(root.viewHeight * 0.19))) : 120
-                weight: Font.Light
-                shadowOpacity: root.colors.light ? 0.14 : 0.36
+                size: root.compact ? Math.min(132, Math.max(48, Math.round(root.viewHeight * 0.20))) : 132
+                weight: Font.DemiBold
+                shadowOpacity: root.colors.light ? 0.12 : 0.28
                 breatheColon: !root.still
                 base: root.dateBaseline + dateLine.descent + (root.compact ? 4 : 6) + cap
                 x: root.middle - width / 2
             }
         }
 
-        // ---- Floating Liquid Glass Login Card
+        // ---- Bare Floating User + Frosted Password Pill (Zero Card Box)
         Item {
-            id: cardStage
             anchors.fill: parent
             opacity: root.intro
-            y: (1.0 - root.intro) * 18
+            y: (1.0 - root.intro) * 12
 
-            Pill {
-                id: loginCard
-                x: root.middle - root.cardWidth / 2
-                y: root.cardTop
-                width: root.cardWidth
-                height: root.cardHeight
-                radius: root.compact ? 22 : 28
-                fill: root.colors.card
-                rim: root.colors.rim
-                sheenTop: root.colors.sheenTop
-                sheenBot: root.colors.sheenBot
-                blur: 24
-                drop: 12
-                darkness: root.colors.light ? 0.16 : 0.44
-                shadowSteps: 13
-            }
-
-            // Luminous double-ring avatar
             Avatar {
                 id: avatarItem
                 fill: root.colors.plate
                 rim: root.colors.rim
-                accent: root.accent
-                sheenTop: root.colors.sheenTop
-                sheenBot: root.colors.sheenBot
+                backdropSource: backdropLayer
                 hovered: userArea.containsMouse
                 width: root.avatarSize
                 height: root.avatarSize
@@ -598,26 +540,20 @@ Item {
                 text: root.shown
                 face: root.face
                 ink: root.text
-                size: root.compact ? 15 : 18
+                size: root.compact ? 14 : 16
                 weight: Font.DemiBold
                 letterSpacing: 0.2
-                maxWidth: root.cardWidth - 40
+                shadowOpacity: root.colors.light ? 0.08 : 0.30
+                maxWidth: Math.min(360, root.viewWidth - 48)
                 base: root.nameTop + (root.nameRowHeight - (ascent + descent)) / 2 + ascent
                 x: root.middle - width / 2
             }
 
-            // Username field in the same place as the name, for manual entry
             Pill {
                 id: manualPill
                 fill: root.colors.plate
-                rim: root.colors.rim
-                sheenTop: root.colors.sheenTop
-                sheenBot: root.colors.sheenBot
-                glowColor: root.accent
-                glowStrength: manualUser.activeFocus ? 0.9 : 0
-                blur: 10
-                drop: 3
-                darkness: 0.20
+                rim: manualUser.activeFocus ? root.colors.focusRim : root.colors.rim
+                backdropSource: backdropLayer
                 visible: root.manual
                 x: root.middle - root.fieldWidth / 2
                 y: root.nameTop - (root.fieldHeight - root.nameRowHeight) / 2
@@ -675,18 +611,14 @@ Item {
                 onClicked: root.activate("user", false)
             }
 
-            // Recessed liquid-glass password field with animated focus/alarm halo and submit button
+            // Real-blur frosted password pill
             Pill {
                 id: field
                 fill: root.colors.plate
-                rim: root.colors.rim
-                sheenTop: root.colors.sheenTop
-                sheenBot: root.colors.sheenBot
-                glowColor: root.phase === "wrong" ? root.critical : root.accent
-                glowStrength: root.phase === "wrong" ? 0.95 : (root.ring === 0 && entry.activeFocus ? 0.82 : 0)
-                blur: 12
-                drop: 4
-                darkness: root.colors.light ? 0.14 : 0.26
+                rim: root.phase === "wrong"
+                    ? root.critical
+                    : (root.ring === 0 && entry.activeFocus ? root.colors.focusRim : root.colors.rim)
+                backdropSource: backdropLayer
                 x: root.middle - root.fieldWidth / 2 + root.shaken
                 y: root.fieldTop
                 width: root.fieldWidth
@@ -711,7 +643,7 @@ Item {
                     text: "Enter password"
                     face: root.face
                     ink: root.muted
-                    opacity: 0.78
+                    opacity: 0.85
                     size: 14
                     maxWidth: root.fieldWidth - root.inset * 2 - root.submitReserve
                     x: root.inset + 4
@@ -738,7 +670,7 @@ Item {
                     onRunningChanged: on = true
                 }
 
-                // Integrated circular submit trigger at the right end of the password pill
+                // Minimal integrated submit circle (lights up cleanly once typing)
                 Rectangle {
                     id: submitBtn
                     readonly property bool ready: entry.text.length > 0 || root.busy
@@ -750,9 +682,9 @@ Item {
                     color: ready
                         ? root.accent
                         : (submitArea.containsMouse
-                            ? (root.colors.light ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.16))
-                            : (root.colors.light ? Qt.rgba(0, 0, 0, 0.05) : Qt.rgba(1, 1, 1, 0.08)))
-                    opacity: root.busy ? 0.65 : 1.0
+                            ? (root.colors.light ? Qt.rgba(0, 0, 0, 0.10) : Qt.rgba(1, 1, 1, 0.18))
+                            : "transparent")
+                    opacity: root.busy ? 0.65 : (ready || submitArea.containsMouse ? 1.0 : 0.72)
 
                     Glyph {
                         anchors.centerIn: parent
@@ -770,12 +702,11 @@ Item {
                     }
                 }
 
-                // Caps Lock indicator and keyboard layout badge neatly left of submit button
                 CapsGlyph {
                     id: capsGlyph
                     visible: root.caps
                     size: 15
-                    ink: root.accent
+                    ink: root.text
                     x: submitBtn.x - 8 - width
                     y: field.height / 2 - height / 2
                 }
@@ -793,7 +724,6 @@ Item {
                     base: field.height / 2 + cap / 2
                 }
 
-                // Hidden password input receiving keystrokes
                 TextInput {
                     id: entry
                     opacity: 0
@@ -844,7 +774,6 @@ Item {
                 }
             }
 
-            // Inline authentication feedback inside the card
             Line {
                 id: statusLine
                 readonly property string said: root.phase === "wrong" ? "Wrong password"
@@ -852,63 +781,39 @@ Item {
                 visible: said !== ""
                 text: said
                 face: root.face
-                ink: root.phase === "wrong" ? root.critical : (root.phase === "checking" ? root.accent : root.muted)
+                ink: root.phase === "wrong" ? root.critical : root.muted
                 size: 13
                 weight: Font.Medium
-                maxWidth: root.cardWidth - 36
+                shadowOpacity: root.colors.light ? 0.08 : 0.28
+                maxWidth: Math.min(480, root.viewWidth - 48)
                 x: root.middle - width / 2
                 base: root.statusTop + root.statusHeight / 2 + cap / 2
             }
         }
 
-        // ---- Floating Liquid Glass Control Dock
-        Item {
-            id: dockStage
-            anchors.fill: parent
+        // ---- Quiet Borderless Bottom Controls (macOS / SilentSDDM style)
+        Row {
+            id: chipRow
+            spacing: 6
+            x: root.middle - width / 2
+            y: root.footerTop
             opacity: root.intro
-            y: (1.0 - root.intro) * 14
 
-            Pill {
-                id: dockPill
-                visible: root.chips.length > 0 && chipRow.width > 0
-                x: root.middle - width / 2
-                y: root.dockTop
-                width: chipRow.width + 16
-                height: root.dockHeight
-                radius: height / 2
-                fill: root.colors.dock
-                rim: root.colors.rim
-                sheenTop: root.colors.sheenTop
-                sheenBot: root.colors.sheenBot
-                blur: 18
-                drop: 8
-                darkness: root.colors.light ? 0.14 : 0.36
-            }
+            Repeater {
+                model: root.chips
 
-            Row {
-                id: chipRow
-                spacing: 4
-                x: root.middle - width / 2
-                y: root.dockTop + (root.dockHeight - 30) / 2
-
-                Repeater {
-                    model: root.chips
-
-                    Chip {
-                        label: modelData.label
-                        icon: modelData.icon
-                        active: modelData.active
-                        face: root.face
-                        ink: root.text
-                        muted: root.muted
-                        alarm: root.critical
-                        accent: root.accent
-                        light: root.colors.light
-                        still: root.still
-                        focused: root.ring === index + 1
-                        armed: (modelData.key === "reboot" || modelData.key === "poweroff") && root.armed === modelData.key
-                        onActivated: root.activate(modelData.key, false)
-                    }
+                Chip {
+                    label: modelData.label
+                    icon: modelData.icon
+                    active: modelData.active
+                    face: root.face
+                    ink: root.text
+                    muted: root.muted
+                    alarm: root.critical
+                    light: root.colors.light
+                    focused: root.ring === index + 1
+                    armed: (modelData.key === "reboot" || modelData.key === "poweroff") && root.armed === modelData.key
+                    onActivated: root.activate(modelData.key, false)
                 }
             }
         }

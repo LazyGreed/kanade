@@ -1,27 +1,24 @@
 import QtQuick 2.15
 
-// Sculpted hero clock: tabular digits so minutes never jitter, crisp AM/PM suffix in 12-hour mode,
-// and subtle layered legibility shadow so numerals float cleanly over any wallpaper.
+// Bold macOS/SilentSDDM hero clock: tabular numerals, optically centered colon, crisp AM/PM
+// meridian suffix, and soft ambient shadow for effortless legibility over any wallpaper.
 Item {
     id: time
 
     property string text: ""
     property string face: "sans-serif"
-    property real size: 120
-    property int weight: Font.Light
-    property color ink: "#f4f6fb"
-    property real shadowOpacity: 0.32
+    property real size: 132
+    property int weight: Font.DemiBold
+    property color ink: "#f7f8fa"
+    property real shadowOpacity: 0.26
     property color shadowColor: "#000000"
     property bool breatheColon: false
 
-    // the baseline, in the parent's coordinates
     property real base: 0
 
-    // the font's capital height, to place the baseline by
     readonly property real cap: capital.tightBoundingRect.height
     readonly property real ascent: metrics.ascent
 
-    // set by `remeasure`, not bound: measuring writes the ruler it reads
     property var glyphs: []
     property string suffix: ""
 
@@ -52,7 +49,7 @@ Item {
             out.push({
                 ch: ch,
                 colon: ch === ":",
-                width: digitOnly ? cell : ruler.advanceWidth * 0.88
+                width: digitOnly ? cell : ruler.advanceWidth * 0.84
             })
         }
         glyphs = out
@@ -86,13 +83,12 @@ Item {
         font.weight: time.weight
     }
 
-    // Subtle soft shadow pass
+    // Soft legibility shadow
     Row {
-        id: shadowRow
         visible: time.shadowOpacity > 0.005
         x: 0
-        y: Math.max(2, Math.round(time.size * 0.032))
-        spacing: -Math.round(time.size * 0.015)
+        y: Math.max(2, Math.round(time.size * 0.025))
+        spacing: -Math.round(time.size * 0.02)
 
         Repeater {
             model: time.glyphs
@@ -102,13 +98,13 @@ Item {
                 height: time.height
                 text: modelData.ch
                 color: time.shadowColor
-                opacity: time.shadowOpacity * (modelData.colon ? 0.7 : 1.0)
+                opacity: time.shadowOpacity * (modelData.colon ? 0.8 : 1.0)
                 font.family: time.face
                 font.pixelSize: time.size
                 font.weight: time.weight
                 textFormat: Text.PlainText
                 horizontalAlignment: Text.AlignHCenter
-                y: modelData.colon ? -Math.round(time.size * 0.06) : 0
+                y: modelData.colon ? -Math.round(time.size * 0.09) : 0
             }
         }
     }
@@ -116,13 +112,12 @@ Item {
     // Crisp foreground numerals
     Row {
         id: mainRow
-        spacing: -Math.round(time.size * 0.015)
+        spacing: -Math.round(time.size * 0.02)
 
         Repeater {
             model: time.glyphs
 
             Text {
-                id: digitText
                 width: modelData.width
                 height: time.height
                 text: modelData.ch
@@ -133,24 +128,23 @@ Item {
                 font.weight: time.weight
                 textFormat: Text.PlainText
                 horizontalAlignment: Text.AlignHCenter
-                y: modelData.colon ? -Math.round(time.size * 0.06) : 0
+                y: modelData.colon ? -Math.round(time.size * 0.09) : 0
             }
         }
     }
 
     QtObject {
         id: colonPulse
-        property real value: 0.82
+        property real value: 0.90
     }
 
     SequentialAnimation {
         running: time.breatheColon
         loops: Animation.Infinite
-        NumberAnimation { target: colonPulse; property: "value"; from: 0.88; to: 0.36; duration: 1100; easing.type: Easing.InOutSine }
-        NumberAnimation { target: colonPulse; property: "value"; from: 0.36; to: 0.88; duration: 1100; easing.type: Easing.InOutSine }
+        NumberAnimation { target: colonPulse; property: "value"; from: 0.92; to: 0.45; duration: 1100; easing.type: Easing.InOutSine }
+        NumberAnimation { target: colonPulse; property: "value"; from: 0.45; to: 0.92; duration: 1100; easing.type: Easing.InOutSine }
     }
 
-    // Refined AM/PM meridian indicator for 12-hour mode
     Text {
         visible: time.suffix !== "" && time.shadowOpacity > 0.005
         x: mainRow.width + Math.round(time.size * 0.08)
@@ -159,9 +153,9 @@ Item {
         color: time.shadowColor
         opacity: time.shadowOpacity * 0.85
         font.family: time.face
-        font.pixelSize: Math.max(14, Math.round(time.size * 0.22))
-        font.weight: Font.Medium
-        font.letterSpacing: 1.5
+        font.pixelSize: Math.max(14, Math.round(time.size * 0.21))
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.4
         textFormat: Text.PlainText
     }
 
@@ -172,11 +166,11 @@ Item {
         y: time.ascent - implicitHeight
         text: time.suffix
         color: time.ink
-        opacity: 0.82
+        opacity: 0.86
         font.family: time.face
-        font.pixelSize: Math.max(14, Math.round(time.size * 0.22))
-        font.weight: Font.Medium
-        font.letterSpacing: 1.5
+        font.pixelSize: Math.max(14, Math.round(time.size * 0.21))
+        font.weight: Font.DemiBold
+        font.letterSpacing: 1.4
         textFormat: Text.PlainText
     }
 }
