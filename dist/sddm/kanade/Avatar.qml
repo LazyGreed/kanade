@@ -1,42 +1,37 @@
 import QtQuick 2.15
 
-// Clean macOS-style circular avatar: crisp photo crop or frosted monogram disc with a single
-// razor-thin translucent rim and soft elevation shadow.
 Item {
     id: avatar
 
     property var sources: []
     property string initial: ""
     property string face: "sans-serif"
-    property color fill: "#24ffffff"
-    property color rim: "#42ffffff"
-    property color ink: "#f7f8fa"
+    property color fill: "#1b1e28"
+    property color rim: "#303444"
+    property color ink: "#f4f4f5"
     property Item backdropSource: null
     property bool hovered: false
 
     readonly property int chosen: first.status === Image.Ready ? 0 : (second.status === Image.Ready ? 1 : -1)
 
-    width: 68
-    height: 68
+    width: 46
+    height: 46
 
-    Pill {
+    Rectangle {
         anchors.fill: parent
-        fill: avatar.fill
-        rim: avatar.hovered ? avatar.ink : avatar.rim
-        backdropSource: avatar.backdropSource
         radius: width / 2
-        blur: 14
-        drop: 4
-        darkness: 0.24
+        color: avatar.fill
+        border.width: 1
+        border.color: avatar.hovered ? avatar.ink : avatar.rim
     }
 
     Line {
         visible: avatar.chosen < 0
-        text: avatar.initial
+        text: avatar.initial !== "" ? avatar.initial : "?"
         face: avatar.face
         ink: avatar.ink
         size: Math.round(avatar.height * 0.42)
-        weight: Font.Medium
+        weight: Font.DemiBold
         x: (avatar.width - width) / 2
         base: avatar.height / 2 + cap / 2
     }
@@ -98,7 +93,7 @@ Item {
         anchors.fill: parent
         radius: width / 2
         color: "transparent"
-        border.width: 1.5
+        border.width: 1
         border.color: avatar.hovered ? avatar.ink : avatar.rim
     }
 
