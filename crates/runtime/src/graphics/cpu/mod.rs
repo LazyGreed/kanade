@@ -916,4 +916,25 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn downscale_extreme_near_singular_transform_does_not_overflow_or_hang() {
+        let img = Arc::new(Bitmap::from_rgba(4, 4, vec![255u8; 4 * 4 * 4]));
+        for transform in [
+            // Near-singular scale: inv.sx = 1e12 > i32::MAX
+            Transform::from_row(1e-12, 0.0, 0.0, 1e-12, 0.0, 0.0),
+            // Huge translation + extreme downscale
+            Transform::from_row(1e-10, 0.0, 0.0, 1e-10, -1e9, 1e9),
+        ] {
+            let cmds = [Command::Image {
+                image: Arc::clone(&img),
+                transform,
+                area: Area::new(0.0, 0.0, 8.0, 8.0),
+                radius: Corners::from(0.0),
+                clip_transform: Transform::IDENTITY,
+            }];
+            let buf = render_to_pixmap(8, 8, 1.0, &cmds).expect("extreme downscale must not panic");
+            assert_eq!(buf.len(), 8 * 8 * 4);
+        }
+    }
 }

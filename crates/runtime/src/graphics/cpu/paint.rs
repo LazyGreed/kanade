@@ -1273,10 +1273,16 @@ fn draw_image_area_box(
 ) {
     const MAX_TAPS_PER_AXIS: i32 = 16;
 
+    if !rx.is_finite() || !ry.is_finite() {
+        return;
+    }
+
     let iw = image.width();
     let ih = image.height();
     let iw_i = iw as i32;
     let ih_i = ih as i32;
+    let iw_f = iw_i as f32;
+    let ih_f = ih_i as f32;
     let iw_u = iw as usize;
     let pw = pixmap.width() as usize;
     let mw = mask.width() as usize;
@@ -1300,18 +1306,21 @@ fn draw_image_area_box(
             if !cx.is_finite() || !cy.is_finite() {
                 continue;
             }
-            let fx0 = cx - rx;
-            let fx1 = cx + rx;
-            let fy0 = cy - ry;
-            let fy1 = cy + ry;
+            let fx0 = (cx - rx).clamp(0.0, iw_f);
+            let fx1 = (cx + rx).clamp(0.0, iw_f);
+            let fy0 = (cy - ry).clamp(0.0, ih_f);
+            let fy1 = (cy + ry).clamp(0.0, ih_f);
+            if fx0 >= fx1 || fy0 >= fy1 {
+                continue;
+            }
             let ix0 = fx0.floor() as i32;
             let ix1 = fx1.ceil() as i32;
             let iy0 = fy0.floor() as i32;
             let iy1 = fy1.ceil() as i32;
-            let span_x = (ix1 - ix0).max(1);
-            let span_y = (iy1 - iy0).max(1);
-            let step_x = (span_x + MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS;
-            let step_y = (span_y + MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS;
+            let span_x = ix1.saturating_sub(ix0).max(1);
+            let span_y = iy1.saturating_sub(iy0).max(1);
+            let step_x = (span_x.saturating_add(MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS).max(1);
+            let step_y = (span_y.saturating_add(MAX_TAPS_PER_AXIS - 1) / MAX_TAPS_PER_AXIS).max(1);
 
             let mut acc_r = 0.0_f32;
             let mut acc_g = 0.0_f32;
@@ -1340,10 +1349,10 @@ fn draw_image_area_box(
                             acc_a += wa;
                             total_w += w;
                         }
-                        ix += step_x;
+                        ix = ix.saturating_add(step_x);
                     }
                 }
-                iy += step_y;
+                iy = iy.saturating_add(step_y);
             }
 
             if total_w <= 0.0 {
