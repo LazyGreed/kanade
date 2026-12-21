@@ -31,7 +31,7 @@ Pointer motion and drag handlers still receive every event. While a Wayland fram
 
 ## Hybrid CPU/GPU rendering and idle memory
 
-Kanade routes frames whose drawn area is at most 524,288 physical pixels (such as the idle Island and small popups) to its CPU renderer (`tiny-skia` over `wl_shm`, 0 MiB GPU GEM). Larger surfaces route to the Vulkan/Vello GPU backend. Set `KANADE_FORCE_GPU=1` to force GPU rendering for all windows. When no GPU-rendered windows remain open, Kanade tears down the Vulkan device completely so idle GPU memory drops to zero.
+Kanade routes frames whose drawn area is at most 524,288 physical pixels (such as the idle Island and small popups) to its CPU renderer (`tiny-skia` over `wl_shm`, 0 MiB GPU GEM). Larger surfaces route to the Vulkan/Vello GPU backend. Set `KANADE_FORCE_GPU=1` to force GPU rendering for all windows. When no GPU-rendered windows remain open, Kanade persists its Vulkan `wgpu::PipelineCache` (keyed per adapter/driver under `$XDG_CACHE_HOME/kanade/gpu/` with checksum validation and a 16 MiB cap) and tears down the Vulkan device completely so idle GPU memory drops to zero while keeping subsequent GPU wake-ups fast.
 
 Idle background sources share a single reactor, and supervised source threads run on 512 KiB stacks to keep resident anonymous memory low.
 

@@ -71,7 +71,11 @@ impl Gpu {
                 Rc::clone(compiled)
             } else {
                 let start = crate::timing::enabled().then(Instant::now);
-                let compiled = Rc::new(Shader::load(&self.device, shader));
+                let compiled = Rc::new(Shader::load(
+                    &self.device,
+                    shader,
+                    self.pipeline_cache.as_deref(),
+                ));
                 if let Some(start) = start {
                     eprintln!(
                         "gpu shader load_ns {} path {}",

@@ -15,6 +15,7 @@ mod paint;
 mod painted;
 mod pass;
 mod picture;
+mod pipeline_cache;
 mod pool;
 mod present;
 mod quads;
@@ -82,6 +83,9 @@ pub struct Gpu {
 
     // custom shaders, compiled once and kept by the path they were read from
     shaders: Rc<RefCell<HashMap<PathBuf, Rc<Shader>>>>,
+
+    // optional Vulkan pipeline cache persisted across idle teardown
+    pipeline_cache: Option<Rc<vello::wgpu::PipelineCache>>,
 
     // finished canvas and scratch textures waiting to be reused
     spare: Vec<pool::Spare>,
@@ -168,6 +172,7 @@ impl Gpu {
             composite,
             erase,
             shaders,
+            pipeline_cache,
             ..
         } = shared;
 
@@ -190,6 +195,7 @@ impl Gpu {
             atlas_seen: 0,
 
             shaders,
+            pipeline_cache: pipeline_cache.as_ref().map(|c| c.handle()),
             spare: Vec::new(),
 
             painted: Vec::new(),

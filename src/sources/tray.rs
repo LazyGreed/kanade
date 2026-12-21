@@ -962,11 +962,11 @@ fn shown(
  * fails or does not answer is logged, nothing else
  */
 pub fn activate(item: &Item, x: i32, y: i32) {
-    call(item, "Activate", (x, y));
+    call_with_activation(item, "Activate", (x, y));
 }
 
 pub fn secondary_activate(item: &Item, x: i32, y: i32) {
-    call(item, "SecondaryActivate", (x, y));
+    call_with_activation(item, "SecondaryActivate", (x, y));
 }
 
 pub fn scroll(item: &Item, delta: i32, orientation: Orientation) {
@@ -975,15 +975,15 @@ pub fn scroll(item: &Item, delta: i32, orientation: Orientation) {
         Orientation::Horizontal => "horizontal",
     };
 
-    call(item, "Scroll", (delta, orientation.to_owned()));
+    call(item, "Scroll", (delta, orientation.to_owned()), None);
 }
 
 // for an item without a menu of its own: it shows its menu itself
 pub fn context_menu(item: &Item, x: i32, y: i32) {
-    call(item, "ContextMenu", (x, y));
+    call_with_activation(item, "ContextMenu", (x, y));
 }
 
-fn call<B>(item: &Item, method: &'static str, body: B)
+fn call_with_activation<B>(item: &Item, method: &'static str, body: B)
 where
     B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
 {
@@ -994,22 +994,94 @@ where
     let address = item.address.clone();
     let owner = item.owner.clone();
 
-    thread::spawn(move || {
-        let called = connection.call_method(
-            Some(owner.as_str()),
-            address.path.as_str(),
-            Some(ITEM),
-            method,
-            &body,
-        );
+    kanade_runtime::request_activation_token(move |token| {
+        dispatch_item_call(connection, address, owner, method, body, token);
+    });
+}
 
-        if let Err(error) = called {
+fn call<B>(item: &Item, method: &'static str, body: B, token: Option<String>)
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
+{
+    let Some(connection) = connection(item) else {
+        return;
+    };
+
+    dispatch_item_call(
+        connection,
+        item.address.clone(),
+        item.owner.clone(),
+        method,
+        body,
+        token,
+    );
+}
+
+fn dispatch_item_call<B>(
+    connection: Connection,
+    address: Address,
+    owner: String,
+    method: &'static str,
+    body: B,
+    token: Option<String>,
+) where
+    B: serde::Serialize + zbus::zvariant::DynamicType + Send + 'static,
+{
+    thread::spawn(move || {
+        if let Some(token) = token.as_deref().filter(|t| !t.is_empty()) {
+            let _ = invoke_item(
+                &connection,
+                &address,
+                &owner,
+                "ProvideXdgActivationToken",
+                &(token,),
+            );
+        }
+
+        if let Err(error) = invoke_item(&connection, &address, &owner, method, &body) {
             eprintln!(
                 "kanade: tray item {} failed {method}: {error}",
                 address.listed()
             );
         }
     });
+}
+
+fn invoke_item<B>(
+    connection: &Connection,
+    address: &Address,
+    owner: &str,
+    method: &str,
+    body: &B,
+) -> zbus::Result<zbus::Message>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let first =
+        connection.call_method(Some(owner), address.path.as_str(), Some(ITEM), method, body);
+
+    match first {
+        // Electron 43+ SNI servers only answer on their registered well-known bus name,
+        // not the resolved unique name (:1.x). Fall back once when the two differ.
+        Err(zbus::Error::MethodError(ref name, ..))
+            if owner != address.name
+                && matches!(
+                    name.as_str(),
+                    "org.freedesktop.DBus.Error.UnknownObject"
+                        | "org.freedesktop.DBus.Error.UnknownMethod"
+                        | "org.freedesktop.DBus.Error.UnknownInterface"
+                ) =>
+        {
+            connection.call_method(
+                Some(address.name.as_str()),
+                address.path.as_str(),
+                Some(ITEM),
+                method,
+                body,
+            )
+        }
+        other => other,
+    }
 }
 
 // what reaches `item`, while it is shown as read

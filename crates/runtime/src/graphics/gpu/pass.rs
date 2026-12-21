@@ -5,8 +5,8 @@ use vello::wgpu::{
     BindGroupDescriptor, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
     BindGroupLayoutEntry, BindingResource, BindingType, BlendState, Buffer, BufferBindingType,
     BufferUsages, ColorTargetState, ColorWrites, Device, FragmentState, LoadOp, Operations,
-    PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModule, ShaderStages, StoreOp, TextureFormat,
+    PipelineCache, PipelineLayoutDescriptor, RenderPassColorAttachment, RenderPassDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, ShaderModule, ShaderStages, StoreOp, TextureFormat,
     TextureSampleType, TextureView, TextureViewDimension, VertexState, include_wgsl,
 };
 
@@ -47,6 +47,7 @@ impl Pass {
         fragment: &str,
         format: TextureFormat,
         blend: Option<BlendState>,
+        cache: Option<&PipelineCache>,
     ) -> Self {
         let inputs = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
@@ -84,7 +85,7 @@ impl Pass {
                 targets: &[Some(target)],
             }),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
 
         Self {
