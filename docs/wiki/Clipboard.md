@@ -43,7 +43,7 @@ In a file such as `~/.config/kanade/clipboard.toml`, use recognizable labels tha
 exclude = "authorization: bearer, api_key=, confidential"
 ```
 
-Kanade trims whitespace around each comma-separated literal and ignores case. A match anywhere in the text excludes the entire copy. Kanade does not scan images. It rejects offers marked with `x-kde-passwordManagerHint` before reading them, even without exclusions.
+Kanade trims whitespace around each comma-separated literal and ignores case. A match anywhere in the text excludes the entire copy. Kanade does not scan images. It rejects concealed offers marked with `x-kde-passwordManagerHint`, `application/x-nspasteboard-concealed-type`, or `application/x-keepassxc-secret` before reading them, even without exclusions.
 
 An empty item, as in `private,,secret`, invalidates the entire `exclude` setting. At startup, that setting provides no exclusion rule. A failed reload keeps the previous rules.
 

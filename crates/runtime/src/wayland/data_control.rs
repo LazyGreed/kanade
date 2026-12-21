@@ -298,7 +298,7 @@ fn handle_selection(state: &mut WaylandState, offer: Option<ActiveOffer>) {
         pending.offer.destroy();
     }
 
-    if types.iter().any(|m| m == "x-kde-passwordManagerHint") {
+    if is_concealed_offer(&types) {
         offer.destroy();
         return;
     }
@@ -324,6 +324,20 @@ fn handle_selection(state: &mut WaylandState, offer: Option<ActiveOffer>) {
 
     let file = std::fs::File::from(read_end);
     spawn_bounded_read(file, mime, generation);
+}
+
+const CONCEALED_MIMES: [&str; 3] = [
+    "x-kde-passwordmanagerhint",
+    "application/x-nspasteboard-concealed-type",
+    "application/x-keepassxc-secret",
+];
+
+fn is_concealed_offer(types: &[String]) -> bool {
+    types.iter().any(|mime| {
+        CONCEALED_MIMES
+            .iter()
+            .any(|concealed| mime.eq_ignore_ascii_case(concealed))
+    })
 }
 
 fn spawn_bounded_read(file: std::fs::File, mime: String, generation: u64) {
@@ -622,5 +636,23 @@ mod tests {
         drop(replacement);
         drop(slots);
         assert_eq!(ACTIVE_READS.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn test_concealed_offer_detection() {
+        assert!(is_concealed_offer(&[
+            "text/plain".into(),
+            "x-kde-passwordManagerHint".into(),
+        ]));
+        assert!(is_concealed_offer(&[
+            "application/x-nspasteboard-concealed-type".into(),
+        ]));
+        assert!(is_concealed_offer(&[
+            "application/x-keepassxc-secret".into(),
+        ]));
+        assert!(!is_concealed_offer(&[
+            "text/plain;charset=utf-8".into(),
+            "image/png".into(),
+        ]));
     }
 }

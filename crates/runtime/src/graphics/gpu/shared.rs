@@ -6,13 +6,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use vello::wgpu::{
-    Adapter, Backends, BlendState, Device, DeviceDescriptor, DeviceLostReason, Instance,
+    Adapter, Backends, BlendState, Device, DeviceDescriptor, DeviceLostReason, Features, Instance,
     InstanceDescriptor, MemoryHints, Queue, RequestAdapterOptions, ShaderModule, Surface,
     TextureFormat,
 };
 
 use super::cut;
 use super::pass::Pass;
+use super::pipeline_cache::PersistentCache;
 use super::quads::QuadsShared;
 use super::shader::Shader;
 use super::wait::wait;
@@ -39,6 +40,7 @@ pub struct Shared {
     present: Rc<RefCell<HashMap<TextureFormat, Rc<Pass>>>>,
     pub quads: Rc<QuadsShared>,
     pub shaders: Rc<RefCell<HashMap<PathBuf, Rc<Shader>>>>,
+    pub(super) pipeline_cache: Option<Rc<PersistentCache>>,
 }
 
 impl Shared {
@@ -46,12 +48,14 @@ impl Shared {
         let mut present = self.present.borrow_mut();
 
         Rc::clone(present.entry(format).or_insert_with(|| {
+            let cache = self.pipeline_cache.as_ref().map(|c| c.handle());
             Rc::new(Pass::new(
                 &self.device,
                 &self.passes,
                 "composite",
                 format,
                 None,
+                cache.as_deref(),
             ))
         }))
     }
@@ -103,6 +107,13 @@ pub(crate) fn teardown_device() -> bool {
     super::drain::drain();
     release_pool();
     super::drain::reset();
+
+    // Persist updated Vulkan pipeline cache before dropping the device so next wake avoids recompiles.
+    SHARED.with_borrow(|shared| {
+        if let Some(cache) = shared.as_ref().and_then(|s| s.pipeline_cache.as_ref()) {
+            cache.persist();
+        }
+    });
 
     // Drop `SHARED` (`VkDevice`/`VkQueue`/`VkAdapter`) before `INSTANCE` (`VkInstance`).
     SHARED.with_borrow_mut(Option::take);
@@ -158,10 +169,12 @@ fn open(surface: &Surface) -> Shared {
         info.name, info.backend, info.device_type
     );
 
+    let required_features = adapter.features() & Features::PIPELINE_CACHE;
     // cap Vulkan suballocation blocks at the allocator's 4 MiB minimum instead of its 256 MiB
     // defaults: it grows later blocks toward the maximum, and a block with any live allocation
     // in it is never released, so the cap bounds the slack each kept block holds
     let (device, queue) = wait(adapter.request_device(&DeviceDescriptor {
+        required_features,
         memory_hints: MemoryHints::Manual {
             suballocated_device_memory_block_size: 4 * 1024 * 1024..4 * 1024 * 1024,
         },
@@ -187,6 +200,8 @@ fn open(surface: &Surface) -> Shared {
         process::exit(1);
     });
 
+    let pipeline_cache = PersistentCache::open(&adapter, &device).map(Rc::new);
+    let cache_handle = pipeline_cache.as_ref().map(|c| c.handle());
     let passes = Pass::module(&device);
 
     // the canvas holds premultiplied colors
@@ -197,9 +212,10 @@ fn open(surface: &Surface) -> Shared {
         "composite",
         TextureFormat::Rgba8Unorm,
         over,
+        cache_handle.as_deref(),
     ));
-    let erase = Rc::new(cut::erase(&device, &passes));
-    let quads = Rc::new(QuadsShared::new(&device, &queue));
+    let erase = Rc::new(cut::erase(&device, &passes, cache_handle.as_deref()));
+    let quads = Rc::new(QuadsShared::new(&device, &queue, cache_handle));
 
     Shared {
         adapter,
@@ -213,6 +229,7 @@ fn open(surface: &Surface) -> Shared {
         present: Rc::new(RefCell::new(HashMap::new())),
         quads,
         shaders: Rc::new(RefCell::new(HashMap::new())),
+        pipeline_cache,
     }
 }
 

@@ -6,9 +6,10 @@ use vello::wgpu::{
     AddressMode, BindGroup, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, BlendState,
     BufferBindingType, ColorTargetState, ColorWrites, Device, FilterMode, FragmentState,
-    MipmapFilterMode, PipelineLayoutDescriptor, Queue, RenderPipeline, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderModuleDescriptor, ShaderSource,
-    ShaderStages, Texture, TextureFormat, TextureSampleType, TextureViewDimension, VertexState,
+    MipmapFilterMode, PipelineCache, PipelineLayoutDescriptor, Queue, RenderPipeline,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, Texture, TextureFormat, TextureSampleType,
+    TextureViewDimension, VertexState,
 };
 
 use crate::graphics::gpu::atlas::Atlas;
@@ -21,6 +22,7 @@ use super::Quads;
 pub struct QuadsShared {
     pub pipeline: RenderPipeline,
     module: vello::wgpu::ShaderModule,
+    pipeline_cache: Option<Rc<PipelineCache>>,
     transition_pipeline: OnceCell<RenderPipeline>,
     pub inputs: BindGroupLayout,
     pub picture_inputs: BindGroupLayout,
@@ -29,7 +31,7 @@ pub struct QuadsShared {
 }
 
 impl QuadsShared {
-    pub fn new(device: &Device, queue: &Queue) -> Self {
+    pub fn new(device: &Device, queue: &Queue, pipeline_cache: Option<Rc<PipelineCache>>) -> Self {
         let inputs = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[quads_entry(), canvas_entry(), texture_entry(2, false)],
@@ -58,7 +60,14 @@ impl QuadsShared {
             ),
         });
 
-        let pipeline = make_pipeline(device, &module, &layout, "vertex", "fragment");
+        let pipeline = make_pipeline(
+            device,
+            &module,
+            &layout,
+            "vertex",
+            "fragment",
+            pipeline_cache.as_deref(),
+        );
 
         // smooth between pixels and between the prepared sizes
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -78,6 +87,7 @@ impl QuadsShared {
         Self {
             pipeline,
             module,
+            pipeline_cache,
             transition_pipeline: OnceCell::new(),
             inputs,
             picture_inputs,
@@ -103,6 +113,7 @@ impl QuadsShared {
                 &layout,
                 "transition_vertex",
                 "transition_fragment",
+                self.pipeline_cache.as_deref(),
             )
         })
     }
@@ -114,6 +125,7 @@ fn make_pipeline(
     layout: &vello::wgpu::PipelineLayout,
     vertex: &str,
     fragment: &str,
+    cache: Option<&PipelineCache>,
 ) -> RenderPipeline {
     // the canvas holds premultiplied colors, so the quads land on it the same way
     let target = ColorTargetState {
@@ -141,7 +153,7 @@ fn make_pipeline(
             targets: &[Some(target)],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 
@@ -242,7 +254,7 @@ fn transition_pipeline_is_lazy_and_shared_across_windows() {
 
     let adapter = wait(shared::instance().request_adapter(&Default::default())).unwrap();
     let (device, queue) = wait(adapter.request_device(&Default::default())).unwrap();
-    let shared = Rc::new(QuadsShared::new(&device, &queue));
+    let shared = Rc::new(QuadsShared::new(&device, &queue, None));
     let mut first = Quads::new(&device, &shared);
     let mut second = Quads::new(&device, &shared);
     let canvas = texture::canvas(&device, 1, 1);

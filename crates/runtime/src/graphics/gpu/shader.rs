@@ -5,7 +5,7 @@ use std::path::Path;
 use vello::wgpu::naga::ShaderStage;
 use vello::wgpu::{
     BindGroupLayout, BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendState,
-    BufferBindingType, ColorTargetState, ColorWrites, Device, FragmentState,
+    BufferBindingType, ColorTargetState, ColorWrites, Device, FragmentState, PipelineCache,
     PipelineLayoutDescriptor, RenderPipeline, RenderPipelineDescriptor, ShaderModule,
     ShaderModuleDescriptor, ShaderSource, ShaderStages, TextureFormat, VertexState,
 };
@@ -48,14 +48,14 @@ pub struct Shader {
 impl Shader {
     // .glsl and .frag files are glsl, anything else is wgsl; a file that cannot be read draws
     // nothing, since a shader the user deleted or broke must cost its rectangle, not the shell
-    pub fn load(device: &Device, path: &Path) -> Self {
+    pub fn load(device: &Device, path: &Path, cache: Option<&PipelineCache>) -> Self {
         let source = match fs::read_to_string(path) {
             Ok(source) => source,
 
             Err(error) => {
                 eprintln!("kanade: failed to read shader {}: {error}", path.display());
 
-                return Self::wgsl(device, EMPTY);
+                return Self::wgsl(device, EMPTY, cache);
             }
         };
 
@@ -75,18 +75,23 @@ impl Shader {
                 },
             );
             let vertex = module(device, ShaderSource::Wgsl(Cow::Borrowed(VERTEX)));
-            Self::built(device, &vertex, &fragment)
+            Self::built(device, &vertex, &fragment, cache)
         } else {
-            Self::wgsl(device, &source)
+            Self::wgsl(device, &source, cache)
         }
     }
 
-    fn wgsl(device: &Device, source: &str) -> Self {
+    fn wgsl(device: &Device, source: &str, cache: Option<&PipelineCache>) -> Self {
         let combined = module(device, ShaderSource::Wgsl(Cow::Owned(wgsl_source(source))));
-        Self::built(device, &combined, &combined)
+        Self::built(device, &combined, &combined, cache)
     }
 
-    fn built(device: &Device, vertex: &ShaderModule, fragment: &ShaderModule) -> Self {
+    fn built(
+        device: &Device,
+        vertex: &ShaderModule,
+        fragment: &ShaderModule,
+        cache: Option<&PipelineCache>,
+    ) -> Self {
         let inputs = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
             label: None,
             entries: &[
@@ -97,7 +102,7 @@ impl Shader {
             ],
         });
 
-        let pipeline = pipeline(device, &inputs, vertex, fragment);
+        let pipeline = pipeline(device, &inputs, vertex, fragment, cache);
 
         Self { pipeline, inputs }
     }
@@ -119,6 +124,7 @@ fn pipeline(
     inputs: &BindGroupLayout,
     vertex: &ShaderModule,
     fragment: &ShaderModule,
+    cache: Option<&PipelineCache>,
 ) -> RenderPipeline {
     let layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
         label: None,
@@ -152,7 +158,7 @@ fn pipeline(
             targets: &[Some(target)],
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     })
 }
 

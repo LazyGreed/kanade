@@ -2,8 +2,8 @@ use std::time::Instant;
 
 use vello::Scene;
 use vello::wgpu::{
-    BlendComponent, BlendFactor, BlendOperation, BlendState, Device, ShaderModule, Texture,
-    TextureFormat,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, Device, PipelineCache, ShaderModule,
+    Texture, TextureFormat,
 };
 
 use crate::graphics::{BezierPath, Color, Transform};
@@ -61,7 +61,7 @@ impl Gpu {
 }
 
 // keeps only the part of the canvas the shape leaves uncovered, whatever color the shape is
-pub(super) fn erase(device: &Device, module: &ShaderModule) -> Pass {
+pub(super) fn erase(device: &Device, module: &ShaderModule, cache: Option<&PipelineCache>) -> Pass {
     let keep_uncovered = BlendComponent {
         src_factor: BlendFactor::Zero,
         dst_factor: BlendFactor::OneMinusSrcAlpha,
@@ -79,5 +79,6 @@ pub(super) fn erase(device: &Device, module: &ShaderModule) -> Pass {
         "composite",
         TextureFormat::Rgba8Unorm,
         Some(blend),
+        cache,
     )
 }
