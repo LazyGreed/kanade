@@ -97,9 +97,9 @@ const CHIP_MIN: f32 = 64.0;
 const BUTTON: f32 = 36.0;
 const PLAY: f32 = 44.0;
 const TRANSPORT_GAP: f32 = 8.0;
-const CONTROLS_GAP: f32 = 12.0;
-const OUTPUT_WIDTH: f32 = 100.0;
-const VOLUME_GAP: f32 = 10.0;
+const CONTROLS_GAP: f32 = 10.0;
+const OUTPUT_WIDTH: f32 = 108.0;
+const VOLUME_GAP: f32 = 6.0;
 
 // the timeline's block: the ring's room around the bar and its thumb, then the times
 const SIDE: f32 = 4.0;
@@ -940,7 +940,8 @@ fn clock(time: Duration) -> String {
 struct Output {
     current: String,
     next: Option<Node>,
-    caption: &'static str,
+    busy: bool,
+    retry: bool,
 }
 
 fn next_output(count: usize, current: Option<usize>, failed: Option<usize>) -> Option<usize> {
@@ -960,56 +961,95 @@ impl Output {
             .iter()
             .position(|d| switching.failed(d.node, Direction::Output));
         let next = next_output(devices.len(), current, failed).map(|i| devices[i].node);
-        let caption = match next {
-            _ if switching.busy() => "Switching…",
-            Some(node) if switching.failed(node, Direction::Output) => "Retry output",
-            Some(_) => "Output →",
-            None => "Output",
-        };
+        let busy = switching.busy();
+        let retry = !busy && next.is_some_and(|node| switching.failed(node, Direction::Output));
         Self {
             current: match current {
                 Some(i) => devices[i].name.clone(),
                 None if devices.is_empty() => "Unavailable".into(),
                 None => "No default".into(),
             },
-            next: next.filter(|_| !switching.busy()),
-            caption,
+            next: next.filter(|_| !busy),
+            busy,
+            retry,
+        }
+    }
+
+    fn display_text(&self) -> &str {
+        if self.busy {
+            "Switching…"
+        } else if self.retry {
+            "Retry output"
+        } else {
+            self.current.as_str()
         }
     }
 
     fn button(&self, ring: bool) -> Rectangle {
         let roles = theme::island();
+        let paper = theme::paper();
+        let switchable = self.next.is_some();
+        let pad_left = 10.0;
+        let pad_right = if switchable { 8.0 } else { 10.0 };
+        let chevron = 12.0;
+        let gap = 4.0;
+        let text_width =
+            OUTPUT_WIDTH - pad_left - pad_right - if switchable { chevron + gap } else { 0.0 };
+
+        let label = Text::new(self.display_text())
+            .size(theme::text::LABEL_SMALL)
+            .weight(theme::text::MEDIUM)
+            .color(if switchable || self.busy {
+                roles.on_surface
+            } else {
+                roles.on_surface_variant
+            })
+            .elide();
+
+        let mut content: Vec<Box<dyn Widget>> = vec![Box::new(
+            Rectangle::new()
+                .width(text_width)
+                .height(BUTTON)
+                .align_child(Start, Center)
+                .child(label),
+        )];
+        if switchable {
+            content.push(Box::new(
+                Icon::Forward.on(chevron, roles.on_surface_variant),
+            ));
+        }
+
         let button = Rectangle::new()
             .width(OUTPUT_WIDTH)
-            .height(PLAY)
+            .height(BUTTON)
             .radius(theme::panel_radius(BUTTON / 2.0))
-            .fill(roles.surface_container_high)
-            .border_if(ring)
-            .align_child(Center, Center)
+            .padding(Padding {
+                top: 0.0,
+                right: pad_right,
+                bottom: 0.0,
+                left: pad_left,
+            })
+            .align_child(Start, Center)
             .semantics(|| {
                 Semantics::new(Role::Button, "output")
-                    .label(if self.next.is_some() {
+                    .label(if switchable {
                         "Next system output"
                     } else {
                         "System output"
                     })
                     .content(&self.current)
-                    .disabled(self.next.is_none())
+                    .disabled(!switchable)
                     .focused(ring)
             })
-            .child(
-                Column::new(children![
-                    Text::new(self.caption)
-                        .size(theme::text::LABEL_SMALL)
-                        .color(roles.on_surface_variant)
-                        .elide(),
-                    Text::new(self.current.as_str())
-                        .size(theme::text::LABEL_SMALL)
-                        .color(roles.on_surface)
-                        .elide(),
-                ])
-                .width(OUTPUT_WIDTH - 16.0),
-            );
+            .child(Row::new(content).gap(gap).align(Center));
+
+        let button = if let Some(p) = paper {
+            button.border(1.0, p.graphite)
+        } else {
+            button.fill(roles.surface_container_high)
+        }
+        .border_if(ring);
+
         match self.next {
             Some(node) => button
                 .cursor(Cursor::Pointer)
@@ -1118,19 +1158,27 @@ fn controls_layout(width: f32, controls: bool, audio: bool) -> ControlsLayout {
 // opens Controls in place of the player
 fn to_controls(monitor: &str, ring: bool) -> Rectangle {
     let monitor = monitor.to_owned();
+    let roles = theme::island();
 
-    Rectangle::new()
+    let button = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
-        .radius(TARGET / 2.0)
+        .radius(theme::panel_radius(TARGET / 2.0))
         .align_child(Center, Center)
-        .border_if(ring)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "controls"))
         .on_click(pointed(move || {
             crate::view::open(&monitor, Surface::Controls, false);
         }))
-        .child(Icon::Sliders.on(20.0, theme::island().on_surface_variant))
+        .child(Icon::Sliders.on(18.0, roles.on_surface_variant));
+
+    let button = if let Some(p) = theme::paper() {
+        button.border(1.0, p.graphite)
+    } else {
+        button.fill(roles.surface_container_high)
+    };
+
+    button.border_if(ring)
 }
 
 // the shown player's bus name when it can do what `can` says
@@ -1317,7 +1365,7 @@ fn volume(width: f32, accent: Color, ring: bool) -> Rectangle {
     // the speaker and its bar, in the ring's room
     let level = |row: Row| {
         Rectangle::new()
-            .width(TARGET + 10.0 + width)
+            .width(TARGET + VOLUME_GAP + width)
             .height(TARGET)
             .radius(theme::panel_radius(TARGET / 2.0))
             .align_child(Start, Center)
