@@ -486,7 +486,7 @@ impl Interaction {
                 .semantics(|| Semantics::new(Role::Region, "strip_close").label(label))
                 .radius(theme::panel_radius(radius::TILE))
                 .fill(if self.closing {
-                    theme::mix(roles.surface_container_high, critical, 0.18)
+                    theme::over(theme::faded(critical, 0.18), roles.surface_container_high)
                 } else {
                     roles.surface_container
                 })

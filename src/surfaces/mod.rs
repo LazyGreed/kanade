@@ -15,6 +15,7 @@ pub mod calendar;
 pub mod capture;
 pub mod clipboard;
 pub mod confirm;
+mod control;
 pub mod controls;
 pub mod emoji;
 pub mod files;
@@ -42,6 +43,7 @@ pub mod welcome;
 pub mod window;
 
 pub fn release_visit() {
+    control::clear();
     crate::icon::clear_cache();
     emoji::data::clear_cache();
     emoji::picture::clear_cache();
@@ -59,8 +61,12 @@ pub fn release_visit() {
  * kind
  */
 fn pill_face(pill: Rectangle) -> Rectangle {
-    pill.fill(theme::island().surface_container)
-        .border(1.0, theme::island().outline)
+    if let Some(p) = theme::paper() {
+        pill.border(1.0, p.graphite)
+    } else {
+        pill.fill(theme::island().surface_container)
+            .border(1.0, theme::island().outline)
+    }
 }
 
 /*
@@ -150,6 +156,90 @@ impl Outline for Rectangle {
             )
         } else {
             self
+        }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use std::path::PathBuf;
+    use std::time::Instant;
+
+    use kanade_runtime::{Color, Rectangle};
+
+    use crate::config::Config;
+    use crate::island::geometry;
+    use crate::look::Finish;
+    use crate::theme;
+
+    fn render_surface_png(
+        name: &str,
+        finish: Finish,
+        surface: Rectangle,
+        width: f32,
+        height: f32,
+        radius: f32,
+    ) {
+        let mut config = Config::default();
+        config.appearance.finish = finish;
+        let _guard = theme::Output::for_test(config);
+
+        let roles = theme::island();
+        let pane = Rectangle::new()
+            .width(width)
+            .height(height)
+            .radius(theme::panel_radius(radius))
+            .fill(roles.surface)
+            .child(surface);
+
+        let backdrop = match finish {
+            Finish::Blur => Some(Color::rgb(28, 32, 42)),
+            _ => None,
+        };
+        let (pw, ph, rgba) = kanade_runtime::snapshot_widget(&pane, width, height, 1.0, backdrop)
+            .expect("surface should render headlessly via tiny-skia");
+        assert_eq!(pw, width.ceil() as u32);
+        assert_eq!(ph, height.ceil() as u32);
+        assert!(
+            rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0),
+            "{name} rendered empty pixels"
+        );
+
+        let png = kanade_runtime::encode_png(pw, ph, &rgba).expect("PNG encoding should succeed");
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        if let Ok(dir) = std::env::var("KANADE_SNAPSHOT_DIR") {
+            let path = PathBuf::from(dir).join(format!("{name}.png"));
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&path, &png).expect("snapshot write should succeed");
+        }
+    }
+
+    #[test]
+    fn headless_snapshots_render_media_and_controls_in_paper_and_blur() {
+        crate::face::install();
+        for (tag, finish) in [("paper", Finish::Paper), ("blur", Finish::Blur)] {
+            let media = super::media::surface("test", false, 0, false, Instant::now(), false);
+            render_surface_png(
+                &format!("media_{tag}"),
+                finish,
+                media,
+                geometry::MEDIA.width,
+                geometry::MEDIA.height,
+                geometry::MEDIA.radius,
+            );
+
+            let controls = super::controls::surface(false, 0, false, Some(false));
+            render_surface_png(
+                &format!("controls_{tag}"),
+                finish,
+                controls,
+                geometry::CONTROLS.width,
+                geometry::CONTROLS.height,
+                geometry::CONTROLS.radius,
+            );
         }
     }
 }
