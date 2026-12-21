@@ -419,7 +419,15 @@ fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let Some(text) = read_regular(&config)? else {
         return Ok(());
     };
-    let colors = render(KITTY, &kitty_roles(scheme, tone))?;
+    let mut colors = render(KITTY, &kitty_roles(scheme, tone))?;
+    if tone == Tone::Light && !kitty_sets_option(&text, "text_fg_override_threshold") {
+        if !colors.ends_with('\n') {
+            colors.push('\n');
+        }
+        colors.push_str("text_fg_override_threshold ");
+        colors.push_str(crate::theme::KITTY_LIGHT_FG_OVERRIDE);
+        colors.push('\n');
+    }
     let mut changed = write_generated(&root.join("kanade.conf"), &colors)?;
     let updated = last_line(&text, KITTY_INCLUDE, true);
     if updated != text {
@@ -430,6 +438,13 @@ fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
         reload_kittys();
     }
     Ok(())
+}
+
+fn kitty_sets_option(text: &str, key: &str) -> bool {
+    text.lines().any(|line| {
+        let trimmed = line.trim();
+        !trimmed.starts_with('#') && trimmed.split_whitespace().next() == Some(key)
+    })
 }
 
 fn restore_kitty(root: &Path) -> io::Result<()> {

@@ -80,7 +80,7 @@ Overrides take priority over the global profile and automatic tone. Omit a key t
 
 Enable `appearance.sync` to share the global finish, tone, accent and supported corner shapes after profile, schedule and contrast settings take effect. Monitor overrides only affect Kanade on that output. Blur exports opaque colors and never forces blur across apps.
 
-Before exporting both tones, Kanade checks text against window, raised and selection backgrounds. It adjusts low-contrast colors toward the foreground, aiming for 4.5:1 or 7:1 with high contrast enabled. Links can differ from the accent fill. Kitty keeps its fixed light `color7` (`#5f6165`). These checks cover generated palettes. Apps can override colors or draw text over other backgrounds.
+Before exporting both tones, Kanade checks text against window, raised and selection backgrounds. It adjusts low-contrast colors toward the foreground, aiming for 4.5:1 or 7:1 with high contrast enabled. Links can differ from the accent fill. Kitty keeps its fixed light `color7` (`#5f6165`) and sets `text_fg_override_threshold 4.5 ratio` in light mode (unless configured in `kitty.conf`) so hardcoded truecolor apps stay readable. These checks cover generated palettes. Apps can override colors or draw text over other backgrounds.
 
 Under **Desktop**, choose installed [icon and cursor themes](Icons.md) or leave both names empty to follow the global tone.
 
