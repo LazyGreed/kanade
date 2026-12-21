@@ -650,17 +650,17 @@ fn choices(
 fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -> Box<dyn Widget> {
     let roles = theme::island();
     let paper = theme::paper();
-    let (fill, ink) = if let Some(p) = paper {
-        (p.inset, p.link)
+    let ink = if let Some(p) = paper {
+        p.link
     } else if selected && theme::finish() == crate::look::Finish::Mono {
-        (roles.primary, roles.on_primary)
+        roles.on_primary
     } else {
-        (roles.surface_container_high, roles.on_surface)
+        roles.on_surface
     };
+    let (hovered, held) = super::control::state(("media-chip", label));
     let chip = Rectangle::new()
         .width(width)
         .height(CHIP)
-        .radius(theme::panel_radius(CHIP / 2.0))
         .padding(Padding {
             top: 0.0,
             right: 10.0,
@@ -697,18 +697,39 @@ fn chip(label: &str, width: f32, selected: bool, ring: bool, control: Control) -
                 .elide(),
         );
 
-    let chip = if selected && paper.is_some() {
-        chip.fill(fill).border(1.0, roles.primary)
-    } else if selected {
-        chip.fill(fill)
-    } else {
-        chip.border(
-            1.0,
-            paper.map_or(roles.surface_container_high, |p| p.graphite),
+    let chip = super::control::interact(chip, ("media-chip", label));
+    let chip = if selected {
+        super::control::chrome(
+            chip,
+            CHIP,
+            super::control::Tone::Selected,
+            hovered,
+            held,
+            ring,
         )
+    } else if paper.is_some() {
+        super::control::chrome(
+            chip,
+            CHIP,
+            super::control::Tone::Secondary,
+            hovered,
+            held,
+            ring,
+        )
+    } else {
+        let chip = chip.radius(theme::panel_radius(CHIP / 2.0));
+        let chip = if held {
+            chip.fill(theme::faded(roles.on_surface, 0.14))
+        } else if hovered {
+            chip.fill(theme::faded(roles.on_surface, 0.08))
+        } else {
+            chip
+        };
+        chip.border(1.0, roles.surface_container_high)
+            .border_if(ring)
     };
 
-    Box::new(chip.border_if(ring))
+    Box::new(chip)
 }
 
 // which player chips show, and how wide each is
@@ -987,8 +1008,12 @@ impl Output {
 
     fn button(&self, ring: bool) -> Rectangle {
         let roles = theme::island();
-        let paper = theme::paper();
         let switchable = self.next.is_some();
+        let (hovered, held) = if switchable {
+            super::control::state("media-output")
+        } else {
+            (false, false)
+        };
         let pad_left = 10.0;
         let pad_right = if switchable { 8.0 } else { 10.0 };
         let chevron = 12.0;
@@ -1022,7 +1047,6 @@ impl Output {
         let button = Rectangle::new()
             .width(OUTPUT_WIDTH)
             .height(BUTTON)
-            .radius(theme::panel_radius(BUTTON / 2.0))
             .padding(Padding {
                 top: 0.0,
                 right: pad_right,
@@ -1043,15 +1067,17 @@ impl Output {
             })
             .child(Row::new(content).gap(gap).align(Center));
 
-        let button = if let Some(p) = paper {
-            button.border(1.0, p.graphite)
-        } else {
-            button.fill(roles.surface_container_high)
-        }
-        .border_if(ring);
+        let button = super::control::chrome(
+            button,
+            BUTTON,
+            super::control::Tone::Secondary,
+            hovered,
+            held,
+            ring,
+        );
 
         match self.next {
-            Some(node) => button
+            Some(node) => super::control::interact(button, "media-output")
                 .cursor(Cursor::Pointer)
                 .on_click(pointed(move || switch_output(node))),
             None => button,
@@ -1159,11 +1185,11 @@ fn controls_layout(width: f32, controls: bool, audio: bool) -> ControlsLayout {
 fn to_controls(monitor: &str, ring: bool) -> Rectangle {
     let monitor = monitor.to_owned();
     let roles = theme::island();
+    let (hovered, held) = super::control::state("media-controls");
 
     let button = Rectangle::new()
         .width(BUTTON)
         .height(BUTTON)
-        .radius(theme::panel_radius(BUTTON / 2.0))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "controls"))
@@ -1172,13 +1198,15 @@ fn to_controls(monitor: &str, ring: bool) -> Rectangle {
         }))
         .child(Icon::Sliders.on(18.0, roles.on_surface_variant));
 
-    let button = if let Some(p) = theme::paper() {
-        button.border(1.0, p.graphite)
-    } else {
-        button.fill(roles.surface_container_high)
-    };
-
-    button.border_if(ring)
+    let button = super::control::interact(button, "media-controls");
+    super::control::chrome(
+        button,
+        BUTTON,
+        super::control::Tone::Secondary,
+        hovered,
+        held,
+        ring,
+    )
 }
 
 // the shown player's bus name when it can do what `can` says

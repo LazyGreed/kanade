@@ -317,8 +317,15 @@ fn tabs(mixer: &Mixer, view: View, ring: Option<&At>) -> Rectangle {
         .width(SEGMENT - 4.0)
         .height(list::HEADER - 4.0)
         .radius(theme::panel_radius(list::HEADER / 2.0 - 2.0))
-        .fill(theme::mix(roles.surface_container, roles.primary, 0.22))
         .translate(x + 2.0, 2.0);
+    let indicator = if let Some(p) = theme::paper() {
+        indicator.fill(p.paper).border(1.0, p.graphite)
+    } else {
+        indicator.fill(theme::over(
+            theme::faded(roles.primary, 0.22),
+            roles.surface_container,
+        ))
+    };
     let buttons = Row::new(children![
         tab(
             Direction::Output,

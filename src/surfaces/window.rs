@@ -354,7 +354,7 @@ fn button(
 
     let mut rect = Rectangle::new()
         .width(width)
-        .height(34.0)
+        .height(super::control::size::CONTROL)
         .radius(theme::panel_radius(radius::ROW))
         .padding(Padding {
             top: 0.0,
@@ -381,23 +381,27 @@ fn button(
         rect = rect.cursor(Cursor::Pointer).on_click(on_left(press));
     }
 
-    let fill = if active {
-        roles.surface_container_high
-    } else if disabled {
-        roles.surface
+    let paper = theme::paper();
+    let rect = if paper.is_some() && !active && !disabled {
+        rect
     } else {
-        roles.surface_container
+        let fill = if active {
+            roles.surface_container_high
+        } else if disabled {
+            roles.surface
+        } else {
+            roles.surface_container
+        };
+        rect.fill(fill)
     };
-
-    let rect = rect.fill(fill);
     if ring {
         rect.border_if(true)
     } else if active {
         rect.border(1.0, roles.primary)
     } else if disabled {
-        rect.border(1.0, roles.surface_container)
+        rect.border(1.0, paper.map_or(roles.surface_container, |p| p.rule))
     } else {
-        rect.border(1.0, roles.surface_container_high)
+        rect.border(1.0, paper.map_or(roles.outline, |p| p.graphite))
     }
 }
 
@@ -438,19 +442,20 @@ fn workspace_pill(
                 .weight(theme::text::SEMIBOLD),
         );
 
-    let fill = if active {
-        roles.primary
+    let paper = theme::paper();
+    let rect = if active {
+        rect.fill(roles.primary)
+    } else if paper.is_some() {
+        rect
     } else {
-        roles.surface_container
+        rect.fill(roles.surface_container)
     };
-
-    let rect = rect.fill(fill);
     if ring {
         rect.focus_border(true, active)
     } else if active {
         rect
     } else {
-        rect.border(1.0, roles.surface_container_high)
+        rect.border(1.0, paper.map_or(roles.outline, |p| p.graphite))
     }
 }
 

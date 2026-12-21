@@ -109,6 +109,29 @@ opt-level = 3
 [profile.release.package.kanade-lock]
 opt-level = 3
 
+# fast local install profile: ~15-30s incremental rebuilds for live shell swaps while
+# keeping hot raster/encoding crates at opt-level = 3 and leaving [profile.release] untouched
+[profile.local]
+inherits = "release"
+opt-level = 2
+lto = "thin"
+codegen-units = 16
+incremental = true
+debug = "line-tables-only"
+strip = "none"
+
+[profile.local.package.vello]
+opt-level = 3
+
+[profile.local.package.vello_encoding]
+opt-level = 3
+
+[profile.local.package.tiny-skia]
+opt-level = 3
+
+[profile.local.package.kanade-lock]
+opt-level = 3
+
 # paints the lock screen on the CPU, too slow unoptimised for niri's second
 [profile.dev.package.kanade-lock]
 opt-level = 3

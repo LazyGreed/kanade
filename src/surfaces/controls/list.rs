@@ -13,7 +13,7 @@ use super::focus::{Act, At};
 use crate::icon::Icon;
 use crate::island::geometry;
 use crate::sources::system::Radio;
-use crate::surfaces::{Outline, RING};
+use crate::surfaces::Outline;
 use crate::theme::space::{INSET, TARGET};
 use crate::theme::{self, DISABLED, radius};
 
@@ -313,11 +313,10 @@ pub fn badge(icon: Icon, active: bool) -> Rectangle {
 // pressing it goes back a level, as Escape does
 pub fn back(ring: bool) -> Rectangle {
     let roles = theme::island();
+    let (hovered, held) = super::super::control::state("controls-list-back");
     let button = Rectangle::new()
         .width(TARGET)
         .height(TARGET)
-        .radius(TARGET / 2.0)
-        .fill(theme::faded(roles.surface_container_high, 0.65))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "back"))
@@ -325,11 +324,32 @@ pub fn back(ring: bool) -> Rectangle {
             super::click(Act::Press(At::Back));
         }))
         .child(Icon::Back.on(16.0, roles.on_surface));
+    let button = super::super::control::interact(button, "controls-list-back");
 
-    if ring {
-        button.border_if(true)
+    if theme::paper().is_some() {
+        super::super::control::chrome(
+            button,
+            TARGET,
+            super::super::control::Tone::Secondary,
+            hovered,
+            held,
+            ring,
+        )
     } else {
-        button.border(1.0, theme::faded(roles.outline, 0.4))
+        let base = theme::faded(roles.surface_container_high, 0.65);
+        let fill = if held {
+            theme::over(theme::faded(roles.on_surface, 0.14), base)
+        } else if hovered {
+            theme::over(theme::faded(roles.on_surface, 0.08), base)
+        } else {
+            base
+        };
+        let button = button.radius(theme::panel_radius(TARGET / 2.0)).fill(fill);
+        if ring {
+            button.border_if(true)
+        } else {
+            button.border(1.0, theme::faded(roles.outline, 0.4))
+        }
     }
 }
 
@@ -462,11 +482,14 @@ pub fn pill(
     act: Option<Act>,
 ) -> Rectangle {
     let roles = theme::island();
+    let (hovered, held) = if act.is_some() {
+        super::super::control::state(("controls-list-pill", node))
+    } else {
+        (false, false)
+    };
     let pill = Rectangle::new()
         .width(width)
         .height(PILL)
-        .radius(theme::panel_radius(PILL / 2.0))
-        .fill(theme::faded(roles.surface_container_high, 0.65))
         .padding(Padding {
             top: 0.0,
             right: PILL_PADDING,
@@ -477,14 +500,34 @@ pub fn pill(
         .semantics(|| Semantics::new(Role::Button, node).disabled(act.is_none()))
         .child(child);
 
-    let pill = if ring {
-        pill.border(RING, roles.on_surface)
+    let pill = if theme::paper().is_some() {
+        super::super::control::chrome(
+            pill,
+            PILL,
+            super::super::control::Tone::Secondary,
+            hovered,
+            held,
+            ring,
+        )
     } else {
-        pill.border(1.0, theme::faded(roles.outline, 0.45))
+        let base = theme::faded(roles.surface_container_high, 0.65);
+        let fill = if held {
+            theme::over(theme::faded(roles.on_surface, 0.14), base)
+        } else if hovered {
+            theme::over(theme::faded(roles.on_surface, 0.08), base)
+        } else {
+            base
+        };
+        let pill = pill.radius(theme::panel_radius(PILL / 2.0)).fill(fill);
+        if ring {
+            pill.border_if(true)
+        } else {
+            pill.border(1.0, theme::faded(roles.outline, 0.45))
+        }
     };
 
     match act {
-        Some(act) => pill
+        Some(act) => super::super::control::interact(pill, ("controls-list-pill", node))
             .cursor(Cursor::Pointer)
             .on_click(super::super::on_left(move || {
                 super::click(act.clone());

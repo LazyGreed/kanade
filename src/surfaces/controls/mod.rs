@@ -428,7 +428,7 @@ fn pencil(ring: bool) -> Rectangle {
     Rectangle::new()
         .width(HEADER)
         .height(HEADER)
-        .radius(HEADER / 2.0)
+        .radius(theme::panel_radius(HEADER / 2.0))
         .align_child(Center, Center)
         .border_if(ring)
         .cursor(Cursor::Pointer)
@@ -478,21 +478,24 @@ fn capturing(privacy: &Privacy, ring: Option<&At>) -> Option<Box<dyn Widget>> {
         row.push(Box::new(Rectangle::new().width(Parent).height(HEADER)));
     }
     if mute {
-        row.push(Box::new(
-            Rectangle::new()
-                .width(HEADER)
-                .height(HEADER)
-                .radius(HEADER / 2.0)
-                .fill(theme::island().surface_container_high)
-                .align_child(Center, Center)
-                .border_if(ring == Some(&At::MuteMic))
-                .cursor(Cursor::Pointer)
-                .semantics(|| {
-                    Semantics::new(Role::Button, "mute-mic").label("Mute default microphone")
-                })
-                .on_click(super::on_left(|| click(Act::Press(At::MuteMic))))
-                .child(Icon::MicrophoneMuted.draw(14.0)),
-        ));
+        let (hovered, held) = super::control::state("controls-mute-mic");
+        let button = Rectangle::new()
+            .width(HEADER)
+            .height(HEADER)
+            .align_child(Center, Center)
+            .cursor(Cursor::Pointer)
+            .semantics(|| Semantics::new(Role::Button, "mute-mic").label("Mute default microphone"))
+            .on_click(super::on_left(|| click(Act::Press(At::MuteMic))))
+            .child(Icon::MicrophoneMuted.draw(14.0));
+        let button = super::control::interact(button, "controls-mute-mic");
+        row.push(Box::new(super::control::chrome(
+            button,
+            HEADER,
+            super::control::Tone::Secondary,
+            hovered,
+            held,
+            ring == Some(&At::MuteMic),
+        )));
     }
     if stop_cast {
         row.push(Box::new(stop(ring == Some(&At::Stop))));
@@ -503,13 +506,11 @@ fn capturing(privacy: &Privacy, ring: Option<&At>) -> Option<Box<dyn Widget>> {
 
 // the pill that stops the PipeWire casts
 fn stop(ring: bool) -> Rectangle {
-    Rectangle::new()
+    let (hovered, held) = super::control::state("controls-stop");
+    let button = Rectangle::new()
         .width(STOP)
         .height(HEADER)
-        .radius(theme::panel_radius(HEADER / 2.0))
-        .fill(theme::island().surface_container_high)
         .align_child(Center, Center)
-        .border_if(ring)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "stop"))
         .on_click(super::on_left(|| {
@@ -520,7 +521,16 @@ fn stop(ring: bool) -> Rectangle {
                 .size(theme::text::LABEL_SMALL)
                 .color(theme::island().on_surface)
                 .weight(theme::text::SEMIBOLD),
-        )
+        );
+    let button = super::control::interact(button, "controls-stop");
+    super::control::chrome(
+        button,
+        HEADER,
+        super::control::Tone::Secondary,
+        hovered,
+        held,
+        ring,
+    )
 }
 
 /*
@@ -1269,27 +1279,39 @@ fn levels(ring: Option<&At>, gap: f32) -> Column {
 }
 
 fn mixer_button(ring: bool, on: bool) -> Rectangle {
+    let (hovered, held) = if on {
+        super::control::state("controls-mixer")
+    } else {
+        (false, false)
+    };
     let button = Rectangle::new()
         .width(MIXER)
         .height(TARGET)
-        .fill(theme::island().surface_container_high)
-        .radius(TARGET / 2.0)
         .align_child(Center, Center)
-        .border_if(ring)
         .semantics(|| {
             Semantics::new(Role::Button, "sound")
                 .label("Mixer")
                 .disabled(!on)
         })
         .child(Icon::Sliders.draw(20.0));
+    let button = super::control::chrome(
+        button,
+        TARGET,
+        super::control::Tone::Secondary,
+        hovered,
+        held,
+        ring,
+    );
 
     if !on {
         return button.opacity(DISABLED);
     }
 
-    button.cursor(Cursor::Pointer).on_click(super::on_left(|| {
-        click(Act::Press(At::Audio));
-    }))
+    super::control::interact(button, "controls-mixer")
+        .cursor(Cursor::Pointer)
+        .on_click(super::on_left(|| {
+            click(Act::Press(At::Audio));
+        }))
 }
 
 // row width and slider track width for a level row with or without a trailing mixer button

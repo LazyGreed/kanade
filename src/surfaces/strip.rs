@@ -1215,7 +1215,10 @@ fn tile(
         .height(height)
         .radius(theme::panel_radius(radius::TILE))
         .fill(if focused {
-            theme::mix(roles.surface_container_high, roles.primary, 0.10)
+            theme::over(
+                theme::faded(roles.primary, 0.10),
+                roles.surface_container_high,
+            )
         } else {
             roles.surface_container_high
         })

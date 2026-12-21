@@ -47,6 +47,7 @@ pub use app::App;
 pub use frame::visibility_only;
 pub use full::Full;
 pub use graphics::continuous;
+pub use graphics::cpu::{encode_png, snapshot_widget, snapshot_window};
 pub use graphics::font::{
     install as install_face, installed as installed_face, read_file as font_file_bytes,
 };

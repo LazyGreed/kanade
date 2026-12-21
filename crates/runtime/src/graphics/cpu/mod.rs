@@ -126,6 +126,85 @@ pub(crate) fn render_to_pixmap(
     Some(pixmap.take())
 }
 
+/// Renders a widget tree headlessly via the CPU (`tiny-skia`) backend and returns
+/// straight (un-premultiplied) RGBA8888 pixels alongside the pixel dimensions `(width, height)`.
+pub fn snapshot_widget(
+    widget: &dyn crate::widgets::Widget,
+    width: f32,
+    height: f32,
+    scale: f32,
+    backdrop: Option<crate::graphics::Color>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Err(format!("invalid snapshot dimensions: {width}x{height}"));
+    }
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err(format!("invalid snapshot scale: {scale}"));
+    }
+
+    let mut renderer = crate::graphics::Renderer::new(scale);
+    widget.draw(
+        &mut renderer,
+        crate::graphics::Area::new(0.0, 0.0, width, height),
+    );
+    let commands = renderer.finish();
+    if !can_render(&commands) {
+        return Err("widget emitted GPU-only commands unsupported by tiny-skia".into());
+    }
+
+    let pw = (width * scale).ceil().max(1.0) as u32;
+    let ph = (height * scale).ceil().max(1.0) as u32;
+    let mut pixmap =
+        Pixmap::new(pw, ph).ok_or_else(|| format!("failed to allocate {pw}x{ph} pixmap"))?;
+    if let Some(bg) = backdrop {
+        pixmap.fill(tiny_skia::Color::from_rgba8(bg.r, bg.g, bg.b, bg.a));
+    }
+    paint::paint_commands(&mut pixmap, &commands);
+
+    // tiny-skia stores premultiplied RGBA8888; un-premultiply for standard RGBA/PNG output.
+    let mut rgba = pixmap.take();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let a = px[3];
+        if a > 0 && a < 255 {
+            let a_u16 = u16::from(a);
+            px[0] = ((u16::from(px[0]) * 255 + a_u16 / 2) / a_u16).min(255) as u8;
+            px[1] = ((u16::from(px[1]) * 255 + a_u16 / 2) / a_u16).min(255) as u8;
+            px[2] = ((u16::from(px[2]) * 255 + a_u16 / 2) / a_u16).min(255) as u8;
+        }
+    }
+    Ok((pw, ph, rgba))
+}
+
+/// Renders a `Window`'s root widget headlessly via `snapshot_widget`.
+pub fn snapshot_window(
+    window: &crate::window::Window,
+    scale: f32,
+    backdrop: Option<crate::graphics::Color>,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let root = window
+        .root
+        .as_deref()
+        .ok_or_else(|| "window has no root widget".to_string())?;
+    snapshot_widget(root, window.width, window.height, scale, backdrop)
+}
+
+/// Encodes straight RGBA8888 pixel data to a PNG byte buffer.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("png header error: {e}"))?;
+        writer
+            .write_image_data(rgba)
+            .map_err(|e| format!("png data error: {e}"))?;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
