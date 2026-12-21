@@ -1138,7 +1138,7 @@ struct ControlsLayout {
 
 fn controls_layout(width: f32, controls: bool, audio: bool) -> ControlsLayout {
     let transport = 2.0 * BUTTON + PLAY + 2.0 * TRANSPORT_GAP;
-    let output_end = width - if controls { TARGET + CONTROLS_GAP } else { 0.0 };
+    let output_end = width - if controls { BUTTON + CONTROLS_GAP } else { 0.0 };
     let volume_end = output_end
         - if audio {
             OUTPUT_WIDTH + CONTROLS_GAP
@@ -1151,7 +1151,7 @@ fn controls_layout(width: f32, controls: bool, audio: bool) -> ControlsLayout {
         volume_bar: volume_end - speaker - TARGET - VOLUME_GAP,
         speaker_center: speaker + TARGET / 2.0,
         output_center: output_end - OUTPUT_WIDTH / 2.0,
-        controls_center: width - TARGET / 2.0,
+        controls_center: width - BUTTON / 2.0,
     }
 }
 
@@ -1161,9 +1161,9 @@ fn to_controls(monitor: &str, ring: bool) -> Rectangle {
     let roles = theme::island();
 
     let button = Rectangle::new()
-        .width(TARGET)
-        .height(TARGET)
-        .radius(theme::panel_radius(TARGET / 2.0))
+        .width(BUTTON)
+        .height(BUTTON)
+        .radius(theme::panel_radius(BUTTON / 2.0))
         .align_child(Center, Center)
         .cursor(Cursor::Pointer)
         .semantics(|| Semantics::new(Role::Button, "controls"))
@@ -1903,7 +1903,7 @@ mod tests {
             assert!(volume_end < layout.output_center - OUTPUT_WIDTH / 2.0);
             let end = layout.output_center + OUTPUT_WIDTH / 2.0;
             assert!(end <= width);
-            assert!(!controls || end < layout.controls_center - TARGET / 2.0);
+            assert!(!controls || end < layout.controls_center - BUTTON / 2.0);
         }
     }
 
