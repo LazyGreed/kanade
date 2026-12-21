@@ -314,6 +314,7 @@ pub const TERMINAL_HUES: [(&str, &str); 6] = [
 ];
 
 pub(crate) const KITTY_LIGHT_ANSI_WHITE: &str = "#5f6165";
+pub(crate) const KITTY_LIGHT_FG_OVERRIDE: &str = "4.5 ratio";
 pub(crate) const BREEZE_NEUTRAL: Color = Color::rgb(246, 116, 0);
 pub(crate) const BREEZE_POSITIVE: Color = Color::rgb(39, 174, 96);
 

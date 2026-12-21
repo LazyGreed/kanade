@@ -85,6 +85,33 @@ fn kitty_sync_and_restore_preserve_explicit_dim_opacity() {
 }
 
 #[test]
+fn kitty_light_mode_sets_fg_override_unless_explicitly_configured() {
+    let root = env::temp_dir().join(format!("kanade-kitty-fg-override-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    let config = root.join("kitty.conf");
+
+    // Commented-out option does not count as explicit configuration.
+    fs::write(&config, "font_size 14\n# text_fg_override_threshold 0\n").unwrap();
+    apply_kitty(&root, &scheme(), Tone::Light).unwrap();
+    let light = fs::read_to_string(root.join("kanade.conf")).unwrap();
+    assert!(light.contains("text_fg_override_threshold 4.5 ratio\n"));
+
+    // Dark mode omits the override so kitty resets to its default (or user value).
+    apply_kitty(&root, &scheme(), Tone::Dark).unwrap();
+    let dark = fs::read_to_string(root.join("kanade.conf")).unwrap();
+    assert!(!dark.contains("text_fg_override_threshold"));
+
+    // Explicit user setting in kitty.conf is respected in light mode.
+    fs::write(&config, "font_size 14\ntext_fg_override_threshold 0\n").unwrap();
+    apply_kitty(&root, &scheme(), Tone::Light).unwrap();
+    let overridden = fs::read_to_string(root.join("kanade.conf")).unwrap();
+    assert!(!overridden.contains("text_fg_override_threshold"));
+
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
     let root = env::temp_dir().join(format!("kanade-app-overrides-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
