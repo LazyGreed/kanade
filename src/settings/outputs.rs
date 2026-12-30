@@ -1078,12 +1078,24 @@ impl Controller {
     /// pending file first and does nothing if that fails; a change niri refuses leaves the trial as
     /// it was (and ends it, deleting the file, when it was the first). `hint` is what the config
     /// says of the variable refresh rate (`Vrr::of`).
+    #[cfg(test)]
     pub fn try_edit(
         &mut self,
         port: &dyn Port,
         name: &str,
         edit: Edit,
         hint: Option<Vrr>,
+    ) -> Result<(), String> {
+        self.try_edit_with_vrr_raw(port, name, edit, hint, None)
+    }
+
+    pub(crate) fn try_edit_with_vrr_raw(
+        &mut self,
+        port: &dyn Port,
+        name: &str,
+        edit: Edit,
+        hint: Option<Vrr>,
+        vrr_raw: Option<&str>,
     ) -> Result<(), String> {
         if let Some(session) = &self.session
             && session.output != name
@@ -1149,7 +1161,7 @@ impl Controller {
             }
         } else if let Some(current) = &session.property_override {
             if umbriel::OverrideKind::from_edit(&edit) == Some(current.kind) {
-                umbriel::try_override(port, session, &self.file, &edit)
+                umbriel::try_override(port, session, &self.file, &edit, vrr_raw)
             } else {
                 Err(RunError::Refused(format!(
                     "Keep or revert the {} first",
@@ -1168,7 +1180,7 @@ impl Controller {
                         && session.edits.is_empty()
                         && umbriel::OverrideKind::from_edit(edit).is_some() =>
                 {
-                    umbriel::try_override(port, session, &self.file, edit)
+                    umbriel::try_override(port, session, &self.file, edit, vrr_raw)
                 }
                 (result, _) => result,
             }
@@ -1484,6 +1496,19 @@ impl Controller {
         if let Some(session) = &mut self.session
             && let Some(prop) = session.property_override.clone()
         {
+            match check_may_disable_on_revert(port, &prop) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.confirm_keep();
+                    return Ok(Ended::LeftOn(left_on_words(&prop.output)));
+                }
+                Err(why) => {
+                    session.retry_at = port.now() + RETRY_MS;
+                    session.stuck = Some(why.clone());
+                    session.kept = false;
+                    return Err(why);
+                }
+            }
             if let Err((why, restored)) =
                 umbriel::clear_override(port, &prop, prop.kind.restores_before_unset())
             {
@@ -1660,6 +1685,10 @@ impl Controller {
         }
 
         if let Some(prop) = property_override {
+            if !saved && !check_may_disable_on_revert(port, &prop)? {
+                delete_pending(&self.file);
+                return Ok(Some(left_on_words(&name)));
+            }
             let key = prop.kind.key();
             let restore = !saved && prop.kind.restores_before_unset();
             if let Err((why, restored)) = umbriel::clear_override(port, &prop, restore) {
@@ -1773,6 +1802,20 @@ impl Controller {
             "Put {name} back as it was before an unfinished change"
         )))
     }
+}
+
+fn check_may_disable_on_revert(
+    port: &dyn Port,
+    prop: &umbriel::PropertyOverride,
+) -> Result<bool, String> {
+    if prop.kind != umbriel::OverrideKind::Enabled || prop.previous.as_bool() != Some(false) {
+        return Ok(true);
+    }
+    let shown = port.outputs().ok().filter(|outputs| !outputs.is_empty());
+    if shown.is_none() {
+        return Err(String::from("Umbriel did not list its outputs"));
+    }
+    Ok(leaves_a_screen(shown.as_deref(), &prop.output))
 }
 
 fn left_on_words(name: &str) -> String {

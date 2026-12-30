@@ -149,9 +149,9 @@ impl OverrideKind {
                 .as_str()
                 .is_some_and(|name| super::Transform::from_name(name).is_some()),
             Self::Enabled => value.is_boolean(),
-            Self::Vrr => value
-                .as_str()
-                .is_some_and(|mode| matches!(mode, "disabled" | "always" | "fullscreen")),
+            Self::Vrr => value.as_str().is_some_and(|mode| {
+                matches!(mode, "disabled" | "always" | "fullscreen" | "fullscreen_any")
+            }),
         }
     }
 
@@ -191,7 +191,6 @@ pub(super) struct PropertyOverride {
     pub kind: OverrideKind,
     pub output: String,
     pub previous: Json,
-    pub previous_configured: bool,
     /// Override values Kanade may have left live (target, plus prior or `previous` on retry).
     pub expected: Vec<Json>,
 }
@@ -201,7 +200,6 @@ impl PropertyOverride {
         serde_json::json!({
             "output": self.output,
             "previous": self.previous,
-            "previous_configured": self.previous_configured,
             "expected": self.expected,
         })
     }
@@ -212,10 +210,6 @@ impl PropertyOverride {
         if !kind.valid_value(&previous) {
             return None;
         }
-        let previous_configured = json
-            .get("previous_configured")
-            .and_then(Json::as_bool)
-            .unwrap_or(false);
         let expected: Vec<Json> = json.get("expected")?.as_array()?.to_vec();
         if expected.is_empty() || !expected.iter().all(|value| kind.valid_value(value)) {
             return None;
@@ -224,7 +218,6 @@ impl PropertyOverride {
             kind,
             output,
             previous,
-            previous_configured,
             expected,
         })
     }
@@ -446,6 +439,7 @@ pub(super) fn try_override(
     session: &mut Session,
     file: &std::path::Path,
     edit: &Edit,
+    vrr_raw: Option<&str>,
 ) -> Result<(), RunError> {
     let kind = OverrideKind::from_edit(edit)
         .ok_or_else(|| RunError::Refused("unsupported Umbriel runtime override".into()))?;
@@ -455,22 +449,24 @@ pub(super) fn try_override(
     if !kind.valid_value(&target) {
         return Err(RunError::Refused(format!("{name}: invalid {key}")));
     }
-    let (previous, previous_configured, expected) = match &session.property_override {
+    let (previous, expected) = match &session.property_override {
         None => {
-            let previous = kind
-                .previous_value(&session.previous)
-                .map_err(|why| RunError::Refused(format!("{name} {why}")))?;
-            let previous_configured =
-                match runtime_value(port, &name, key).map_err(RunError::Refused)? {
-                    RuntimeValue::Auto => false,
-                    RuntimeValue::Configured => true,
-                    RuntimeValue::Override(_) => {
-                        return Err(RunError::Refused(format!(
-                            "{name} already has a runtime {key} override"
-                        )));
-                    }
-                };
-            (previous, previous_configured, Vec::new())
+            let previous = if kind == OverrideKind::Vrr
+                && session.previous.vrr == Vrr::OnDemand
+                && vrr_raw == Some("fullscreen_any")
+            {
+                Json::from("fullscreen_any")
+            } else {
+                kind.previous_value(&session.previous)
+                    .map_err(|why| RunError::Refused(format!("{name} {why}")))?
+            };
+            if matches!(runtime_value(port, &name, key).map_err(RunError::Refused)?, RuntimeValue::Override(_))
+            {
+                return Err(RunError::Refused(format!(
+                    "{name} already has a runtime {key} override"
+                )));
+            }
+            (previous, Vec::new())
         }
         Some(current) => {
             if current.kind != kind {
@@ -480,11 +476,7 @@ pub(super) fn try_override(
                 )));
             }
             verify_override(port, Some(current)).map_err(RunError::Refused)?;
-            (
-                current.previous.clone(),
-                current.previous_configured,
-                current.expected.clone(),
-            )
+            (current.previous.clone(), current.expected.clone())
         }
     };
     // A crash or timeout before config-set replies can leave either the target or prior value live.
@@ -498,7 +490,6 @@ pub(super) fn try_override(
         kind,
         output: name.clone(),
         previous: previous.clone(),
-        previous_configured,
         expected: journal_expected,
     };
     let field = edit.field();
@@ -522,10 +513,75 @@ pub(super) fn try_override(
         kind,
         output: name,
         previous,
-        previous_configured,
         expected: vec![target],
     });
     Ok(())
+}
+
+pub(super) struct ResolvedTable {
+    pub block: String,
+    pub matched: Vec<String>,
+    pub note: Option<String>,
+}
+
+pub(super) fn resolve_table(doc: &toml_edit::DocumentMut, output: &Output) -> ResolvedTable {
+    let id = output.id();
+    let matched: Vec<String> = doc
+        .get("output")
+        .and_then(toml_edit::Item::as_table_like)
+        .map(|outputs| {
+            outputs
+                .iter()
+                .filter(|(name, item)| item.is_table_like() && id.matches(name))
+                .map(|(name, _)| name.to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    if matched.is_empty() {
+        return ResolvedTable {
+            block: output.name.clone(),
+            matched,
+            note: None,
+        };
+    }
+    if matched.len() == 1 {
+        return ResolvedTable {
+            block: matched[0].clone(),
+            matched,
+            note: None,
+        };
+    }
+    let block = matched
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(&output.name))
+        .cloned()
+        .unwrap_or_else(|| matched[0].clone());
+    let others = matched.len() - 1;
+    let note = Some(format!(
+        "{others} other output table{} match{} the same monitor; using [output.{}]",
+        if others == 1 { "" } else { "s" },
+        if others == 1 { "es" } else { "" },
+        crate::sources::json::quote(&block),
+    ));
+    ResolvedTable {
+        block,
+        matched,
+        note,
+    }
+}
+
+pub(super) fn resolve_key(editor: &Editor, output: &Output) -> Result<String, String> {
+    let text = match std::fs::read_to_string(&editor.file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(output.name.clone());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|error| error.to_string())?;
+    Ok(resolve_table(&doc, output).block)
 }
 
 pub(super) fn has_saved_position(editor: &Editor, name: &str) -> Result<bool, String> {
@@ -667,7 +723,6 @@ mod tests {
             kind: OverrideKind::Mode,
             output: "HDMI-A-5".into(),
             previous: serde_json::json!("2560x1440@59.951"),
-            previous_configured: true,
             expected: vec![
                 serde_json::json!("2560x1440@143.954"),
                 serde_json::json!("2560x1440@119.998"),
@@ -678,18 +733,18 @@ mod tests {
             Some(mode)
         );
 
-        let minimal = serde_json::json!({
+        let legacy = serde_json::json!({
             "output": "eDP-1",
             "previous": "1920x1080@144.001",
+            "previous_configured": true,
             "expected": ["1920x1080@60.001"],
         });
         assert_eq!(
-            PropertyOverride::from_json(OverrideKind::Mode, &minimal),
+            PropertyOverride::from_json(OverrideKind::Mode, &legacy),
             Some(PropertyOverride {
                 kind: OverrideKind::Mode,
                 output: "eDP-1".into(),
                 previous: serde_json::json!("1920x1080@144.001"),
-                previous_configured: false,
                 expected: vec![serde_json::json!("1920x1080@60.001")],
             })
         );
@@ -711,7 +766,6 @@ mod tests {
             kind: OverrideKind::Scale,
             output: "HDMI-A-5".into(),
             previous: serde_json::json!(1.0),
-            previous_configured: true,
             expected: vec![serde_json::json!(2.0), serde_json::json!(1.25)],
         };
         assert_eq!(
@@ -735,7 +789,6 @@ mod tests {
                 kind: OverrideKind::Scale,
                 output: "eDP-1".into(),
                 previous: serde_json::json!(1),
-                previous_configured: false,
                 expected: vec![serde_json::json!(2)],
             })
         );
