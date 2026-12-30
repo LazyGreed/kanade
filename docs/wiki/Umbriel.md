@@ -38,7 +38,7 @@ Kanade then requests `umbriel msg config-reload`. If that fails, the file contai
 
 Kanade follows a symlink if you own both the link and its regular-file target, both paths are outside `/etc`, and the target and its directory are writable. It preserves the link. Hard links and concurrent edits block the write.
 
-For monitors, open [Displays](Settings.md#displays). Keep saves changes under `[output."<connector>"]`. The `overview-wallpaper` rule keeps the wallpaper in the overview.
+For monitors, open [Displays](Settings.md#displays). Keep updates a matching `[output."<connector>"]` or EDID table (preferring the connector table when both exist), or creates `[output."<connector>"]`. The `overview-wallpaper` rule keeps the wallpaper in the overview.
 
 ## Animation presets
 

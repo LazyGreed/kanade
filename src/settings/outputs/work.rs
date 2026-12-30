@@ -70,6 +70,9 @@ pub struct Config {
 
     // what the variable refresh rate key asks for (on demand is seen nowhere else)
     pub vrr: Option<Vrr>,
+
+    // the exact Umbriel `vrr` string when configured (preserves `fullscreen_any` on revert)
+    pub vrr_raw: Option<String>,
 }
 
 /// A connected monitor and the config's word on it.
@@ -297,7 +300,16 @@ impl Port for Real {
     }
 
     fn has_saved_position(&self, output: &str) -> Result<bool, String> {
-        super::umbriel::has_saved_position(&super::umbriel::editor()?, output)
+        let editor = super::umbriel::editor()?;
+        let block = match self
+            .outputs()?
+            .into_iter()
+            .find(|item| item.name == output)
+        {
+            Some(target) => super::umbriel::resolve_key(&editor, &target)?,
+            None => output.to_owned(),
+        };
+        super::umbriel::has_saved_position(&editor, &block)
     }
 
     fn position_request(&self, request: &str) -> Result<super::Json, String> {
@@ -315,7 +327,22 @@ impl Port for Real {
     ) -> Result<(String, Option<String>), String> {
         if is_umbriel() {
             let editor = super::umbriel::editor()?;
-            let said = super::umbriel::write(&editor, &output.name, edits, pin)?;
+            let block = super::umbriel::resolve_key(&editor, output)?;
+            let pin_block = match pin {
+                Some((name, coords)) => {
+                    let target = self
+                        .outputs()?
+                        .into_iter()
+                        .find(|item| item.name == *name);
+                    let key = match target {
+                        Some(ref other) => super::umbriel::resolve_key(&editor, other)?,
+                        None => name.clone(),
+                    };
+                    Some((key, *coords))
+                }
+                None => None,
+            };
+            let said = super::umbriel::write(&editor, &block, edits, pin_block.as_ref())?;
             return Ok((said, editor.last_change_hash().ok()));
         }
         let editor = editor()?;
@@ -793,10 +820,11 @@ fn handle(job: Job) {
                 Edit::Scale(_) => Some(&['s']),
                 _ => None,
             };
-            let hint = Settings::read()
+            let (hint, vrr_raw) = Settings::read()
                 .outputs
                 .monitor(&output)
-                .and_then(|monitor| monitor.config.vrr);
+                .map(|monitor| (monitor.config.vrr, monitor.config.vrr_raw.clone()))
+                .unwrap_or((None, None));
             let monitor = Settings::read().outputs.monitor(&output).cloned();
             let result = edit_if_editable(
                 &output,
@@ -808,7 +836,17 @@ fn handle(job: Job) {
                         niri_config::output_editable(id)
                     }
                 },
-                || controller(|control| control.try_edit(&Real, &output, edit, hint)),
+                || {
+                    controller(|control| {
+                        control.try_edit_with_vrr_raw(
+                            &Real,
+                            &output,
+                            edit,
+                            hint,
+                            vrr_raw.as_deref(),
+                        )
+                    })
+                },
             );
 
             {
@@ -1083,17 +1121,21 @@ fn reset_block(name: &str) {
         return;
     }
 
-    let id = Settings::read()
-        .outputs
-        .monitor(name)
+    let monitor = Settings::read().outputs.monitor(name).cloned();
+    let id = monitor
+        .as_ref()
         .map(|monitor| monitor.output.id())
         .unwrap_or_else(|| niri_config::OutputId::named(name));
     let result = if is_umbriel() {
         (|| {
             let editor = super::umbriel::editor()?;
+            let block = match monitor.as_ref() {
+                Some(monitor) => super::umbriel::resolve_key(&editor, &monitor.output)?,
+                None => name.to_owned(),
+            };
             let changes: Vec<_> = super::umbriel::KEYS
                 .iter()
-                .map(|key| (super::umbriel::path(name, key), None))
+                .map(|key| (super::umbriel::path(&block, key), None))
                 .collect();
             let said = editor.apply(
                 &changes
@@ -1243,6 +1285,70 @@ pub(super) fn read_config(
     (monitors, disconnected, blocked)
 }
 
+pub(super) fn parse_umbriel_config(
+    outputs: Vec<Output>,
+    doc: &toml_edit::DocumentMut,
+    blocked: Option<String>,
+) -> (Vec<Monitor>, Vec<Disconnected>, Option<String>) {
+    let config = |name: &str, note: Option<String>| {
+        let mut config = Config {
+            block: name.to_owned(),
+            note,
+            ..Config::default()
+        };
+        if let Some(table) = doc
+            .get("output")
+            .and_then(|outputs| outputs.get(name))
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            for &key in super::umbriel::KEYS {
+                if let Some(value) = table.get(key) {
+                    config.set = true;
+                    config
+                        .readings
+                        .insert(key, Reading::Own(value.to_string().trim().to_owned()));
+                }
+            }
+            let raw_vrr = table.get("vrr").and_then(toml_edit::Item::as_str);
+            config.vrr_raw = raw_vrr.map(str::to_owned);
+            config.vrr = raw_vrr.and_then(|value| match value {
+                "disabled" => Some(Vrr::Off),
+                "always" => Some(Vrr::On),
+                "fullscreen" | "fullscreen_any" => Some(Vrr::OnDemand),
+                _ => None,
+            });
+        }
+        config
+    };
+    let mut matched = std::collections::BTreeSet::new();
+    let monitors: Vec<_> = outputs
+        .into_iter()
+        .map(|output| {
+            let resolved = super::umbriel::resolve_table(doc, &output);
+            matched.extend(resolved.matched);
+            Monitor {
+                config: config(&resolved.block, resolved.note),
+                output,
+            }
+        })
+        .collect();
+    let disconnected = doc
+        .get("output")
+        .and_then(toml_edit::Item::as_table_like)
+        .map(|outputs| {
+            outputs
+                .iter()
+                .filter(|(name, item)| item.is_table_like() && !matched.contains(*name))
+                .map(|(name, _)| Disconnected {
+                    name: name.to_owned(),
+                    config: config(name, None),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (monitors, disconnected, blocked)
+}
+
 fn read_umbriel_config(outputs: Vec<Output>) -> (Vec<Monitor>, Vec<Disconnected>, Option<String>) {
     let read = || {
         let editor = super::umbriel::editor()?;
@@ -1259,58 +1365,7 @@ fn read_umbriel_config(outputs: Vec<Output>) -> (Vec<Monitor>, Vec<Disconnected>
             return (monitors, disconnected, Some(why));
         }
     };
-    let config = |name: &str| {
-        let mut config = Config {
-            block: name.to_owned(),
-            ..Config::default()
-        };
-        if let Some(table) = doc
-            .get("output")
-            .and_then(|outputs| outputs.get(name))
-            .and_then(toml_edit::Item::as_table_like)
-        {
-            for &key in super::umbriel::KEYS {
-                if let Some(value) = table.get(key) {
-                    config.set = true;
-                    config
-                        .readings
-                        .insert(key, Reading::Own(value.to_string().trim().to_owned()));
-                }
-            }
-            config.vrr = table
-                .get("vrr")
-                .and_then(toml_edit::Item::as_str)
-                .and_then(|value| match value {
-                    "disabled" => Some(Vrr::Off),
-                    "always" => Some(Vrr::On),
-                    "fullscreen" => Some(Vrr::OnDemand),
-                    _ => None,
-                });
-        }
-        config
-    };
-    let monitors: Vec<_> = outputs
-        .into_iter()
-        .map(|output| Monitor {
-            config: config(&output.name),
-            output,
-        })
-        .collect();
-    let disconnected = doc
-        .get("output")
-        .and_then(toml_edit::Item::as_table_like)
-        .map(|outputs| {
-            outputs
-                .iter()
-                .filter(|(name, _)| !monitors.iter().any(|monitor| monitor.output.name == *name))
-                .map(|(name, _)| Disconnected {
-                    name: name.to_owned(),
-                    config: config(name),
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    (monitors, disconnected, blocked)
+    parse_umbriel_config(outputs, &doc, blocked)
 }
 
 fn read_output_config(editor: &Editor, id: &niri_config::OutputId, block_name: String) -> Config {

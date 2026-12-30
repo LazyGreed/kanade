@@ -861,6 +861,16 @@ fn mode_row(
     )
 }
 
+fn scale_step(scale: f64, direction: f64) -> Option<f64> {
+    let (least, most, step) = SCALES;
+    let can_step = if direction < 0.0 {
+        scale > least + 1e-6
+    } else {
+        scale < most - 1e-6
+    };
+    can_step.then(|| (((scale / step).round() + direction) * step).clamp(least, most))
+}
+
 fn scale_row(
     monitor: &Monitor,
     acts: bool,
@@ -871,15 +881,14 @@ fn scale_row(
     let name = output.name.clone();
     let scale = output.logical.map_or(1.0, |logical| logical.scale);
     let help = "Makes everything larger: 2 is twice the size. the compositor rounds it to a scale the screen can show";
-    let (_, _, step) = SCALES;
 
     let control: Box<dyn Widget> = if acts {
-        // the next multiple of the step, from one niri rounded to something else
+        // the next multiple of the step, clamped to `SCALES`
         let by = |direction: f64| {
-            let name = name.clone();
-            let to = ((scale / step).round() + direction) * step;
-
-            move || outputs::edit(&name, Edit::Scale(to))
+            scale_step(scale, direction).map(|to| {
+                let name = name.clone();
+                move || outputs::edit(&name, Edit::Scale(to))
+            })
         };
         let submit = {
             let name = name.clone();
@@ -1167,49 +1176,58 @@ fn chips(
 }
 
 // `-`, a number to type over, `+`, in one outlined capsule; Up and Down step it
-fn capsule(
+fn capsule<L, M>(
     input: &'static str,
     id: String,
-    less: impl Fn() + Clone + 'static,
-    more: impl Fn() + Clone + 'static,
+    less: Option<L>,
+    more: Option<M>,
     submit: impl Fn(String) + 'static,
     settings: &Settings,
     roles: &Palette,
-) -> Box<dyn Widget> {
+) -> Box<dyn Widget>
+where
+    L: Fn() + Clone + 'static,
+    M: Fn() + Clone + 'static,
+{
     const SIDE: f32 = 30.0;
     const NUMBER: f32 = 64.0;
 
     let middle = NUMBER + 2.0 * 8.0;
     let inside = FIELD - 2.0;
-    let side = |node: &'static str, sign: &str, press: Box<dyn Fn()>| {
+    let side = |node: &'static str, sign: &str, press: Option<Box<dyn Fn()>>| -> Box<dyn Widget> {
+        let base = Rectangle::new()
+            .width(SIDE)
+            .height(inside)
+            .semantics(|| Semantics::new(Role::Button, node).disabled(press.is_none()))
+            .align_child(Center, Center);
+        let label = Text::new(sign)
+            .size(theme::text::BODY)
+            .color(roles.ink)
+            .weight(theme::text::SEMIBOLD);
+        let Some(press) = press else {
+            return Box::new(base.child(label).opacity(theme::DISABLED));
+        };
         let side_id = format!("capsule {id} {node}");
         let hovered = settings.is_hovered(&side_id);
         let hover_id = side_id.clone();
-        let mut btn = Rectangle::new()
-            .width(SIDE)
-            .height(inside)
-            .semantics(|| Semantics::new(Role::Button, node))
-            .align_child(Center, Center)
+        let mut btn = base
             .cursor(Cursor::Pointer)
             .on_hover(move |inside| hover(hover_id.clone(), inside))
             .on_click(left(press));
         if hovered {
             btn = btn.fill(hover_wash(roles));
         }
-        btn.child(
-            Text::new(sign)
-                .size(theme::text::BODY)
-                .color(roles.ink)
-                .weight(theme::text::SEMIBOLD),
-        )
+        Box::new(btn.child(label))
     };
     let divider = || Rectangle::new().width(1.0).height(inside).fill(roles.rule);
     let (down, up) = (less.clone(), more.clone());
     let token = ring::register(Stop::new(id.clone()).input(input).step(move |direction| {
         // Up raises the number, as the arrows of a number field do
         if direction < 0 {
-            up();
-        } else {
+            if let Some(up) = &up {
+                up();
+            }
+        } else if let Some(down) = &down {
             down();
         }
     }));
@@ -1222,7 +1240,11 @@ fn capsule(
             .align_child(Center, Center)
             .child(
                 Row::new(children![
-                    side("less", "\u{2212}", Box::new(less)),
+                    side(
+                        "less",
+                        "\u{2212}",
+                        less.map(|f| Box::new(f) as Box<dyn Fn()>)
+                    ),
                     divider(),
                     Rectangle::new()
                         .width(middle)
@@ -1238,7 +1260,7 @@ fn capsule(
                                 .on_submit(submit)
                         ),
                     divider(),
-                    side("more", "+", Box::new(more)),
+                    side("more", "+", more.map(|f| Box::new(f) as Box<dyn Fn()>)),
                 ])
                 .align(Center),
             ),
@@ -1836,5 +1858,17 @@ mod tests {
         let right = Rect { x: 100, ..left };
         assert_eq!(preview_guides(vec![left], 1), (None, None));
         assert_eq!(preview_guides(vec![left, right], 1), (Some(100), Some(0)));
+    }
+
+    #[test]
+    fn scale_step_respects_bounds_and_clamps_rounded_scales() {
+        assert_eq!(scale_step(0.5, -1.0), None);
+        assert_eq!(scale_step(0.5, 1.0), Some(0.75));
+        assert_eq!(scale_step(4.0, 1.0), None);
+        assert_eq!(scale_step(4.0, -1.0), Some(3.75));
+        assert_eq!(scale_step(0.6, -1.0), Some(0.5));
+        assert_eq!(scale_step(3.9, 1.0), Some(4.0));
+        assert_eq!(scale_step(1.25, 1.0), Some(1.5));
+        assert_eq!(scale_step(1.25, -1.0), Some(1.0));
     }
 }

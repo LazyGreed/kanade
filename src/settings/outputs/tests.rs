@@ -2419,7 +2419,6 @@ fn umbriel_mode_trial_sets_quoted_mode_keeps_original_previous_and_reverts_then_
         serde_json::json!({
             "output": "HDMI-A-5",
             "previous": "2560x1440@59.951",
-            "previous_configured": false,
             "expected": ["2560x1440@143.954"],
         })
     );
@@ -2711,8 +2710,6 @@ fn umbriel_mode_protects_foreign_handles_configured_mixed_trials_and_retries_uns
     control
         .try_edit(&port, "HDMI-A-5", Edit::Mode(target), None)
         .unwrap();
-    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
-    assert_eq!(pending["mode_override"]["previous_configured"], true);
     // Mixed-trial guard during mode trial.
     assert_eq!(
         control
@@ -2907,7 +2904,6 @@ fn umbriel_scale_trial_sets_number_matches_int_or_float_and_reverts_by_unset() {
         serde_json::json!({
             "output": "eDP-1",
             "previous": 1.0,
-            "previous_configured": false,
             "expected": [2.0],
         })
     );
@@ -3198,8 +3194,6 @@ fn umbriel_scale_protects_foreign_handles_configured_mixed_trials_and_retries_un
     control
         .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
         .unwrap();
-    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
-    assert_eq!(pending["scale_override"]["previous_configured"], true);
 
     // Mixed-trial guards during scale trial.
     assert_eq!(
@@ -3342,7 +3336,6 @@ fn umbriel_transform_trial_sets_quoted_name_restores_before_unset_and_persists_r
         serde_json::json!({
             "output": "HDMI-A-5",
             "previous": "normal",
-            "previous_configured": false,
             "expected": ["flipped-270"],
         })
     );
@@ -3496,7 +3489,6 @@ fn umbriel_enabled_trial_uses_toml_bool_and_unsets_only() {
         serde_json::json!({
             "output": "HDMI-A-5",
             "previous": true,
-            "previous_configured": false,
             "expected": [true],
         })
     );
@@ -3680,5 +3672,218 @@ fn umbriel_vrr_trial_uses_umbriel_strings_and_restores_before_unset() {
         ]
     );
     assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_edid_table_resolution_and_fullscreen_any_vrr() {
+    let edid_key = "ASUSTek COMPUTER INC VG27AQE5A W8LMTF063637";
+    let dir = Dir::new();
+    let file = dir.0.join("umbriel.toml");
+    let initial = format!(
+        "[output.eDP-1]\nvrr = \"disabled\"\nposition = [-3200, 0]\n\n\
+         [output.\"{edid_key}\"]\nposition = [-1280, 0]\nmode = \"2560x1440@143.954\"\nvrr = \"fullscreen_any\"\n\n\
+         [output.\"Samsung Electric Company SAMSUNG 0x01000E00\"]\nmode = \"1920x1080@60.000\"\n"
+    );
+    fs::write(&file, &initial).unwrap();
+    let doc = initial.parse::<toml_edit::DocumentMut>().unwrap();
+    let (monitors, disconnected, blocked) =
+        work::parse_umbriel_config(vec![panel(), asus()], &doc, None);
+    assert!(blocked.is_none());
+
+    let hdmi = monitors
+        .iter()
+        .find(|m| m.output.name == "HDMI-A-5")
+        .unwrap();
+    assert_eq!(hdmi.config.block, edid_key);
+    assert!(hdmi.config.set);
+    assert!(hdmi.config.note.is_none());
+    assert_eq!(hdmi.config.vrr, Some(Vrr::OnDemand));
+    assert_eq!(hdmi.config.vrr_raw.as_deref(), Some("fullscreen_any"));
+    assert_eq!(disconnected.len(), 1);
+    assert_eq!(
+        disconnected[0].name,
+        "Samsung Electric Company SAMSUNG 0x01000E00"
+    );
+
+    // 2+ matching tables prefer the connector table, warn, and exclude both from disconnected.
+    let dup = format!("{initial}\n[output.HDMI-A-5]\nscale = 1.25\n");
+    let dup_doc = dup.parse::<toml_edit::DocumentMut>().unwrap();
+    let (dup_monitors, dup_disconnected, _) =
+        work::parse_umbriel_config(vec![panel(), asus()], &dup_doc, None);
+    let dup_hdmi = dup_monitors
+        .iter()
+        .find(|m| m.output.name == "HDMI-A-5")
+        .unwrap();
+    assert_eq!(dup_hdmi.config.block, "HDMI-A-5");
+    assert!(dup_hdmi.config.note.is_some());
+    assert_eq!(dup_disconnected.len(), 1);
+    assert_eq!(
+        dup_disconnected[0].name,
+        "Samsung Electric Company SAMSUNG 0x01000E00"
+    );
+
+    // 0 matching tables fall back to connector name.
+    let empty_doc = "[layout]\ngap = 8\n"
+        .parse::<toml_edit::DocumentMut>()
+        .unwrap();
+    let (zero_monitors, zero_disconnected, _) =
+        work::parse_umbriel_config(vec![asus()], &empty_doc, None);
+    assert_eq!(zero_monitors[0].config.block, "HDMI-A-5");
+    assert!(zero_monitors[0].config.note.is_none());
+    assert!(zero_disconnected.is_empty());
+
+    // resolve_key, has_saved_position, write, and reset target the EDID table in place.
+    let editor = crate::umbriel_config::Editor {
+        file: file.clone(),
+        state: dir.0.join("state"),
+        validate: &|path| {
+            fs::read_to_string(path)
+                .unwrap()
+                .parse::<toml_edit::DocumentMut>()
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        },
+        now_ms: crate::umbriel_config::now_ms,
+    };
+    let resolved = umbriel::resolve_key(&editor, &asus()).unwrap();
+    assert_eq!(resolved, edid_key);
+    assert!(umbriel::has_saved_position(&editor, &resolved).unwrap());
+    umbriel::write(&editor, &resolved, &[&Edit::Scale(1.25)], None).unwrap();
+    let updated = fs::read_to_string(&file).unwrap();
+    assert!(!updated.contains("[output.HDMI-A-5]"));
+    assert_eq!(
+        editor.get(&umbriel::path(edid_key, "scale")).unwrap(),
+        "1.25"
+    );
+    assert_eq!(
+        editor.get(&umbriel::path(edid_key, "vrr")).unwrap(),
+        "\"fullscreen_any\""
+    );
+    let removals: Vec<_> = umbriel::KEYS
+        .iter()
+        .map(|key| (umbriel::path(&resolved, key), None))
+        .collect();
+    editor
+        .apply(
+            &removals
+                .iter()
+                .map(|(path, value)| (path.as_str(), *value))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    assert!(!umbriel::has_saved_position(&editor, &resolved).unwrap());
+}
+
+#[test]
+fn umbriel_vrr_fullscreen_any_is_preserved_on_revert() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("eDP-1", "vrr");
+    let mut control = Controller::new(dir.file());
+
+    control
+        .try_edit_with_vrr_raw(
+            &port,
+            "eDP-1",
+            Edit::Vrr(Vrr::On),
+            Some(Vrr::OnDemand),
+            Some("fullscreen_any"),
+        )
+        .unwrap();
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(
+        pending["vrr_override"]["previous"],
+        serde_json::json!("fullscreen_any")
+    );
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            (
+                "config-set".into(),
+                key.clone(),
+                Some("\"fullscreen_any\"".into()),
+            ),
+            ("config-unset".into(), key, None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_enabled_revert_and_recover_keep_last_active_screen_on() {
+    let dir = Dir::new();
+    let mut off = asus();
+    off.logical = None;
+    let port = Fake::new(vec![panel(), off.clone()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "enabled");
+
+    // Start trial turning disabled HDMI-A-5 on, then turn eDP-1 off so HDMI-A-5 is the last screen.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(true), None)
+        .unwrap();
+    {
+        let mut outputs = port.outputs.borrow_mut();
+        outputs[0].logical = None;
+        outputs[1].logical = asus().logical;
+    }
+
+    // Empty/failing outputs list retries instead of blindly disabling.
+    port.cannot_ask.set(true);
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control.revert(&port).unwrap_err(),
+        "Umbriel did not list its outputs"
+    );
+    assert!(port.ipc_log.borrow().is_empty());
+    assert!(dir.file().exists());
+    port.cannot_ask.set(false);
+
+    // Revert leaves the last active screen on without calling config-unset.
+    assert_eq!(
+        control.revert(&port),
+        Ok(Ended::LeftOn(left_on_words("HDMI-A-5")))
+    );
+    assert!(port.ipc_log.borrow().is_empty());
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!(true));
+    assert!(!dir.file().exists());
+
+    // Unsaved recovery also retries when outputs are unavailable and leaves last screen on.
+    port.overrides.borrow_mut().clear();
+    {
+        let mut outputs = port.outputs.borrow_mut();
+        outputs[0].logical = panel().logical;
+        outputs[1].logical = None;
+    }
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(true), None)
+        .unwrap();
+    {
+        let mut outputs = port.outputs.borrow_mut();
+        outputs[0].logical = None;
+        outputs[1].logical = asus().logical;
+    }
+    port.cannot_ask.set(true);
+    assert_eq!(
+        Controller::new(dir.file()).recover(&port).unwrap_err(),
+        "Umbriel did not list its outputs"
+    );
+    assert!(dir.file().exists());
+    port.cannot_ask.set(false);
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        Controller::new(dir.file()).recover(&port).unwrap(),
+        Some(left_on_words("HDMI-A-5"))
+    );
+    assert!(port.ipc_log.borrow().is_empty());
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!(true));
     assert!(!dir.file().exists());
 }
