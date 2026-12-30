@@ -975,6 +975,8 @@ pub struct Session {
     pub edits: BTreeMap<Field, Edit>,
     // Umbriel config overrides owned by this trial, target then optional sibling.
     positions: Vec<(String, [i32; 2])>,
+    // Umbriel mode runtime override owned by this trial.
+    mode_override: Option<umbriel::ModeOverride>,
 
     // when the user's window to Keep ends, and restarts at each change; it never moves back
     pub deadline: u64,
@@ -1115,7 +1117,7 @@ impl Controller {
             let previous = Previous::of(output, hint);
             let taken = port.unix_ms();
 
-            write_pending(&self.file, name, &previous, &[], taken, false, &[])?;
+            write_pending(&self.file, name, &previous, &[], taken, false, &[], None)?;
             self.next_session_id += 1;
             let id = self.next_session_id;
             self.session = Some(Session {
@@ -1124,6 +1126,7 @@ impl Controller {
                 previous,
                 edits: BTreeMap::new(),
                 positions: Vec::new(),
+                mode_override: None,
                 deadline: now + TRIAL_MS,
                 retry_at: now + TRIAL_MS,
                 kept: false,
@@ -1144,6 +1147,11 @@ impl Controller {
                     "Keep or revert the position first".into(),
                 )),
             }
+        } else if session.mode_override.is_some() {
+            match edit {
+                Edit::Mode(mode) => umbriel::try_mode(port, session, &self.file, mode),
+                _ => Err(RunError::Refused("Keep or revert the mode first".into())),
+            }
         } else {
             match (port.run(name, &edit.args()), &edit) {
                 (Err(RunError::Refused(why)), Edit::Position(x, y))
@@ -1151,11 +1159,16 @@ impl Controller {
                 {
                     umbriel::try_position(port, session, &self.file, &outputs, [*x, *y])
                 }
+                (Err(RunError::Refused(why)), Edit::Mode(mode))
+                    if why == umbriel::UNSUPPORTED && session.edits.is_empty() =>
+                {
+                    umbriel::try_mode(port, session, &self.file, *mode)
+                }
                 (result, _) => result,
             }
         };
         if let Err(RunError::Unanswered(why)) = &result
-            && !session.positions.is_empty()
+            && (!session.positions.is_empty() || session.mode_override.is_some())
         {
             self.revert(port)
                 .map_err(|cleanup| format!("{why}. Could not clear the trial: {cleanup}"))?;
@@ -1188,6 +1201,7 @@ impl Controller {
                         session.taken,
                         false,
                         &session.positions,
+                        session.mode_override.as_ref(),
                     );
                 }
 
@@ -1211,6 +1225,7 @@ impl Controller {
                 session.taken,
                 false,
                 &session.positions,
+                session.mode_override.as_ref(),
             );
         }
 
@@ -1255,8 +1270,11 @@ impl Controller {
             .ok_or_else(|| format!("{} is no longer connected", session.output))?;
         let edits: Vec<&Edit> = session.edits.values().collect();
         umbriel::verify_positions(port, &session.positions)?;
-        if !session.positions.is_empty() && session.stuck.is_some() {
-            return Err("Waiting for the temporary positions to be cleared".into());
+        umbriel::verify_mode(port, session.mode_override.as_ref())?;
+        if (!session.positions.is_empty() || session.mode_override.is_some())
+            && session.stuck.is_some()
+        {
+            return Err("Waiting for the temporary overrides to be cleared".into());
         }
         let pin = session.positions.get(1);
         if let Some((name, _)) = pin
@@ -1266,6 +1284,7 @@ impl Controller {
         }
         let (said, after) = port.write(output, &edits, pin)?;
         let positions = session.positions.clone();
+        let mode_override = session.mode_override.clone();
 
         // Keep the old journal on a failed save if recovery still needs to clear overrides.
         let previous = session.previous.clone();
@@ -1280,10 +1299,18 @@ impl Controller {
         }
 
         if write_pending(
-            &self.file, &name, &previous, &applied, taken, true, &positions,
+            &self.file,
+            &name,
+            &previous,
+            &applied,
+            taken,
+            true,
+            &positions,
+            mode_override.as_ref(),
         )
         .is_err()
             && positions.is_empty()
+            && mode_override.is_none()
         {
             delete_pending(&self.file);
         }
@@ -1316,12 +1343,42 @@ impl Controller {
             Some(state) if state.last_failed => match port.undo_write() {
                 Ok(_) => Kept::Undone(self.revert(port)),
                 Err(why) => {
-                    let reverted = self.revert_compositor(port);
+                    let reverted = if let Some(session) = &mut self.session
+                        && let Some(mode) = session.mode_override.clone()
+                    {
+                        match umbriel::clear_mode(port, &mode, true) {
+                            Ok(()) => Ok(()),
+                            Err((why_clear, restored)) => {
+                                if restored {
+                                    let updated = umbriel::ModeOverride {
+                                        expected: vec![mode.previous.clone()],
+                                        ..mode
+                                    };
+                                    session.mode_override = Some(updated.clone());
+                                    let applied: Vec<Edit> =
+                                        session.edits.values().cloned().collect();
+                                    let _ = write_pending(
+                                        &self.file,
+                                        &session.output,
+                                        &session.previous,
+                                        &applied,
+                                        session.taken,
+                                        session.kept,
+                                        &session.positions,
+                                        Some(&updated),
+                                    );
+                                }
+                                Err(why_clear)
+                            }
+                        }
+                    } else {
+                        self.revert_compositor(port)
+                    };
                     if reverted.is_ok()
                         && self
                             .session
                             .as_ref()
-                            .is_some_and(|s| !s.positions.is_empty())
+                            .is_some_and(|s| !s.positions.is_empty() || s.mode_override.is_some())
                     {
                         self.confirm_keep();
                     } else {
@@ -1332,11 +1389,17 @@ impl Controller {
                 }
             },
             Some(_) => {
-                if let Some(session) = &self.session
-                    && let Err(why) = umbriel::clear_positions(port, &session.positions)
-                {
-                    self.abandon_keep();
-                    return Kept::CleanupFailed(why);
+                if let Some(session) = &self.session {
+                    if let Err(why) = umbriel::clear_positions(port, &session.positions) {
+                        self.abandon_keep();
+                        return Kept::CleanupFailed(why);
+                    }
+                    if let Some(mode) = &session.mode_override
+                        && let Err((why, _)) = umbriel::clear_mode(port, mode, false)
+                    {
+                        self.abandon_keep();
+                        return Kept::CleanupFailed(why);
+                    }
                 }
                 self.confirm_keep();
 
@@ -1358,6 +1421,9 @@ impl Controller {
         };
         if !session.positions.is_empty() {
             return umbriel::clear_positions(port, &session.positions);
+        }
+        if let Some(mode) = &session.mode_override {
+            return umbriel::clear_mode(port, mode, true).map_err(|(why, _)| why);
         }
         let force: Vec<Field> = session.edits.keys().copied().collect();
 
@@ -1400,6 +1466,36 @@ impl Controller {
             && !session.positions.is_empty()
         {
             if let Err(why) = umbriel::clear_positions(port, &session.positions) {
+                session.retry_at = port.now() + RETRY_MS;
+                session.stuck = Some(why.clone());
+                session.kept = false;
+                return Err(why);
+            }
+            self.confirm_keep();
+            return Ok(Ended::Reverted);
+        }
+        if let Some(session) = &mut self.session
+            && let Some(mode) = session.mode_override.clone()
+        {
+            if let Err((why, restored)) = umbriel::clear_mode(port, &mode, true) {
+                if restored {
+                    let updated = umbriel::ModeOverride {
+                        expected: vec![mode.previous.clone()],
+                        ..mode
+                    };
+                    session.mode_override = Some(updated.clone());
+                    let applied: Vec<Edit> = session.edits.values().cloned().collect();
+                    let _ = write_pending(
+                        &self.file,
+                        &session.output,
+                        &session.previous,
+                        &applied,
+                        session.taken,
+                        false,
+                        &session.positions,
+                        Some(&updated),
+                    );
+                }
                 session.retry_at = port.now() + RETRY_MS;
                 session.stuck = Some(why.clone());
                 session.kept = false;
@@ -1520,9 +1616,21 @@ impl Controller {
                 }
                 None => Vec::new(),
             };
-            Some((output, taken, previous, applied, saved, positions))
+            let mode_override = match json.get("mode_override") {
+                None | Some(Json::Null) => None,
+                Some(value) => Some(umbriel::ModeOverride::from_json(value)?),
+            };
+            Some((
+                output,
+                taken,
+                previous,
+                applied,
+                saved,
+                positions,
+                mode_override,
+            ))
         });
-        let Some((name, taken, previous, applied, saved, positions)) = parsed else {
+        let Some((name, taken, previous, applied, saved, positions, mode_override)) = parsed else {
             delete_pending(&self.file);
 
             return Ok(Some(String::from(
@@ -1534,6 +1642,34 @@ impl Controller {
             umbriel::clear_positions(port, &positions)?;
             delete_pending(&self.file);
             return Ok(Some(format!("Cleared the temporary positions for {name}")));
+        }
+
+        if let Some(mode) = mode_override {
+            if let Err((why, restored)) = umbriel::clear_mode(port, &mode, !saved) {
+                if restored {
+                    let updated = umbriel::ModeOverride {
+                        expected: vec![mode.previous.clone()],
+                        ..mode
+                    };
+                    let _ = write_pending(
+                        &self.file,
+                        &name,
+                        &previous,
+                        &applied,
+                        taken,
+                        saved,
+                        &positions,
+                        Some(&updated),
+                    );
+                }
+                return Err(why);
+            }
+            delete_pending(&self.file);
+            return Ok(Some(if saved {
+                format!("Cleared the temporary mode override for {name}")
+            } else {
+                format!("Put {name} back and cleared the temporary mode override")
+            }));
         }
 
         // a saved file is a record of a change already in the config, not a trial to put back
@@ -1637,8 +1773,9 @@ fn write_pending(
     taken: u64,
     saved: bool,
     positions: &[(String, [i32; 2])],
+    mode_override: Option<&umbriel::ModeOverride>,
 ) -> Result<(), String> {
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "output": name,
         "taken_ms": taken,
         "previous": previous.to_json(),
@@ -1646,6 +1783,9 @@ fn write_pending(
         "saved": saved,
         "positions": positions,
     });
+    if let Some(mode) = mode_override {
+        json["mode_override"] = mode.to_json();
+    }
 
     atomic::write(file, json.to_string().as_bytes(), FileMode::Private).map_err(|error| {
         format!(
@@ -1672,6 +1812,7 @@ fn is_foreign(file: &Path, now: u64) -> bool {
     };
 
     json["positions"].as_array().is_some_and(|p| !p.is_empty())
+        || json["mode_override"].is_object()
         || (!saved && now.saturating_sub(taken) <= RECOVERY_MS)
 }
 

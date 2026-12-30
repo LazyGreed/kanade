@@ -942,7 +942,7 @@ fn handle(job: Job) {
                         Kept::CleanupFailed(why) => {
                             Settings::write().outputs.notice = Some((
                                 format!(
-                                    "Saved, but temporary positions could not be cleared: {why}"
+                                    "Saved, but temporary overrides could not be cleared: {why}"
                                 ),
                                 true,
                             ));
