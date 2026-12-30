@@ -416,7 +416,7 @@ pub(super) fn umbriel_include(text: &str, present: bool) -> String {
 // kitty's colors through a file kitty.conf includes, then each running kitty told to reload
 fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let config = root.join("kitty.conf");
-    let Some(text) = read_regular(&config)? else {
+    let Some((target, text)) = read_config(&config)? else {
         return Ok(());
     };
     let mut colors = render(KITTY, &kitty_roles(scheme, tone))?;
@@ -431,7 +431,7 @@ fn apply_kitty(root: &Path, scheme: &Scheme, tone: Tone) -> io::Result<()> {
     let mut changed = write_generated(&root.join("kanade.conf"), &colors)?;
     let updated = last_line(&text, KITTY_INCLUDE, true);
     if updated != text {
-        atomic_write(&config, updated.as_bytes())?;
+        atomic_write(&target, updated.as_bytes())?;
         changed = true;
     }
     if changed {
@@ -453,10 +453,10 @@ fn restore_kitty(root: &Path) -> io::Result<()> {
     }
     let config = root.join("kitty.conf");
     let mut changed = false;
-    if let Some(text) = read_regular(&config)? {
+    if let Some((target, text)) = read_config(&config)? {
         let updated = last_line(&text, KITTY_INCLUDE, false);
         if updated != text {
-            atomic_write(&config, updated.as_bytes())?;
+            atomic_write(&target, updated.as_bytes())?;
             changed = true;
         }
     }
@@ -740,6 +740,32 @@ fn generated(text: &str) -> bool {
         .is_some_and(|line| line.contains(HEADER))
 }
 
+// a regular file's resolved path and text, None when missing; follows symlinks to regular
+// files so dotfiles links stay intact, while dangling or non-file targets are errors
+fn read_config(path: &Path) -> io::Result<Option<(PathBuf, String)>> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            fs::canonicalize(path).map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{} could not be resolved: {error}", path.display()),
+                )
+            })?
+        }
+        Ok(_) => path.to_path_buf(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = fs::metadata(&target)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", target.display()),
+        ));
+    }
+    fs::read_to_string(&target).map(|text| Some((target, text)))
+}
+
 // a regular file's text, None when missing; a symlink or other file is an error
 fn read_regular(path: &Path) -> io::Result<Option<String>> {
     match fs::symlink_metadata(path) {
@@ -970,5 +996,122 @@ mod tests {
         assert!(!restored_config.contains("kanade.toml"));
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    fn kitty_test_scheme() -> Scheme {
+        let dark = sample_roles();
+        let light = dark.clone();
+        Scheme {
+            wallpaper: PathBuf::new(),
+            dark,
+            light,
+        }
+    }
+
+    #[test]
+    fn kitty_symlink_with_include_writes_kanade_conf_and_keeps_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("kanade-kitty-sym-inc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("config");
+        let dotfiles = base.join("dotfiles");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&dotfiles).unwrap();
+
+        let target = dotfiles.join("kitty.conf");
+        let original = format!("font_size 12\ndim_opacity 0.9\n{KITTY_INCLUDE}\n");
+        fs::write(&target, &original).unwrap();
+        let link = root.join("kitty.conf");
+        symlink(&target, &link).unwrap();
+
+        apply_kitty(&root, &kitty_test_scheme(), Tone::Dark).unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+        assert!(fs::read_to_string(root.join("kanade.conf")).unwrap().contains(HEADER));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kitty_symlink_missing_include_updates_target_and_keeps_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("kanade-kitty-sym-add-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("config");
+        let dotfiles = base.join("dotfiles");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&dotfiles).unwrap();
+
+        let target = dotfiles.join("kitty.conf");
+        let original = "font_size 12\n";
+        fs::write(&target, original).unwrap();
+        let link = root.join("kitty.conf");
+        symlink(&target, &link).unwrap();
+
+        apply_kitty(&root, &kitty_test_scheme(), Tone::Dark).unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            format!("{original}{KITTY_INCLUDE}\n")
+        );
+
+        restore_kitty(&root).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+        assert!(!root.join("kanade.conf").exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kitty_symlink_to_directory_or_dangling_target_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("kanade-kitty-sym-bad-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("config");
+        let dir_target = base.join("not-a-file");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&dir_target).unwrap();
+
+        let link = root.join("kitty.conf");
+        symlink(&dir_target, &link).unwrap();
+        let err = apply_kitty(&root, &kitty_test_scheme(), Tone::Dark).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        fs::remove_file(&link).unwrap();
+        symlink(base.join("missing.conf"), &link).unwrap();
+        let err = apply_kitty(&root, &kitty_test_scheme(), Tone::Dark).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn kitty_generated_kanade_conf_symlink_is_still_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let base = env::temp_dir().join(format!("kanade-kitty-gen-sym-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("config");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("kitty.conf"), "font_size 12\n").unwrap();
+        let target = base.join("decoy.conf");
+        fs::write(&target, "keep").unwrap();
+        let generated_link = root.join("kanade.conf");
+        symlink(&target, &generated_link).unwrap();
+
+        let err = apply_kitty(&root, &kitty_test_scheme(), Tone::Dark).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert!(fs::symlink_metadata(&generated_link).unwrap().file_type().is_symlink());
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

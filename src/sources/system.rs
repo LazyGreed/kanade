@@ -22,7 +22,7 @@ use crate::hooks::{self, Event};
 use kanade_runtime::MutexExt;
 use kanade_runtime::service::Service;
 
-use super::{bluetooth, network, power, wifi};
+use super::{bluetooth, network, osd, power, wifi};
 use crate::island::presentation::Surface;
 use crate::island::service::IslandService;
 use crate::later::Later;
@@ -175,16 +175,22 @@ enum Watch {
     // a NetworkManager device, or an active connection, changing state, for a join (`wifi::hear`)
     Device,
     Attempt,
+
+    // UPower peripheral devices coming or going, for Classic HID Bluetooth battery fallback
+    UPowerAdded,
+    UPowerRemoved,
 }
 
 impl Watch {
-    const ALL: [Watch; 6] = [
+    const ALL: [Watch; 8] = [
         Watch::Properties,
         Watch::Added,
         Watch::Removed,
         Watch::Owner,
         Watch::Device,
         Watch::Attempt,
+        Watch::UPowerAdded,
+        Watch::UPowerRemoved,
     ];
 
     // its interface and name
@@ -196,6 +202,8 @@ impl Watch {
             Watch::Owner => ("org.freedesktop.DBus", "NameOwnerChanged"),
             Watch::Device => (wifi::DEVICE, "StateChanged"),
             Watch::Attempt => (wifi::ATTEMPT, "StateChanged"),
+            Watch::UPowerAdded => (osd::UPOWER, "DeviceAdded"),
+            Watch::UPowerRemoved => (osd::UPOWER, "DeviceRemoved"),
         }
     }
 }
@@ -212,14 +220,20 @@ fn route(watch: Watch, sender: &str, path: &str, arguments: &[Value]) -> Option<
         Watch::Properties if network::concerns(path, first) => Some(Daemon::NetworkManager),
         Watch::Properties if wifi::concerns(path, first) => Some(Daemon::Wifi),
         Watch::Properties if bluetooth::concerns(path, first) => Some(Daemon::BlueZ),
+        Watch::Properties if bluetooth::upower_concerns(path, first) => Some(Daemon::BlueZ),
         Watch::Properties if power::concerns(path, first) => Some(Daemon::PowerProfiles),
 
         // the first argument is the object
         Watch::Added | Watch::Removed if bluetooth::object(first) => Some(Daemon::BlueZ),
+        Watch::UPowerAdded | Watch::UPowerRemoved if bluetooth::upower_object(first) => {
+            Some(Daemon::BlueZ)
+        }
 
         // only the bus itself says who owns a name, the first argument
         Watch::Owner if sender == BUS && first == network::NAME => Some(Daemon::NetworkManager),
-        Watch::Owner if sender == BUS && first == bluetooth::BLUEZ => Some(Daemon::BlueZ),
+        Watch::Owner if sender == BUS && (first == bluetooth::BLUEZ || first == osd::UPOWER) => {
+            Some(Daemon::BlueZ)
+        }
         Watch::Owner if sender == BUS && first == power::NAME => Some(Daemon::PowerProfiles),
 
         _ => None,
@@ -323,7 +337,7 @@ impl Daemons {
     // objects coming and going matter only for BlueZ, see `route`
     fn watches(self, watch: Watch) -> bool {
         match watch {
-            Watch::Added => self.bluetooth,
+            Watch::Added | Watch::UPowerAdded | Watch::UPowerRemoved => self.bluetooth,
             // a join's active connection removed, besides BlueZ's objects
             Watch::Removed => self.bluetooth || self.network,
             Watch::Device | Watch::Attempt => self.network,

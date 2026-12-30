@@ -18,6 +18,7 @@ use std::time::Duration;
 use crate::bus::{Argument, Bus, Value};
 use kanade_runtime::{MutexExt, service::Service};
 
+use super::osd::UPOWER;
 use super::system::{self, Radio, Switch, Watched};
 use crate::later::Later;
 use crate::supervise;
@@ -31,6 +32,9 @@ pub const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
+const UPOWER_ROOT: &str = "/org/freedesktop/UPower";
+const UPOWER_DEVICE: &str = "org.freedesktop.UPower.Device";
+const UPOWER_DEVICES: &str = "/org/freedesktop/UPower/devices/";
 
 // how often the scanner looks whether the sub-surface still shows, only while it does
 const TICK: Duration = Duration::from_secs(1);
@@ -233,6 +237,150 @@ pub fn object(path: &str) -> bool {
     path.starts_with("/org/bluez/")
 }
 
+// a UPower peripheral device whose battery can back a Classic HID Bluetooth device
+pub fn upower_object(path: &str) -> bool {
+    path.starts_with(UPOWER_DEVICES)
+        && !path.ends_with("/DisplayDevice")
+        && !path.contains("/line_power_")
+        && (path.contains("hid")
+            || path.contains("bluez")
+            || path.contains("mouse")
+            || path.contains("keyboard")
+            || path.contains("headset")
+            || path.contains("gaming_input"))
+}
+
+pub fn upower_concerns(path: &str, interface: &str) -> bool {
+    upower_object(path) && interface == UPOWER_DEVICE
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PeripheralBattery {
+    serial: String,
+    native_path: String,
+    percentage: u8,
+}
+
+fn normalize_mac(text: &str) -> Option<String> {
+    let mut digits = String::with_capacity(12);
+    for ch in text.chars() {
+        if ch.is_ascii_hexdigit() {
+            digits.push(ch.to_ascii_lowercase());
+        } else if !matches!(ch, ':' | '-' | '_') {
+            return None;
+        }
+    }
+    (digits.len() == 12).then_some(digits)
+}
+
+fn text_contains_mac(haystack: &str, mac: &str) -> bool {
+    if mac.len() != 12 || !mac.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+
+    let lower = haystack.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let octets = [
+        &mac[0..2],
+        &mac[2..4],
+        &mac[4..6],
+        &mac[6..8],
+        &mac[8..10],
+        &mac[10..12],
+    ];
+
+    for sep in [":", "-", "_"] {
+        let needle = octets.join(sep);
+        let mut start = 0;
+        while let Some(found) = lower[start..].find(&needle) {
+            let index = start + found;
+            let end = index + needle.len();
+            let before_ok = index == 0 || !bytes[index - 1].is_ascii_hexdigit();
+            let after_ok = end == bytes.len() || !bytes[end].is_ascii_hexdigit();
+            if before_ok && after_ok {
+                return true;
+            }
+            start = index + 1;
+        }
+    }
+
+    false
+}
+
+fn upower_battery_from_props(props: &Value) -> Option<PeripheralBattery> {
+    if props == &Value::Nothing || props.get("PowerSupply").bool() {
+        return None;
+    }
+
+    if props.get("IsPresent") == &Value::Bool(false) {
+        return None;
+    }
+
+    let percentage = match props.get("Percentage") {
+        Value::Nothing => return None,
+        value => {
+            let percent = value.number();
+            if !percent.is_finite() {
+                return None;
+            }
+            percent.round().clamp(0.0, 100.0) as u8
+        }
+    };
+
+    let serial = props.get("Serial").text().to_owned();
+    let native_path = props.get("NativePath").text().to_owned();
+    if serial.is_empty() && native_path.is_empty() {
+        return None;
+    }
+
+    Some(PeripheralBattery {
+        serial,
+        native_path,
+        percentage,
+    })
+}
+
+fn match_upower_battery(address: &str, batteries: &[PeripheralBattery]) -> Option<u8> {
+    let target = normalize_mac(address)?;
+    batteries
+        .iter()
+        .find(|entry| {
+            normalize_mac(&entry.serial).as_deref() == Some(target.as_str())
+                || text_contains_mac(&entry.native_path, &target)
+        })
+        .map(|entry| entry.percentage)
+}
+
+fn resolve_battery(
+    bluez_battery: Option<u8>,
+    address: &str,
+    batteries: &[PeripheralBattery],
+) -> Option<u8> {
+    bluez_battery.or_else(|| match_upower_battery(address, batteries))
+}
+
+fn read_upower_batteries() -> Vec<PeripheralBattery> {
+    let bus = Bus::system();
+    let devices = bus.call(UPOWER, UPOWER_ROOT, UPOWER, "EnumerateDevices", &[]);
+
+    devices
+        .list()
+        .iter()
+        .map(Value::text)
+        .filter(|path| path.starts_with(UPOWER_DEVICES) && !path.ends_with("/DisplayDevice") && !path.contains("/line_power_"))
+        .filter_map(|path| {
+            let props = bus.call(
+                UPOWER,
+                path,
+                "org.freedesktop.DBus.Properties",
+                "GetAll",
+                &[Argument::from(UPOWER_DEVICE)],
+            );
+            upower_battery_from_props(&props)
+        })
+        .collect()
+}
+
 // one call lists the adapter and every device at once; nothing when BlueZ is not running
 pub fn read() -> Adapter {
     let objects = Bus::system().call(
@@ -261,12 +409,28 @@ pub fn read() -> Adapter {
             adapter.path.clone_from(path);
         }
 
-        if let Some(device) = device(path, interfaces) {
-            devices.push(device);
+        if let Some(entry) = device(path, interfaces) {
+            devices.push(entry);
         }
     }
 
-    adapter.devices = sorted(devices, &adapter.path);
+    // Only query UPower when a connected device lacks org.bluez.Battery1 (e.g. Classic BR/EDR HID).
+    if devices
+        .iter()
+        .any(|(device, _)| device.connected && device.battery.is_none())
+    {
+        let upower = read_upower_batteries();
+        for (device, address) in &mut devices {
+            if device.connected {
+                device.battery = resolve_battery(device.battery, address, &upower);
+            }
+        }
+    }
+
+    adapter.devices = sorted(
+        devices.into_iter().map(|(device, _)| device).collect(),
+        &adapter.path,
+    );
     adapter
 }
 
@@ -297,7 +461,7 @@ fn sorted(devices: Vec<Device>, adapter: &str) -> Vec<Device> {
  * a device worth showing: one only seen nearby shows by the name it gives itself, and nameless
  * ones, mostly beacons, not at all
  */
-fn device(path: &str, interfaces: &Value) -> Option<Device> {
+fn device(path: &str, interfaces: &Value) -> Option<(Device, String)> {
     let device = interfaces.get(DEVICE);
 
     if device == &Value::Nothing {
@@ -311,6 +475,7 @@ fn device(path: &str, interfaces: &Value) -> Option<Device> {
         return None;
     }
 
+    let address = device.get("Address").text();
     let battery = match interfaces.get(BATTERY).get("Percentage") {
         Value::Nothing => None,
         percent => Some(percent.number() as u8),
@@ -318,17 +483,20 @@ fn device(path: &str, interfaces: &Value) -> Option<Device> {
 
     // unnamed devices go by their address, as other Bluetooth menus show them
     let name = match device.get("Alias").text() {
-        "" => device.get("Address").text(),
+        "" => address,
         alias => alias,
     };
 
-    Some(Device {
-        path: path.to_owned(),
-        name: name.to_owned(),
-        paired,
-        connected,
-        battery,
-    })
+    Some((
+        Device {
+            path: path.to_owned(),
+            name: name.to_owned(),
+            paired,
+            connected,
+            battery,
+        },
+        address.to_owned(),
+    ))
 }
 
 fn powered(adapter: &str) -> bool {
@@ -581,5 +749,115 @@ fn scan(nudged: &Receiver<()>) {
 
         // a burst asks once
         nudged.try_iter().for_each(drop);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    fn upower_props(
+        native_path: &str,
+        serial: &str,
+        power_supply: bool,
+        is_present: bool,
+        percentage: Option<f64>,
+    ) -> Value {
+        let mut map = BTreeMap::new();
+        map.insert("NativePath".into(), Value::Text(native_path.into()));
+        map.insert("Serial".into(), Value::Text(serial.into()));
+        map.insert("PowerSupply".into(), Value::Bool(power_supply));
+        map.insert("IsPresent".into(), Value::Bool(is_present));
+        if let Some(percentage) = percentage {
+            map.insert("Percentage".into(), Value::Number(percentage));
+        }
+        Value::Map(map)
+    }
+
+    #[test]
+    fn normalizes_and_matches_mac_variants() {
+        assert_eq!(normalize_mac("94:F6:D6:B4:B4:5C").as_deref(), Some("94f6d6b4b45c"));
+        assert_eq!(normalize_mac("94-f6-d6-b4-b4-5c").as_deref(), Some("94f6d6b4b45c"));
+        assert_eq!(normalize_mac("94_F6_D6_B4_B4_5C").as_deref(), Some("94f6d6b4b45c"));
+        assert_eq!(normalize_mac("not-a-mac"), None);
+
+        assert!(text_contains_mac("hid-94:f6:d6:b4:b4:5c-battery-144", "94f6d6b4b45c"));
+        assert!(text_contains_mac("hid-94-F6-D6-B4-B4-5C-battery", "94f6d6b4b45c"));
+        assert!(!text_contains_mac("hid-a94:f6:d6:b4:b4:5c-battery", "94f6d6b4b45c"));
+        assert!(!text_contains_mac("hid-94:f6:d6:b4:b4:5cb-battery", "94f6d6b4b45c"));
+    }
+
+    #[test]
+    fn bluez_wins_and_upower_fills_missing_including_zero() {
+        let apple_mouse = upower_battery_from_props(&upower_props(
+            "hid-94:f6:d6:b4:b4:5c-battery-144",
+            "94:f6:d6:b4:b4:5c",
+            false,
+            true,
+            Some(7.0),
+        ))
+        .unwrap();
+        let zero_battery = upower_battery_from_props(&upower_props(
+            "hid-aa-bb-cc-dd-ee-ff-battery",
+            "",
+            false,
+            true,
+            Some(0.0),
+        ))
+        .unwrap();
+        let batteries = vec![apple_mouse, zero_battery];
+
+        // BlueZ org.bluez.Battery1 wins when present.
+        assert_eq!(resolve_battery(Some(85), "94:F6:D6:B4:B4:5C", &batteries), Some(85));
+        // UPower fallback fills missing Battery1 percentage.
+        assert_eq!(resolve_battery(None, "94:F6:D6:B4:B4:5C", &batteries), Some(7));
+        // 0% is a valid reading, not treated as absent.
+        assert_eq!(resolve_battery(None, "AA:BB:CC:DD:EE:FF", &batteries), Some(0));
+        // Unknown or disconnected devices without a UPower entry remain None.
+        assert_eq!(resolve_battery(None, "11:22:33:44:55:66", &batteries), None);
+    }
+
+    #[test]
+    fn filters_machine_power_supply_and_absent_or_invalid_entries() {
+        assert_eq!(
+            upower_battery_from_props(&upower_props("BAT1", "2588", true, true, Some(65.0))),
+            None
+        );
+        assert_eq!(
+            upower_battery_from_props(&upower_props(
+                "hid-94:f6:d6:b4:b4:5c-battery-144",
+                "94:f6:d6:b4:b4:5c",
+                false,
+                false,
+                Some(7.0),
+            )),
+            None
+        );
+        assert_eq!(
+            upower_battery_from_props(&upower_props(
+                "hid-94:f6:d6:b4:b4:5c-battery-144",
+                "94:f6:d6:b4:b4:5c",
+                false,
+                true,
+                None,
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn upower_signal_filter_ignores_machine_power_supplies() {
+        assert!(upower_object(
+            "/org/freedesktop/UPower/devices/mouse_hid_94o3af6o3ad6o3ab4o3ab4o3a5c_battery_144"
+        ));
+        assert!(upower_concerns(
+            "/org/freedesktop/UPower/devices/battery_hid_94o3af6o3ad6o3ab4o3ab4o3a5c_battery_144",
+            UPOWER_DEVICE
+        ));
+        assert!(!upower_object("/org/freedesktop/UPower/devices/battery_BAT1"));
+        assert!(!upower_object("/org/freedesktop/UPower/devices/line_power_ACAD"));
+        assert!(!upower_object("/org/freedesktop/UPower/devices/DisplayDevice"));
     }
 }
