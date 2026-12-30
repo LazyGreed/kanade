@@ -1,6 +1,6 @@
 //! Umbriel's output IPC properties and validated config persistence.
 
-use super::{Edit, Mode, Output, Port, RunError, Session, Vrr};
+use super::{Edit, Output, Port, RunError, Session, Vrr};
 use crate::sources::{json::Json, umbriel};
 use crate::umbriel_config::{self, Editor};
 
@@ -84,16 +84,119 @@ enum RuntimeValue {
     Override(Json),
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ModeOverride {
-    pub output: String,
-    pub previous: String,
-    pub previous_configured: bool,
-    /// Mode values Kanade may have left in the runtime override.
-    pub expected: Vec<String>,
+const SCALE_EPSILON: f64 = 1e-6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OverrideKind {
+    Mode,
+    Scale,
+    Transform,
+    Enabled,
+    Vrr,
 }
 
-impl ModeOverride {
+impl OverrideKind {
+    pub const ALL: [Self; 5] = [
+        Self::Mode,
+        Self::Scale,
+        Self::Transform,
+        Self::Enabled,
+        Self::Vrr,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Mode => "mode",
+            Self::Scale => "scale",
+            Self::Transform => "transform",
+            Self::Enabled => "enabled",
+            Self::Vrr => "vrr",
+        }
+    }
+
+    pub fn json_key(self) -> &'static str {
+        match self {
+            Self::Mode => "mode_override",
+            Self::Scale => "scale_override",
+            Self::Transform => "transform_override",
+            Self::Enabled => "enabled_override",
+            Self::Vrr => "vrr_override",
+        }
+    }
+
+    /// Umbriel 1.1.0 leaves `mode` and `transform` active after `config-unset` alone; `vrr`
+    /// revert behavior is unverifiable on headless outputs, so treat it conservatively too.
+    pub fn restores_before_unset(self) -> bool {
+        matches!(self, Self::Mode | Self::Transform | Self::Vrr)
+    }
+
+    pub fn from_edit(edit: &Edit) -> Option<Self> {
+        match edit {
+            Edit::Mode(_) => Some(Self::Mode),
+            Edit::Scale(_) => Some(Self::Scale),
+            Edit::Transform(_) => Some(Self::Transform),
+            Edit::Enabled(_) => Some(Self::Enabled),
+            Edit::Vrr(_) => Some(Self::Vrr),
+            Edit::Position(..) => None,
+        }
+    }
+
+    fn valid_value(self, value: &Json) -> bool {
+        match self {
+            Self::Mode => value.as_str().is_some_and(|text| !text.is_empty()),
+            Self::Scale => value.as_f64().is_some_and(f64::is_finite),
+            Self::Transform => value
+                .as_str()
+                .is_some_and(|name| super::Transform::from_name(name).is_some()),
+            Self::Enabled => value.is_boolean(),
+            Self::Vrr => value
+                .as_str()
+                .is_some_and(|mode| matches!(mode, "disabled" | "always" | "fullscreen")),
+        }
+    }
+
+    fn values_match(self, a: &Json, b: &Json) -> bool {
+        match self {
+            Self::Scale => match (a.as_f64(), b.as_f64()) {
+                (Some(left), Some(right)) => {
+                    left.is_finite() && right.is_finite() && (left - right).abs() <= SCALE_EPSILON
+                }
+                _ => false,
+            },
+            _ => a == b,
+        }
+    }
+
+    fn previous_value(self, previous: &super::Previous) -> Result<Json, String> {
+        match self {
+            Self::Mode => previous
+                .mode
+                .as_deref()
+                .map(Json::from)
+                .ok_or_else(|| "is on a custom mode".into()),
+            Self::Scale => previous
+                .scale
+                .is_finite()
+                .then(|| Json::from(previous.scale))
+                .ok_or_else(|| "has an invalid current scale".into()),
+            Self::Transform => Ok(Json::from(previous.transform.name())),
+            Self::Enabled => Ok(Json::from(previous.enabled)),
+            Self::Vrr => Ok(Json::from(vrr(previous.vrr))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct PropertyOverride {
+    pub kind: OverrideKind,
+    pub output: String,
+    pub previous: Json,
+    pub previous_configured: bool,
+    /// Override values Kanade may have left live (target, plus prior or `previous` on retry).
+    pub expected: Vec<Json>,
+}
+
+impl PropertyOverride {
     pub fn to_json(&self) -> Json {
         serde_json::json!({
             "output": self.output,
@@ -103,23 +206,22 @@ impl ModeOverride {
         })
     }
 
-    pub fn from_json(json: &Json) -> Option<Self> {
+    pub fn from_json(kind: OverrideKind, json: &Json) -> Option<Self> {
         let output = json.get("output")?.as_str()?.to_owned();
-        let previous = json.get("previous")?.as_str()?.to_owned();
+        let previous = json.get("previous")?.clone();
+        if !kind.valid_value(&previous) {
+            return None;
+        }
         let previous_configured = json
             .get("previous_configured")
             .and_then(Json::as_bool)
             .unwrap_or(false);
-        let expected = json
-            .get("expected")?
-            .as_array()?
-            .iter()
-            .map(|value| value.as_str().map(str::to_owned))
-            .collect::<Option<Vec<_>>>()?;
-        if expected.is_empty() {
+        let expected: Vec<Json> = json.get("expected")?.as_array()?.to_vec();
+        if expected.is_empty() || !expected.iter().all(|value| kind.valid_value(value)) {
             return None;
         }
         Some(Self {
+            kind,
             output,
             previous,
             previous_configured,
@@ -127,10 +229,17 @@ impl ModeOverride {
         })
     }
 
+    pub fn with_expected_previous(&self) -> Self {
+        Self {
+            expected: vec![self.previous.clone()],
+            ..self.clone()
+        }
+    }
+
     fn matches(&self, value: &Json) -> bool {
-        value
-            .as_str()
-            .is_some_and(|active| self.expected.iter().any(|expected| expected == active))
+        self.expected
+            .iter()
+            .any(|expected| self.kind.values_match(expected, value))
     }
 }
 
@@ -206,41 +315,41 @@ pub(super) fn clear_positions(
     Ok(())
 }
 
-pub(super) fn verify_mode(port: &dyn Port, mode: Option<&ModeOverride>) -> Result<(), String> {
-    let Some(mode) = mode else {
+pub(super) fn verify_override(
+    port: &dyn Port,
+    prop: Option<&PropertyOverride>,
+) -> Result<(), String> {
+    let Some(prop) = prop else {
         return Ok(());
     };
+    let key = prop.kind.key();
     if !matches!(
-        runtime_value(port, &mode.output, "mode")?,
-        RuntimeValue::Override(value) if mode.matches(&value)
+        runtime_value(port, &prop.output, key)?,
+        RuntimeValue::Override(value) if prop.matches(&value)
     ) {
-        return Err(format!("{} mode changed outside Settings", mode.output));
+        return Err(format!("{} {key} changed outside Settings", prop.output));
     }
     Ok(())
 }
 
-/// Clears an owned mode runtime override. When `restore` is true, reapplies `previous` first
-/// because Umbriel 1.1.0 leaves the active mode unchanged on `config-unset` alone. On error, the
-/// bool reports whether `config-set previous` already succeeded before `config-unset` failed.
-pub(super) fn clear_mode(
+/// Clears an owned runtime override. When `restore` is true, reapplies `previous` first before
+/// calling `config-unset`. On error, the bool reports whether `config-set previous` already
+/// succeeded before `config-unset` failed.
+pub(super) fn clear_override(
     port: &dyn Port,
-    mode: &ModeOverride,
+    prop: &PropertyOverride,
     restore: bool,
 ) -> Result<(), (String, bool)> {
-    let current = runtime_value(port, &mode.output, "mode").map_err(|why| (why, false))?;
-    if !matches!(current, RuntimeValue::Override(value) if mode.matches(&value)) {
+    let key = prop.kind.key();
+    let current = runtime_value(port, &prop.output, key).map_err(|why| (why, false))?;
+    if !matches!(current, RuntimeValue::Override(value) if prop.matches(&value)) {
         return Ok(());
     }
     if restore {
-        change_value(
-            port,
-            &mode.output,
-            "mode",
-            Some(Json::from(mode.previous.as_str()).to_string()),
-        )
-        .map_err(|why| (why, false))?;
+        change_value(port, &prop.output, key, Some(prop.previous.to_string()))
+            .map_err(|why| (why, false))?;
     }
-    change_value(port, &mode.output, "mode", None).map_err(|why| (why, restore))
+    change_value(port, &prop.output, key, None).map_err(|why| (why, restore))
 }
 
 // Umbriel 1.0 places automatic outputs to the right of explicitly positioned ones.
@@ -306,7 +415,7 @@ pub(super) fn try_position(
         session.taken,
         false,
         &journal,
-        session.mode_override.as_ref(),
+        session.property_override.as_ref(),
     )
     .map_err(RunError::Refused)?;
     let pinned = session.positions.get(1).is_some();
@@ -332,35 +441,45 @@ pub(super) fn try_position(
     Ok(())
 }
 
-pub(super) fn try_mode(
+pub(super) fn try_override(
     port: &dyn Port,
     session: &mut Session,
     file: &std::path::Path,
-    mode: Mode,
+    edit: &Edit,
 ) -> Result<(), RunError> {
-    let target = mode.text();
+    let kind = OverrideKind::from_edit(edit)
+        .ok_or_else(|| RunError::Refused("unsupported Umbriel runtime override".into()))?;
+    let key = kind.key();
+    let (_, target) = property(edit);
     let name = session.output.clone();
-    let (previous, previous_configured, expected) = match &session.mode_override {
+    if !kind.valid_value(&target) {
+        return Err(RunError::Refused(format!("{name}: invalid {key}")));
+    }
+    let (previous, previous_configured, expected) = match &session.property_override {
         None => {
-            let previous = session
-                .previous
-                .mode
-                .clone()
-                .ok_or_else(|| RunError::Refused(format!("{name} is on a custom mode")))?;
+            let previous = kind
+                .previous_value(&session.previous)
+                .map_err(|why| RunError::Refused(format!("{name} {why}")))?;
             let previous_configured =
-                match runtime_value(port, &name, "mode").map_err(RunError::Refused)? {
+                match runtime_value(port, &name, key).map_err(RunError::Refused)? {
                     RuntimeValue::Auto => false,
                     RuntimeValue::Configured => true,
                     RuntimeValue::Override(_) => {
                         return Err(RunError::Refused(format!(
-                            "{name} already has a runtime mode override"
+                            "{name} already has a runtime {key} override"
                         )));
                     }
                 };
             (previous, previous_configured, Vec::new())
         }
         Some(current) => {
-            verify_mode(port, Some(current)).map_err(RunError::Refused)?;
+            if current.kind != kind {
+                return Err(RunError::Refused(format!(
+                    "Keep or revert the {} first",
+                    current.kind.key()
+                )));
+            }
+            verify_override(port, Some(current)).map_err(RunError::Refused)?;
             (
                 current.previous.clone(),
                 current.previous_configured,
@@ -371,19 +490,21 @@ pub(super) fn try_mode(
     // A crash or timeout before config-set replies can leave either the target or prior value live.
     let mut journal_expected = vec![target.clone()];
     for prior in expected {
-        if prior != target {
+        if !kind.values_match(&prior, &target) {
             journal_expected.push(prior);
         }
     }
-    let journal = ModeOverride {
+    let journal = PropertyOverride {
+        kind,
         output: name.clone(),
         previous: previous.clone(),
         previous_configured,
         expected: journal_expected,
     };
+    let field = edit.field();
     let mut applied: Vec<Edit> = session.edits.values().cloned().collect();
-    applied.retain(|edit| edit.field() != super::Field::Mode);
-    applied.push(Edit::Mode(mode));
+    applied.retain(|existing| existing.field() != field);
+    applied.push(edit.clone());
     super::write_pending(
         file,
         &session.output,
@@ -395,15 +516,10 @@ pub(super) fn try_mode(
         Some(&journal),
     )
     .map_err(RunError::Refused)?;
-    session.mode_override = Some(journal);
-    change_value(
-        port,
-        &name,
-        "mode",
-        Some(Json::from(target.as_str()).to_string()),
-    )
-    .map_err(RunError::Unanswered)?;
-    session.mode_override = Some(ModeOverride {
+    session.property_override = Some(journal);
+    change_value(port, &name, key, Some(target.to_string())).map_err(RunError::Unanswered)?;
+    session.property_override = Some(PropertyOverride {
+        kind,
         output: name,
         previous,
         previous_configured,
@@ -547,13 +663,20 @@ mod tests {
 
     #[test]
     fn mode_override_json_round_trip_and_rejects_empty_expected() {
-        let mode = ModeOverride {
+        let mode = PropertyOverride {
+            kind: OverrideKind::Mode,
             output: "HDMI-A-5".into(),
-            previous: "2560x1440@59.951".into(),
+            previous: serde_json::json!("2560x1440@59.951"),
             previous_configured: true,
-            expected: vec!["2560x1440@143.954".into(), "2560x1440@119.998".into()],
+            expected: vec![
+                serde_json::json!("2560x1440@143.954"),
+                serde_json::json!("2560x1440@119.998"),
+            ],
         };
-        assert_eq!(ModeOverride::from_json(&mode.to_json()), Some(mode));
+        assert_eq!(
+            PropertyOverride::from_json(OverrideKind::Mode, &mode.to_json()),
+            Some(mode)
+        );
 
         let minimal = serde_json::json!({
             "output": "eDP-1",
@@ -561,12 +684,13 @@ mod tests {
             "expected": ["1920x1080@60.001"],
         });
         assert_eq!(
-            ModeOverride::from_json(&minimal),
-            Some(ModeOverride {
+            PropertyOverride::from_json(OverrideKind::Mode, &minimal),
+            Some(PropertyOverride {
+                kind: OverrideKind::Mode,
                 output: "eDP-1".into(),
-                previous: "1920x1080@144.001".into(),
+                previous: serde_json::json!("1920x1080@144.001"),
                 previous_configured: false,
-                expected: vec!["1920x1080@60.001".into()],
+                expected: vec![serde_json::json!("1920x1080@60.001")],
             })
         );
 
@@ -575,6 +699,108 @@ mod tests {
             "previous": "1920x1080@144.001",
             "expected": [],
         });
-        assert_eq!(ModeOverride::from_json(&empty), None);
+        assert_eq!(
+            PropertyOverride::from_json(OverrideKind::Mode, &empty),
+            None
+        );
+    }
+
+    #[test]
+    fn scale_and_other_override_json_validation() {
+        let scale = PropertyOverride {
+            kind: OverrideKind::Scale,
+            output: "HDMI-A-5".into(),
+            previous: serde_json::json!(1.0),
+            previous_configured: true,
+            expected: vec![serde_json::json!(2.0), serde_json::json!(1.25)],
+        };
+        assert_eq!(
+            PropertyOverride::from_json(OverrideKind::Scale, &scale.to_json()),
+            Some(scale.clone())
+        );
+        assert!(scale.matches(&serde_json::json!(2)));
+        assert!(scale.matches(&serde_json::json!(2.0)));
+        assert!(scale.matches(&serde_json::json!(1.25)));
+        assert!(!scale.matches(&serde_json::json!("2.0")));
+        assert!(!scale.matches(&serde_json::json!(1.5)));
+
+        let minimal = serde_json::json!({
+            "output": "eDP-1",
+            "previous": 1,
+            "expected": [2],
+        });
+        assert_eq!(
+            PropertyOverride::from_json(OverrideKind::Scale, &minimal),
+            Some(PropertyOverride {
+                kind: OverrideKind::Scale,
+                output: "eDP-1".into(),
+                previous: serde_json::json!(1),
+                previous_configured: false,
+                expected: vec![serde_json::json!(2)],
+            })
+        );
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Scale,
+                &serde_json::json!({"output": "eDP-1", "previous": 1.0, "expected": []})
+            ),
+            None
+        );
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Scale,
+                &serde_json::json!({"output": "eDP-1", "previous": 1.0, "expected": ["1.5"]})
+            ),
+            None
+        );
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Scale,
+                &serde_json::json!({"output": "eDP-1", "previous": "1.0", "expected": [1.5]})
+            ),
+            None
+        );
+
+        let transform = serde_json::json!({
+            "output": "HDMI-A-5",
+            "previous": "normal",
+            "expected": ["flipped-270"],
+        });
+        assert!(PropertyOverride::from_json(OverrideKind::Transform, &transform).is_some());
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Transform,
+                &serde_json::json!({"output": "HDMI-A-5", "previous": "normal", "expected": ["flip-90"]})
+            ),
+            None
+        );
+
+        let enabled = serde_json::json!({
+            "output": "HDMI-A-5",
+            "previous": true,
+            "expected": [false],
+        });
+        assert!(PropertyOverride::from_json(OverrideKind::Enabled, &enabled).is_some());
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Enabled,
+                &serde_json::json!({"output": "HDMI-A-5", "previous": true, "expected": ["off"]})
+            ),
+            None
+        );
+
+        let vrr = serde_json::json!({
+            "output": "eDP-1",
+            "previous": "disabled",
+            "expected": ["fullscreen"],
+        });
+        assert!(PropertyOverride::from_json(OverrideKind::Vrr, &vrr).is_some());
+        assert_eq!(
+            PropertyOverride::from_json(
+                OverrideKind::Vrr,
+                &serde_json::json!({"output": "eDP-1", "previous": "disabled", "expected": ["on-demand"]})
+            ),
+            None
+        );
     }
 }

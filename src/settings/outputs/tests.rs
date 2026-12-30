@@ -2880,3 +2880,805 @@ fn umbriel_mode_protects_foreign_handles_configured_mixed_trials_and_retries_uns
     assert!(port.overrides.borrow().is_empty());
     assert!(!dir.file().exists());
 }
+
+#[test]
+fn umbriel_scale_trial_sets_number_matches_int_or_float_and_reverts_by_unset() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("eDP-1", "scale");
+    let mut control = Controller::new(dir.file());
+
+    port.ipc_log.borrow_mut().clear();
+    control
+        .try_edit(&port, "eDP-1", Edit::Scale(2.0), None)
+        .unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-set".into(), key.clone(), Some("2.0".into())),
+        ]
+    );
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert!(pending.get("mode_override").is_none());
+    assert_eq!(
+        pending["scale_override"],
+        serde_json::json!({
+            "output": "eDP-1",
+            "previous": 1.0,
+            "previous_configured": false,
+            "expected": [2.0],
+        })
+    );
+
+    // Umbriel may return JSON integer 2 for 2.0; ownership verification must still match.
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(2));
+    control
+        .try_edit(&port, "eDP-1", Edit::Scale(1.25), None)
+        .unwrap();
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!(1.25));
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(pending["scale_override"]["previous"], serde_json::json!(1.0));
+    assert_eq!(
+        pending["scale_override"]["expected"],
+        serde_json::json!([1.25])
+    );
+
+    // Likewise integer 1 matches 1.0, and revert unsets directly without config-set previous.
+    control
+        .try_edit(&port, "eDP-1", Edit::Scale(1.0), None)
+        .unwrap();
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(1));
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key, None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_scale_keep_reload_and_failures_unset_without_setting_previous() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "scale");
+
+    // Reload succeeds: config-unset only.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    assert_eq!(
+        *port.written.borrow(),
+        vec![("HDMI-A-5".into(), vec![Edit::Scale(1.5)])]
+    );
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: false,
+            }),
+        ),
+        Kept::Confirmed
+    );
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Reload fails and undo succeeds: config-unset only.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true,
+            }),
+        ),
+        Kept::Undone(Ok(Ended::Reverted))
+    );
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+
+    // Reload fails and undo fails: config-unset only, pending deleted, next trial allowed.
+    port.cannot_undo.set(true);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    port.ipc_log.borrow_mut().clear();
+    assert!(matches!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true,
+            }),
+        ),
+        Kept::NotUndone(_, Ok(()))
+    ));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Reload fails + undo fails + transient config-unset failure: pending stays saved=true so
+    // recovery completes config-unset on next start.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert!(matches!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true,
+            }),
+        ),
+        Kept::NotUndone(_, Err(ref why)) if why == "unset failed"
+    ));
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(pending["saved"], true);
+    assert_eq!(
+        pending["scale_override"]["expected"],
+        serde_json::json!([1.5])
+    );
+    *port.fail_unset.borrow_mut() = None;
+    port.ipc_log.borrow_mut().clear();
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Config write failure leaves the trial unkept and revert unsets directly.
+    port.cannot_undo.set(false);
+    port.cannot_write.set(true);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    assert!(control.keep_request(&port, 1, port.now()).is_err());
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key, None),
+        ]
+    );
+}
+
+#[test]
+fn umbriel_scale_timeout_and_recovery_handle_saved_unsaved_and_foreign() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "scale");
+
+    // Timeout unsets directly.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.75), None)
+        .unwrap();
+    port.at(port.now() + TRIAL_MS);
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.expire(&port), Some(Ok(Ended::Reverted)));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+
+    // Both unsaved and saved recovery protect files past RECOVERY_MS and unset only when owned.
+    for saved in [false, true] {
+        let mut control = Controller::new(dir.file());
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.75), None)
+            .unwrap();
+        if saved {
+            control.keep_request(&port, 1, port.now()).unwrap();
+        }
+        assert!(is_foreign(&dir.file(), port.unix_ms() + RECOVERY_MS + 1));
+        port.ipc_log.borrow_mut().clear();
+        Controller::new(dir.file()).recover(&port).unwrap();
+        assert_eq!(
+            *port.ipc_log.borrow(),
+            vec![
+                ("config-get".into(), key.clone(), None),
+                ("config-unset".into(), key.clone(), None),
+            ]
+        );
+        assert!(port.overrides.borrow().is_empty());
+        assert!(!dir.file().exists());
+    }
+
+    // Foreign override replacing Kanade's override is left alone during recovery.
+    for saved in [false, true] {
+        let mut control = Controller::new(dir.file());
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.75), None)
+            .unwrap();
+        if saved {
+            control.keep_request(&port, 1, port.now()).unwrap();
+        }
+        port.overrides
+            .borrow_mut()
+            .insert(key.clone(), serde_json::json!(2.0));
+        port.ipc_log.borrow_mut().clear();
+        Controller::new(dir.file()).recover(&port).unwrap();
+        assert_eq!(
+            *port.ipc_log.borrow(),
+            vec![("config-get".into(), key.clone(), None)]
+        );
+        assert_eq!(
+            port.overrides.borrow_mut().remove(&key),
+            Some(serde_json::json!(2.0))
+        );
+    }
+}
+
+#[test]
+fn umbriel_scale_protects_foreign_handles_configured_mixed_trials_and_retries_unset() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "scale");
+    let target_mode = mode(2560, 1440, 143_954, false);
+
+    // Foreign runtime override blocks starting a trial without leaving a pending file.
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(1.25));
+    let mut control = Controller::new(dir.file());
+    assert!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+            .is_err()
+    );
+    assert!(!dir.file().exists());
+    assert_eq!(
+        port.overrides.borrow_mut().remove(&key),
+        Some(serde_json::json!(1.25))
+    );
+
+    // Configured key (override: false) is preserved on revert.
+    port.configured
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(1.25));
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(pending["scale_override"]["previous_configured"], true);
+
+    // Mixed-trial guards during scale trial.
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Position(-1280, 0), None)
+            .unwrap_err(),
+        "Keep or revert the scale first"
+    );
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Mode(target_mode), None)
+            .unwrap_err(),
+        "Keep or revert the scale first"
+    );
+
+    // Consecutive set failure rolls back prior owned override via config-unset and deletes file.
+    *port.fail_set_once.borrow_mut() = Some(key.clone());
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.75), None)
+            .unwrap_err(),
+        "set failed"
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert_eq!(port.configured.borrow()[&key], serde_json::json!(1.25));
+    assert!(!dir.file().exists());
+    assert_eq!(
+        port.ipc_log.borrow().as_slice(),
+        &[
+            ("config-get".into(), key.clone(), None),
+            ("config-set".into(), key.clone(), Some("1.75".into())),
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+
+    // Foreign replacement mid-trial refuses consecutive edit/keep and is untouched on revert.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(2.0));
+    assert!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.75), None)
+            .is_err()
+    );
+    assert!(control.keep_request(&port, 1, port.now()).is_err());
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        port.overrides.borrow_mut().remove(&key),
+        Some(serde_json::json!(2.0))
+    );
+
+    // Mixed-trial guards during mode and position trials refuse Edit::Scale.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Mode(target_mode), None)
+        .unwrap();
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+            .unwrap_err(),
+        "Keep or revert the mode first"
+    );
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Position(-1280, 0), None)
+        .unwrap();
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+            .unwrap_err(),
+        "Keep or revert the position first"
+    );
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+
+    // Transient config-unset failure during revert retries cleanly.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert_eq!(control.revert(&port).unwrap_err(), "unset failed");
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!(1.5));
+    assert!(dir.file().exists());
+    *port.fail_unset.borrow_mut() = None;
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Transient config-unset failure during unsaved recovery keeps pending file for retry.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+        .unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert_eq!(
+        Controller::new(dir.file()).recover(&port).unwrap_err(),
+        "unset failed"
+    );
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!(1.5));
+    assert!(dir.file().exists());
+    *port.fail_unset.borrow_mut() = None;
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_transform_trial_sets_quoted_name_restores_before_unset_and_persists_restored() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "transform");
+    let mut control = Controller::new(dir.file());
+
+    // Start + consecutive edit keep original previous ("normal").
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Transform(Transform::R90), None)
+        .unwrap();
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!("90"));
+    assert!(is_foreign(&dir.file(), port.unix_ms() + RECOVERY_MS + 1));
+    control
+        .try_edit(
+            &port,
+            "HDMI-A-5",
+            Edit::Transform(Transform::Flipped270),
+            None,
+        )
+        .unwrap();
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(
+        pending["transform_override"],
+        serde_json::json!({
+            "output": "HDMI-A-5",
+            "previous": "normal",
+            "previous_configured": false,
+            "expected": ["flipped-270"],
+        })
+    );
+    // Mixed-trial guard.
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+            .unwrap_err(),
+        "Keep or revert the transform first"
+    );
+
+    // Revert must config-set previous BEFORE config-unset.
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-set".into(), key.clone(), Some("\"normal\"".into())),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Failed reload + failed undo + transient config-unset failure persists saved=true and
+    // expected=["normal"] so next recovery unsets the override cleanly.
+    port.cannot_undo.set(true);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(
+            &port,
+            "HDMI-A-5",
+            Edit::Transform(Transform::Flipped270),
+            None,
+        )
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert!(matches!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true,
+            }),
+        ),
+        Kept::NotUndone(_, Err(ref why)) if why == "unset failed"
+    ));
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(pending["saved"], true);
+    assert_eq!(
+        pending["transform_override"]["expected"],
+        serde_json::json!(["normal"])
+    );
+    *port.fail_unset.borrow_mut() = None;
+    port.ipc_log.borrow_mut().clear();
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Confirmed Keep unsets only; foreign override blocks start.
+    port.cannot_undo.set(false);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Transform(Transform::R180), None)
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: false,
+            }),
+        ),
+        Kept::Confirmed
+    );
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!("270"));
+    assert!(
+        Controller::new(dir.file())
+            .try_edit(&port, "HDMI-A-5", Edit::Transform(Transform::R90), None)
+            .is_err()
+    );
+    assert_eq!(
+        port.overrides.borrow_mut().remove(&key),
+        Some(serde_json::json!("270"))
+    );
+}
+
+#[test]
+fn umbriel_enabled_trial_uses_toml_bool_and_unsets_only() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("HDMI-A-5", "enabled");
+    let mut control = Controller::new(dir.file());
+
+    // Disable second monitor (allowed since eDP-1 remains active): sends unquoted TOML `false`.
+    port.ipc_log.borrow_mut().clear();
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(false), None)
+        .unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-set".into(), key.clone(), Some("false".into())),
+        ]
+    );
+    assert!(is_foreign(&dir.file(), port.unix_ms() + RECOVERY_MS + 1));
+    assert_eq!(
+        control
+            .try_edit(&port, "HDMI-A-5", Edit::Scale(1.5), None)
+            .unwrap_err(),
+        "Keep or revert the enabled first"
+    );
+
+    // Consecutive toggle back to true preserves original previous=true and sends unquoted `true`.
+    port.ipc_log.borrow_mut().clear();
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(true), None)
+        .unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-set".into(), key.clone(), Some("true".into())),
+        ]
+    );
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(
+        pending["enabled_override"],
+        serde_json::json!({
+            "output": "HDMI-A-5",
+            "previous": true,
+            "previous_configured": false,
+            "expected": [true],
+        })
+    );
+
+    // Revert unsets directly without redundant config-set previous.
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Foreign override protected on recovery; unset retry works when owned.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(false), None)
+        .unwrap();
+    port.overrides
+        .borrow_mut()
+        .insert(key.clone(), serde_json::json!(true));
+    port.ipc_log.borrow_mut().clear();
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![("config-get".into(), key.clone(), None)]
+    );
+    port.overrides.borrow_mut().remove(&key);
+
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "HDMI-A-5", Edit::Enabled(false), None)
+        .unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert_eq!(
+        Controller::new(dir.file()).recover(&port).unwrap_err(),
+        "unset failed"
+    );
+    *port.fail_unset.borrow_mut() = None;
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
+
+#[test]
+fn umbriel_vrr_trial_uses_umbriel_strings_and_restores_before_unset() {
+    let dir = Dir::new();
+    let port = Fake::new(vec![panel(), asus()], &dir.file());
+    *port.refuse.borrow_mut() = Some(umbriel::UNSUPPORTED.into());
+    let key = umbriel::path("eDP-1", "vrr");
+    let mut control = Controller::new(dir.file());
+
+    // eDP-1 supports VRR in Fake; hint=Off -> previous is "disabled".
+    port.ipc_log.borrow_mut().clear();
+    control
+        .try_edit(&port, "eDP-1", Edit::Vrr(Vrr::OnDemand), Some(Vrr::Off))
+        .unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            (
+                "config-set".into(),
+                key.clone(),
+                Some("\"fullscreen\"".into()),
+            ),
+        ]
+    );
+    control
+        .try_edit(&port, "eDP-1", Edit::Vrr(Vrr::On), Some(Vrr::Off))
+        .unwrap();
+    assert_eq!(port.overrides.borrow()[&key], serde_json::json!("always"));
+    assert!(is_foreign(&dir.file(), port.unix_ms() + RECOVERY_MS + 1));
+    assert_eq!(
+        control
+            .try_edit(&port, "eDP-1", Edit::Transform(Transform::R90), None)
+            .unwrap_err(),
+        "Keep or revert the vrr first"
+    );
+
+    // Revert reapplies "disabled" BEFORE config-unset.
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(control.revert(&port), Ok(Ended::Reverted));
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            (
+                "config-set".into(),
+                key.clone(),
+                Some("\"disabled\"".into()),
+            ),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Confirmed Keep unsets only; unsaved recovery restores previous then unsets.
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Vrr(Vrr::On), Some(Vrr::Off))
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    port.ipc_log.borrow_mut().clear();
+    assert_eq!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: false,
+            }),
+        ),
+        Kept::Confirmed
+    );
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Vrr(Vrr::OnDemand), Some(Vrr::Off))
+        .unwrap();
+    port.ipc_log.borrow_mut().clear();
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            (
+                "config-set".into(),
+                key.clone(),
+                Some("\"disabled\"".into()),
+            ),
+            ("config-unset".into(), key.clone(), None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+
+    // Transient unset failure during failed-reload+failed-undo persists saved=true + expected=["disabled"].
+    port.cannot_undo.set(true);
+    let mut control = Controller::new(dir.file());
+    control
+        .try_edit(&port, "eDP-1", Edit::Vrr(Vrr::On), Some(Vrr::Off))
+        .unwrap();
+    control.keep_request(&port, 1, port.now()).unwrap();
+    *port.fail_unset.borrow_mut() = Some(key.clone());
+    assert!(matches!(
+        control.resolve_keep_reload(
+            &port,
+            Some(ipc::ConfigLoadState {
+                count: 1,
+                last_failed: true,
+            }),
+        ),
+        Kept::NotUndone(_, Err(ref why)) if why == "unset failed"
+    ));
+    let pending: Json = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+    assert_eq!(pending["saved"], true);
+    assert_eq!(
+        pending["vrr_override"]["expected"],
+        serde_json::json!(["disabled"])
+    );
+    *port.fail_unset.borrow_mut() = None;
+    port.ipc_log.borrow_mut().clear();
+    Controller::new(dir.file()).recover(&port).unwrap();
+    assert_eq!(
+        *port.ipc_log.borrow(),
+        vec![
+            ("config-get".into(), key.clone(), None),
+            ("config-unset".into(), key, None),
+        ]
+    );
+    assert!(port.overrides.borrow().is_empty());
+    assert!(!dir.file().exists());
+}
