@@ -1,6 +1,6 @@
 //! Umbriel's output IPC properties and validated config persistence.
 
-use super::{Edit, Output, Port, RunError, Session, Vrr};
+use super::{Edit, Mode, Output, Port, RunError, Session, Vrr};
 use crate::sources::{json::Json, umbriel};
 use crate::umbriel_config::{self, Editor};
 
@@ -78,43 +78,99 @@ pub fn run(output: &str, args: &[String]) -> Result<(), RunError> {
 
 pub(super) const UNSUPPORTED: &str = "umbriel rejected request: unknown action: output-set";
 
-enum Position {
+enum RuntimeValue {
     Auto,
     Configured,
     Override(Json),
 }
 
-fn position(port: &dyn Port, name: &str) -> Result<Position, String> {
-    let key = path(name, "position");
-    let request = serde_json::json!({"cmd":"config-get","args":[key]});
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ModeOverride {
+    pub output: String,
+    pub previous: String,
+    pub previous_configured: bool,
+    /// Mode values Kanade may have left in the runtime override.
+    pub expected: Vec<String>,
+}
+
+impl ModeOverride {
+    pub fn to_json(&self) -> Json {
+        serde_json::json!({
+            "output": self.output,
+            "previous": self.previous,
+            "previous_configured": self.previous_configured,
+            "expected": self.expected,
+        })
+    }
+
+    pub fn from_json(json: &Json) -> Option<Self> {
+        let output = json.get("output")?.as_str()?.to_owned();
+        let previous = json.get("previous")?.as_str()?.to_owned();
+        let previous_configured = json
+            .get("previous_configured")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
+        let expected = json
+            .get("expected")?
+            .as_array()?
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()?;
+        if expected.is_empty() {
+            return None;
+        }
+        Some(Self {
+            output,
+            previous,
+            previous_configured,
+            expected,
+        })
+    }
+
+    fn matches(&self, value: &Json) -> bool {
+        value
+            .as_str()
+            .is_some_and(|active| self.expected.iter().any(|expected| expected == active))
+    }
+}
+
+fn runtime_value(port: &dyn Port, name: &str, key: &str) -> Result<RuntimeValue, String> {
+    let full_key = path(name, key);
+    let request = serde_json::json!({"cmd":"config-get","args":[full_key]});
     let reply = port.position_request(&request.to_string())?;
     if let Some(err) = reply["err"].as_str() {
         return if err.starts_with("unknown config key: ") {
-            Ok(Position::Auto)
+            Ok(RuntimeValue::Auto)
         } else {
             Err(err.to_owned())
         };
     }
     let active = &reply["ok"];
     match active["override"].as_bool() {
-        Some(true) => Ok(Position::Override(active["value"].clone())),
-        Some(false) => Ok(Position::Configured),
+        Some(true) => Ok(RuntimeValue::Override(active["value"].clone())),
+        Some(false) => Ok(RuntimeValue::Configured),
         None => Err(format!(
-            "Cannot determine whether {key} has a runtime override"
+            "Cannot determine whether {full_key} has a runtime override"
         )),
     }
 }
 
-fn change_position(port: &dyn Port, name: &str, value: Option<[i32; 2]>) -> Result<(), String> {
-    let key = path(name, "position");
+fn change_value(
+    port: &dyn Port,
+    name: &str,
+    key: &str,
+    value: Option<String>,
+) -> Result<(), String> {
+    let full_key = path(name, key);
+    let unset = value.is_none();
     let request = match value {
-        Some(coords) => {
-            serde_json::json!({"cmd":"config-set","args":[key, serde_json::json!(coords).to_string()]})
+        Some(toml_value) => {
+            serde_json::json!({"cmd":"config-set","args":[full_key, toml_value]})
         }
-        None => serde_json::json!({"cmd":"config-unset","args":[key]}),
+        None => serde_json::json!({"cmd":"config-unset","args":[full_key]}),
     };
     let reply = port.position_request(&request.to_string())?;
-    if value.is_none()
+    if unset
         && reply["err"]
             .as_str()
             .is_some_and(|e| e.starts_with("no runtime override at "))
@@ -129,7 +185,7 @@ pub(super) fn verify_positions(
     positions: &[(String, [i32; 2])],
 ) -> Result<(), String> {
     for (name, coords) in positions {
-        if !matches!(position(port,name)?, Position::Override(value) if value == serde_json::json!(coords))
+        if !matches!(runtime_value(port, name, "position")?, RuntimeValue::Override(value) if value == serde_json::json!(coords))
         {
             return Err(format!("{name} position changed outside Settings"));
         }
@@ -142,12 +198,49 @@ pub(super) fn clear_positions(
     positions: &[(String, [i32; 2])],
 ) -> Result<(), String> {
     for (name, coords) in positions {
-        if matches!(position(port,name)?, Position::Override(value) if value == serde_json::json!(coords))
+        if matches!(runtime_value(port, name, "position")?, RuntimeValue::Override(value) if value == serde_json::json!(coords))
         {
-            change_position(port, name, None)?;
+            change_value(port, name, "position", None)?;
         }
     }
     Ok(())
+}
+
+pub(super) fn verify_mode(port: &dyn Port, mode: Option<&ModeOverride>) -> Result<(), String> {
+    let Some(mode) = mode else {
+        return Ok(());
+    };
+    if !matches!(
+        runtime_value(port, &mode.output, "mode")?,
+        RuntimeValue::Override(value) if mode.matches(&value)
+    ) {
+        return Err(format!("{} mode changed outside Settings", mode.output));
+    }
+    Ok(())
+}
+
+/// Clears an owned mode runtime override. When `restore` is true, reapplies `previous` first
+/// because Umbriel 1.1.0 leaves the active mode unchanged on `config-unset` alone. On error, the
+/// bool reports whether `config-set previous` already succeeded before `config-unset` failed.
+pub(super) fn clear_mode(
+    port: &dyn Port,
+    mode: &ModeOverride,
+    restore: bool,
+) -> Result<(), (String, bool)> {
+    let current = runtime_value(port, &mode.output, "mode").map_err(|why| (why, false))?;
+    if !matches!(current, RuntimeValue::Override(value) if mode.matches(&value)) {
+        return Ok(());
+    }
+    if restore {
+        change_value(
+            port,
+            &mode.output,
+            "mode",
+            Some(Json::from(mode.previous.as_str()).to_string()),
+        )
+        .map_err(|why| (why, false))?;
+    }
+    change_value(port, &mode.output, "mode", None).map_err(|why| (why, restore))
 }
 
 // Umbriel 1.0 places automatic outputs to the right of explicitly positioned ones.
@@ -160,7 +253,10 @@ fn plan_positions(
 ) -> Result<Vec<(String, [i32; 2])>, String> {
     let name = &session.output;
     if session.positions.is_empty() {
-        if matches!(position(port, name)?, Position::Override(_)) {
+        if matches!(
+            runtime_value(port, name, "position")?,
+            RuntimeValue::Override(_)
+        ) {
             return Err(format!("{name} already has a runtime position override"));
         }
     } else {
@@ -179,7 +275,10 @@ fn plan_positions(
                 .find(|o| o.name == *name)
                 .and_then(|o| o.logical)
             && (coords[0].checked_add_unsigned(moving.width) != Some(rect.x) || rect.y != 0)
-            && matches!(position(port, &other.name)?, Position::Auto)
+            && matches!(
+                runtime_value(port, &other.name, "position")?,
+                RuntimeValue::Auto
+            )
             && !port.has_saved_position(&other.name)?
         {
             positions.push((other.name.clone(), [rect.x, rect.y]));
@@ -207,16 +306,109 @@ pub(super) fn try_position(
         session.taken,
         false,
         &journal,
+        session.mode_override.as_ref(),
     )
     .map_err(RunError::Refused)?;
     let pinned = session.positions.get(1).is_some();
     session.positions = journal;
     // A failed second request can leave the first override live, even on refusal.
     if !pinned && let Some((name, position)) = positions.get(1) {
-        change_position(port, name, Some(*position)).map_err(RunError::Unanswered)?;
+        change_value(
+            port,
+            name,
+            "position",
+            Some(serde_json::json!(position).to_string()),
+        )
+        .map_err(RunError::Unanswered)?;
     }
-    change_position(port, &session.output, Some(coords)).map_err(RunError::Unanswered)?;
+    change_value(
+        port,
+        &session.output,
+        "position",
+        Some(serde_json::json!(coords).to_string()),
+    )
+    .map_err(RunError::Unanswered)?;
     session.positions = positions;
+    Ok(())
+}
+
+pub(super) fn try_mode(
+    port: &dyn Port,
+    session: &mut Session,
+    file: &std::path::Path,
+    mode: Mode,
+) -> Result<(), RunError> {
+    let target = mode.text();
+    let name = session.output.clone();
+    let (previous, previous_configured, expected) = match &session.mode_override {
+        None => {
+            let previous = session
+                .previous
+                .mode
+                .clone()
+                .ok_or_else(|| RunError::Refused(format!("{name} is on a custom mode")))?;
+            let previous_configured =
+                match runtime_value(port, &name, "mode").map_err(RunError::Refused)? {
+                    RuntimeValue::Auto => false,
+                    RuntimeValue::Configured => true,
+                    RuntimeValue::Override(_) => {
+                        return Err(RunError::Refused(format!(
+                            "{name} already has a runtime mode override"
+                        )));
+                    }
+                };
+            (previous, previous_configured, Vec::new())
+        }
+        Some(current) => {
+            verify_mode(port, Some(current)).map_err(RunError::Refused)?;
+            (
+                current.previous.clone(),
+                current.previous_configured,
+                current.expected.clone(),
+            )
+        }
+    };
+    // A crash or timeout before config-set replies can leave either the target or prior value live.
+    let mut journal_expected = vec![target.clone()];
+    for prior in expected {
+        if prior != target {
+            journal_expected.push(prior);
+        }
+    }
+    let journal = ModeOverride {
+        output: name.clone(),
+        previous: previous.clone(),
+        previous_configured,
+        expected: journal_expected,
+    };
+    let mut applied: Vec<Edit> = session.edits.values().cloned().collect();
+    applied.retain(|edit| edit.field() != super::Field::Mode);
+    applied.push(Edit::Mode(mode));
+    super::write_pending(
+        file,
+        &session.output,
+        &session.previous,
+        &applied,
+        session.taken,
+        false,
+        &session.positions,
+        Some(&journal),
+    )
+    .map_err(RunError::Refused)?;
+    session.mode_override = Some(journal);
+    change_value(
+        port,
+        &name,
+        "mode",
+        Some(Json::from(target.as_str()).to_string()),
+    )
+    .map_err(RunError::Unanswered)?;
+    session.mode_override = Some(ModeOverride {
+        output: name,
+        previous,
+        previous_configured,
+        expected: vec![target],
+    });
     Ok(())
 }
 
@@ -351,5 +543,38 @@ mod tests {
         .unwrap();
         assert!(editor.undo().is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mode_override_json_round_trip_and_rejects_empty_expected() {
+        let mode = ModeOverride {
+            output: "HDMI-A-5".into(),
+            previous: "2560x1440@59.951".into(),
+            previous_configured: true,
+            expected: vec!["2560x1440@143.954".into(), "2560x1440@119.998".into()],
+        };
+        assert_eq!(ModeOverride::from_json(&mode.to_json()), Some(mode));
+
+        let minimal = serde_json::json!({
+            "output": "eDP-1",
+            "previous": "1920x1080@144.001",
+            "expected": ["1920x1080@60.001"],
+        });
+        assert_eq!(
+            ModeOverride::from_json(&minimal),
+            Some(ModeOverride {
+                output: "eDP-1".into(),
+                previous: "1920x1080@144.001".into(),
+                previous_configured: false,
+                expected: vec!["1920x1080@60.001".into()],
+            })
+        );
+
+        let empty = serde_json::json!({
+            "output": "eDP-1",
+            "previous": "1920x1080@144.001",
+            "expected": [],
+        });
+        assert_eq!(ModeOverride::from_json(&empty), None);
     }
 }
