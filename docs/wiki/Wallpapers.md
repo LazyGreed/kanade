@@ -4,7 +4,7 @@ Put pictures in `~/Pictures/Wallpapers` before you open the picker. Kanade skips
 
 If the folder is missing or empty on first use, Kanade downloads the Favorites collection from `ItsTerm1n4l/Wallpapers` on GitHub. Emptying it after a successful download won’t trigger another one.
 
-Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them at full resolution behind the grid. Kanade hides the preview while locked, in the overview or over a fullscreen window. To try the transition without changing the wallpaper, highlight a different picture and click **Preview** or press Ctrl+P. This requires a current wallpaper and enabled transitions. Press Ctrl+P again to replay the effect. Moving to another picture cancels the preview. Reduced motion disables transition previews. Press Enter on a picture to set it. The picker stays open so you can try another.
+Run `kanade wallpaper open` and type part of a filename. Move between pictures to preview them behind the grid, sized to the monitor's physical pixels (with 6% parallax headroom when enabled). Kanade hides the preview while locked, in the overview or over a fullscreen window. To try the transition without changing the wallpaper, highlight a different picture and click **Preview** or press Ctrl+P. This requires a current wallpaper and enabled transitions. Press Ctrl+P again to replay the effect. Moving to another picture cancels the preview, and transition trials reuse the cached monitor-sized cover. Reduced motion disables transition previews. Press Enter on a picture to set it. The picker stays open so you can try another.
 
 ## Choose a monitor
 

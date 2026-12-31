@@ -572,7 +572,7 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.sync",
         label: "Sync desktop appearance",
-        help: "shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes",
+        help: "shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole, OBS Studio and browser chrome. Restart GTK, Qt and OBS apps after changes",
         kind: Kind::Switch(Field {
             get: |config| config.appearance.sync,
             set: |config, sync| config.appearance.sync = sync,

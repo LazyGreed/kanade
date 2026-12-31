@@ -90,6 +90,7 @@ Paths below are relative to `$XDG_CONFIG_HOME` (normally `~/.config`).
 - Kitty needs an existing `kitty/kitty.conf`. Kanade appends `include kanade.conf` and signals running instances to reload when colors change.
 - For Foot 1.28, add `include=~/.config/foot/colors.ini` under `[main]` in `foot/foot.ini`. With a custom `$XDG_CONFIG_HOME`, use the literal absolute path to `foot/colors.ini`. Sync writes both palettes and selects the global tone for new terminals.
 - Luciole needs an existing `luciole/` directory. Use `color_scheme = "auto"` to follow the selected palette in `colors.toml`. Kanade seeds a missing `config.toml` with `color_scheme = "auto"` and the corner scale. An existing user config or any edit to that seed leaves you in control of the config.
+- OBS Studio needs an existing `obs-studio/` directory. Kanade writes `obs-studio/themes/Kanade.ovt` and selects `kanade.theme` under `[Appearance] Theme` in a non-symlink `obs-studio/user.ini`, using `on_primary` text on primary and selected controls and light icons in light mode. Restart OBS after changes.
 
 ### LibreWolf and Firefox
 
@@ -102,4 +103,4 @@ ln -sr "${XDG_CONFIG_HOME:-$HOME/.config}/kanade/browser.css" chrome/kanade.css
 
 Put `@import url("kanade.css");` at the top of `chrome/userChrome.css`. Add your overrides below the import. In `about:config` set `toolkit.legacyUserProfileCustomizations.stylesheets` to `true`. Restart the browser after setup and each time you want to refresh colors. [Pywalfox](https://addons.mozilla.org/firefox/addon/pywalfox/) is optional. If using it, press **Fetch Pywal colors** once.
 
-To undo browser styling, remove the import and symlink, then restart. Disable sync to restore managed settings and remove generated exports. Remove the Foot include you added. Kanade leaves your Luciole config edits in place.
+To undo browser styling, remove the import and symlink, then restart. Disable sync to restore managed settings and remove generated exports. Remove the Foot include you added. Kanade leaves your Luciole config edits in place. For OBS Studio, disabling sync removes an owned `obs-studio/themes/Kanade.ovt` and restores the previous `[Appearance] Theme` if unchanged; manual edits are preserved.

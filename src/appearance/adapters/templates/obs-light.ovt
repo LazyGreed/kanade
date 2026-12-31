@@ -56,7 +56,7 @@ VolumeControl .mixer-category {
 }
 
 VolumeControl.volume-pinned .mixer-category {
-    background: var(--blue2);    
+    background: var(--blue2);
 }
 
 VolumeControl.volume-hidden .mixer-category {

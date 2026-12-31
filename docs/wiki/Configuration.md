@@ -229,7 +229,7 @@ noise = 0
 ambient = 0
 # Set kitty, foot, luciole, browser, niri, umbriel or obs to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.
 # app_overrides = "kitty=dark,foot=light"
-# shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes
+# shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole, OBS Studio and browser chrome. Restart GTK, Qt and OBS apps after changes
 sync = false
 # follow the desktop's reduced motion and higher contrast preferences (the settings portal): the first turns reduced_motion on, the second makes the Island, Dock and Banners a solid finish, with nothing written to your files; reduced_motion = true or KANADE_REDUCED_MOTION=1 win over a desktop that does not ask, KANADE_REDUCED_MOTION=0 over one that does; the desktop is followed live while the shell runs, and turning this on or off applies at the next reload, which Settings makes, without a restart
 accessibility = true
