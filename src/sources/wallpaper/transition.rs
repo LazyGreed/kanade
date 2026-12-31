@@ -10,7 +10,7 @@ use kanade_runtime::{
     Bitmap, Image, Monitors, clock, queue::Nudge, request_frame, service::Service,
 };
 
-use super::{From, Output, Unset, decoded};
+use super::{From, Output, Unset};
 use crate::config::{self, Transition};
 use crate::island::motion::Mode;
 use crate::sources::{compositor, niri, umbriel, wallpaper_moving};
@@ -287,14 +287,19 @@ pub(super) fn superseded() -> Unset {
     Unset::Refused(String::from("superseded by a newer wallpaper request"))
 }
 
-fn picture(path: &Path, remaining: &mut usize) -> Option<Arc<Bitmap>> {
+fn picture(path: &Path, cover: Option<(u32, u32)>, remaining: &mut usize) -> Option<Arc<Bitmap>> {
     let meta = path.metadata().ok()?;
     if !meta.is_file() || meta.len() > FILE_LIMIT {
         return None;
     }
-    let (w, h, pixels) = decoded(path, 3840.0)?;
-    *remaining = remaining.checked_sub(pixels.len())?;
-    Some(Arc::new(Bitmap::from_rgba(w, h, pixels)))
+    let bitmap = kanade_runtime::load_image_cached(path, cover)?;
+    *remaining = remaining.checked_sub(bitmap.pixels.len())?;
+    Some(bitmap)
+}
+
+fn monitor_cover(name: &str) -> Option<(u32, u32)> {
+    let (w, h) = wallpaper_moving::effects::cover_size(name);
+    (w > 0 && h > 0).then_some((w, h))
 }
 
 impl Ticket {
@@ -336,30 +341,32 @@ impl Ticket {
                 .get(&name)
                 .and_then(|layer| layer.destination(old))
                 .or_else(|| wallpaper_moving::current_shot(&name));
+            let cover = monitor_cover(&name);
             for file in [old.as_path(), path] {
                 if file == old && live.is_some() {
                     continue;
                 }
-                if pictures.contains_key(file) {
+                let key = (file.to_path_buf(), cover);
+                if pictures.contains_key(&key) {
                     continue;
                 }
                 if !self.current() {
                     return false;
                 }
-                let Some(image) = picture(file, &mut remaining) else {
+                let Some(image) = picture(file, cover, &mut remaining) else {
                     if file == path {
                         return false;
                     }
                     continue 'monitor;
                 };
-                pictures.insert(file, image);
+                pictures.insert(key, image);
             }
             layers.insert(
                 name,
                 Layer {
                     ticket: self.0.clone(),
-                    old: live.unwrap_or_else(|| pictures[old.as_path()].clone()),
-                    new: pictures[path].clone(),
+                    old: live.unwrap_or_else(|| pictures[&(old.clone(), cover)].clone()),
+                    new: pictures[&(path.to_path_buf(), cover)].clone(),
                     source: old.clone(),
                     path: path.to_owned(),
                     position: Duration::ZERO,
@@ -514,11 +521,12 @@ impl TrialRequest {
     fn decode(&self) -> Option<TrialFrame> {
         let source = trial_path(&self.source)?;
         let target = trial_path(&self.target)?;
+        let cover = monitor_cover(&self.name);
         let mut remaining = PIXEL_BYTES;
         Some(TrialFrame {
             old: wallpaper_moving::current_shot(&self.name)
-                .or_else(|| picture(&source, &mut remaining))?,
-            new: picture(&target, &mut remaining)?,
+                .or_else(|| picture(&source, cover, &mut remaining))?,
+            new: picture(&target, cover, &mut remaining)?,
             target,
             start: OnceLock::new(),
         })

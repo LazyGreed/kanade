@@ -65,9 +65,11 @@ pub struct Gpu {
     // images already turned into vello's form, keyed by where the loaded image lives
     images: HashMap<usize, ImageData>,
 
-    // images this window keeps copies of, and the ones it drew this frame
+    // images this window keeps copies of, the ones it drew this frame, and recency ticks
     shown: HashMap<usize, Arc<Bitmap>>,
+    shown_used: HashMap<usize, u64>,
     drawn: HashSet<usize>,
+    image_tick: u64,
 
     // letters already drawn into pictures, none for letters without pixels like a space
     glyphs: HashMap<glyph::GlyphKey, Option<glyph::Glyph>>,
@@ -187,7 +189,9 @@ impl Gpu {
 
             images: HashMap::new(),
             shown: HashMap::new(),
+            shown_used: HashMap::new(),
             drawn: HashSet::new(),
+            image_tick: 0,
             glyphs: HashMap::new(),
             glyph_generation: 0,
             quads,

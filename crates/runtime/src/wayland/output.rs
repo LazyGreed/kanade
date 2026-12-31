@@ -84,6 +84,7 @@ impl WaylandState {
     pub(super) fn publish(&self, gone: Option<&WlOutput>) {
         let mut all = Vec::new();
         let mut origins = HashMap::new();
+        let mut physical = HashMap::new();
 
         for output in self.output.outputs() {
             if Some(&output) == gone {
@@ -92,14 +93,41 @@ impl WaylandState {
             let Some(info) = self.output.info(&output) else {
                 continue;
             };
-            if let (Some(name), Some(position)) = (&info.name, info.logical_position) {
-                origins.insert(name.clone(), position);
+            if let Some(name) = &info.name {
+                if let Some(position) = info.logical_position {
+                    origins.insert(name.clone(), position);
+                }
+                if let Some(size) = physical_size(&info) {
+                    physical.insert(name.clone(), size);
+                }
             }
             all.push(describe(&info));
         }
 
-        monitor::publish_with_origins(all, origins);
+        monitor::publish_with_layout(all, origins, physical);
     }
+}
+
+fn physical_size(info: &OutputInfo) -> Option<(u32, u32)> {
+    let current = info.modes.iter().find(|mode| mode.current);
+    let logical = info.logical_size;
+    let (pw, ph) = match (current, logical) {
+        (Some(mode), Some((lw, lh))) => {
+            let (mw, mh) = mode.dimensions;
+            if mw > 0 && mh > 0 && lw > 0 && lh > 0 && (mw > mh) != (lw > lh) {
+                (mh, mw)
+            } else {
+                (mw, mh)
+            }
+        }
+        (Some(mode), None) => mode.dimensions,
+        (None, Some((lw, lh))) => {
+            let scale = info.scale_factor.max(1);
+            (lw.saturating_mul(scale), lh.saturating_mul(scale))
+        }
+        (None, None) => return None,
+    };
+    (pw > 0 && ph > 0).then(|| (pw as u32, ph as u32))
 }
 
 pub fn describe(info: &OutputInfo) -> Monitor {

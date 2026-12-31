@@ -115,8 +115,13 @@ impl Quads {
         area: Area,
         clips: Clips,
     ) {
-        let mipmaps =
-            area.width.abs() < image.width() as f32 || area.height.abs() < image.height() as f32;
+        let mipmaps = needs_mipmaps(
+            area.width,
+            area.height,
+            image.width(),
+            image.height(),
+            false,
+        );
         let key = self.cache_picture(device, queue, image, mipmaps);
         self.push(
             area,
@@ -143,8 +148,8 @@ impl Quads {
         let width = area.width * transform.sx.hypot(transform.ky);
         let height = area.height * transform.sy.hypot(transform.kx);
         let mut cover = |image: &Bitmap| {
-            let smaller = width < image.width() as f32 && height < image.height() as f32;
-            self.cache_picture(device, queue, image, smaller)
+            let mipmaps = needs_mipmaps(width, height, image.width(), image.height(), true);
+            self.cache_picture(device, queue, image, mipmaps)
         };
         let from = cover(&frame.from);
         let to = cover(&frame.to);
@@ -318,4 +323,36 @@ pub struct Deferred {
     pub x: f32,
     pub y: f32,
     pub clips: Clips,
+}
+
+// Skip mipmaps when the linear sampler covers the downscale ratio cleanly.
+const MIPMAP_RATIO: f32 = 1.25;
+
+fn needs_mipmaps(dst_w: f32, dst_h: f32, src_w: u32, src_h: u32, cover: bool) -> bool {
+    let (dst_w, dst_h) = (dst_w.abs(), dst_h.abs());
+    if dst_w <= 0.0 || dst_h <= 0.0 {
+        return false;
+    }
+    let wide = src_w as f32 > dst_w * MIPMAP_RATIO;
+    let tall = src_h as f32 > dst_h * MIPMAP_RATIO;
+    if cover { wide && tall } else { wide || tall }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_mipmaps;
+
+    #[test]
+    fn mipmaps_only_build_for_meaningful_downscales() {
+        // Near-native preview and transition cover skip mipmaps.
+        assert!(!needs_mipmaps(2560.0, 1440.0, 2560, 1709, false));
+        assert!(!needs_mipmaps(2560.0, 1440.0, 2560, 1709, true));
+        assert!(!needs_mipmaps(2560.0, 1440.0, 2560, 1920, true));
+        // Grid tiles decoded at 2x still build mipmaps.
+        assert!(needs_mipmaps(235.0, 147.0, 470, 294, false));
+        // Large oversized images still build mipmaps for both pictures and transitions.
+        assert!(needs_mipmaps(2560.0, 1440.0, 6016, 4016, false));
+        assert!(needs_mipmaps(2560.0, 1440.0, 6016, 4016, true));
+        assert!(!needs_mipmaps(0.0, 1440.0, 6016, 4016, false));
+    }
 }

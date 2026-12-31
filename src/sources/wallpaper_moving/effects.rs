@@ -109,6 +109,22 @@ fn crop(size: f32, at: f32) -> (f32, f32) {
     (size + extra, -extra * at.clamp(0.0, 1.0))
 }
 
+/// Cover dimensions in physical pixels for `name`, adding parallax headroom when enabled.
+pub(crate) fn cover_size(name: &str) -> (u32, u32) {
+    let (w, h) = Monitors::read().physical_size(name);
+    if w == 0 || h == 0 {
+        return (0, 0);
+    }
+    if Effects::configured(name).parallax {
+        (
+            (w as f32 * 1.06).ceil() as u32,
+            (h as f32 * 1.06).ceil() as u32,
+        )
+    } else {
+        (w, h)
+    }
+}
+
 impl Effects {
     pub(crate) fn configured(name: &str) -> Self {
         let cfg = config::on(name);
@@ -156,6 +172,12 @@ impl Effects {
             return None;
         }
         let image = Image::cover(&Shown::read().on(name)?.path);
+        let (w, h) = cover_size(name);
+        let image = if w > 0 && h > 0 {
+            image.thumbnail(w, h)
+        } else {
+            image
+        };
         (image.state() == ImageState::Ready).then_some(image)
     }
 

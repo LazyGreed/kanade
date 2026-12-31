@@ -19,18 +19,47 @@ pub fn to_cover(image: Bitmap, width: u32, height: u32) -> Bitmap {
 
     let new_width = ((image.width as f32 * scale).ceil() as u32).max(1);
     let new_height = ((image.height as f32 * scale).ceil() as u32).max(1);
+    let src_width = image.width as usize;
+    let stride = src_width * 4;
+    let out_stride = new_width as usize * 4;
 
-    let mut pixels = Vec::with_capacity((new_width * new_height * 4) as usize);
+    // Precompute horizontal source spans once instead of dividing per output pixel.
+    let x_spans: Vec<(usize, usize)> = (0..new_width)
+        .map(|x| {
+            let left = (x * image.width / new_width) as usize;
+            let right = ((x + 1) * image.width / new_width).max(left as u32 + 1) as usize;
+            (left * 4, right * 4)
+        })
+        .collect();
+
+    let mut pixels = vec![0u8; out_stride * new_height as usize];
 
     for y in 0..new_height {
-        let top = y * image.height / new_height;
-        let bottom = ((y + 1) * image.height / new_height).max(top + 1);
+        let top = (y * image.height / new_height) as usize;
+        let bottom = ((y + 1) * image.height / new_height).max(top as u32 + 1) as usize;
+        let row_count = (bottom - top) as u32;
+        let out_row = &mut pixels[y as usize * out_stride..][..out_stride];
 
-        for x in 0..new_width {
-            let left = x * image.width / new_width;
-            let right = ((x + 1) * image.width / new_width).max(left + 1);
+        for (x, &(left_byte, right_byte)) in x_spans.iter().enumerate() {
+            let col_count = ((right_byte - left_byte) / 4) as u32;
+            let count = col_count * row_count;
+            let (mut r, mut g, mut b, mut a) = (0u32, 0u32, 0u32, 0u32);
 
-            pixels.extend(average(&image, left, right, top, bottom));
+            for sy in top..bottom {
+                let row = &image.pixels[sy * stride + left_byte..sy * stride + right_byte];
+                for px in row.as_chunks::<4>().0 {
+                    r += u32::from(px[0]);
+                    g += u32::from(px[1]);
+                    b += u32::from(px[2]);
+                    a += u32::from(px[3]);
+                }
+            }
+
+            let dst = x * 4;
+            out_row[dst] = (r / count) as u8;
+            out_row[dst + 1] = (g / count) as u8;
+            out_row[dst + 2] = (b / count) as u8;
+            out_row[dst + 3] = (a / count) as u8;
         }
     }
 
@@ -41,21 +70,30 @@ pub fn to_cover(image: Bitmap, width: u32, height: u32) -> Bitmap {
     }
 }
 
-// the mean of every channel over the pixels from left to right and top to bottom
-fn average(image: &Bitmap, left: u32, right: u32, top: u32, bottom: u32) -> [u8; 4] {
-    let mut total = [0u32; 4];
+#[cfg(test)]
+mod tests {
+    use super::to_cover;
+    use crate::graphics::image::Bitmap;
 
-    for y in top..bottom {
-        for x in left..right {
-            let start = ((y * image.width + x) * 4) as usize;
+    #[test]
+    fn to_cover_matches_box_average_handles_alpha_and_keeps_small_images() {
+        let small = Bitmap::from_rgba(10, 10, vec![120; 10 * 10 * 4]);
+        let kept = to_cover(small, 20, 20);
+        assert_eq!((kept.width(), kept.height()), (10, 10));
 
-            for (sum, &value) in total.iter_mut().zip(&image.pixels[start..start + 4]) {
-                *sum += u32::from(value);
-            }
-        }
+        // 4x2 -> 2x1 exact 2x2 average including alpha
+        let pixels = vec![
+            0, 0, 0, 255, 40, 80, 120, 255, 200, 100, 50, 0, 200, 100, 50, 128,
+            80, 40, 0, 255, 120, 120, 120, 255, 0, 100, 50, 0, 0, 100, 50, 128,
+        ];
+        let out = to_cover(Bitmap::from_rgba(4, 2, pixels), 2, 1);
+        assert_eq!((out.width(), out.height()), (2, 1));
+        assert_eq!(out.pixels.as_slice(), &[60, 60, 60, 255, 100, 100, 50, 64]);
+
+        // Aspect crop: 40x20 covering 10x10 scales by 0.5 -> 20x10
+        let wide = Bitmap::from_rgba(40, 20, vec![200; 40 * 20 * 4]);
+        let out = to_cover(wide, 10, 10);
+        assert_eq!((out.width(), out.height()), (20, 10));
+        assert!(out.pixels.iter().all(|&b| b == 200));
     }
-
-    let count = (right - left) * (bottom - top);
-
-    total.map(|sum| (sum / count) as u8)
 }
