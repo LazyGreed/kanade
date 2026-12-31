@@ -27,7 +27,15 @@ const WORKERS: usize = 3;
  * limits retain several scrolled Wallpapers grids alongside magnified Dock icons and other Surfaces.
  */
 const THUMBNAILS: usize = 128;
-const THUMBNAIL_BYTES: usize = 8 << 20;
+const THUMBNAIL_BYTES: usize = 32 << 20;
+
+// Small grid/icon copies use the thumbnail pool; larger monitor-sized covers share the full-size
+// queue, wake marker, unheld limit, and hide-time release policy.
+const THUMBNAIL_MAX_PIXELS: u64 = 512 * 512 * 2;
+
+fn is_thumbnail_cover(cover: Option<(u32, u32)>) -> bool {
+    cover.is_some_and(|(w, h)| u64::from(w).saturating_mul(u64::from(h)) <= THUMBNAIL_MAX_PIXELS)
+}
 
 // how often a cached path's on-disk metadata is re-checked, avoiding per-frame statx syscalls
 const STAMP_TTL: Duration = Duration::from_secs(2);
@@ -116,7 +124,7 @@ struct Decoded;
 struct DecodedThumbnail;
 
 fn decoded_type(cover: Option<(u32, u32)>) -> TypeId {
-    if cover.is_some() {
+    if is_thumbnail_cover(cover) {
         TypeId::of::<DecodedThumbnail>()
     } else {
         TypeId::of::<Decoded>()
@@ -307,10 +315,91 @@ fn work() {
     }
 }
 
+/// Returns a ready cached bitmap for `(path, cover)`, or decodes and caches it synchronously.
+/// Intended for background decode threads such as wallpaper transitions.
+pub fn load_cached_or_decode(path: &Path, cover: Option<(u32, u32)>) -> Option<Arc<Bitmap>> {
+    let now = Instant::now();
+    let current_stamp = stamp(path);
+    let checked = Instant::now();
+
+    {
+        let mut loader = LOADER.locked();
+        loader.tick += 1;
+        let tick = loader.tick;
+
+        if let Some(entry) = loader.get_entry_mut(path, cover) {
+            entry.used = tick;
+            if entry.stamp == current_stamp || now.saturating_duration_since(entry.checked) < STAMP_TTL {
+                if let Slot::Ready(image) = &entry.slot
+                    && entry.stamp == current_stamp
+                {
+                    entry.checked = checked;
+                    return Some(Arc::clone(image));
+                }
+                if matches!(entry.slot, Slot::Failed) && entry.stamp == current_stamp {
+                    entry.checked = checked;
+                    return None;
+                }
+            }
+        }
+    }
+
+    let job = (path.to_path_buf(), cover, current_stamp);
+    let decoded = read_job(&job).map(Arc::new);
+
+    let mut loader = LOADER.locked();
+    loader.tick += 1;
+    let tick = loader.tick;
+
+    let result = if let Some(entry) = loader.get_entry_mut(path, cover)
+        && entry.stamp == current_stamp
+        && let Slot::Ready(existing) = &entry.slot
+    {
+        entry.used = tick;
+        entry.checked = checked;
+        Some(Arc::clone(existing))
+    } else {
+        let slot = match &decoded {
+            Some(image) => Slot::Ready(Arc::clone(image)),
+            None => Slot::Failed,
+        };
+        loader.insert_entry(
+            path.to_path_buf(),
+            cover,
+            Entry {
+                slot,
+                used: tick,
+                stamp: current_stamp,
+                checked,
+            },
+        );
+        loader
+            .waiting
+            .retain(|(p, c, _)| p.as_path() != path || *c != cover);
+        if is_thumbnail_cover(cover) {
+            loader.trim();
+        } else {
+            loader.trim_full();
+        }
+        decoded
+    };
+
+    drop(loader);
+    changes::mark(decoded_type(cover));
+    result
+}
+
 fn read_job(job: &Job) -> Option<Bitmap> {
     let (path, cover, _) = job;
+    let vector_side = match cover {
+        Some((w, h)) if !is_thumbnail_cover(*cover) => {
+            let side = (*w).max(*h) as f32;
+            if side_fits(side) { side } else { ICON_SIDE }
+        }
+        _ => ICON_SIDE,
+    };
 
-    let image = read(path)?;
+    let image = read_with_side(path, vector_side)?;
 
     // only the small copy is kept, the full size one is dropped here
     Some(match cover {
@@ -336,7 +425,7 @@ fn finish(job: Job, image: Option<Bitmap>) {
         None => Slot::Failed,
     };
 
-    if cover.is_some() {
+    if is_thumbnail_cover(cover) {
         loader.trim();
     } else {
         loader.trim_full();
@@ -391,7 +480,7 @@ impl Loader {
         if let Some(pos) = self
             .waiting
             .iter()
-            .rposition(|(_, cover, _)| cover.is_none())
+            .rposition(|(_, cover, _)| !is_thumbnail_cover(*cover))
         {
             return Some(self.waiting.remove(pos));
         }
@@ -409,7 +498,7 @@ impl Loader {
         while self
             .waiting
             .iter()
-            .filter(|k| k.1.is_some() == thumbnail)
+            .filter(|k| is_thumbnail_cover(k.1) == thumbnail)
             .count()
             > limit
         {
@@ -417,7 +506,7 @@ impl Loader {
                 .waiting
                 .iter()
                 .enumerate()
-                .filter(|(_, k)| k.1.is_some() == thumbnail)
+                .filter(|(_, k)| is_thumbnail_cover(k.1) == thumbnail)
                 .min_by_key(|(_, (path, cover, _))| {
                     self.get_entry(path, *cover).map(|e| e.used).unwrap_or(0)
                 })
@@ -437,37 +526,39 @@ impl Loader {
      * held bitmaps and decodes in flight stay
      */
     fn trim_full(&mut self) {
-        let mut unheld: Vec<(u64, PathBuf)> = self
-            .entries
-            .iter()
-            .filter_map(|(path, covers)| {
-                let entry = covers.get(&None)?;
-                let unheld = match &entry.slot {
+        let mut unheld: Vec<(u64, PathBuf, Option<(u32, u32)>)> = Vec::new();
+        for (path, covers) in &self.entries {
+            for (cover, entry) in covers {
+                if is_thumbnail_cover(*cover) {
+                    continue;
+                }
+                let is_unheld = match &entry.slot {
                     Slot::Ready(image) => Arc::strong_count(image) == 1,
                     Slot::Failed => true,
                     Slot::Loading => false,
                 };
-
-                unheld.then(|| (entry.used, path.clone()))
-            })
-            .collect();
+                if is_unheld {
+                    unheld.push((entry.used, path.clone(), *cover));
+                }
+            }
+        }
 
         if unheld.len() <= FULL_UNHELD {
             return;
         }
 
-        unheld.sort_unstable_by_key(|(used, _)| *used);
+        unheld.sort_unstable_by_key(|(used, ..)| *used);
 
         let remove = unheld.len() - FULL_UNHELD;
-        for (_, path) in unheld.into_iter().take(remove) {
-            self.remove_entry(&path, None);
+        for (_, path, cover) in unheld.into_iter().take(remove) {
+            self.remove_entry(&path, cover);
         }
     }
 
     fn forget_unheld_matching(&mut self, include_thumbnails: bool) {
         self.entries.retain(|_, covers| {
             covers.retain(|cover, entry| {
-                if !include_thumbnails && cover.is_some() {
+                if !include_thumbnails && is_thumbnail_cover(*cover) {
                     return true;
                 }
 
@@ -503,7 +594,7 @@ impl Loader {
 
         for covers in self.entries.values() {
             for (cover, entry) in covers {
-                if cover.is_none() {
+                if !is_thumbnail_cover(*cover) {
                     continue;
                 }
 
@@ -527,7 +618,7 @@ impl Loader {
 
         for (path, covers) in &self.entries {
             for (cover, entry) in covers {
-                if cover.is_none() {
+                if !is_thumbnail_cover(*cover) {
                     continue;
                 }
 
@@ -573,8 +664,8 @@ pub(crate) fn forget_unheld() {
 }
 
 // none for a file that can't be read or decoded, like one still being written
-pub fn read(path: &Path) -> Option<Bitmap> {
-    let (width, height, pixels) = decode(path, ICON_SIDE)?;
+fn read_with_side(path: &Path, vector_side: f32) -> Option<Bitmap> {
+    let (width, height, pixels) = decode(path, vector_side)?;
 
     Some(Bitmap {
         width,
@@ -993,6 +1084,44 @@ mod tests {
 
         let updated = wait_for(&path, [1, 2, 3, 255]);
         assert!(!Arc::ptr_eq(&first, &updated));
+
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn monitor_sized_covers_share_full_budget_and_cache_sync_loads() {
+        let _turn = TEST_TURN.locked();
+        assert!(is_thumbnail_cover(Some((470, 294))));
+        assert!(!is_thumbnail_cover(Some((1920, 1080))));
+        assert!(!is_thumbnail_cover(Some((2560, 1440))));
+        assert!(!is_thumbnail_cover(None));
+        assert_eq!(decoded_type(Some((2560, 1440))), decoded_type(None));
+        assert_ne!(
+            decoded_type(Some((2560, 1440))),
+            decoded_type(Some((470, 294)))
+        );
+
+        let path = std::env::temp_dir().join(format!("kanade-sync-{}.png", std::process::id()));
+        write_png_of(&path, [10, 20, 30, 255]);
+        let cover = Some((1920, 1080));
+
+        let first = load_cached_or_decode(&path, cover).expect("sync decode succeeds");
+        let second = load_cached_or_decode(&path, cover).expect("sync cache hit succeeds");
+        assert!(Arc::ptr_eq(&first, &second));
+        let async_hit = load(&path, cover).expect("async load reuses cached sync bitmap");
+        assert!(Arc::ptr_eq(&first, &async_hit));
+
+        // Dropping callers and calling forget_unheld_full evicts monitor-sized covers while keeping thumbnails.
+        let thumb_cover = Some((64, 64));
+        let thumb = load_cached_or_decode(&path, thumb_cover).expect("thumb decode succeeds");
+        drop((first, second, async_hit, thumb));
+        forget_unheld_full();
+        {
+            let mut loader = LOADER.locked();
+            assert!(!loader.contains_entry(&path, cover));
+            assert!(loader.contains_entry(&path, thumb_cover));
+            loader.remove_entry(&path, thumb_cover);
+        }
 
         fs::remove_file(&path).unwrap();
     }

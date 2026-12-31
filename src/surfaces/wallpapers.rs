@@ -748,12 +748,21 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
     };
     // Once the layer takes over, never reveal its old source again while the final cover loads.
     let previous = previous.filter(|_| transition.is_none());
+    let (cover_w, cover_h) = effects::cover_size(&monitor.name);
+    let sized = |path: &Path| {
+        let image = Image::cover(path);
+        if cover_w > 0 && cover_h > 0 {
+            image.thumbnail(cover_w, cover_h)
+        } else {
+            image
+        }
+    };
     let (next_shown, path) = resolve_preview(previous, wanted, |path| {
         let poster = Poster::read();
         if poster.running && poster.wanted.as_deref() == Some(path) {
             ImageState::Loading
         } else {
-            Image::cover(path).state()
+            sized(path).state()
         }
     });
 
@@ -769,7 +778,7 @@ pub fn preview(monitor: &Monitor) -> LayerWindow {
         }
     }
 
-    let image = transition.or_else(|| path.map(Image::cover));
+    let image = transition.or_else(|| path.as_deref().map(sized));
     let visible = image.is_some();
     let child: Box<dyn Widget> = match image {
         Some(image) => Effects::active(monitor).render(monitor, image),

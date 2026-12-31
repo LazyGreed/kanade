@@ -17,6 +17,7 @@ pub struct Monitor {
 pub struct Monitors {
     all: Vec<Monitor>,
     origins: HashMap<String, (i32, i32)>,
+    physical: HashMap<String, (u32, u32)>,
 }
 
 impl Monitors {
@@ -30,6 +31,24 @@ impl Monitors {
 
     pub fn origin(&self, name: &str) -> Option<(i32, i32)> {
         self.origins.get(name).copied()
+    }
+
+    /// Physical pixel dimensions for `name`, falling back to virtual size times UI scale.
+    pub fn physical_size(&self, name: &str) -> (u32, u32) {
+        if let Some(&size) = self.physical.get(name)
+            && size.0 > 0
+            && size.1 > 0
+        {
+            return size;
+        }
+        let Some(monitor) = self.all.iter().find(|monitor| monitor.name == name) else {
+            return (0, 0);
+        };
+        let ui = crate::ui_scale::ui_scale_on(name);
+        (
+            (monitor.width as f32 * ui).round().max(1.0) as u32,
+            (monitor.height as f32 * ui).round().max(1.0) as u32,
+        )
     }
 
     pub fn publish(all: Vec<Monitor>) {
@@ -52,12 +71,21 @@ pub(crate) fn publish(all: Vec<Monitor>) {
 }
 
 pub(crate) fn publish_with_origins(all: Vec<Monitor>, origins: HashMap<String, (i32, i32)>) {
+    publish_with_layout(all, origins, HashMap::new());
+}
+
+pub(crate) fn publish_with_layout(
+    all: Vec<Monitor>,
+    origins: HashMap<String, (i32, i32)>,
+    physical: HashMap<String, (u32, u32)>,
+) {
     let mut monitors = Monitors::write();
 
-    if monitors.all == all && monitors.origins == origins {
+    if monitors.all == all && monitors.origins == origins && monitors.physical == physical {
         monitors.quiet();
     } else {
         monitors.all = all;
         monitors.origins = origins;
+        monitors.physical = physical;
     }
 }

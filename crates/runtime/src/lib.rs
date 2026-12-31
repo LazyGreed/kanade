@@ -53,7 +53,7 @@ pub use graphics::font::{
 };
 pub use graphics::image::{
     Bitmap, Format as ImageFormat, ImageState, MOST_PIXELS, decode as decode_image, draw_svg,
-    format as image_format,
+    format as image_format, load_cached_or_decode as load_image_cached,
 };
 pub use graphics::{Cap, Color, Gradient, Weight};
 pub use input::cursor_names::{
