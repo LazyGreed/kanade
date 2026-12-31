@@ -152,7 +152,7 @@ fn validate_value(key: &str, value: &Value) -> Result<(), String> {
                 let app = app.trim();
                 if !matches!(
                     app,
-                    "kitty" | "foot" | "luciole" | "browser" | "niri" | "umbriel"
+                    "kitty" | "foot" | "luciole" | "browser" | "niri" | "umbriel" | "obs"
                 ) {
                     return Err(format!("unknown app {app:?}"));
                 }

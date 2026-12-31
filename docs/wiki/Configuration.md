@@ -227,7 +227,7 @@ gradient_angle = 0
 noise = 0
 # Adjust the strength of ambient lighting, % 0-100, per output
 ambient = 0
-# Set kitty, foot, luciole, browser, niri or umbriel to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.
+# Set kitty, foot, luciole, browser, niri, umbriel or obs to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.
 # app_overrides = "kitty=dark,foot=light"
 # shares the global tone, finish, accent and supported corner shapes with GTK, Qt, KDE, niri, Umbriel, Kitty, Foot, Luciole and browser chrome. Restart GTK and Qt apps after changes
 sync = false

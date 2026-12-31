@@ -16,7 +16,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{QtMajor, SyncState, atomic_write, config_home, data_home, save_state};
+use super::{
+    QtMajor, SavedValue, SyncState, atomic_write, begin_saved_update, commit_saved_update,
+    config_home, data_home, ini_set, ini_value, restore_ini_value, save_state,
+};
 use crate::appearance::pywalfox;
 use crate::clock;
 use crate::look::Tone;
@@ -28,6 +31,9 @@ const KDE: &str = include_str!("templates/kde.colors");
 const NIRI: &str = include_str!("templates/niri.kdl");
 const KITTY: &str = include_str!("templates/kitty.conf");
 const UMBRIEL: &str = include_str!("templates/umbriel.toml");
+const OBS: &str = include_str!("templates/obs.ovt");
+const OBS_LIGHT: &str = include_str!("templates/obs-light.ovt");
+const OBS_THEME_ID: &str = "kanade.theme";
 // the lines that include Kanade's files, last in the user's config so their colors win
 const NIRI_INCLUDE: &str = "include optional=true \"kanade.kdl\" // Kanade appearance sync";
 const KITTY_INCLUDE: &str = "include kanade.conf";
@@ -39,18 +45,28 @@ pub(super) const KDE_SCHEME: &str = "Kanade";
 const GTK_DIRS: [&str; 2] = ["gtk-3.0", "gtk-4.0"];
 const GTK_IMPORT: &str = "@import url(\"kanade.css\"); /* Kanade appearance sync */";
 
-pub(super) fn apply_apps(scheme: &Scheme, tone: Tone, overrides: &str) -> io::Result<()> {
+pub(super) fn apply_apps(
+    scheme: &Scheme,
+    tone: Tone,
+    overrides: &str,
+    state: &mut SyncState,
+) -> io::Result<()> {
     let Some(home) = config_home() else {
         return Ok(());
     };
-    apps::sync(&home, apps::Themes::new(scheme, tone, overrides))
+    apps::sync(
+        &home,
+        apps::Themes::new(scheme, tone, overrides),
+        state,
+        save_state,
+    )
 }
 
-pub(super) fn restore_apps() -> io::Result<()> {
+pub(super) fn restore_apps(state: &mut SyncState) -> io::Result<()> {
     let Some(home) = config_home() else {
         return Ok(());
     };
-    apps::sync(&home, apps::Themes::default())
+    apps::sync(&home, apps::Themes::default(), state, save_state)
 }
 
 // Material colors and optional Kanade finish metadata in both modes.
@@ -671,6 +687,84 @@ fn role_color(roles: &BTreeMap<String, String>, role: &str) -> io::Result<String
     })
 }
 
+fn obs_theme_text(scheme: &Scheme, tone: Tone) -> io::Result<String> {
+    let mut roles = scheme.roles(tone).clone();
+    roles.insert(
+        String::from("obs_dark"),
+        String::from(match tone {
+            Tone::Dark => "true",
+            Tone::Light => "false",
+        }),
+    );
+    let mut text = render(OBS, &roles)?;
+    if tone == Tone::Light {
+        text.push_str(&render(OBS_LIGHT, &roles)?);
+    }
+    Ok(text)
+}
+
+fn apply_obs_to(
+    root: &Path,
+    scheme: &Scheme,
+    tone: Tone,
+    state: &mut SyncState,
+    save: impl Fn(&SyncState) -> Result<(), String>,
+) -> io::Result<()> {
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let user_ini = root.join("user.ini");
+    let original = read_regular(&user_ini)?.unwrap_or_default();
+    let theme_path = root.join("themes/Kanade.ovt");
+    write_generated(&theme_path, &obs_theme_text(scheme, tone)?)?;
+
+    let current = ini_value(&original, "Appearance", "Theme");
+    let mut saved = state.obs_theme.clone().unwrap_or_else(|| SavedValue {
+        before: current.clone(),
+        applied: current
+            .clone()
+            .unwrap_or_else(|| String::from(OBS_THEME_ID)),
+        pending: None,
+    });
+    begin_saved_update(&mut saved, current, OBS_THEME_ID);
+    let updated = ini_set(&original, "Appearance", "Theme", OBS_THEME_ID);
+    state.obs_theme = Some(saved);
+    save(state).map_err(io::Error::other)?;
+    if updated != original || !user_ini.exists() {
+        atomic_write(&user_ini, updated.as_bytes())?;
+    }
+    if let Some(saved) = state.obs_theme.as_mut() {
+        commit_saved_update(saved, OBS_THEME_ID);
+    }
+    save(state).map_err(io::Error::other)
+}
+
+fn restore_obs_from(
+    root: &Path,
+    state: &mut SyncState,
+    save: impl Fn(&SyncState) -> Result<(), String>,
+) -> io::Result<()> {
+    let theme_path = root.join("themes/Kanade.ovt");
+    if root.is_dir() {
+        remove_generated(&theme_path)?;
+    }
+    let Some(saved) = state.obs_theme.clone() else {
+        return Ok(());
+    };
+    let user_ini = root.join("user.ini");
+    let Some(original) = read_regular(&user_ini)? else {
+        state.obs_theme = None;
+        return save(state).map_err(io::Error::other);
+    };
+    let mut updated = original.clone();
+    restore_ini_value(&mut updated, "Appearance", "Theme", &saved);
+    if updated != original {
+        atomic_write(&user_ini, updated.as_bytes())?;
+    }
+    state.obs_theme = None;
+    save(state).map_err(io::Error::other)
+}
+
 // `{{role}}` replaced by its color; a role Matugen did not give is an error, not an empty color
 fn render(template: &str, roles: &BTreeMap<String, String>) -> io::Result<String> {
     let mut rendered = String::with_capacity(template.len());
@@ -912,8 +1006,81 @@ mod tests {
             let rendered = render(KITTY, &kitty_roles(&scheme, tone)).unwrap();
             assert!(generated(&rendered));
             assert!(!rendered.contains("{{"));
+            let obs = obs_theme_text(&scheme, tone).unwrap();
+            assert!(generated(&obs));
+            assert!(!obs.contains("{{"));
+            assert!(obs.contains("id: 'kanade.theme';"));
+            assert!(obs.contains("extends: 'com.obsproject.Yami';"));
+            assert!(obs.contains(if tone == Tone::Dark {
+                "dark: 'true';"
+            } else {
+                "dark: 'false';"
+            }));
+            assert!(obs.contains("color: #123456;"));
+            assert!(obs.contains("--palette_highlightedText: #123456;"));
+            assert_eq!(obs.matches('{').count(), obs.matches('}').count());
+            assert_eq!(obs.contains("theme:Light/"), tone == Tone::Light);
         }
         assert!(render("{{missing}}", &roles).is_err());
+    }
+
+    #[test]
+    fn obs_sync_restores_previous_theme_protects_edits_and_refuses_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let root = env::temp_dir().join(format!("kanade-obs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let obs = root.join("obs-studio");
+        let scheme = kitty_test_scheme();
+        let mut state = SyncState::default();
+
+        // Missing obs-studio/ directory is a no-op.
+        apply_obs_to(&obs, &scheme, Tone::Dark, &mut state, |_| Ok(())).unwrap();
+        assert!(!obs.exists());
+        assert!(state.obs_theme.is_none());
+
+        fs::create_dir_all(&obs).unwrap();
+        let user_ini = obs.join("user.ini");
+        let original = "[General]\nName=Test\n\n[Appearance]\nTheme=com.obsproject.Yami.Light\n";
+        fs::write(&user_ini, original).unwrap();
+
+        apply_obs_to(&obs, &scheme, Tone::Dark, &mut state, |_| Ok(())).unwrap();
+        let theme_file = obs.join("themes/Kanade.ovt");
+        assert!(generated(&fs::read_to_string(&theme_file).unwrap()));
+        assert_eq!(
+            ini_value(&fs::read_to_string(&user_ini).unwrap(), "Appearance", "Theme").as_deref(),
+            Some(OBS_THEME_ID)
+        );
+        assert!(fs::read_to_string(&user_ini).unwrap().contains("Name=Test"));
+
+        // Restore puts back com.obsproject.Yami.Light and removes Kanade.ovt.
+        restore_obs_from(&obs, &mut state, |_| Ok(())).unwrap();
+        assert!(!theme_file.exists());
+        assert_eq!(fs::read_to_string(&user_ini).unwrap(), original);
+        assert!(state.obs_theme.is_none());
+
+        // User switching Theme manually is left intact on restore.
+        apply_obs_to(&obs, &scheme, Tone::Light, &mut state, |_| Ok(())).unwrap();
+        let manual = original.replace("Yami.Light", "Yami.Grey");
+        fs::write(&user_ini, &manual).unwrap();
+        restore_obs_from(&obs, &mut state, |_| Ok(())).unwrap();
+        assert!(!theme_file.exists());
+        assert_eq!(fs::read_to_string(&user_ini).unwrap(), manual);
+
+        // Symlinked user.ini is refused without creating Kanade.ovt.
+        let target = root.join("real-user.ini");
+        fs::write(&target, original).unwrap();
+        fs::remove_file(&user_ini).unwrap();
+        symlink(&target, &user_ini).unwrap();
+        assert!(apply_obs_to(&obs, &scheme, Tone::Dark, &mut state, |_| Ok(())).is_err());
+        assert!(!theme_file.exists());
+        assert_eq!(fs::read_to_string(&target).unwrap(), original);
+
+        // Legacy appearance-sync.json without obs_theme deserializes cleanly.
+        let parsed: SyncState = serde_json::from_str("{}").unwrap();
+        assert!(parsed.obs_theme.is_none());
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

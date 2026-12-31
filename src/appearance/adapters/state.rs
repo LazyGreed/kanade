@@ -16,6 +16,8 @@ pub(super) struct SyncState {
     pub(super) gtk_css: BTreeMap<String, colors::SavedGtkCss>,
     // kdeglobals' [UiSettings] ColorScheme, set to Kanade's KDE scheme
     pub(super) kde_scheme: Option<SavedValue>,
+    // OBS Studio's [Appearance] Theme, set to Kanade's generated Yami variant
+    pub(super) obs_theme: Option<SavedValue>,
     // the Pywalfox host manifest Kanade's replaced, put back when sync goes off
     pub(super) pywalfox_manifest: Option<String>,
     // the last wallpaper scheme, so a restart keeps the applied colors until Matugen answers

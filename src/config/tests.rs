@@ -326,7 +326,7 @@ fn surface_effects_and_layout_preserve_defaults_and_valid_layers() {
 
 #[test]
 fn app_tones_accept_sync_targets_and_clear_on_empty_string() {
-    let overrides = "kitty=dark,foot=light,luciole=inherit,browser=off,niri=light,umbriel=off";
+    let overrides = "kitty=dark,foot=light,luciole=inherit,browser=off,niri=light,umbriel=off,obs=dark";
     let text = format!("appearance.app_overrides='{overrides}'");
     let (cfg, problems) = one(&text);
     assert!(problems.is_empty(), "{problems:?}");

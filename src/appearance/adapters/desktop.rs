@@ -157,7 +157,7 @@ pub(super) fn apply(
         Err(error) => eprintln!("kanade: could not write KDE colors: {error}"),
     }
 
-    if let Err(error) = colors::apply_apps(scheme, tone, &appearance.app_overrides) {
+    if let Err(error) = colors::apply_apps(scheme, tone, &appearance.app_overrides, &mut state) {
         eprintln!("kanade: could not write app colors: {error}");
     }
 
@@ -250,7 +250,7 @@ pub(super) fn disable(requests: &Receiver<Request>) -> Helper<()> {
         eprintln!("kanade: could not remove KDE colors: {error}");
     }
 
-    if let Err(error) = colors::restore_apps() {
+    if let Err(error) = colors::restore_apps(&mut state) {
         eprintln!("kanade: could not remove app colors: {error}");
     }
 

@@ -40,6 +40,7 @@ fn documented_overrides_load_and_select_app_themes() {
         assert_eq!(themes.browser, Some((&scheme, tone)));
         assert_eq!(themes.niri, themes.browser);
         assert_eq!(themes.umbriel, themes.browser);
+        assert_eq!(themes.obs, themes.browser);
     }
 }
 
@@ -49,12 +50,13 @@ fn adapter_ignores_malformed_entries_when_called_without_validation() {
     let themes = Themes::new(
         &scheme,
         Tone::Light,
-        "kitty = dark,kitty=invalid,../foot=off,browser=off,foot=dark,foot=inherit,luciole=dark=off,niri,umbriel=off",
+        "kitty = dark,kitty=invalid,../foot=off,browser=off,foot=dark,foot=inherit,luciole=dark=off,niri,umbriel=off,obs=dark",
     );
     assert_eq!(themes.kitty, Some((&scheme, Tone::Dark)));
     assert_eq!(themes.foot, Some((&scheme, Tone::Light)));
     assert_eq!(themes.luciole, themes.foot);
     assert_eq!(themes.niri, themes.foot);
+    assert_eq!(themes.obs, Some((&scheme, Tone::Dark)));
     assert!(themes.browser.is_none() && themes.umbriel.is_none());
 }
 
@@ -115,7 +117,7 @@ fn kitty_light_mode_sets_fg_override_unless_explicitly_configured() {
 fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
     let root = env::temp_dir().join(format!("kanade-app-overrides-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
-    for dir in ["kitty", "foot", "luciole", "niri", "umbriel"] {
+    for dir in ["kitty", "foot", "luciole", "niri", "umbriel", "obs-studio"] {
         fs::create_dir(root.join(dir)).unwrap();
     }
     let kitty = root.join("kitty/kitty.conf");
@@ -130,12 +132,24 @@ fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
     let niri = root.join("niri/config.kdl");
     fs::write(&niri, "layout {}\n").unwrap();
     fs::write(root.join("umbriel/config.toml"), "[general]\n").unwrap();
+    let obs_ini = root.join("obs-studio/user.ini");
+    fs::write(&obs_ini, "[Appearance]\nTheme=com.obsproject.Yami.Light\n").unwrap();
+    let obs_theme = root.join("obs-studio/themes/Kanade.ovt");
     let luciole = root.join("luciole/colors.toml");
     let browser_css = root.join("kanade/browser.css");
     let mut scheme = scheme();
     scheme.light.insert("primary".into(), "#abcdef".into());
-    let apply = |overrides| sync(&root, Themes::new(&scheme, Tone::Dark, overrides)).unwrap();
-    apply("kitty=off,foot=light,luciole=off,niri=light,browser=light,umbriel=light");
+    let mut state = SyncState::default();
+    let mut apply = |overrides| {
+        sync(
+            &root,
+            Themes::new(&scheme, Tone::Dark, overrides),
+            &mut state,
+            |_| Ok(()),
+        )
+        .unwrap()
+    };
+    apply("kitty=off,foot=light,luciole=off,niri=light,browser=light,umbriel=light,obs=light");
     assert_eq!(fs::read_to_string(&kitty).unwrap(), KITTY_INCLUDE);
     assert_eq!(
         fs::read_to_string(&foot).unwrap(),
@@ -153,8 +167,27 @@ fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
                 .contains("#abcdef")
         );
     }
-    apply("kitty=off,foot=off,luciole=light,niri=off,umbriel=off");
-    assert!(!foot.exists() && !root.join("umbriel/kanade.toml").exists());
+    assert!(
+        fs::read_to_string(&obs_theme)
+            .unwrap()
+            .contains("dark: 'false';")
+    );
+    assert_eq!(
+        ini_value(&fs::read_to_string(&obs_ini).unwrap(), "Appearance", "Theme").as_deref(),
+        Some(OBS_THEME_ID)
+    );
+    apply("kitty=off,foot=off,luciole=light,niri=off,umbriel=off,obs=dark");
+    assert!(
+        fs::read_to_string(&obs_theme)
+            .unwrap()
+            .contains("dark: 'true';")
+    );
+    apply("kitty=off,foot=off,luciole=light,niri=off,umbriel=off,obs=off");
+    assert!(!foot.exists() && !root.join("umbriel/kanade.toml").exists() && !obs_theme.exists());
+    assert_eq!(
+        ini_value(&fs::read_to_string(&obs_ini).unwrap(), "Appearance", "Theme").as_deref(),
+        Some("com.obsproject.Yami.Light")
+    );
     assert_eq!(fs::read_to_string(niri).unwrap(), "layout {}\n");
     assert_eq!(
         fs::read_to_string(&luciole).unwrap(),
@@ -164,8 +197,10 @@ fn changing_overrides_reselects_palettes_and_restores_only_owned_files() {
         fs::read_to_string(&browser_css).unwrap(),
         browser(&scheme, Tone::Dark).unwrap()
     );
-    sync(&root, Themes::default()).unwrap();
-    assert!(!browser_css.exists() && !luciole.exists());
+    apply("kitty=off,foot=off,luciole=off,niri=off,umbriel=off,obs=inherit");
+    assert!(obs_theme.exists());
+    sync(&root, Themes::default(), &mut state, |_| Ok(())).unwrap();
+    assert!(!browser_css.exists() && !luciole.exists() && !obs_theme.exists());
     assert_eq!(fs::read_to_string(kitty).unwrap(), KITTY_INCLUDE);
     fs::remove_dir_all(root).unwrap();
 }
@@ -188,7 +223,8 @@ fn cold_start_exports_the_same_finish_to_apps_in_both_tones() {
         appearance.finish = finish;
         let scheme = finish::scheme(&appearance, None, None);
         for tone in [Tone::Dark, Tone::Light] {
-            sync(&root, Themes::new(&scheme, tone, "")).unwrap();
+            let mut state = SyncState::default();
+            sync(&root, Themes::new(&scheme, tone, ""), &mut state, |_| Ok(())).unwrap();
             let roles = scheme.roles(tone);
             let gtk = render(GTK, roles).unwrap();
             let kitty = render(KITTY, &kitty_roles(&scheme, tone)).unwrap();
@@ -417,17 +453,20 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     let root = env::temp_dir().join(format!("kanade-apps-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let scheme = scheme();
-    let apply = |tone| sync(&root, Themes::new(&scheme, tone, ""));
+    let mut state = SyncState::default();
+    let apply = |tone, state: &mut SyncState| {
+        sync(&root, Themes::new(&scheme, tone, ""), state, |_| Ok(()))
+    };
     let browser = root.join("kanade/browser.css");
     let colors = root.join("luciole/colors.toml");
     let config = root.join("luciole/config.toml");
     let foot = root.join("foot/colors.ini");
-    apply(Tone::Dark).unwrap();
+    apply(Tone::Dark, &mut state).unwrap();
     assert!(browser.exists() && !colors.exists() && !foot.exists());
     fs::create_dir(root.join("luciole")).unwrap();
     fs::create_dir(root.join("foot")).unwrap();
     fs::write(root.join("foot/foot.ini"), "include = colors.ini\n").unwrap();
-    apply(Tone::Light).unwrap();
+    apply(Tone::Light, &mut state).unwrap();
     assert!(!foot.exists());
     fs::write(
         root.join("foot/foot.ini"),
@@ -435,7 +474,7 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     )
     .unwrap();
     fs::write(&foot, "foreign").unwrap();
-    assert!(apply(Tone::Light).is_err());
+    assert!(apply(Tone::Light, &mut state).is_err());
     assert_eq!(fs::read_to_string(&foot).unwrap(), "foreign");
     let palette = fs::read_to_string(&colors)
         .unwrap()
@@ -448,10 +487,10 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
     assert_eq!(palette["light"]["surface"].as_str(), Some("#abcdef"));
     assert!(fs::read_to_string(&config).unwrap().contains("scale = 0.0"));
     fs::remove_file(&foot).unwrap();
-    apply(Tone::Dark).unwrap();
+    apply(Tone::Dark, &mut state).unwrap();
     let inodes = || [&browser, &config, &colors, &foot].map(|path| path.metadata().unwrap().ino());
     let before = inodes();
-    apply(Tone::Dark).unwrap();
+    apply(Tone::Dark, &mut state).unwrap();
     assert_eq!(inodes(), before);
     let base = fs::read_to_string(&config).unwrap();
     let parsed = base.parse::<toml::Table>().unwrap();
@@ -460,7 +499,7 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
         parsed["browser"]["corner_radius_scale"].as_float(),
         Some(0.83)
     );
-    sync(&root, Themes::default()).unwrap();
+    sync(&root, Themes::default(), &mut state, |_| Ok(())).unwrap();
     assert!(!config.exists() && !colors.exists() && !browser.exists() && !foot.exists());
     // Legacy generated config (without color_scheme) is upgraded on sync and removed on disable.
     fs::write(
@@ -468,13 +507,19 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
         format!("# {HEADER} (generated scale 0.83)\n[browser]\ncorner_radius_scale = 0.83\n"),
     )
     .unwrap();
-    apply(Tone::Dark).unwrap();
+    apply(Tone::Dark, &mut state).unwrap();
     assert_eq!(fs::read_to_string(&config).unwrap(), base);
-    sync(&root, Themes::default()).unwrap();
+    sync(&root, Themes::default(), &mut state, |_| Ok(())).unwrap();
     assert!(!config.exists());
     let mut rounded = scheme.clone();
     rounded.dark.insert("kanade_radius".into(), "12px".into());
-    sync(&root, Themes::new(&rounded, Tone::Dark, "")).unwrap();
+    sync(
+        &root,
+        Themes::new(&rounded, Tone::Dark, ""),
+        &mut state,
+        |_| Ok(()),
+    )
+    .unwrap();
     let original = fs::read_to_string(&config).unwrap();
     let edited = original.replace("corner_radius_scale = 1.0", "corner_radius_scale = 0.83");
     let edited_scheme = original.replace("color_scheme = \"auto\"", "color_scheme = \"dark\"");
@@ -488,15 +533,15 @@ fn sync_preserves_foreign_files_and_edits_and_restores_only_owned_exports() {
         String::from("[browser]\n"),
     ] {
         fs::write(&config, &text).unwrap();
-        apply(Tone::Light).unwrap();
+        apply(Tone::Light, &mut state).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
-        sync(&root, Themes::default()).unwrap();
+        sync(&root, Themes::default(), &mut state, |_| Ok(())).unwrap();
         assert_eq!(fs::read_to_string(&config).unwrap(), text);
     }
     fs::write(&browser, "user css").unwrap();
-    assert!(apply(Tone::Dark).is_err());
+    assert!(apply(Tone::Dark, &mut state).is_err());
     assert!(foot.exists() && colors.exists());
-    sync(&root, Themes::default()).unwrap();
+    sync(&root, Themes::default(), &mut state, |_| Ok(())).unwrap();
     assert_eq!(fs::read_to_string(&browser).unwrap(), "user css");
     fs::remove_dir_all(root).unwrap();
 }

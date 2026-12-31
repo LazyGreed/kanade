@@ -1,0 +1,162 @@
+/* Kanade appearance sync: wallpaper colors through Matugen, rewritten on each change */
+
+@OBSThemeMeta {
+    name: 'Kanade';
+    id: 'kanade.theme';
+    extends: 'com.obsproject.Yami';
+    author: 'Kanade';
+    dark: '{{obs_dark}}';
+}
+
+@OBSThemeVars {
+    --grey1: {{outline}};
+    --grey2: {{surface_container_highest}};
+    --grey3: {{surface_container_high}};
+    --grey4: {{surface_container}};
+    --grey5: {{surface_container_low}};
+    --grey6: {{surface}};
+    --grey7: {{surface_dim}};
+    --grey8: {{surface_container_lowest}};
+
+    --bg_window: {{surface_dim}};
+    --bg_base: {{surface}};
+    --bg_preview: {{surface_container_lowest}};
+
+    --primary: {{primary}};
+    --primary_light: {{primary}};
+    --primary_lighter: {{primary_container}};
+    --primary_dark: {{primary}};
+    --primary_darker: {{primary_container}};
+
+    --text: {{on_surface}};
+    --text_light: {{on_surface}};
+    --text_muted: {{on_surface_variant}};
+    --text_disabled: {{disabled_text}};
+    --text_inactive: {{on_surface_variant}};
+
+    --input_bg: {{surface_container}};
+    --input_bg_hover: {{surface_container_high}};
+    --input_bg_focus: {{surface_container_high}};
+    --input_border: {{outline_variant}};
+    --input_border_hover: {{outline}};
+    --input_border_focus: {{primary}};
+
+    --list_item_bg_selected: {{primary}};
+    --list_item_bg_hover: {{surface_container_high}};
+
+    --button_bg: {{surface_container}};
+    --button_bg_hover: {{surface_container_high}};
+    --button_bg_down: {{surface_container_highest}};
+    --button_bg_disabled: {{surface_dim}};
+    --button_border: {{outline_variant}};
+    --button_border_hover: {{outline}};
+    --button_border_focus: {{primary}};
+
+    --tab_bg: {{surface_container}};
+    --tab_bg_hover: {{surface_container_high}};
+    --tab_bg_down: {{primary}};
+    --tab_border: {{outline_variant}};
+    --tab_border_hover: {{outline}};
+    --tab_border_focus: {{primary}};
+    --tab_border_selected: {{primary}};
+
+    --scrollbar_bg: {{surface}};
+    --scrollbar_handle: {{surface_container_high}};
+    --scrollbar_hover: {{surface_container_highest}};
+    --scrollbar_down: {{outline}};
+    --scrollbar_border: {{outline_variant}};
+
+    --border_color: {{outline_variant}};
+    --highlight_color: {{primary}};
+    --separator_hover: {{on_surface}};
+
+    --palette_window: {{surface_dim}};
+    --palette_windowText: {{on_surface}};
+    --palette_base: {{surface}};
+    --palette_light: {{surface_bright}};
+    --palette_mid: {{outline_variant}};
+    --palette_dark: {{surface_container_lowest}};
+    --palette_highlight: {{primary}};
+    --palette_highlightedText: {{on_primary}};
+    --palette_text: {{on_surface}};
+    --palette_link: {{primary_text}};
+    --palette_linkVisited: {{tertiary}};
+    --palette_button: {{surface_container}};
+    --palette_buttonText: {{on_surface}};
+    --palette_text_active: {{on_surface}};
+    --palette_text_disabled: {{disabled_text}};
+    --palette_text_inactive: {{on_surface_variant}};
+}
+
+/* Keep readable ink on primary-filled controls, menus, tabs, and selections. */
+QWidget {
+    selection-background-color: var(--primary);
+    selection-color: {{on_primary}};
+}
+
+.bg-primary,
+.button-primary,
+.button-primary:hover,
+.button-primary:focus,
+QMenuBar::item:selected,
+QMenu::item:selected,
+QMenu > QWidget:selected,
+QListView::item:selected,
+QListWidget::item:selected,
+QMenu::item:selected:hover,
+QListView::item:selected:hover,
+QListWidget::item:selected:hover,
+QTabBar::tab:selected,
+#streamButton:!hover:!pressed.state-active,
+#recordButton:!hover:!pressed.state-active,
+#pauseRecordButton:!hover:!pressed.state-active,
+#replayBufferButton:!hover:!pressed.state-active,
+#virtualCamButton:!hover:!pressed.state-active,
+#modeSwitch:!hover:!pressed.state-active,
+#broadcastButton:!hover:!pressed.state-active,
+#streamButton:hover:!pressed.state-active,
+#recordButton:hover:!pressed.state-active,
+#pauseRecordButton:hover:!pressed.state-active,
+#replayBufferButton:hover:!pressed.state-active,
+#virtualCamButton:hover:!pressed.state-active,
+#modeSwitch:hover:!pressed.state-active,
+#broadcastButton:hover:!pressed.state-active,
+QPushButton:checked,
+QToolButton:checked,
+.btn-tool:checked,
+.list-grid SceneTree::item:selected,
+.list-grid SceneTree::item:checked,
+#ytEventList .row-selected,
+#ytEventList .row-selected:hover,
+SourceSelectButton:checked {
+    color: {{on_primary}};
+}
+
+QMenu::item:hover,
+QListView::item:hover,
+QListWidget::item:hover {
+    background: var(--list_item_bg_hover);
+    border-color: var(--border_color);
+    color: {{on_surface}};
+}
+
+QAbstractItemView {
+    selection-background-color: var(--primary);
+    selection-color: {{on_primary}};
+}
+
+.button-primary:hover,
+.button-primary:focus {
+    border-color: {{on_surface}};
+}
+
+QMenu::item:focus,
+QListView::item:focus,
+QListWidget::item:focus,
+QMenu::item:selected:focus,
+QListView::item:selected:focus,
+QListWidget::item:selected:focus,
+SourceSelectButton:focus,
+SourceSelectButton:checked:focus {
+    border-color: {{on_surface}};
+}

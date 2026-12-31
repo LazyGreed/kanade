@@ -21,5 +21,6 @@ Use each target from the table below at most once. Separate `target=mode` entrie
 | `browser` | The shared `kanade/browser.css` for Firefox and LibreWolf. Follow the [browser setup](Appearance.md#librewolf-and-firefox), leave `kanade.follow-system-theme` false and restart the browser after changes. Remove your import and link when disabling it. |
 | `niri` | Window colors included from an existing `niri/config.kdl`. |
 | `umbriel` | Colors and borders included from an existing `umbriel/config.toml`. |
+| `obs` | Generated `obs-studio/themes/Kanade.ovt` selected through `[Appearance] Theme` in an existing `obs-studio/` directory. Restart OBS after changes. |
 
 Paths are relative to `$XDG_CONFIG_HOME` (usually `~/.config`). GTK, Qt, KDE, Zen preferences and Pywalfox still follow global sync. An app can still use desktop colors after you disable its individual export.

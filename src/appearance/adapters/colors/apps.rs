@@ -47,6 +47,7 @@ pub(super) struct Themes<'a> {
     browser: Theme<'a>,
     niri: Theme<'a>,
     umbriel: Theme<'a>,
+    obs: Theme<'a>,
 }
 
 impl<'a> Themes<'a> {
@@ -59,6 +60,7 @@ impl<'a> Themes<'a> {
             browser: global,
             niri: global,
             umbriel: global,
+            obs: global,
         };
         for entry in overrides.split(',') {
             let Some((name, value)) = entry.split_once('=') else {
@@ -71,6 +73,7 @@ impl<'a> Themes<'a> {
                 "browser" => &mut themes.browser,
                 "niri" => &mut themes.niri,
                 "umbriel" => &mut themes.umbriel,
+                "obs" => &mut themes.obs,
                 _ => continue,
             };
             *target = match value.trim() {
@@ -85,7 +88,12 @@ impl<'a> Themes<'a> {
     }
 }
 
-pub(super) fn sync(root: &Path, themes: Themes<'_>) -> io::Result<()> {
+pub(super) fn sync(
+    root: &Path,
+    themes: Themes<'_>,
+    state: &mut SyncState,
+    save: impl Fn(&SyncState) -> Result<(), String>,
+) -> io::Result<()> {
     let luciole = root.join("luciole");
     let export =
         |path: PathBuf, theme: Theme<'_>, make: fn(&Scheme, Tone) -> io::Result<String>| {
@@ -123,6 +131,14 @@ pub(super) fn sync(root: &Path, themes: Themes<'_>) -> io::Result<()> {
         match themes.umbriel {
             Some((scheme, tone)) => apply_umbriel_to(&umbriel, scheme, tone),
             None => restore_umbriel_from(&umbriel),
+        },
+    );
+    let obs = root.join("obs-studio");
+    check(
+        "obs",
+        match themes.obs {
+            Some((scheme, tone)) => apply_obs_to(&obs, scheme, tone, state, &save),
+            None => restore_obs_from(&obs, state, &save),
         },
     );
     check(

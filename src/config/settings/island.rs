@@ -557,7 +557,7 @@ pub const ISLAND: &[Setting] = &[
     Setting {
         key: "appearance.app_overrides",
         label: "App tone overrides",
-        help: "Set kitty, foot, luciole, browser, niri or umbriel to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.",
+        help: "Set kitty, foot, luciole, browser, niri, umbriel or obs to dark, light, inherit or off (e.g. kitty=dark,foot=off). Leave empty to clear overrides.",
         kind: Kind::Text(Field {
             get: |c| {
                 (!c.appearance.app_overrides.is_empty()).then(|| c.appearance.app_overrides.clone())
